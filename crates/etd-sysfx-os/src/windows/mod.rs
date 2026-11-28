@@ -32,14 +32,6 @@ pub fn firewall_cleanup_supported() -> Result<String, crate::OsError> {
 pub fn firewall_selfcheck_child() {
     native::firewall_selfcheck_child();
 }
-/// Pin this process's image file against replacement for the life of the
-/// process. The host calls it first thing: the self-check starts the same
-/// image again by path, and in the portable layout that path is in a folder
-/// the user can write (doc#27 section 3.4). A failure only keeps the
-/// self-check from being started.
-pub fn pin_host_image() {
-    native::pin_image();
-}
 /// Disposable CI runners only: one management request answered by the
 /// native operations, for the parity gate.
 #[cfg(feature = "ci-test-fixtures")]

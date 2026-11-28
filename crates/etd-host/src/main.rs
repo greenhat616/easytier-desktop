@@ -146,10 +146,6 @@ fn main() -> ExitCode {
         eprintln!("etd-host: cannot restrict the DLL search path: {error}");
         return ExitCode::FAILURE;
     }
-    // Next, before anything else: the image file cannot be replaced while
-    // this process runs. The firewall self-check starts it again by path.
-    #[cfg(windows)]
-    etd_sysfx_os::windows::pin_host_image();
     match execute(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

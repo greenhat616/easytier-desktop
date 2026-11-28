@@ -760,7 +760,9 @@ fn spawn(image: Held) -> io::Result<Raw> {
     use ::windows::core::{PCWSTR, PWSTR};
     let windows =
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
-    let token = crate::windows::token::closed_copy().map_err(|e| io::Error::other(e.message))?;
+    let token =
+        crate::windows::token::closed_copy((1..=4).find(|n| ci(&format!("dacl{n}"))).unwrap_or(0))
+            .map_err(|e| io::Error::other(e.message))?;
     let guard = Guard::new()?;
     let attributes = guard.as_ref().map(Guard::attributes);
     let attributes = attributes.as_ref().map(std::ptr::from_ref);

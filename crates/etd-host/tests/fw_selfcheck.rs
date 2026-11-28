@@ -480,3 +480,17 @@ fn a_host_of_another_account_does_not_run_the_check() {
     assert!(parent.starts_with("S-1-5-"), "{said}");
     assert_eq!(parent, own, "{said}");
 }
+
+/// EXPERIMENT (one CI round): the candidates for the child token's default
+/// access list. Prints what each gives; asserts nothing.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn experiment_default_access_lists() {
+    let image = Image::new();
+    for n in 0..=4 {
+        let (plain, _) = image.line(&format!("unlisted,token,dacl{n}"));
+        println!("dacl{n} starts: {plain}");
+        let (line, _) = image.line(&format!("unlisted,openchild,pause,token,dacl{n}"));
+        println!("dacl{n} opened: {line}");
+    }
+}

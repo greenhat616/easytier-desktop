@@ -6,8 +6,8 @@
 //! newest-layout `FWFreeFirewallRules` corrupts a 2.27 list). The DLL is
 //! loaded from System32 only, its dependencies too. Only Windows builds the
 //! parity gate has passed on are used; anything unexpected (another build,
-//! a missing export, a non-zero status, a rule whose status is not OK, a
-//! list that disagrees with its count) fails closed. No `RESOLVE_*` flag is
+//! a missing export, a non-zero status, a rule whose status is neither OK
+//! nor partially ignored, a list that disagrees with its count) fails closed. No `RESOLVE_*` flag is
 //! ever passed: both resolve through the process environment.
 //!
 //! Every call runs on one module-owned thread ([`call`]). A caller waits at
@@ -39,6 +39,10 @@ const FW_POLICY_ACCESS_RIGHT_READ: i32 = 1;
 const FW_POLICY_ACCESS_RIGHT_READ_WRITE: i32 = 2;
 const FW_RULE_STATUS_CLASS_ALL: u32 = 0xFFFF_0000;
 const FW_RULE_STATUS_OK: u32 = 0x0001_0000;
+/// The rule is in force; the service ignored a part of it that this
+/// schema version does not describe ([MS-FASP] 2.2.25). Windows ships
+/// rules in this state, so it is as usable as [`FW_RULE_STATUS_OK`].
+const FW_RULE_STATUS_PARTIALLY_IGNORED: u32 = 0x0002_0000;
 const FW_PROFILE_TYPE_ALL: u32 = 0x7FFF_FFFF;
 /// FW_ENUM_RULES_FLAG_NONE: no name or application resolution.
 const FW_ENUM_RULES_FLAG_NONE: u16 = 0;
@@ -269,7 +273,7 @@ fn check_build((major, minor, build): (u32, u32, u32)) -> Result<bool, WinError>
 }
 
 /// The read-only self-check of an unlisted build: open the store at 2.27,
-/// enumerate every rule, each status OK and the list matching its count
+/// enumerate every rule, each status usable and the list matching its count
 /// (the layout asserts hold at compile time). Nothing is changed.
 fn self_check(api: Api) -> Result<usize, WinError> {
     let store = Store::open(api, false)?;
@@ -537,6 +541,13 @@ impl RuleRow {
     }
 }
 
+/// Whether the fields read from a rule with this status can be relied on:
+/// OK, or partially ignored. Every other status (ignored, a parsing,
+/// semantic or run-time error, anything unknown) is not.
+fn usable(status: u32) -> bool {
+    matches!(status, FW_RULE_STATUS_OK | FW_RULE_STATUS_PARTIALLY_IGNORED)
+}
+
 /// Whether a rule could be one of ours (opus msg#2113 minor-1): its id is
 /// `target`, its name starts with `EasyTier `, or its group is EasyTier.
 fn could_be_ours(rule: &RuleRow, target: Option<&str>) -> bool {
@@ -549,8 +560,8 @@ fn could_be_ours(rule: &RuleRow, target: Option<&str>) -> bool {
         || rule.group.as_deref().is_some_and(|g| same(g, "EasyTier"))
 }
 
-/// Rules of the store whose status is OK. A rule that 2.27 could not read
-/// fully (status not OK) fails the whole call if it could be ours
+/// Rules of the store whose status is [`usable`]. A rule that 2.27 could
+/// not read (any other status) fails the whole call if it could be ours
 /// ([`could_be_ours`]); a foreign one is logged and left out. Structural
 /// faults (a list that disagrees with its count, a rule without an id,
 /// invalid text) fail in [`Store::rules`] already.
@@ -558,7 +569,7 @@ fn checked_rules(store: &Store, target: Option<&str>) -> Result<Vec<RuleRow>, Wi
     let mut rules = store.rules()?;
     if let Some(bad) = rules
         .iter()
-        .find(|r| r.status != FW_RULE_STATUS_OK && could_be_ours(r, target))
+        .find(|r| !usable(r.status) && could_be_ours(r, target))
     {
         return Err(unsupported(format_args!(
             "rule {} has status {:#x}",
@@ -566,19 +577,20 @@ fn checked_rules(store: &Store, target: Option<&str>) -> Result<Vec<RuleRow>, Wi
         )));
     }
     rules.retain(|r| {
-        let ok = r.status == FW_RULE_STATUS_OK;
+        let ok = usable(r.status);
         if !ok {
-            tracing::warn!(stage = "firewall.rule_skipped", id = %r.id, status = r.status, "a foreign firewall rule could not be read fully at 2.27; skipped");
+            tracing::warn!(stage = "firewall.rule_skipped", id = %r.id, status = r.status, "a foreign firewall rule could not be read at 2.27; skipped");
         }
         ok
     });
     Ok(rules)
 }
 
-/// The read-only self-check (ruling msg#1980): every rule's status OK.
+/// The read-only self-check (ruling msg#1980): every rule's status
+/// [`usable`].
 fn all_rules_ok(store: &Store) -> Result<Vec<RuleRow>, WinError> {
     let rules = store.rules()?;
-    if let Some(bad) = rules.iter().find(|r| r.status != FW_RULE_STATUS_OK) {
+    if let Some(bad) = rules.iter().find(|r| !usable(r.status)) {
         return Err(unsupported(format_args!(
             "rule {} has status {:#x}",
             bad.id, bad.status
@@ -1032,6 +1044,8 @@ mod tests {
             free,
         }
     }
+    /// FW_RULE_STATUS_IGNORED.
+    const IGNORED: u32 = 0x0004_0000;
     fn credential(id: &str) -> Credential {
         Credential {
             id: id.into(),
@@ -1069,7 +1083,7 @@ mod tests {
             assert_eq!((FREED.get(), CLOSED.get()), (1, 1), "skew {skew}");
             assert!(DELETED.with_borrow(Vec::is_empty));
         }
-        let api = fake(&[("a", "EasyTier rule", 0x0002_0000)], 0);
+        let api = fake(&[("a", "EasyTier rule", IGNORED)], 0);
         assert!(delete_with(api, &credential("a"), |_| Ok(false)).is_err());
         assert_eq!((FREED.get(), CLOSED.get()), (1, 1));
         let api = fake(&[("a", "EasyTier other", FW_RULE_STATUS_OK)], 0);
@@ -1117,22 +1131,41 @@ mod tests {
         assert_eq!(ACCESS.with_borrow(Clone::clone), [1]);
         assert!(DELETED.with_borrow(Vec::is_empty));
         assert_eq!((FREED.get(), CLOSED.get()), (1, 1));
-        let api = fake(&[("a", "x", 0x0002_0000)], 0);
-        assert!(self_check(api).is_err());
+        // A rule Windows itself ships partially ignored does not fail it
+        // (msg#2320: CDPSvc-WFD-In-TCP on build 26300).
+        let api = fake(
+            &[
+                ("a", "x", FW_RULE_STATUS_OK),
+                ("CDPSvc-WFD-In-TCP", "y", FW_RULE_STATUS_PARTIALLY_IGNORED),
+            ],
+            0,
+        );
+        assert_eq!(self_check(api).unwrap(), 2);
+        for status in [
+            IGNORED,
+            0x0008_0000,
+            0x0010_0000,
+            0x0020_0000,
+            0,
+            0x0002_0001,
+        ] {
+            let api = fake(&[("a", "x", status)], 0);
+            assert!(self_check(api).is_err(), "{status:#x}");
+        }
         let api = fake(&[("a", "x", FW_RULE_STATUS_OK)], 1);
         assert!(self_check(api).is_err());
         assert_eq!((FREED.get(), CLOSED.get()), (1, 1));
     }
 
-    /// opus msg#2113 minor-1: a foreign rule 2.27 cannot read fully does
-    /// not stop cleanup; one that could be ours does.
+    /// opus msg#2113 minor-1: a foreign rule 2.27 cannot read does not
+    /// stop cleanup; one that could be ours does.
     #[test]
-    fn only_a_partly_read_rule_that_could_be_ours_fails_deletion() {
-        const PARTIAL: u32 = 0x0002_0000;
+    fn only_an_unread_rule_that_could_be_ours_fails_deletion() {
+        const UNREAD: u32 = IGNORED;
         let api = fake(
             &[
                 ("a", "EasyTier rule", FW_RULE_STATUS_OK),
-                ("f", "Foreign app", PARTIAL),
+                ("f", "Foreign app", UNREAD),
             ],
             0,
         );
@@ -1144,13 +1177,34 @@ mod tests {
             let api = fake(
                 &[
                     ("a", "EasyTier rule", FW_RULE_STATUS_OK),
-                    (id, name, PARTIAL),
+                    (id, name, UNREAD),
                 ],
                 0,
             );
             assert!(delete_with(api, &credential("a"), |_| Ok(false)).is_err());
             assert!(DELETED.with_borrow(Vec::is_empty));
         }
+    }
+
+    /// A partially ignored rule is read like any other: ours is deleted,
+    /// a foreign one is listed.
+    #[test]
+    fn a_partially_ignored_rule_is_usable() {
+        let api = fake(
+            &[
+                ("a", "EasyTier rule", FW_RULE_STATUS_PARTIALLY_IGNORED),
+                ("f", "Foreign app", FW_RULE_STATUS_PARTIALLY_IGNORED),
+            ],
+            0,
+        );
+        let store = Store::open(api, false).unwrap();
+        assert_eq!(checked_rules(&store, None).unwrap().len(), 2);
+        drop(store);
+        assert_eq!(
+            delete_with(api, &credential("a"), |_| Ok(false)).unwrap(),
+            "removed"
+        );
+        assert_eq!(DELETED.with_borrow(Clone::clone), ["a"]);
     }
 
     #[test]

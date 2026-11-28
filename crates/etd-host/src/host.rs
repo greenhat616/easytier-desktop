@@ -382,17 +382,66 @@ impl HostExit {
 }
 
 /// Whether this host can clean up firewall rules (Windows: a listed build
-/// or a passed self-check; elsewhere there are none to clean up).
+/// or a passed self-check; elsewhere there are none to clean up). `Err`:
+/// what the user is told when a network with firewall rules is not started;
+/// the technical reason goes to the log.
 fn firewall_cleanup_supported() -> Result<(), String> {
     #[cfg(windows)]
     {
         etd_sysfx_os::windows::firewall_cleanup_supported()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                tracing::warn!(stage = "firewall.launch_refused", %error, "a launch with firewall rules is refused");
+                match error {
+                    etd_sysfx_os::OsError::Os { message, .. } => firewall_refusal(&message),
+                    other => other.to_string(),
+                }
+            })
     }
     #[cfg(not(windows))]
     {
         Ok(())
+    }
+}
+
+/// The cause a firewall error's message starts with and the Windows build
+/// it names: `fw_<reason> build=<digits> ...: <details>` (etd-sysfx-os,
+/// `windows::firewall_cleanup_supported`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_cause(message: &str) -> Option<(&str, Option<&str>)> {
+    fn word(w: &str) -> &str {
+        w.trim_end_matches(':')
+    }
+    let reason = message
+        .split_whitespace()
+        .map(word)
+        .find(|w| w.starts_with("fw_"))
+        .filter(|w| w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
+    let build = message
+        .split_whitespace()
+        .find_map(|w| word(w).strip_prefix("build="))
+        .filter(|b| !b.is_empty() && b.bytes().all(|b| b.is_ascii_digit()));
+    Some((reason, build))
+}
+
+/// Why a network that needs firewall rules was not started, for the user
+/// (doc#27 section 8). An error without a known cause is shown as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_refusal(message: &str) -> String {
+    match firewall_cause(message) {
+        Some(("fw_unavailable", build)) => format!(
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version{}, so it wasn't started.",
+            build.map(|b| format!(" (build {b})")).unwrap_or_default()
+        ),
+        Some(("fw_service_stopped", _)) => "The Windows Defender Firewall service isn't running, \
+             so this network's firewall rules can't be managed. Start that service and try again."
+            .into(),
+        Some(("fw_check_interrupted", _)) => {
+            "The check of Windows Firewall was interrupted. Try again.".into()
+        }
+        Some(("fw_timeout", _)) => "Windows Firewall didn't answer in time. Try again.".into(),
+        _ => message.to_owned(),
     }
 }
 
@@ -592,43 +641,31 @@ pub fn doctor() -> Result<()> {
         }
     }
     // The first call may take a few seconds: an unlisted build is
-    // self-checked (read-only) on the firewall thread.
+    // self-checked (read-only) in a child process.
     #[cfg(windows)]
-    {
-        let elevated = NativeServiceManager.entry_is_elevated().unwrap_or(false);
-        println!(
-            "{}",
-            firewall_cleanup_line(
-                etd_sysfx_os::windows::firewall_cleanup_supported(),
-                elevated
-            )
-        );
-    }
+    println!(
+        "{}",
+        firewall_cleanup_line(etd_sysfx_os::windows::firewall_cleanup_supported())
+    );
     Ok(())
 }
 
-/// Doctor's firewall cleanup line (ruling msg#1980): accepted as listed or
-/// self-checked, not supported with its reason, or undetermined. The
-/// self-check of an unlisted build opens the policy store, which an
-/// unelevated doctor may be refused; the line then says so.
+/// Doctor's firewall cleanup line (doc#27 section 8): supported, as a listed
+/// build or by the self-check with its counts; not available, when the
+/// rule layout does not read this build; or undetermined, when the question
+/// could not be answered this time (a stopped service, an interrupted
+/// check). The self-check is read-only and needs no administrator rights.
 #[cfg(windows)]
-fn firewall_cleanup_line(support: Result<&str, etd_sysfx_os::OsError>, elevated: bool) -> String {
-    use etd_sysfx_os::{OsError, windows::FIREWALL_UNSUPPORTED_BUILD};
+fn firewall_cleanup_line(support: Result<String, etd_sysfx_os::OsError>) -> String {
+    use etd_sysfx_os::OsError;
     match support {
         Ok(accepted_by) => format!("Firewall cleanup: supported ({accepted_by})"),
-        Err(OsError::Os { message, .. }) if message.starts_with(FIREWALL_UNSUPPORTED_BUILD) => {
-            let reason = message[FIREWALL_UNSUPPORTED_BUILD.len()..].trim_start_matches([':', ' ']);
-            let mut line = "Firewall cleanup: not supported on this Windows build".to_owned();
-            if !reason.is_empty() {
-                line = format!("{line}: {reason}");
-            }
-            if !elevated && reason.contains("self-check failed") {
-                line.push_str(
-                    " (doctor ran without administrator rights; run it elevated for the host's answer)",
-                );
-            }
-            line
+        Err(OsError::Os { message, .. })
+            if matches!(firewall_cause(&message), Some(("fw_unavailable", _))) =>
+        {
+            format!("Firewall cleanup: not available: {message}")
         }
+        Err(OsError::Os { message, .. }) => format!("Firewall cleanup: undetermined: {message}"),
         Err(error) => format!("Firewall cleanup: undetermined: {error}"),
     }
 }
@@ -1706,51 +1743,115 @@ pub async fn remove_core(mode: HostMode, version: &str) -> Result<()> {
     resources.close().await
 }
 
+#[cfg(test)]
+mod firewall_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_firewall_error_names_its_cause_and_build() {
+        assert_eq!(
+            firewall_cause("fw_unavailable build=26300: the rules cannot be read"),
+            Some(("fw_unavailable", Some("26300")))
+        );
+        // As a sweep reports it, behind other words.
+        assert_eq!(
+            firewall_cause(
+                "Windows sweep class firewall failed: Windows error -1: fw_rule_damaged \
+                 rule=\"EasyTier build=7\": status"
+            ),
+            Some(("fw_rule_damaged", None))
+        );
+        assert_eq!(
+            firewall_cause("fw_timeout: a firewall call exceeded 10s"),
+            Some(("fw_timeout", None))
+        );
+        for none in ["", "FWOpenPolicyStore failed", "fw_Bad: x", "fw_1: x"] {
+            assert_eq!(firewall_cause(none), None, "{none}");
+        }
+    }
+
+    /// doc#27 section 8: what a refused launch says.
+    #[test]
+    fn a_refused_launch_says_what_the_user_can_do() {
+        assert_eq!(
+            firewall_refusal("fw_unavailable build=26300: T=400 X=90"),
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version (build 26300), so it wasn't started."
+        );
+        assert_eq!(
+            firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version, so it wasn't started."
+        );
+        assert_eq!(
+            firewall_refusal("fw_service_stopped: FWOpenPolicyStore failed (status 1722)"),
+            "The Windows Defender Firewall service isn't running, so this network's firewall \
+             rules can't be managed. Start that service and try again."
+        );
+        assert_eq!(
+            firewall_refusal("fw_check_interrupted build=26300: the check did not finish"),
+            "The check of Windows Firewall was interrupted. Try again."
+        );
+        assert_eq!(
+            firewall_refusal("fw_timeout: a firewall call exceeded 20s"),
+            "Windows Firewall didn't answer in time. Try again."
+        );
+        // No technical detail in any of them.
+        for message in [
+            "fw_unavailable build=26300: status 0xc0000005",
+            "fw_service_stopped: status 1722",
+            "fw_check_interrupted build=1: status 0x1",
+            "fw_timeout: 10s",
+        ] {
+            let text = firewall_refusal(message);
+            assert!(!text.contains("status") && !text.contains("fw_"), "{text}");
+        }
+        // An unknown cause is shown as it is.
+        assert_eq!(
+            firewall_refusal("the firewall thread is shut down"),
+            "the firewall thread is shut down"
+        );
+    }
+}
+
 #[cfg(all(test, windows))]
 mod doctor_tests {
     use super::*;
-    use etd_sysfx_os::{OsError, windows::FIREWALL_UNSUPPORTED_BUILD};
+    use etd_sysfx_os::OsError;
 
     #[test]
     fn the_firewall_cleanup_line_says_how_the_build_was_accepted_or_why_not() {
-        let unsupported = |reason: &str| {
+        let failed = |message: &str| {
             Err(OsError::Os {
-                code: 50,
-                message: format!("{FIREWALL_UNSUPPORTED_BUILD}: {reason}"),
+                code: -1,
+                message: message.into(),
             })
         };
         assert_eq!(
-            firewall_cleanup_line(Ok("listed"), false),
+            firewall_cleanup_line(Ok("listed".into())),
             "Firewall cleanup: supported (listed)"
         );
         assert_eq!(
-            firewall_cleanup_line(Ok("self-checked"), true),
-            "Firewall cleanup: supported (self-checked)"
+            firewall_cleanup_line(Ok("self-checked: T=412 X=0 U=410 R=410 C=398 A=398".into())),
+            "Firewall cleanup: supported (self-checked: T=412 X=0 U=410 R=410 C=398 A=398)"
         );
+        let unreadable = "fw_unavailable build=26300: the rules read disagree with the registry";
         assert_eq!(
-            firewall_cleanup_line(unsupported("6.1.7601"), false),
-            "Firewall cleanup: not supported on this Windows build: 6.1.7601"
+            firewall_cleanup_line(failed(unreadable)),
+            format!("Firewall cleanup: not available: {unreadable}")
         );
-        let failed = "10.0.19045 is not listed and its self-check failed: FWOpenPolicyStore";
-        assert_eq!(
-            firewall_cleanup_line(unsupported(failed), true),
-            format!("Firewall cleanup: not supported on this Windows build: {failed}")
-        );
-        assert!(firewall_cleanup_line(unsupported(failed), false).ends_with(
-            "(doctor ran without administrator rights; run it elevated for the host's answer)"
-        ));
-        let other = firewall_cleanup_line(
-            Err(OsError::Os {
-                code: 1460,
-                message: "firewall call timed out".into(),
-            }),
-            true,
-        );
-        assert!(
-            other.starts_with("Firewall cleanup: undetermined: "),
-            "{other}"
-        );
-        assert!(other.contains("firewall call timed out"), "{other}");
+        // What may pass is undetermined, never "not available".
+        for passing in [
+            "fw_service_stopped: FWOpenPolicyStore failed (status 1722)",
+            "fw_check_interrupted build=26300: the check did not finish within 10 s",
+            "fw_timeout: a firewall call exceeded 20s; its outcome is indeterminate",
+            "the firewall thread is shut down",
+        ] {
+            assert_eq!(
+                firewall_cleanup_line(failed(passing)),
+                format!("Firewall cleanup: undetermined: {passing}")
+            );
+        }
     }
 }
 

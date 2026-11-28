@@ -132,6 +132,10 @@ enum Action {
     },
     /// Read-only diagnostic information (no special privileges required).
     Doctor,
+    /// The host's own child: check, read-only, that this Windows build's
+    /// firewall rules can be read, and print one result line (Windows).
+    #[command(hide = true)]
+    FwSelfcheck,
     /// Remove a stored kernel after reclaiming its binary-scoped records.
     RemoveCore {
         version: String,
@@ -148,6 +152,10 @@ fn main() -> ExitCode {
         eprintln!("etd-host: cannot restrict the DLL search path: {error}");
         return ExitCode::FAILURE;
     }
+    // Next, before anything else: the image file cannot be replaced while
+    // this process runs. The firewall self-check starts it again by path.
+    #[cfg(windows)]
+    etd_sysfx_os::windows::pin_host_image();
     match execute(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -166,6 +174,15 @@ fn execute(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         bail!("a command is required; see --help")
     };
+    if matches!(&command, Action::FwSelfcheck) {
+        #[cfg(windows)]
+        {
+            etd_sysfx_os::windows::firewall_selfcheck_child();
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        bail!("the firewall self-check is Windows-only");
+    }
     #[cfg(windows)]
     if matches!(
         &command,
@@ -190,6 +207,7 @@ fn execute(cli: Cli) -> Result<()> {
         .build()?;
     match command {
         Action::Doctor => host::doctor(),
+        Action::FwSelfcheck => unreachable!("handled above"),
         Action::Run {
             mode: Mode::ElevatedSession,
         } => run_elevated_session(runtime),

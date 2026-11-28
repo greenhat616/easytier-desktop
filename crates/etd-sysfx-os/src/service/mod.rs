@@ -203,6 +203,16 @@ pub trait HostFilesystem {
     fn remove_session_roots(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Replace the current elevated user's clean-up result for the UI
+    /// (`%ProgramData%\EasyTierDesk.results\<SID>.json`, Windows only).
+    fn write_cleanup_result(&self, _content: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Remove every clean-up result (uninstall and purge); a directory that
+    /// is not ours is left untouched.
+    fn remove_cleanup_results(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Privileged changes are deliberately separated from composition. Only the
@@ -430,8 +440,9 @@ pub fn installed_host_dir() -> io::Result<PathBuf> {
 pub use unix::group_id as service_group_id;
 #[cfg(windows)]
 pub use windows::{
-    ProcessPin, SessionEnd, SessionToken, dispatch_service, driver_image_allowed,
-    elevated_session_token, harden_dll_search, path_inside, wait_uninstall_parent,
+    ProcessPin, RESULT_LIMIT, SessionEnd, SessionToken, dispatch_service, driver_image_allowed,
+    elevated_session_token, harden_dll_search, path_inside, read_cleanup_result,
+    wait_uninstall_parent,
 };
 
 #[derive(Default)]
@@ -574,6 +585,14 @@ impl HostFilesystem for NativeHostFilesystem {
     #[cfg(windows)]
     fn remove_session_roots(&self) -> io::Result<()> {
         native::remove_session_roots()
+    }
+    #[cfg(windows)]
+    fn write_cleanup_result(&self, content: &[u8]) -> io::Result<()> {
+        native::write_cleanup_result(content)
+    }
+    #[cfg(windows)]
+    fn remove_cleanup_results(&self) -> io::Result<()> {
+        native::remove_cleanup_results()
     }
     #[cfg(unix)]
     fn remove_session_roots(&self) -> io::Result<()> {

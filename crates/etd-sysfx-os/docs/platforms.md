@@ -32,9 +32,60 @@ ever executed as code.
 
 System queries and changes use native APIs only (IP Helper, CfgMgr, WFP, registry, SCM,
 ToolHelp, and FirewallAPI.dll's flat functions for firewall rules); no host form starts a
-helper process or uses COM (doc#17, ES2N). Firewall cleanup runs on Windows builds the
-gate has passed on (20348, 26100, 26200) and on any other build whose read-only self-check
-passes; otherwise it reports "firewall cleanup not supported on this Windows build".
+helper process or uses COM (doc#17, ES2N).
+
+**Firewall rules and the Windows build (doc#27).** Rules are read through a hand-written
+layout of `FW_RULE` at binary version 2.27; no SDK header declares it. On the builds the
+gate has passed on (20348, 26100, 26200) it is used as it is. On any other build it is
+judged first, read-only:
+
+- The host starts its own image as `etd-host fw-selfcheck` (a hidden command) and reads
+  one line from it. A layout that does not fit can fault or damage the heap, so the host
+  never reads through it before a verdict. The child runs without a window, with a fixed
+  environment, in a job that ends it with the host, for at most 10 s.
+- The child reads every rule and counts: rules with a status [MS-FASP] does not list,
+  rules with a usable status (OK, or partially ignored: Windows ships such rules), usable
+  rules whose id, direction and strings read, and readable rules whose direction, name,
+  group and application agree with the registry value of the same id
+  (`FirewallPolicy\FirewallRules`). The layout is accepted unless more than a tenth of
+  the statuses are unlisted, fewer than nine tenths of the usable rules read, fewer than
+  20 readable rules (or all of them, if fewer) have a comparable registry value, or fewer
+  than nine tenths of those agree. Rules of a package or a user carry no weight: anybody
+  can add them.
+- Only a verdict is remembered, for the life of the process: accepted, or not readable
+  (also when the child faults). A stopped firewall service, a timeout, a killed child or
+  a verdict about another FirewallAPI.dll version than the one loaded is answered as
+  such and asked again on the next call. Nothing is written to disk.
+- Before the child is started the host checks its own image file. It pins the file at
+  start-up (opened without write or delete sharing, so it cannot be renamed, deleted or
+  rewritten while the host runs), checks that the pinned file is the one the process
+  runs from, and compares file ids again before every start. In the portable layout the
+  image is in a folder the user can write; without this, a replaced file would be
+  started with the host's administrator token.
+
+On every listing and deletion, whatever the build: a rule that could be ours (its id is
+on record, its name starts with `EasyTier `, or its group is EasyTier; a package's or a
+user's rule only by a recorded id) whose status is not usable or whose fields do not
+read stops the operation. A foreign one is skipped. A recorded rule that the list does
+not hold is absent only if the registry does not hold it either. A deletion passes the
+id on record, not a string read from the rule.
+
+Every firewall error starts with its cause, `fw_<reason> build=<n> rule="<name>": ...`,
+and the app words what the user sees from it:
+
+| Reason | Meaning | Remembered |
+|---|---|---|
+| `fw_unavailable` | The layout does not read this build's rules, or the build is not 64-bit Windows 10/11 | For the life of the process |
+| `fw_service_stopped` | The firewall service cannot be reached | No |
+| `fw_check_interrupted` | The self-check gave no verdict (timeout, killed child, start failure, image not verified, nothing to judge by) | No |
+| `fw_timeout` | A call outlived its bound; its outcome is unknown | No |
+| `fw_list_incomplete` | The rule list cannot be trusted to hold every rule of ours | No |
+| `fw_rule_damaged` | A rule that could be ours cannot be read | No |
+| `fw_rule_changed` | The rule is not the one on record; not deleted | No |
+| `fw_still_present` | The rule is still there after its deletion | No |
+
+While cleanup is unavailable the host refuses to start a network whose plan has
+firewall rules, so it never creates a rule it could not remove.
 
 **Host form.** Derived from the host's own token, never configured: a SYSTEM token is
 the system service; any other elevated token is the elevated session (doc#13), whose

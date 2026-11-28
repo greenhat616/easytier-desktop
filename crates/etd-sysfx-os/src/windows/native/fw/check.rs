@@ -391,9 +391,10 @@ fn same_user() -> Result<(), String> {
 /// could open it and make it print a result of their own.
 ///
 /// The owner and the access list are given when the process is created, so
-/// there is no moment it is open. The label cannot be: a process created
-/// with a High label under a Medium token is refused (privilege not held),
-/// so it is set on the suspended process and its thread before they run.
+/// there is no moment it is open. The label is not: with it in the
+/// creation call, Windows Server 2022 and 2025 refuse to create the process
+/// (ERROR_PRIVILEGE_NOT_HELD; why is not established). It is set on the
+/// suspended process and its thread before they run.
 struct Guard {
     open: Descriptor,
     label: Descriptor,

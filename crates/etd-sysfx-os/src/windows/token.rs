@@ -5,7 +5,7 @@
 use super::{WinError, registry::Handle};
 use ::windows::{
     Win32::{
-        Foundation::{HANDLE, HLOCAL, LocalFree},
+        Foundation::{FILETIME, HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -13,8 +13,8 @@ use ::windows::{
             },
             CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
             GetSecurityDescriptorDacl, GetSidSubAuthority, GetSidSubAuthorityCount,
-            GetTokenInformation, IsWellKnownSid, LookupAccountNameW, PSECURITY_DESCRIPTOR, PSID,
-            SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SID_NAME_USE,
+            GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
             SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
             TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_IMPERSONATE,
             TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
@@ -23,8 +23,15 @@ use ::windows::{
             WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinMediumLabelSid,
         },
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+                TH32CS_SNAPPROCESS,
+            },
             SystemServices::{SE_GROUP_ENABLED, SE_GROUP_INTEGRITY, SE_GROUP_USE_FOR_DENY_ONLY},
-            Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
+            Threading::{
+                GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessTimes,
+                OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
     },
     core::{HSTRING, PWSTR},
@@ -139,85 +146,60 @@ pub(super) fn host_user() -> Result<String, WinError> {
     sid_string(TokenUserBuffer::read(&own_token(TOKEN_QUERY)?)?.sid())
 }
 
-#[link(name = "wtsapi32")]
-unsafe extern "system" {
-    fn WTSQuerySessionInformationW(
-        server: HANDLE,
-        session: u32,
-        class: i32,
-        buffer: *mut *mut u16,
-        bytes: *mut u32,
-    ) -> i32;
-    fn WTSFreeMemory(memory: *mut std::ffi::c_void);
-}
-/// WTS_CURRENT_SESSION.
-const THIS_SESSION: u32 = u32::MAX;
-/// WTS_INFO_CLASS: WTSUserName and WTSDomainName.
-const SESSION_USER_NAME: i32 = 5;
-const SESSION_DOMAIN_NAME: i32 = 7;
-
-/// A string the terminal services keep about this process's session.
-fn session_text(class: i32) -> Result<String, WinError> {
-    let mut buffer = std::ptr::null_mut::<u16>();
-    let mut bytes = 0u32;
-    // SAFETY: the local server and this session; the call allocates the
-    // buffer, which is freed below.
-    let ok = unsafe {
-        WTSQuerySessionInformationW(
-            HANDLE::default(),
-            THIS_SESSION,
-            class,
-            &mut buffer,
-            &mut bytes,
-        )
-    };
-    if ok == 0 || buffer.is_null() {
-        return Err(WinError::windows(::windows::core::Error::from_thread()));
-    }
-    // SAFETY: `bytes` bytes of UTF-16 were written to the buffer.
-    let units = unsafe { std::slice::from_raw_parts(buffer, bytes as usize / 2) }.to_vec();
-    // SAFETY: allocated by the call above, freed once.
-    unsafe { WTSFreeMemory(buffer.cast()) };
-    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
-    String::from_utf16(&units[..end]).map_err(|_| WinError::invalid("session text is not UTF-16"))
+fn created(process: HANDLE) -> Result<u64, WinError> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: an open process handle and four writable FILETIMEs.
+    unsafe { GetProcessTimes(process, created, exited, kernel, user) }
+        .map_err(WinError::windows)?;
+    Ok((u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
 }
 
-/// The SID of the user signed in to this process's session; `None` in a
-/// session nobody is signed in to (services, a build agent). This is the
-/// person at the desktop, which the process's own token need not be: a
-/// standard user's UAC prompt answered with an administrator's password
-/// starts the process as that administrator.
-pub(super) fn session_user() -> Result<Option<String>, WinError> {
-    let name = session_text(SESSION_USER_NAME)?;
-    if name.is_empty() {
-        return Ok(None);
-    }
-    let domain = session_text(SESSION_DOMAIN_NAME)?;
-    let account = if domain.is_empty() {
-        name
-    } else {
-        format!("{domain}\\{name}")
+/// The user SID of the process that started this one: for a host started
+/// through a UAC prompt, the process that asked for it (the elevation
+/// service makes the asking process the parent). No account name is looked
+/// up (msg#2376). An error when the parent has ended, cannot be opened with
+/// this token, or is not older than this process (its id was given to
+/// another process since).
+pub(super) fn parent_user() -> Result<String, WinError> {
+    // SAFETY: no arguments; the id of this process.
+    let own = unsafe { GetCurrentProcessId() };
+    // SAFETY: a snapshot of all processes.
+    let snapshot = Handle(
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(WinError::windows)?,
+    );
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
     };
-    let mut sid = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
-    let mut sid_size = SECURITY_MAX_SID_SIZE;
-    let mut referenced = [0u16; 512];
-    let mut referenced_size = referenced.len() as u32;
-    let mut kind = SID_NAME_USE::default();
-    let psid = PSID(sid.as_mut_ptr().cast());
-    // SAFETY: both buffers are writable for the sizes given.
-    unsafe {
-        LookupAccountNameW(
-            None,
-            &HSTRING::from(account),
-            Some(psid),
-            &mut sid_size,
-            Some(PWSTR(referenced.as_mut_ptr())),
-            &mut referenced_size,
-            &mut kind,
-        )
+    // SAFETY: `entry` is sized for the calls.
+    let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+    while next.is_ok() && entry.th32ProcessID != own {
+        // SAFETY: as above.
+        next = unsafe { Process32NextW(snapshot.0, &mut entry) };
     }
-    .map_err(WinError::windows)?;
-    sid_string(psid).map(Some)
+    next.map_err(WinError::windows)?;
+    // SAFETY: opens a process by id for a query; `Handle` closes it.
+    let parent = Handle(
+        unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                entry.th32ParentProcessID,
+            )
+        }
+        .map_err(WinError::windows)?,
+    );
+    // SAFETY: the pseudo handle of this process.
+    if created(parent.0)? > created(unsafe { GetCurrentProcess() })? {
+        return Err(WinError::invalid(
+            "the process that started this one has ended",
+        ));
+    }
+    let mut raw = HANDLE::default();
+    // SAFETY: an open process handle; `raw` receives a token handle.
+    unsafe { OpenProcessToken(parent.0, TOKEN_QUERY, &mut raw) }.map_err(WinError::windows)?;
+    sid_string(TokenUserBuffer::read(&Handle(raw))?.sid())
 }
 
 /// A well-known SID in a buffer of the maximum SID size.
@@ -250,6 +232,22 @@ impl WellKnown {
 /// and default DACL name Administrators, which are deny-only here, so the
 /// child could not open the objects it creates while it starts.
 pub(super) fn restricted_copy() -> Result<Handle, WinError> {
+    restricted(|user| format!("D:(A;;GA;;;{user})(A;;GA;;;SY)"))
+}
+
+/// [`restricted_copy`] for the firewall self-check child (opus m2',
+/// msg#2377): what that child creates, its later threads above all, is for
+/// SYSTEM and Administrators only, and the owner (the user: Administrators
+/// is deny-only in this token and cannot own) is left with reading the
+/// descriptor instead of the right to rewrite it. Otherwise any process of
+/// the user could open a thread of the child and make it print a result of
+/// its own. The child reaches what it creates through the handles it gets
+/// back, which carry every access whatever the descriptor says.
+pub(super) fn closed_copy() -> Result<Handle, WinError> {
+    restricted(|_| "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)".into())
+}
+
+fn restricted(default_dacl: impl Fn(&str) -> String) -> Result<Handle, WinError> {
     let own =
         own_token(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT)?;
     let user = TokenUserBuffer::read(&own)?;
@@ -299,7 +297,7 @@ pub(super) fn restricted_copy() -> Result<Handle, WinError> {
         )
         .map_err(WinError::windows)?;
     }
-    let sddl = format!("D:(A;;GA;;;{})(A;;GA;;;SY)", sid_string(user.sid())?);
+    let sddl = default_dacl(&sid_string(user.sid())?);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the descriptor is allocated by the conversion and freed below;
     // the DACL pointer points into it and is used only before the free.

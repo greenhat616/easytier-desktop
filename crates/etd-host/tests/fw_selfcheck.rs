@@ -437,15 +437,18 @@ fn a_renamed_running_image_gives_a_verdict_or_none() {
     println!("{verdicts} verdicts, {none} without");
 }
 
-/// m2 (opus, msg#2369): the user's other processes cannot open the child.
-/// With `openchild` the host tries, once as itself (which must work) and
-/// once on a thread with the user's own Medium token (which must not), and
-/// gives no verdict unless both are so. The child still answers.
+/// m2 (opus, msg#2369 and msg#2377): the user's other processes cannot
+/// open the child or any of its threads. `pause` keeps the child still once
+/// FirewallAPI.dll is loaded. With `openchild` the host then opens the
+/// process and every thread as itself (which must work), and on a thread
+/// with the user's own Medium token tries the process for writing and every
+/// thread for setting its context and for rewriting its access list (which
+/// must all fail); it gives no verdict otherwise. The child still answers.
 #[test]
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
 fn the_user_s_own_token_cannot_open_the_child() {
     let image = Image::new();
-    let (line, _) = image.line("unlisted,openchild,token");
+    let (line, _) = image.line("unlisted,openchild,pause,token");
     println!("{line}");
     assert!(
         line.starts_with("Firewall cleanup: supported (self-checked: T="),
@@ -455,9 +458,10 @@ fn the_user_s_own_token_cannot_open_the_child() {
     assert_eq!(counts(&line), counts(&plain), "{line} / {plain}");
 }
 
-/// m1 (opus, msg#2369): a host of another account than the one signed in
-/// to its session does not run the check. `otheruser` has somebody else
-/// signed in.
+/// m1 (opus, msg#2369 and msg#2377): a host that another account started
+/// does not run the check. `otheruser` puts another account in place of
+/// the one that started the host; `parent` makes the host say who started
+/// it and who it runs as, which here are the same.
 #[test]
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
 fn a_host_of_another_account_does_not_run_the_check() {
@@ -467,6 +471,12 @@ fn a_host_of_another_account_does_not_run_the_check() {
         line.starts_with("Firewall cleanup: undetermined: fw_check_interrupted build="),
         "{line}"
     );
-    assert!(line.contains("another account"), "{line}");
+    assert!(line.contains("another account started"), "{line}");
     assert!(took < Duration::from_secs(5), "{took:?}");
+    let (said, _) = Image::new().line("unlisted,parent");
+    println!("{said}");
+    let (_, users) = said.split_once(": ci: started by ").expect(&said);
+    let (parent, own) = users.split_once(", running as ").expect(&said);
+    assert!(parent.starts_with("S-1-5-"), "{said}");
+    assert_eq!(parent, own, "{said}");
 }

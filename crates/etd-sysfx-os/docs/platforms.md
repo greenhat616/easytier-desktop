@@ -64,12 +64,17 @@ judged first, read-only:
   still deleted only by their recorded id.
 - Only SYSTEM and Administrators can open the child process, and nothing below High
   integrity can read or write it, so the user's other processes cannot make it print a
-  result of their own. (A host without administrator rights cannot set that, and its
-  child is as open as itself.)
-- A host that runs as another account than the one signed in to its session (a UAC
-  prompt answered with another administrator's password) does not run the check: the
-  child would be that administrator's account in a folder the signed-in user may write.
-  The result is `fw_check_interrupted`. The service is exempt.
+  result of their own. (A host without administrator rights cannot set that on the
+  process.) The same goes for the threads the child starts later: the default access
+  list of its token names SYSTEM and Administrators only, and leaves the owner, who is
+  the user, with reading the descriptor and no right to rewrite it.
+- A host that another account started does not run the check. After a UAC prompt
+  answered with another administrator's password the host is that administrator, and
+  the child would be that account in a folder the person at the desktop may write. The
+  host compares its own user with the user of the process that started it (for a UAC
+  start, the process that asked), by SID, without looking up an account name. If that
+  process has ended or cannot be opened, the check is not run either. The result is
+  `fw_check_interrupted`. The service is exempt.
 - As a second line, the child is started from the file the host itself runs from. In the portable
   layout the image is in a folder the user can write, and the path the host was started
   with may run through a junction the user can point elsewhere; a file put in its place

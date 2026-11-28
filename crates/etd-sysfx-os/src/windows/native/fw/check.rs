@@ -57,9 +57,10 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 /// the build as unlisted; `crash` and `hang` make the child fault or stall;
 /// `checkdelay` waits before the check, `holdspawn` between holding the
 /// image and starting the child; with `token` the child says nothing unless
-/// it runs without the host's rights; `otheruser` has somebody else signed
-/// in to the session; `openchild` checks who can open the child. Never in a
-/// product build.
+/// it runs without the host's rights; `otheruser` has another account
+/// start the host and `parent` only says who did; `openchild` checks who
+/// can open the child and its threads, and `pause` keeps the child still
+/// for that once FirewallAPI.dll is loaded. Never in a product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -254,6 +255,10 @@ fn report() -> Report {
         }
         Err(LoadError::Other(e)) => return Report::new(Kind::CouldNotCheck, e.message, ""),
     };
+    if ci("pause") {
+        // FirewallAPI.dll is loaded; the host looks at this process now.
+        std::thread::sleep(Duration::from_secs(4));
+    }
     let report = read(api, &dll);
     if heap_damaged() {
         return Report::new(
@@ -353,34 +358,43 @@ pub(super) fn run() -> Outcome {
     }
 }
 
-/// Whether a host running as `own` may start the child in a session where
-/// `signed_in` is at the desktop (opus m1, msg#2369). The child runs as the
-/// host's user without that user's administrator rights. When the host is
-/// another administrator than the person signed in (their UAC prompt was
-/// answered with that administrator's password), a file the signed-in user
-/// got started would run as the administrator's account: no administrator
-/// rights, but that account's files. The service is not a person and its
-/// image is where only administrators write.
-fn user_allowed(form: HostToken, own: &str, signed_in: Option<&str>) -> bool {
-    form == HostToken::System || signed_in.is_none_or(|user| user == own)
+/// Whether a host running as `own`, started by a process of `parent`, may
+/// start the child (opus m1, msg#2369 and msg#2377). The child runs as the
+/// host's user without that user's administrator rights. When a UAC prompt
+/// was answered with another administrator's password, the host is that
+/// administrator and the process that asked is the person at the desktop;
+/// a file that person got started would then run as the administrator's
+/// account: no administrator rights, but that account's files. The service
+/// is not a person and its image is where only administrators write.
+fn user_allowed(form: HostToken, own: &str, parent: &str) -> bool {
+    form == HostToken::System || parent == own
 }
 
 fn same_user() -> Result<(), String> {
-    use crate::windows::token::{host_token, host_user, session_user};
-    let read = |e: WinError| format!("the user of this session could not be read: {}", e.message);
+    use crate::windows::token::{host_token, host_user, parent_user};
+    let read = |e: WinError| format!("the user of this host could not be read: {}", e.message);
     let form = host_token().map_err(read)?;
-    let own = host_user().map_err(read)?;
-    let mut signed_in = session_user().map_err(read)?;
-    if ci("otheruser") {
-        signed_in = Some("S-1-5-21-1-2-3-1001".into());
+    if form == HostToken::System {
+        return Ok(());
     }
-    if user_allowed(form, &own, signed_in.as_deref()) {
+    let own = host_user().map_err(read)?;
+    // A parent this token may not open is another account's too.
+    let mut parent = parent_user().map_err(|e| {
+        format!(
+            "the check is not run when the process that started this host cannot be identified: {}",
+            e.message
+        )
+    })?;
+    if ci("parent") {
+        return Err(format!("ci: started by {parent}, running as {own}"));
+    }
+    if ci("otheruser") {
+        parent = "S-1-5-21-1-2-3-1001".into();
+    }
+    if user_allowed(form, &own, &parent) {
         Ok(())
     } else {
-        Err(
-            "the check is not run by a host of another account than the one signed in to this session"
-                .into(),
-        )
+        Err("the check is not run by a host that another account started".into())
     }
 }
 
@@ -478,40 +492,110 @@ impl Guard {
     }
 }
 
-/// A CI fixture for [`Guard`]: this host can open its child for writing to
-/// its memory, and a thread of it with the child's own kind of token (the
-/// user, Medium integrity, Administrators deny-only) cannot.
+/// A CI fixture for [`Guard`] and the child's token: two seconds into the
+/// child's life (with `pause` it has loaded FirewallAPI.dll and waits),
+/// this host can open the child and each of its threads, and a thread of
+/// this host with the user's own kind of token (Medium integrity,
+/// Administrators deny-only) can open neither the process for writing nor
+/// any thread, to set its context or to rewrite its access list.
 #[cfg(feature = "ci-test-fixtures")]
 fn guard_holds(child: HANDLE) -> io::Result<()> {
     use ::windows::Win32::{
         Security::RevertToSelf,
-        System::Threading::{GetProcessId, OpenProcess, PROCESS_VM_WRITE, SetThreadToken},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            Threading::{
+                GetProcessId, OpenProcess, OpenThread, PROCESS_VM_WRITE, SetThreadToken,
+                THREAD_ACCESS_RIGHTS, THREAD_SET_CONTEXT,
+            },
+        },
     };
-    let open = |pid: u32| {
-        // SAFETY: opens a process by id; the handle is closed at once.
-        unsafe { OpenProcess(PROCESS_VM_WRITE, false, pid) }.map(|handle| {
+    /// WRITE_DAC.
+    const REWRITE: THREAD_ACCESS_RIGHTS = THREAD_ACCESS_RIGHTS(0x0004_0000);
+    let closed = |opened: ::windows::core::Result<HANDLE>| {
+        opened.map(|handle| {
             // SAFETY: just opened.
             let _ = unsafe { CloseHandle(handle) };
         })
     };
+    // SAFETY: each opens an object by id; the handle is closed at once.
+    let process = |pid: u32| closed(unsafe { OpenProcess(PROCESS_VM_WRITE, false, pid) });
+    let thread = |access: THREAD_ACCESS_RIGHTS, id: u32| {
+        // SAFETY: as above.
+        closed(unsafe { OpenThread(access, false, id) })
+    };
+    std::thread::sleep(Duration::from_secs(2));
     // SAFETY: an open process handle.
     let pid = unsafe { GetProcessId(child) };
-    open(pid).map_err(|e| io::Error::other(format!("ci: the host cannot open its child: {e}")))?;
+    let mut threads = Vec::new();
+    {
+        // SAFETY: a snapshot of all threads, closed below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }?;
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `entry` is sized for the calls.
+        let mut next = unsafe { Thread32First(snapshot, &mut entry) };
+        while next.is_ok() {
+            if entry.th32OwnerProcessID == pid {
+                threads.push(entry.th32ThreadID);
+            }
+            // SAFETY: as above.
+            next = unsafe { Thread32Next(snapshot, &mut entry) };
+        }
+        // SAFETY: opened above, closed once.
+        let _ = unsafe { CloseHandle(snapshot) };
+    }
+    let fail = |what: String| Err(io::Error::other(format!("ci: {what}")));
+    if threads.len() < 2 {
+        return fail(format!(
+            "the child has {} threads, not several",
+            threads.len()
+        ));
+    }
+    if let Err(e) = process(pid) {
+        return fail(format!("the host cannot open its child: {e}"));
+    }
+    for &id in &threads {
+        if let Err(e) = thread(THREAD_SET_CONTEXT, id) {
+            return fail(format!(
+                "the host cannot open thread {id} of its child: {e}"
+            ));
+        }
+    }
     let token = crate::windows::token::restricted_impersonation()
         .map_err(|e| io::Error::other(e.message))?;
     // SAFETY: an impersonation token of this process's own user.
     unsafe { SetThreadToken(None, Some(token.0)) }?;
-    let as_user = open(pid);
+    let mut opened = Vec::new();
+    if process(pid).is_ok() {
+        opened.push("the process for writing".to_owned());
+    }
+    for &id in &threads {
+        if thread(THREAD_SET_CONTEXT, id).is_ok() {
+            opened.push(format!("thread {id} to set its context"));
+        }
+        if thread(REWRITE, id).is_ok() {
+            opened.push(format!("thread {id} to rewrite its access list"));
+        }
+    }
     // SAFETY: ends this thread's impersonation.
     if unsafe { RevertToSelf() }.is_err() {
         // Never go on as an identity that is not the host's.
         std::process::abort();
     }
-    match as_user {
-        Ok(()) => Err(io::Error::other(
-            "ci: the user's own token opened the child",
-        )),
-        Err(_) => Ok(()),
+    if opened.is_empty() {
+        Ok(())
+    } else {
+        fail(format!(
+            "the user's own token opened, of {} threads: {}",
+            threads.len(),
+            opened.join(", ")
+        ))
     }
 }
 
@@ -676,8 +760,7 @@ fn spawn(image: Held) -> io::Result<Raw> {
     use ::windows::core::{PCWSTR, PWSTR};
     let windows =
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
-    let token =
-        crate::windows::token::restricted_copy().map_err(|e| io::Error::other(e.message))?;
+    let token = crate::windows::token::closed_copy().map_err(|e| io::Error::other(e.message))?;
     let guard = Guard::new()?;
     let attributes = guard.as_ref().map(Guard::attributes);
     let attributes = attributes.as_ref().map(std::ptr::from_ref);
@@ -1057,17 +1140,15 @@ mod tests {
         }
     }
 
-    /// m1: the host of another account than the one at the desktop does
-    /// not start the child; the service, and a session nobody is signed in
-    /// to, do.
+    /// m1: a host that another account started does not start the child;
+    /// the service does.
     #[test]
     fn a_host_of_another_account_does_not_check() {
         let (alice, bob) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002");
-        assert!(user_allowed(HostToken::Elevated, alice, Some(alice)));
-        assert!(!user_allowed(HostToken::Elevated, alice, Some(bob)));
-        assert!(!user_allowed(HostToken::Standard, alice, Some(bob)));
-        assert!(user_allowed(HostToken::Elevated, alice, None));
-        assert!(user_allowed(HostToken::System, "S-1-5-18", Some(bob)));
+        assert!(user_allowed(HostToken::Elevated, alice, alice));
+        assert!(!user_allowed(HostToken::Elevated, alice, bob));
+        assert!(!user_allowed(HostToken::Standard, alice, bob));
+        assert!(user_allowed(HostToken::System, "S-1-5-18", bob));
     }
 
     /// The child is started only from the file this process runs from.

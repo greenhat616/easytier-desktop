@@ -110,9 +110,11 @@ cargo nextest run -p etd-host
 - `fw_selfcheck.rs` (Windows, CI runners only, ignored elsewhere): the firewall
   self-check with the real FirewallAPI.dll and child process. The runner's build is
   treated as unlisted (`ETD_CI_FW`, a `ci-test-fixtures` knob): its store is accepted;
-  a faulting child makes cleanup unavailable; a stalled one is undetermined; a running
-  host's image cannot be renamed, deleted or rewritten, files planted beside it are not
-  loaded, the child ends with the host; an image swapped before the pin is not started.
+  a faulting child makes cleanup unavailable; a stalled one is undetermined; files
+  planted beside the image are not loaded and the child ends with the host; while the
+  child is being started the image cannot be renamed, deleted or rewritten, nor its
+  folders renamed, and afterwards it can (an upgrade does); a file put in the image's
+  place, or behind a junction that is flipped during the check, is never started.
 - `session_e2e.rs` (Windows, privileged, `ETD_HOST_CI_INSTALL=1`): refusals for a
   non-conforming session root, a leftover service state directory, a registered
   service and a junction in the tree; a real run with handshake, `install` and

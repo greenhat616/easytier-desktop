@@ -4,9 +4,9 @@
 //! exits are reported, and that nothing starts without `ensure`.
 use async_trait::async_trait;
 use etd_app::launcher_session::{
-    CleanupError, ElevatedSessionConfig, ElevationStarter, HostChoice, HostChoiceFile,
-    RECLAIM_ALL_USERS_ARGS, RECLAIM_ARGS, SESSION_HOST_ARGS, SessionParts, StartError,
-    StartedProcess, UiElevation, reclaim_session_leftovers, refusal_of,
+    CleanupDone, CleanupError, CleanupResults, ElevatedSessionConfig, ElevationStarter, HostChoice,
+    HostChoiceFile, NoCleanupResults, RECLAIM_ALL_USERS_ARGS, RECLAIM_ARGS, SESSION_HOST_ARGS,
+    SessionParts, StartError, StartedProcess, UiElevation, reclaim_session_leftovers, refusal_of,
 };
 use etd_app::launcher_user::{
     ConnectorFactory, HostSpawner, LauncherTimings, LocalHostLauncher, ServiceHostConfig,
@@ -477,43 +477,175 @@ fn refusal_exit_codes_match_the_host() {
 
 #[test]
 fn clean_up_runs_reclaim_elevated_and_reports_its_outcome() {
+    let none = &NoCleanupResults;
+    let second = Duration::from_secs(1);
     let world = World::new(UiElevation::Limited, Start::Exits(0));
-    reclaim_session_leftovers(&world, &program(), false, Duration::from_secs(1)).unwrap();
-    reclaim_session_leftovers(&world, &program(), true, Duration::from_secs(1)).unwrap();
-    let starts = world.starts();
     assert_eq!(
-        starts.iter().map(|(_, _, a)| a.clone()).collect::<Vec<_>>(),
-        [
-            RECLAIM_ARGS.map(str::to_owned).to_vec(),
-            RECLAIM_ALL_USERS_ARGS.map(str::to_owned).to_vec()
-        ]
+        reclaim_session_leftovers(&world, &program(), false, second, none),
+        Ok(CleanupDone::default())
     );
-    assert!(starts.iter().all(|(how, _, _)| *how == "consent"));
+    reclaim_session_leftovers(&world, &program(), true, second, none).unwrap();
+    let starts = world.starts();
+    for ((how, _, args), base) in starts
+        .iter()
+        .zip([&RECLAIM_ARGS[..], &RECLAIM_ALL_USERS_ARGS[..]])
+    {
+        assert_eq!(*how, "consent");
+        assert_eq!(&args[..base.len()], base);
+        assert_eq!(args.len(), base.len() + 2, "{args:?}");
+        assert_eq!(args[base.len()], "--result-nonce");
+        let nonce = &args[base.len() + 1];
+        assert!(
+            nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{nonce}"
+        );
+    }
+    assert_ne!(
+        starts[0].2.last(),
+        starts[1].2.last(),
+        "a fresh nonce per run"
+    );
 
     let world = World::new(UiElevation::Limited, Start::Cancelled);
     assert_eq!(
-        reclaim_session_leftovers(&world, &program(), false, Duration::from_secs(1)),
+        reclaim_session_leftovers(&world, &program(), false, second, none),
         Err(CleanupError::Declined)
     );
     let world = World::new(UiElevation::Elevated, Start::Exits(5));
     assert_eq!(
-        reclaim_session_leftovers(&world, &program(), false, Duration::from_secs(1)),
+        reclaim_session_leftovers(&world, &program(), false, second, none),
         Err(CleanupError::Refused(SessionRefusal::OtherUsersLeftovers))
     );
     let world = World::new(UiElevation::Elevated, Start::Exits(1));
     assert_eq!(
-        reclaim_session_leftovers(&world, &program(), false, Duration::from_secs(1)),
-        Err(CleanupError::Exit(1))
+        reclaim_session_leftovers(&world, &program(), false, second, none),
+        Err(CleanupError::Failed {
+            code: 1,
+            report: None
+        })
     );
     let world = World::new(UiElevation::Elevated, Start::StaysSilent);
     assert_eq!(
-        reclaim_session_leftovers(&world, &program(), false, Duration::from_millis(50)),
+        reclaim_session_leftovers(&world, &program(), false, Duration::from_millis(50), none),
         Err(CleanupError::Timeout(Duration::from_millis(50)))
+    );
+}
+
+/// What etd-host wrote for the run `world` started: `exit_code` and one
+/// cause, tagged with the nonce passed on its command line (or `nonce`).
+struct Written<'a> {
+    world: &'a World,
+    exit_code: u32,
+    nonce: Option<&'static str>,
+}
+
+impl CleanupResults for Written<'_> {
+    fn read(&self) -> io::Result<Vec<u8>> {
+        let starts = self.world.starts();
+        let args = &starts.last().unwrap().2;
+        let nonce = self
+            .nonce
+            .map_or_else(|| args.last().unwrap().clone(), str::to_owned);
+        let document = serde_json::json!({
+            "version": 1,
+            "nonce": nonce,
+            "exit_code": self.exit_code,
+            "causes": [{
+                "class": "sweep_unverified",
+                "text": "sweep failed: indeterminate: Windows sweep class firewall failed: fw_unavailable build=26300: unreadable",
+                "component": "firewall",
+                "reason": "fw_unavailable",
+                "windows_build": "26300"
+            }],
+            "left_in_place": ["left in place: driver service wintun; found, not proven ours"]
+        });
+        Ok(serde_json::to_vec(&document).unwrap())
+    }
+}
+
+/// The smoke test's machine (msg#2320): the clean-up's own result reaches the
+/// banner, and only when it is this run's with the real exit code.
+#[test]
+fn a_failed_clean_up_names_the_cause_it_reported() {
+    let second = Duration::from_secs(1);
+    let world = World::new(UiElevation::Limited, Start::Exits(1));
+    let written = Written {
+        world: &world,
+        exit_code: 1,
+        nonce: None,
+    };
+    let error = reclaim_session_leftovers(&world, &program(), false, second, &written).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            CleanupError::Failed {
+                code: 1,
+                report: Some(_)
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.user_text(),
+        "EasyTier's records of its own network changes are all closed. Firewall rules can't be checked on this Windows version (build 26300), so it isn't known whether any of EasyTier's firewall rules remain."
+    );
+    assert_eq!(error.details().len(), 2);
+
+    // Another run's result, or one with another exit code: not used.
+    for written in [
+        Written {
+            world: &world,
+            exit_code: 1,
+            nonce: Some("ffffffffffffffffffffffffffffffff"),
+        },
+        Written {
+            world: &world,
+            exit_code: 2,
+            nonce: None,
+        },
+    ] {
+        let error =
+            reclaim_session_leftovers(&world, &program(), false, second, &written).unwrap_err();
+        assert_eq!(
+            error,
+            CleanupError::Failed {
+                code: 1,
+                report: None
+            }
+        );
+        assert!(error.details().is_empty());
+    }
+
+    // A refusal stays a refusal, whatever the file says.
+    let world = World::new(UiElevation::Limited, Start::Exits(4));
+    let written = Written {
+        world: &world,
+        exit_code: 4,
+        nonce: None,
+    };
+    assert_eq!(
+        reclaim_session_leftovers(&world, &program(), false, second, &written),
+        Err(CleanupError::Refused(SessionRefusal::NotConforming))
+    );
+
+    // Success: what was left in place because it is not EasyTier's.
+    let world = World::new(UiElevation::Limited, Start::Exits(0));
+    let written = Written {
+        world: &world,
+        exit_code: 0,
+        nonce: None,
+    };
+    assert_eq!(
+        reclaim_session_leftovers(&world, &program(), false, second, &written)
+            .unwrap()
+            .left_in_place,
+        ["left in place: driver service wintun; found, not proven ours"]
     );
 }
 
 /// The smoke test's step 4 (msg#2290): a failed clean-up said "The EasyTier
 /// host did not start", the host-start guidance, which hid its exit code.
+/// It never sends the user to a command line (channel memory `ui-errors`).
 #[test]
 fn a_failed_clean_up_says_what_failed_not_that_a_host_did_not_start() {
     let failures = [
@@ -523,20 +655,29 @@ fn a_failed_clean_up_says_what_failed_not_that_a_host_did_not_start() {
         CleanupError::Refused(SessionRefusal::ServiceInstalled),
         CleanupError::Refused(SessionRefusal::NotConforming),
         CleanupError::Refused(SessionRefusal::OtherUsersLeftovers),
-        CleanupError::Exit(1),
+        CleanupError::Failed {
+            code: 1,
+            report: None,
+        },
         CleanupError::Timeout(Duration::from_secs(300)),
         CleanupError::Io("gone".into()),
     ];
     for failure in &failures {
         let text = failure.user_text();
         assert!(!text.contains("host did not start"), "{text}");
+        assert!(
+            !text.contains("PowerShell") && !text.contains("etd-host"),
+            "{text}"
+        );
         assert!(!text.is_empty());
     }
-    assert!(CleanupError::Exit(1).user_text().contains("exit code 1"));
     assert!(
-        CleanupError::Exit(1)
-            .user_text()
-            .contains("etd-host reclaim --mode elevated-session")
+        CleanupError::Failed {
+            code: 1,
+            report: None
+        }
+        .user_text()
+        .contains("exit code 1")
     );
     assert!(
         CleanupError::Declined

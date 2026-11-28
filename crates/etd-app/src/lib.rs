@@ -8,6 +8,7 @@ pub mod profiles;
 pub mod tray;
 
 pub mod bridge;
+pub mod cleanup_report;
 pub mod exit_gate;
 pub mod launcher_session;
 pub mod launcher_user;

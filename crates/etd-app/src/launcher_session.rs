@@ -10,7 +10,10 @@
 //! `etd-sysfx-os`; this module holds the decisions. Nothing here prompts on
 //! its own: only [`crate::HostLauncher::ensure`] for the session form, which
 //! the user's Connect triggers, starts a host.
-use crate::{HostTarget, LaunchError, SessionRefusal};
+use crate::{
+    HostTarget, LaunchError, SessionRefusal,
+    cleanup_report::{self, CleanupReport},
+};
 use etd_contract::HostMode;
 use etd_ipc::{Endpoint, ServerExpectation, ServerRequirement};
 use std::{
@@ -213,10 +216,14 @@ pub enum CleanupError {
     /// It refused with one of the session host's refusal exit codes.
     #[error("{0}")]
     Refused(SessionRefusal),
-    /// It ended with another non-zero exit code: it printed why to a console
-    /// nobody sees (a UAC start cannot redirect output).
-    #[error("the clean-up stopped with exit code {0}")]
-    Exit(u32),
+    /// It ended with another non-zero exit code. `report` is what it wrote
+    /// for this run with that same exit code, if anything could be read
+    /// (a UAC start cannot carry its output back).
+    #[error("the clean-up stopped with exit code {code}")]
+    Failed {
+        code: u32,
+        report: Option<CleanupReport>,
+    },
     #[error("the clean-up did not finish within {} seconds", .0.as_secs())]
     Timeout(Duration),
     /// Waiting on the process, or the thread it ran on, failed.
@@ -226,10 +233,10 @@ pub enum CleanupError {
 
 impl CleanupError {
     /// The text after "Clean-up failed: ": what happened and what the user
-    /// can do, in words they know.
+    /// can do, in words they know (channel memory `ui-errors`: never "run a
+    /// command to find out").
     pub fn user_text(&self) -> String {
         const RETRY: &str = "Press Clean Up to try again.";
-        const FIND_OUT: &str = "Some network changes may remain. To see why, run \"etd-host reclaim --mode elevated-session\" in a PowerShell opened with \"Run as administrator\".";
         match self {
             Self::Declined => {
                 "Administrator permission was not given. Press Clean Up to be asked again.".into()
@@ -247,14 +254,32 @@ impl CleanupError {
                 "Your EasyTier session folder under %ProgramData%\\EasyTierDesk.session has the wrong owner or permissions. Ask an administrator to delete your folder there.".into()
             }
             Self::Refused(refusal) => format!("{refusal}. {RETRY}"),
-            Self::Exit(code) => {
-                format!("The clean-up stopped with an error (exit code {code}). {FIND_OUT}")
+            Self::Failed {
+                report: Some(report),
+                ..
+            } if report.headline().is_some() => {
+                report.headline().unwrap_or_default()
             }
+            Self::Failed { code, .. } => format!(
+                "The clean-up stopped with an error (exit code {code}) and left no details. Some network changes may remain. {RETRY}"
+            ),
             Self::Timeout(limit) => format!(
-                "The clean-up did not finish within {} seconds. {FIND_OUT}",
+                "The clean-up did not finish within {} seconds. Some network changes may remain. {RETRY}",
                 limit.as_secs()
             ),
             Self::Io(detail) => format!("Lost track of the clean-up ({detail}). {RETRY}"),
+        }
+    }
+
+    /// Lines for the Details expander: every cause and every object left in
+    /// place the clean-up reported, if it reported any.
+    pub fn details(&self) -> Vec<String> {
+        match self {
+            Self::Failed {
+                report: Some(report),
+                ..
+            } => report.details(),
+            _ => Vec::new(),
         }
     }
 }
@@ -271,39 +296,75 @@ impl From<LaunchError> for CleanupError {
     }
 }
 
-/// `etd-host reclaim --mode elevated-session [--all-users]` started the same
-/// way as the host (one UAC prompt when unelevated) and waited for up to
-/// `limit`. Runs no instance (doc#13 #lifetime "clean up leftovers").
-/// Blocking until the user answered any prompt: run it with
-/// [`on_own_thread`].
+/// A clean-up that finished: what it left in place because it is not
+/// EasyTier's (cleaned lines; empty if nothing, or if nothing was readable).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CleanupDone {
+    pub left_in_place: Vec<String>,
+}
+
+/// Where the clean-up's own result is read from (the UI: the protected
+/// results file, `etd_sysfx_os::service::read_cleanup_result`).
+pub trait CleanupResults: Send + Sync {
+    fn read(&self) -> io::Result<Vec<u8>>;
+}
+
+/// No result source: every outcome falls back to the exit code.
+pub struct NoCleanupResults;
+
+impl CleanupResults for NoCleanupResults {
+    fn read(&self) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// `etd-host reclaim --mode elevated-session [--all-users] --result-nonce
+/// <hex>` started the same way as the host (one UAC prompt when
+/// unelevated) and waited for up to `limit`. Runs no instance (doc#13
+/// #lifetime "clean up leftovers"). The outcome comes from the exit code;
+/// the reasons, from `results` when they are this run's (see
+/// [`cleanup_report`]). Blocking until the user answered any prompt: run it
+/// with [`on_own_thread`].
 pub fn reclaim_session_leftovers(
     starter: &dyn ElevationStarter,
     program: &Path,
     all_users: bool,
     limit: Duration,
-) -> Result<(), CleanupError> {
-    let args: &[&str] = if all_users {
+    results: &dyn CleanupResults,
+) -> Result<CleanupDone, CleanupError> {
+    let nonce = cleanup_report::new_nonce();
+    let base: &[&str] = if all_users {
         &RECLAIM_ALL_USERS_ARGS
     } else {
         &RECLAIM_ARGS
     };
-    let mut process = start_elevated(starter, program, args)?;
+    let mut args = base.to_vec();
+    args.extend(["--result-nonce", nonce.as_str()]);
+    let mut process = start_elevated(starter, program, &args)?;
     let deadline = std::time::Instant::now() + limit;
-    loop {
+    let code = loop {
         match process
             .exit_code()
             .map_err(|error| CleanupError::Io(error.to_string()))?
         {
-            Some(0) => return Ok(()),
-            Some(code) => {
-                return Err(
-                    refusal_of(code).map_or(CleanupError::Exit(code), CleanupError::Refused)
-                );
-            }
+            Some(code) => break code,
             None if std::time::Instant::now() >= deadline => {
                 return Err(CleanupError::Timeout(limit));
             }
             None => std::thread::sleep(Duration::from_millis(200)),
+        }
+    };
+    let report = results
+        .read()
+        .ok()
+        .and_then(|content| cleanup_report::parse(&content, &nonce, code, !all_users));
+    match code {
+        0 => Ok(CleanupDone {
+            left_in_place: report.map(|r| r.left_in_place).unwrap_or_default(),
+        }),
+        code => {
+            Err(refusal_of(code)
+                .map_or(CleanupError::Failed { code, report }, CleanupError::Refused))
         }
     }
 }

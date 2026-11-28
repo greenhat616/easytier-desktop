@@ -89,7 +89,10 @@ impl Cause {
         let component = after("sweep class ")
             .and_then(|rest| rest.split_whitespace().next())
             .map(token);
-        let reason = note.split_whitespace().map(token).find(|word| {
+        // A rule name can hold anything: the reason and the build are read
+        // only before it (opus msg#2357 n2).
+        let head = note.split_once("rule=\"").map_or(note, |(head, _)| head);
+        let reason = head.split_whitespace().map(token).find(|word| {
             word.len() > 3
                 && word.starts_with("fw_")
                 && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
@@ -97,12 +100,13 @@ impl Cause {
         let digits = |build: &str| {
             !build.is_empty() && build.chars().all(|c| c.is_ascii_digit() || c == '.')
         };
-        let windows_build = note
+        let windows_build = head
             .split_whitespace()
             .find_map(|word| word.strip_prefix("build="))
             .map(token)
             .or_else(|| {
-                after("on this Windows build: ")
+                head.find("on this Windows build: ")
+                    .map(|at| &head[at + "on this Windows build: ".len()..])
                     .and_then(|rest| rest.split_whitespace().next())
                     .map(token)
             })
@@ -351,6 +355,16 @@ mod tests {
         assert_eq!(
             damaged.subject.as_deref(),
             Some("EasyTier etd0a1b2c3d - Inbound")
+        );
+        // A rule name that looks like a build or a reason is only a name.
+        let named = Cause::sweep(
+            "sweep failed: indeterminate: Windows sweep class firewall failed: fw_rule_changed rule=\"EasyTier build=7 fw_timeout\": why",
+        );
+        assert_eq!(named.reason.as_deref(), Some("fw_rule_changed"));
+        assert_eq!(named.windows_build, None);
+        assert_eq!(
+            named.subject.as_deref(),
+            Some("EasyTier build=7 fw_timeout")
         );
         // Not a code: upper case, or a bare prefix.
         assert_eq!(Cause::sweep("sweep failed: FW_X fw_ x").reason, None);

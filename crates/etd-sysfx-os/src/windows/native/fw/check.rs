@@ -4,10 +4,13 @@
 //! it starts its own image as `etd-host fw-selfcheck`, which reads the
 //! store read-only, prints one line and exits. Nothing is written to disk.
 //!
-//! The image is started by path, and in the portable layout that path is in
-//! a folder the user can write. [`hold`] finds the running image by a path
-//! with nothing left to redirect and keeps the file from being replaced
-//! while the child is created.
+//! The child never has the host's rights: it runs under a restricted copy
+//! of the host's token ([`spawn`]). The image is started by path, and in the
+//! portable layout that path is in a folder the user can write; no check of
+//! a name can rule out that another file is there at the moment the child
+//! is created. [`hold`] still finds the running image by a path with
+//! nothing left to redirect and keeps the file from being replaced while
+//! the child is created, as a second line.
 use super::verdict::{Counts, Verdict, count, verdict};
 use super::{Api, ListError, LoadError, Store, StoredValue, WinError};
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -15,9 +18,11 @@ use serde_json::{Value, json};
 use std::{
     fs::File,
     io::{self, Read},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -25,7 +30,6 @@ use std::{
 pub(super) const LIMIT: Duration = Duration::from_secs(10);
 /// The child prints one short line; more than this is not a result.
 const MAX_OUTPUT: usize = 4096;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_ALL: u32 = 7;
 /// Exit statuses that mean the child faulted while reading the store:
@@ -51,7 +55,8 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 /// CI runners only (`ETD_CI_FW`, a comma-separated list): `unlisted` treats
 /// the build as unlisted; `crash` and `hang` make the child fault or stall;
 /// `checkdelay` waits before the check, `holdspawn` between holding the
-/// image and starting the child. Never in a product build.
+/// image and starting the child; with `token` the child says nothing unless
+/// it runs without the host's rights. Never in a product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -213,8 +218,25 @@ pub(in crate::windows) fn child() {
     if ci("hang") {
         std::thread::sleep(LIMIT * 6);
     }
+    if ci("token") && !restricted() {
+        // A CI fixture: a child that still has the host's rights says
+        // nothing, which the host reads as no result.
+        std::process::exit(3);
+    }
     let report = report();
     println!("{}", report.line());
+}
+
+/// Whether this process runs the way [`spawn`] starts it: Administrators
+/// deny-only and not enabled, not LocalSystem, Medium integrity.
+fn restricted() -> bool {
+    use crate::windows::token::{ProbeIdentity, process_identity};
+    process_identity().is_ok_and(|identity| {
+        identity.admins_deny_only
+            && !identity.admins_enabled
+            && !identity.local_system
+            && identity.integrity == ProbeIdentity::MEDIUM
+    })
 }
 
 fn report() -> Report {
@@ -352,14 +374,9 @@ impl Job {
         }?;
         Ok(job)
     }
-    fn assign(&self, child: &std::process::Child) -> io::Result<()> {
+    fn assign(&self, child: HANDLE) -> io::Result<()> {
         // SAFETY: both handles are open for the call.
-        unsafe {
-            ::windows::Win32::System::JobObjects::AssignProcessToJobObject(
-                self.0,
-                HANDLE(child.as_raw_handle()),
-            )
-        }?;
+        unsafe { ::windows::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child) }?;
         Ok(())
     }
 }
@@ -370,73 +387,215 @@ impl Drop for Job {
     }
 }
 
-/// Start `image fw-selfcheck` like every elevated child: by absolute path,
-/// with a fixed environment (the user's is untrusted under an elevated
-/// token), in System32, without a window, in a kill-on-close job.
+/// The attribute list that limits what the child inherits to one handle.
+struct Inherit {
+    /// The list's storage; `u64` for its alignment.
+    list: Vec<u64>,
+    /// The handle array the list points at, which must outlive it.
+    _handles: Box<[HANDLE; 1]>,
+}
+impl Inherit {
+    fn only(handle: HANDLE) -> io::Result<Self> {
+        use ::windows::Win32::System::Threading::{
+            InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, UpdateProcThreadAttribute,
+        };
+        let mut size = 0usize;
+        // SAFETY: the sizing call, which fails by design and sets `size`.
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut list = vec![0u64; size.div_ceil(8)];
+        let handles = Box::new([handle]);
+        let pointer = LPPROC_THREAD_ATTRIBUTE_LIST(list.as_mut_ptr().cast());
+        // SAFETY: the buffer has the size the sizing call asked for; the
+        // handle array is boxed and kept beside the list, so the pointer
+        // stored in the list stays valid while the list is used.
+        unsafe {
+            InitializeProcThreadAttributeList(Some(pointer), 1, None, &mut size)?;
+            UpdateProcThreadAttribute(
+                pointer,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(handles.as_ptr().cast()),
+                size_of::<[HANDLE; 1]>(),
+                None,
+                None,
+            )?;
+        }
+        Ok(Self {
+            list,
+            _handles: handles,
+        })
+    }
+    fn pointer(&mut self) -> ::windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST {
+        ::windows::Win32::System::Threading::LPPROC_THREAD_ATTRIBUTE_LIST(
+            self.list.as_mut_ptr().cast(),
+        )
+    }
+}
+impl Drop for Inherit {
+    fn drop(&mut self) {
+        let pointer = self.pointer();
+        // SAFETY: initialized in `only`, deleted once.
+        unsafe { ::windows::Win32::System::Threading::DeleteProcThreadAttributeList(pointer) };
+    }
+}
+
+fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    value.encode_wide().chain(Some(0)).collect()
+}
+
+/// A started child: ended when dropped, if it still runs.
+struct Child(OwnedHandle);
+impl Child {
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
+    /// The exit status once the child has ended; `None` at `deadline`. The
+    /// status is the NTSTATUS a faulting process ends with, as it is.
+    fn wait(&self, deadline: Instant) -> Option<u32> {
+        use ::windows::Win32::{
+            Foundation::WAIT_OBJECT_0,
+            System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+        };
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        // SAFETY: an open process handle with SYNCHRONIZE.
+        if unsafe { WaitForSingleObject(self.handle(), left) } != WAIT_OBJECT_0 {
+            return None;
+        }
+        let mut code = 0u32;
+        // SAFETY: an open process handle and a writable u32.
+        unsafe { GetExitCodeProcess(self.handle(), &mut code) }.ok()?;
+        Some(code)
+    }
+}
+impl Drop for Child {
+    fn drop(&mut self) {
+        // SAFETY: an open process handle; ending an ended process fails
+        // without effect.
+        let _ = unsafe { ::windows::Win32::System::Threading::TerminateProcess(self.handle(), 1) };
+    }
+}
+
+/// Start `image fw-selfcheck` without the host's rights (opus B3,
+/// msg#2365): under a restricted copy of the host's own token, with
+/// BUILTIN\Administrators deny-only, no privileges and Medium integrity.
+/// Reading the store needs no more, and whatever file ends up being
+/// started, it runs with no more rights than the user who could have put
+/// it there.
+///
+/// Like every child of an elevated process it is started by absolute path,
+/// with a fixed environment (the user's is untrusted), in System32, without
+/// a window. It inherits one handle, the pipe it writes to. It is created
+/// suspended and put in a kill-on-close job before it runs.
 ///
 /// `image` is held until the child exists and released then, before the
 /// wait: the child runs from the file by then.
 fn spawn(image: Held) -> io::Result<Raw> {
+    use ::windows::Win32::{
+        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        System::Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+            EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW,
+        },
+    };
+    use ::windows::core::{PCWSTR, PWSTR};
     let windows =
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
-    let mut command = Command::new(&image.path);
-    command
-        .arg("fw-selfcheck")
-        .creation_flags(CREATE_NO_WINDOW)
-        .env_clear()
-        .env("SystemRoot", &windows)
-        .env("windir", &windows)
-        .current_dir(windows.join("System32"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    let token =
+        crate::windows::token::restricted_copy().map_err(|e| io::Error::other(e.message))?;
+    let (out, write) = io::pipe()?;
+    let write_handle = HANDLE(write.as_raw_handle());
+    // SAFETY: an open handle of this process.
+    unsafe { SetHandleInformation(write_handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }?;
+    let mut inherit = Inherit::only(write_handle)?;
+
+    let application = wide(image.path.as_os_str());
+    // A final path holds no quote: the file system has no such names.
+    let mut command_line = wide(std::ffi::OsStr::new(&format!(
+        "\"{}\" fw-selfcheck",
+        image.path.display()
+    )));
+    let mut variables = vec![("SystemRoot", windows.clone().into_os_string())];
+    variables.push(("windir", windows.clone().into_os_string()));
     #[cfg(feature = "ci-test-fixtures")]
-    if let Ok(knobs) = std::env::var(CI_KNOBS) {
-        command.env(CI_KNOBS, knobs);
+    if let Some(knobs) = std::env::var_os(CI_KNOBS) {
+        variables.push((CI_KNOBS, knobs));
     }
+    let mut environment: Vec<u16> = Vec::new();
+    for (key, value) in &variables {
+        use std::os::windows::ffi::OsStrExt;
+        environment.extend(key.encode_utf16());
+        environment.push(u16::from(b'='));
+        environment.extend(value.encode_wide());
+        environment.push(0);
+    }
+    environment.push(0);
+    let directory = wide(windows.join("System32").as_os_str());
+
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    // No input and no error stream; the output is the pipe.
+    startup.StartupInfo.hStdOutput = write_handle;
+    startup.lpAttributeList = inherit.pointer();
     let job = Job::new()?;
-    let mut child = command.spawn()?;
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: every buffer outlives the call and the command line is
+    // mutable, as the call requires; the token is a restricted copy of this
+    // process's primary token; `startup` is the extended structure the flag
+    // announces; the returned handles are taken over below.
+    unsafe {
+        CreateProcessAsUserW(
+            Some(token.0),
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(command_line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | CREATE_SUSPENDED
+                | EXTENDED_STARTUPINFO_PRESENT,
+            Some(environment.as_ptr().cast()),
+            PCWSTR(directory.as_ptr()),
+            (&raw const startup).cast(),
+            &mut info,
+        )
+    }?;
+    // SAFETY: the call returned both handles to us.
+    let (child, thread) = unsafe {
+        (
+            Child(OwnedHandle::from_raw_handle(info.hProcess.0)),
+            OwnedHandle::from_raw_handle(info.hThread.0),
+        )
+    };
     drop(image);
-    let end = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    if let Err(e) = job.assign(&child) {
-        end(&mut child);
-        return Err(e);
+    // The child holds its own copy; with ours closed, the pipe ends when
+    // the child does.
+    drop(write);
+    job.assign(child.handle())?;
+    // SAFETY: the suspended main thread of the child.
+    if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
+        return Err(io::Error::last_os_error());
     }
-    let Some(out) = child.stdout.take() else {
-        end(&mut child);
-        return Err(io::Error::other("the check has no output pipe"));
-    };
+    drop(thread);
     let reader = std::thread::Builder::new()
         .name("etd-fw-check".into())
         .spawn(move || {
             let mut buffer = Vec::new();
             let _ = out.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut buffer);
             buffer
-        });
-    let reader = match reader {
-        Ok(reader) => reader,
-        Err(e) => {
-            end(&mut child);
-            return Err(e);
-        }
-    };
-    let deadline = Instant::now() + LIMIT;
-    let exit = loop {
-        match child.try_wait() {
-            // The NTSTATUS a faulting process ends with, as it is.
-            Ok(Some(status)) => break status.code().map(|code| code as u32),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) | Err(_) => {
-                end(&mut child);
-                break None;
-            }
-        }
-    };
+        })?;
+    let exit = child.wait(Instant::now() + LIMIT);
+    // Ends the child if it still runs, and with it the pipe.
+    drop(child);
     drop(job);
     Ok(Raw {
         exit,

@@ -56,7 +56,13 @@ judged first, read-only:
   (also when the child faults). A stopped firewall service, a timeout, a killed child or
   a verdict about another FirewallAPI.dll version than the one loaded is answered as
   such and asked again on the next call. Nothing is written to disk.
-- The child is started only from the file the host itself runs from. In the portable
+- The child never has the host's rights. It is started under a restricted copy of the
+  host's own token: `BUILTIN\Administrators` deny-only, no privileges, Medium
+  integrity. Reading the rule store needs no more. So whatever file is started, it
+  runs with no more rights than the user who could have put it there. What that user
+  can still do is make the check of their own host say something false; rules are
+  still deleted only by their recorded id.
+- As a second line, the child is started from the file the host itself runs from. In the portable
   layout the image is in a folder the user can write, and the path the host was started
   with may run through a junction the user can point elsewhere; a file put in its place
   would otherwise be started with the host's administrator token. For each start the
@@ -65,7 +71,9 @@ judged first, read-only:
   sharing, and requires the same volume and file id as the running image. It keeps
   that handle until the child exists, so the file cannot be renamed, deleted or
   rewritten in between and no folder above it can be renamed. The handle is not kept
-  longer: an upgrade renames a running image.
+  longer: an upgrade renames a running image. This cannot be complete: a running image
+  that is not held can be renamed between asking for its name and opening it, which is
+  why the child has no rights worth taking.
 
 On every listing and deletion, whatever the build: a rule that could be ours (its id is
 on record, its name starts with `EasyTier `, or its group is EasyTier; a package's or a

@@ -1,8 +1,8 @@
 //! The firewall self-check of an unlisted Windows build, with the real
 //! FirewallAPI.dll and the real child process, on disposable Windows CI
-//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357). Every test
-//! starts host processes and reads the firewall store, read-only; nothing
-//! needs administrator rights and nothing is changed.
+//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357, and B3,
+//! msg#2365). Every test starts host processes and reads the firewall store,
+//! read-only; nothing is changed.
 //!
 //! The runner images are listed builds, so `ETD_CI_FW=unlisted` (a
 //! `ci-test-fixtures` knob) makes the host check them as if they were not.
@@ -331,4 +331,108 @@ fn a_flipping_junction_never_gets_another_file_started() {
             "{line}"
         );
     }
+}
+
+/// B3 (opus, msg#2365): the child has none of the host's rights, and reads
+/// the store all the same. The runner's token is elevated, so the host's
+/// is; with the `token` knob a child says nothing unless Administrators is
+/// deny-only in its token and its integrity is Medium.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn the_child_runs_without_the_host_s_rights() {
+    use etd_sysfx_os::windows::elevation::{Elevation, elevation};
+    assert_eq!(
+        elevation().unwrap(),
+        Elevation::Elevated,
+        "this test needs an elevated runner"
+    );
+    let image = Image::new();
+    // The knob tells the two apart: started with this elevated token, as
+    // the host is, the same command says nothing.
+    let mut direct = Command::new(image.path());
+    direct
+        .no_window()
+        .arg("fw-selfcheck")
+        .env("ETD_CI_FW", "token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let direct = direct.output().unwrap();
+    assert_eq!(direct.status.code(), Some(3), "{direct:?}");
+    assert!(direct.stdout.is_empty(), "{direct:?}");
+    // Started by the host, it answers, with the counts of an unrestricted
+    // read.
+    let (line, _) = image.line("unlisted,token");
+    println!("{line}");
+    assert!(
+        line.starts_with("Firewall cleanup: supported (self-checked: T="),
+        "{line}"
+    );
+    let (plain, _) = image.line("unlisted");
+    assert_eq!(counts(&line), counts(&plain), "{line} / {plain}");
+    assert!(counts(&line)[0] > 0, "{line}");
+}
+
+/// B3: the running image is renamed away and a copy of cmd.exe takes its
+/// name, back and forth, for the whole check. Whatever is started has no
+/// rights of the host (the test above); here the host must end with a
+/// verdict from its own image or with no verdict, and never fail.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn a_renamed_running_image_gives_a_verdict_or_none() {
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    let (mut verdicts, mut none) = (0, 0);
+    for round in 0..4 {
+        let image = Image::new();
+        let path = image.path();
+        let aside = path.with_extension("aside");
+        let other = path.with_extension("other");
+        fs::copy(&cmd, &other).unwrap();
+        let host = image.doctor("unlisted,checkdelay,token").spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flipper = {
+            let stop = stop.clone();
+            let (path, aside, other) = (path.clone(), aside.clone(), other.clone());
+            std::thread::spawn(move || {
+                // The running image aside, the other file in its place,
+                // and back. A step fails while the host holds the image
+                // and is tried again.
+                let steps = [
+                    (&path, &aside),
+                    (&other, &path),
+                    (&path, &other),
+                    (&aside, &path),
+                ];
+                let (mut step, mut flips) = (0, 0u32);
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    let (from, to) = steps[step];
+                    if fs::rename(from, to).is_ok() {
+                        step = (step + 1) % steps.len();
+                        flips += 1;
+                    }
+                }
+                flips
+            })
+        };
+        let output = host.wait_with_output().unwrap();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let flips = flipper.join().unwrap();
+        let line = firewall_line(&String::from_utf8_lossy(&output.stdout));
+        println!("round {round}: {flips} flips: {line}");
+        assert!(output.status.success(), "{:?}", output.status);
+        assert!(flips > 100, "the image changed places only {flips} times");
+        if line.starts_with("Firewall cleanup: supported (self-checked: ") {
+            verdicts += 1;
+        } else {
+            assert!(
+                line.starts_with("Firewall cleanup: undetermined: fw_check_interrupted build="),
+                "{line}"
+            );
+            none += 1;
+        }
+    }
+    println!("{verdicts} verdicts, {none} without");
 }

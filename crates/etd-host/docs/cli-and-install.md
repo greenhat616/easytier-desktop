@@ -370,7 +370,11 @@ sweep found by our product prefix or a shared name alone (a `wintun` or
 `WinDivert` service, upstream EasyTier's MagicDNS key, a prefixed interface, rule
 or profile no record and no derived name points at) is printed as "left in place
 … found, not proven ours" and stays in the Reclaim Report for an administrator;
-it does not fail the command. `--purge` stays strict. `--all` is the required explicit switch
+it does not fail the command. `--purge` stays strict, except for what it never
+deletes: shared driver services, and upstream EasyTier's MagicDNS key when no
+record of ours names it (topic#51 msg#2306), are listed and left in place. A
+failed reclaim prints each blocker on its own `blocking:` line (open record,
+candidate, conflict, unclosed generation, failed sweep). `--all` is the required explicit switch
 for `--purge` (`reclaim --all --purge`, as the uninstaller calls it); without
 `--purge` it changes nothing, and every instance is reclaimed either way.
 

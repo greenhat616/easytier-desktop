@@ -6,7 +6,7 @@
 //! token is already elevated, so this is the one real-process path CI can
 //! run; the UAC prompt itself is the human smoke test). Also the clean-up
 //! after a killed host, through `runas` (shown no prompt on that token) and
-//! directly.
+//! directly, and the uninstaller's purge, beside other software's objects.
 #![cfg(windows)]
 
 use etd_app::launcher_session::{
@@ -133,6 +133,16 @@ impl ForeignObjects {
                 image.to_str().unwrap(),
             ],
         );
+        // Never take over a real key: the drop deletes it.
+        let existing = Command::new(system32("reg.exe"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["query", MAGIC_DNS])
+            .output()
+            .unwrap();
+        assert!(
+            !existing.status.success(),
+            "{MAGIC_DNS} already exists: not planting over it"
+        );
         system_tool("reg.exe", &["add", MAGIC_DNS, "/f"]);
         Self
     }
@@ -161,6 +171,16 @@ fn reclaim_captured(program: &Path) -> std::process::Output {
         .output()
         .unwrap()
 }
+
+/// The app uninstaller's purge of every session root (the MSI runs it).
+const PURGE_ARGS: [&str; 6] = [
+    "reclaim",
+    "--mode",
+    "elevated-session",
+    "--all-users",
+    "--all",
+    "--purge",
+];
 
 fn describe(output: &std::process::Output) -> String {
     format!(
@@ -229,6 +249,24 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
             describe(&listed)
         );
     }
+
+    // The uninstaller's purge on the same machine (topic#51 msg#2306): the
+    // unrecorded MagicDNS key and the shared driver are listed and left in
+    // place; the purge completes.
+    let purged = Command::new(&config.program)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(PURGE_ARGS)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&purged.stdout).to_ascii_lowercase();
+    assert!(purged.status.success(), "purge: {}", describe(&purged));
+    assert!(
+        stdout.contains(r"easytier\magicdns; found, not proven ours")
+            && stdout.contains("shared driver service wintun"),
+        "purge: {}",
+        describe(&purged)
+    );
+    system_tool("reg.exe", &["query", MAGIC_DNS]);
 }
 
 #[test]

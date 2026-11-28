@@ -1069,6 +1069,39 @@ fn not_proven_ours(candidate: &Candidate) -> bool {
         && candidate.kind != EffectKind::WinProgramFirewallRule
 }
 
+/// Upstream EasyTier's MagicDNS recovery key, found by the sweep with no
+/// record of ours naming it (an open record would have located it). Like a
+/// swept shared driver, a purge lists it and leaves it in place: we never
+/// delete it, so waiting on it could never end (topic#51 msg#2306). Our own
+/// MagicDNS record (a planned record) is handled as before.
+fn swept_magic_dns(candidate: &Candidate) -> bool {
+    candidate.kind == EffectKind::WinMagicDnsRecovery
+        && candidate.scope.is_none()
+        && matches!(candidate.source, CandidateSource::Swept(_))
+}
+
+/// How a candidate was found, as a person reads it.
+fn source_text(source: &CandidateSource) -> String {
+    match source {
+        CandidateSource::PlannedRecord { effect } => {
+            format!(
+                "recorded as {}, present without a matching identity",
+                effect.0
+            )
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::ExclusiveContainer) => {
+            "in this product's own container, not removed".into()
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::DerivedName { instance }) => {
+            format!("named for this installation's instance {}", instance.0)
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::PrefixOnly) => {
+            "found by the product prefix".into()
+        }
+        other => format!("{other:?}"),
+    }
+}
+
 /// An object as a person reads it in the CLI output.
 fn object_text(key: &ObjectKey) -> String {
     match key {
@@ -1080,6 +1113,9 @@ fn object_text(key: &ObjectKey) -> String {
         } => format!("registry value {key}\\{value}"),
         ObjectKey::Rule { name, .. } => format!("firewall rule {name}"),
         ObjectKey::NetworkProfile { profile_name } => format!("network profile {profile_name}"),
+        ObjectKey::Interface {
+            name: Some(name), ..
+        } => format!("interface {name}"),
         other => format!("{other:?}"),
     }
 }
@@ -1158,34 +1194,78 @@ fn reclaim_outcome(
     let (shared, candidates): (Vec<_>, Vec<_>) = report.candidates.iter().partition(|c| {
         purge && (shared_driver(c.kind, c.scope.as_ref()) || swept_shared_driver(c))
     });
-    let (unproven, candidates): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .partition(|c| !purge && not_proven_ours(c));
+    let (unproven, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|c| {
+        if purge {
+            swept_magic_dns(c)
+        } else {
+            not_proven_ours(c)
+        }
+    });
     let (preexisting, conflicts): (Vec<_>, Vec<_>) = report.conflicts.iter().partition(|c| {
         purge
             && record(&c.effect).is_some_and(|e| {
                 e.state == EffectState::Conflict && shared_driver(e.kind, Some(&e.scope))
             })
     });
-    let open_blocking = open.iter().any(|e| {
+    let open_blocking = open.iter().filter(|e| {
         !(purge
             && matches!(e.state, EffectState::Candidate | EffectState::Conflict)
             && shared_driver(e.kind, Some(&e.scope)))
     });
-    ensure!(
-        !open_blocking
-            && candidates.is_empty()
-            && conflicts.is_empty()
-            && report
+    // Each blocker, one line each, in the style of "left in place" (an
+    // administrator running the CLI sees why, msg#2306).
+    let blocking: Vec<String> = open_blocking
+        .map(|e| {
+            format!(
+                "blocking: open record {} {} {} ({:?})",
+                e.id.0,
+                e.kind,
+                object_text(&e.key),
+                e.state
+            )
+        })
+        .chain(candidates.iter().map(|c| {
+            format!(
+                "blocking: candidate {} {}; {}",
+                c.kind,
+                object_text(&c.key),
+                source_text(&c.source)
+            )
+        }))
+        .chain(conflicts.iter().map(|c| {
+            format!(
+                "blocking: conflict {} {}; the name now belongs to another object (record {})",
+                c.kind,
+                object_text(&c.key),
+                c.effect.0
+            )
+        }))
+        .chain(
+            report
                 .generations
                 .iter()
-                .all(|item| item.outcome == GenerationOutcome::Closed)
-            && !report
+                .filter(|g| g.outcome != GenerationOutcome::Closed)
+                .map(|g| {
+                    format!(
+                        "blocking: generation {} epoch {} not closed ({:?})",
+                        g.instance.0, g.epoch.0, g.outcome
+                    )
+                }),
+        )
+        .chain(
+            report
                 .notes
                 .iter()
-                .any(|note| note.starts_with("sweep failed:")),
-        "reclaim incomplete; keeping ownership data for retry"
-    );
+                .filter(|note| note.starts_with("sweep failed:"))
+                .map(|note| format!("blocking: {note}")),
+        )
+        .collect();
+    if !blocking.is_empty() {
+        bail!(
+            "reclaim incomplete; keeping ownership data for retry\n  {}",
+            blocking.join("\n  ")
+        );
+    }
     let mut left: Vec<LeftInPlace> = preexisting
         .iter()
         .map(|c| LeftInPlace {
@@ -2173,6 +2253,125 @@ mod reclaim_outcome_tests {
         let mut failed = report(Vec::new());
         failed.notes.push("sweep failed: indeterminate".into());
         assert!(reclaim_outcome(&failed, &[], false).is_err());
+    }
+
+    /// A purge (the MSI uninstall, a service install draining session
+    /// roots) on the smoke machine: upstream EasyTier's MagicDNS key, with no
+    /// record of ours, is listed and left in place like a swept shared
+    /// driver; a same-prefix interface (tier3's fixture tunnel) and our own
+    /// recorded MagicDNS key still block (topic#51 msg#2306).
+    #[test]
+    fn a_purge_leaves_an_unrecorded_magic_dns_key_but_not_a_prefixed_interface() {
+        use etd_sysfx::FoundBy;
+        let magic = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinMagicDnsRecovery,
+            magic_dns(),
+        );
+        let wintun = swept_by(FoundBy::PrefixOnly, EffectKind::Driver, driver("wintun"));
+        let left = reclaim_outcome(&report(vec![magic.clone(), wintun]), &[], true).unwrap();
+        assert_eq!(left.len(), 2);
+        let magic_left = left.iter().find(|item| item.key == magic_dns()).unwrap();
+        assert_eq!(magic_left.standing, Standing::NotProvenOurs);
+        assert_eq!(magic_left.record, None);
+
+        let tunnel = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinTunAdapter,
+            ObjectKey::Interface {
+                name: Some("etd-fixture".into()),
+                guid: None,
+            },
+        );
+        let error = reclaim_outcome(&report(vec![magic, tunnel]), &[], true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("reclaim incomplete"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "blocking: candidate {} interface etd-fixture; found by the product prefix",
+                EffectKind::WinTunAdapter
+            )),
+            "{error}"
+        );
+        assert!(!error.contains("MagicDNS"), "{error}");
+
+        // Our own MagicDNS record, present without its identity.
+        let scope = EffectScope::Instance {
+            instance: etd_contract::InstanceId::from("a"),
+            epoch: etd_sysfx::Epoch(1),
+        };
+        let ours = candidate(
+            "9",
+            EffectKind::WinMagicDnsRecovery,
+            magic_dns(),
+            scope.clone(),
+        );
+        let held = record("9", EffectKind::WinMagicDnsRecovery, magic_dns(), scope);
+        let error = reclaim_outcome(&report(vec![ours]), &[held], true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                r"blocking: open record 9 {} registry key HKLM\SOFTWARE\EasyTier\MagicDNS (Candidate)",
+                EffectKind::WinMagicDnsRecovery
+            )) && error.contains(&format!(
+                r"blocking: candidate {} registry key HKLM\SOFTWARE\EasyTier\MagicDNS; recorded as 9",
+                EffectKind::WinMagicDnsRecovery
+            )),
+            "{error}"
+        );
+    }
+
+    /// A failed reclaim names every blocker, one line each.
+    #[test]
+    fn a_failed_reclaim_names_each_blocker() {
+        let mut blocked = report(vec![swept_by(
+            etd_sysfx::FoundBy::ExclusiveContainer,
+            EffectKind::WinFenceFilter,
+            ObjectKey::Service {
+                name: "filter".into(),
+            },
+        )]);
+        blocked.conflicts.push(Conflict {
+            id: "c3".into(),
+            effect: EffectId("3".into()),
+            kind: EffectKind::WinFirewallRule,
+            key: ObjectKey::Rule {
+                name: "EasyTier etd0a1b2c3d - Inbound".into(),
+                group: None,
+            },
+            expected: None,
+            found: None,
+        });
+        blocked.generations.push(etd_sysfx::GenerationReport {
+            instance: etd_contract::InstanceId::from("a"),
+            epoch: etd_sysfx::Epoch(4),
+            outcome: GenerationOutcome::Pending,
+            residues: Vec::new(),
+        });
+        blocked.notes.push("sweep failed: indeterminate".into());
+        let error = reclaim_outcome(&blocked, &[], false)
+            .unwrap_err()
+            .to_string();
+        let lines: Vec<&str> = error.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "reclaim incomplete; keeping ownership data for retry",
+                &format!(
+                    "  blocking: candidate {} service filter; in this product's own container, not removed",
+                    EffectKind::WinFenceFilter
+                ),
+                &format!(
+                    "  blocking: conflict {} firewall rule EasyTier etd0a1b2c3d - Inbound; the name now belongs to another object (record 3)",
+                    EffectKind::WinFirewallRule
+                ),
+                "  blocking: generation a epoch 4 not closed (Pending)",
+                "  blocking: sweep failed: indeterminate",
+            ],
+            "{error}"
+        );
     }
 }
 

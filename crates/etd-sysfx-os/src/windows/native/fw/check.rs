@@ -5,8 +5,9 @@
 //! store read-only, prints one line and exits. Nothing is written to disk.
 //!
 //! The image is started by path, and in the portable layout that path is in
-//! a folder the user can write. [`pin`] keeps the file from being replaced
-//! while the host runs, and [`verified`] checks it before every start.
+//! a folder the user can write. [`hold`] finds the running image by a path
+//! with nothing left to redirect and keeps the file from being replaced
+//! while the child is created.
 use super::verdict::{Counts, Verdict, count, verdict};
 use super::{Api, ListError, LoadError, Store, StoredValue, WinError};
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -17,7 +18,6 @@ use std::{
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -43,10 +43,6 @@ const FAULTS: [u32; 5] = [
 /// service cannot be reached: RPC_S_SERVER_UNAVAILABLE,
 /// EPT_S_NOT_REGISTERED, ERROR_SERVICE_NOT_ACTIVE, ERROR_SERVICE_DISABLED.
 const SERVICE_STOPPED: [i64; 4] = [1722, 1753, 1062, 1058];
-/// The service refuses the request itself: ERROR_NOT_SUPPORTED,
-/// ERROR_INVALID_PARAMETER, RPC_S_PROCNUM_OUT_OF_RANGE, RPC_X_BAD_STUB_DATA.
-/// At binary version 2.27 with fixed arguments, that is about the version.
-const REFUSED: [i64; 4] = [50, 87, 1745, 1783];
 
 pub(super) fn service_stopped(e: &WinError) -> bool {
     SERVICE_STOPPED.contains(&e.code)
@@ -54,7 +50,8 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 
 /// CI runners only (`ETD_CI_FW`, a comma-separated list): `unlisted` treats
 /// the build as unlisted; `crash` and `hang` make the child fault or stall;
-/// `pindelay` delays the image pin. Never in a product build.
+/// `checkdelay` waits before the check, `holdspawn` between holding the
+/// image and starting the child. Never in a product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -245,10 +242,12 @@ fn report() -> Report {
 
 fn failed(e: &WinError, dll: &str) -> Report {
     let text = format!("{} failed (status {})", e.message, e.code);
+    // No status of a call is a verdict. ERROR_NOT_SUPPORTED, invalid
+    // parameter or an RPC stub error may mean the service refuses 2.27 for
+    // good, but that is not measured, and a wrong guess would make cleanup
+    // unavailable until the host restarts (opus m1, msg#2357).
     let kind = if service_stopped(e) {
         Kind::ServiceStopped
-    } else if REFUSED.contains(&e.code) {
-        Kind::Unreadable
     } else {
         Kind::CouldNotCheck
     };
@@ -308,13 +307,19 @@ fn heap_damaged() -> bool {
 
 /// Run the child once and say what was learned. Blocks up to [`LIMIT`].
 pub(super) fn run() -> Outcome {
-    let image = match verified() {
+    if ci("checkdelay") {
+        std::thread::sleep(Duration::from_secs(4));
+    }
+    let image = match hold() {
         Ok(image) => image,
         Err(why) => {
             return Outcome::Interrupted(format!("the host image could not be verified: {why}"));
         }
     };
-    match spawn(&image) {
+    if ci("holdspawn") {
+        std::thread::sleep(Duration::from_secs(6));
+    }
+    match spawn(image) {
         Ok(raw) => outcome(&raw),
         Err(e) => Outcome::Interrupted(format!("the check could not be started: {e}")),
     }
@@ -368,10 +373,13 @@ impl Drop for Job {
 /// Start `image fw-selfcheck` like every elevated child: by absolute path,
 /// with a fixed environment (the user's is untrusted under an elevated
 /// token), in System32, without a window, in a kill-on-close job.
-fn spawn(image: &Path) -> io::Result<Raw> {
+///
+/// `image` is held until the child exists and released then, before the
+/// wait: the child runs from the file by then.
+fn spawn(image: Held) -> io::Result<Raw> {
     let windows =
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
-    let mut command = Command::new(image);
+    let mut command = Command::new(&image.path);
     command
         .arg("fw-selfcheck")
         .creation_flags(CREATE_NO_WINDOW)
@@ -388,6 +396,7 @@ fn spawn(image: &Path) -> io::Result<Raw> {
     }
     let job = Job::new()?;
     let mut child = command.spawn()?;
+    drop(image);
     let end = |child: &mut std::process::Child| {
         let _ = child.kill();
         let _ = child.wait();
@@ -435,7 +444,7 @@ fn spawn(image: &Path) -> io::Result<Raw> {
     })
 }
 
-// ---- The image pin (opus B1, msg#2348) ----
+// ---- The image the child is started from (opus B1 msg#2348, B2 msg#2357) ----
 
 /// Volume serial number and file id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,18 +467,11 @@ fn file_id(file: &File) -> io::Result<FileId> {
     Ok(FileId(info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
-/// Open for reading, letting every other open go on.
-fn open_shared(path: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_ALL)
-        .open(path)
-}
-
-/// The file this process's image is mapped from, by its current name (a
-/// name the kernel keeps up to date when the file is renamed), as a path
-/// that can be opened.
-fn mapped_image() -> io::Result<PathBuf> {
+/// The file this process's image is mapped from, opened by the name the
+/// kernel has for it now (kept up to date when the file is renamed). Never
+/// by the path the process was started with: that path is the caller's, and
+/// may run through a junction the user can point elsewhere at any time.
+fn running_image() -> io::Result<File> {
     use ::windows::Win32::System::{
         LibraryLoader::GetModuleHandleW, ProcessStatus::K32GetMappedFileNameW,
         Threading::GetCurrentProcess,
@@ -484,72 +486,79 @@ fn mapped_image() -> io::Result<PathBuf> {
     }
     let device = String::from_utf16(&name[..n])
         .map_err(|_| io::Error::other("the image name is not UTF-16"))?;
-    Ok(PathBuf::from(format!(r"\\?\GLOBALROOT{device}")))
+    // Read access, every sharing: this open disturbs nobody.
+    File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_ALL)
+        .open(format!(r"\\?\GLOBALROOT{device}"))
 }
 
-struct Pin {
-    /// Held for the life of the process: while it is open without write or
-    /// delete sharing, the file cannot be renamed, deleted or rewritten.
-    file: File,
-    path: PathBuf,
-    id: FileId,
-}
-
-fn pin_now() -> Result<Pin, String> {
-    let step = |what: &str, e: io::Error| format!("{what}: {e}");
-    let path = std::env::current_exe().map_err(|e| step("no image path", e))?;
-    if ci("pindelay") {
-        std::thread::sleep(Duration::from_secs(4));
+/// The path of an open file with every link, junction and short name
+/// resolved (`\\?\C:\...`).
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    use ::windows::Win32::Storage::FileSystem::{
+        GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
+    };
+    use std::os::windows::ffi::OsStringExt;
+    let mut name = vec![0u16; 32768];
+    // SAFETY: an open file and a buffer writable for its length. Flags 0:
+    // the normalized name with a DOS volume.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(file.as_raw_handle()),
+            &mut name,
+            GETFINALPATHNAMEBYHANDLE_FLAGS(0),
+        )
+    } as usize;
+    if n == 0 || n >= name.len() {
+        return Err(io::Error::last_os_error());
     }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&name[..n])))
+}
+
+/// The image to start, held open for the start.
+struct Held {
+    /// Open without write or delete sharing: until it is dropped the file
+    /// at `path` cannot be renamed, deleted or rewritten.
+    _file: File,
+    path: PathBuf,
+}
+
+/// Find the file this process runs from, by a path with nothing left to
+/// redirect, and hold it for the start of the child:
+///
+/// 1. open the running image by its kernel name and take its final path;
+/// 2. open that path without write or delete sharing;
+/// 3. require that this is the running image, by volume and file id.
+///
+/// While the handle of step 2 is held the last component cannot be rebound,
+/// and no directory above it can be renamed or replaced by a junction (it
+/// holds an open file and a running image). So the path names the running
+/// image from step 3 until the handle is dropped, and the child is created
+/// in between. The handle is not kept longer: an upgrade renames a running
+/// image (`service::image`), and must go on doing so.
+fn hold() -> Result<Held, String> {
+    let step = |what: &str, e: io::Error| format!("{what}: {e}");
+    let running = running_image().map_err(|e| step("the running image cannot be opened", e))?;
+    let path = final_path(&running).map_err(|e| step("the running image has no path", e))?;
     let file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(&path)
-        .map_err(|e| step("the image cannot be pinned", e))?;
-    let id = file_id(&file).map_err(|e| step("the image has no file id", e))?;
-    // A swap made before the pin: the file at our path is then not the one
-    // this process runs from. With the pin held the path cannot be bound to
-    // another file, so equal ids now mean the same file from here on.
-    let mapped = mapped_image()
-        .and_then(|path| open_shared(&path))
-        .and_then(|file| file_id(&file))
-        .map_err(|e| step("the running image cannot be identified", e))?;
-    if mapped != id {
+        .map_err(|e| step("the image cannot be held", e))?;
+    let ids = file_id(&running).and_then(|running| Ok((running, file_id(&file)?)));
+    let (running, held) = ids.map_err(|e| step("the image has no file id", e))?;
+    if !same_file(running, held) {
         return Err(format!(
             "{} is not the file this process runs from",
             path.display()
         ));
     }
-    Ok(Pin { file, path, id })
+    Ok(Held { _file: file, path })
 }
 
-static PIN: OnceLock<Result<Pin, String>> = OnceLock::new();
-
-/// Pin this process's image file. Called first thing by the host; a failure
-/// is kept and only stops the self-check child from being started.
-pub(in crate::windows) fn pin() {
-    if let Err(why) = PIN.get_or_init(pin_now) {
-        tracing::warn!(stage = "firewall.image_pin", error = %why, "the host image is not pinned; the firewall self-check will not be started");
-    }
-}
-
-/// The pinned image path, after checking that it still names the pinned
-/// file.
-fn verified() -> Result<PathBuf, String> {
-    let pin = PIN.get_or_init(pin_now).as_ref().map_err(Clone::clone)?;
-    // The pin itself must still be a live handle on that file.
-    let held = file_id(&pin.file).map_err(|e| format!("the pin is lost: {e}"))?;
-    let now = open_shared(&pin.path)
-        .and_then(|file| file_id(&file))
-        .map_err(|e| format!("{}: {e}", pin.path.display()))?;
-    if !same_file(pin.id, held, now) {
-        return Err(format!("{} was replaced", pin.path.display()));
-    }
-    Ok(pin.path.clone())
-}
-
-fn same_file(pinned: FileId, held: FileId, now: FileId) -> bool {
-    pinned == held && pinned == now
+fn same_file(running: FileId, held: FileId) -> bool {
+    running == held
 }
 
 /// The file version of `path`, as `a.b.c.d`.
@@ -682,25 +691,19 @@ mod tests {
         for code in SERVICE_STOPPED {
             assert_eq!(kind(code), Kind::ServiceStopped);
         }
-        for code in REFUSED {
-            assert_eq!(kind(code), Kind::Unreadable);
-        }
-        // Access denied, a timeout, out of memory: nothing about the layout.
-        for code in [5, 1460, 14, -1] {
+        // Nothing about the layout, whatever the status: a refusal that
+        // might be about the version, access denied, a timeout, no memory.
+        for code in [50, 87, 1745, 1783, 5, 1460, 14, -1] {
             assert_eq!(kind(code), Kind::CouldNotCheck);
         }
     }
 
-    /// T-10's decision, without a file system: the child is started only
-    /// when the pin, the handle held and the path all name one file.
+    /// The child is started only from the file this process runs from.
     #[test]
-    fn a_replaced_image_is_never_started() {
+    fn another_file_at_the_path_is_never_started() {
         let a = FileId(7, [1; 16]);
-        let b = FileId(7, [2; 16]);
-        let other_volume = FileId(8, [1; 16]);
-        assert!(same_file(a, a, a));
-        assert!(!same_file(a, a, b));
-        assert!(!same_file(a, b, a));
-        assert!(!same_file(a, a, other_volume));
+        assert!(same_file(a, a));
+        assert!(!same_file(a, FileId(7, [2; 16])));
+        assert!(!same_file(a, FileId(8, [1; 16])));
     }
 }

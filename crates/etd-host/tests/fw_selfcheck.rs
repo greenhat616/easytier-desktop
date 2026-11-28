@@ -1,6 +1,6 @@
 //! The firewall self-check of an unlisted Windows build, with the real
 //! FirewallAPI.dll and the real child process, on disposable Windows CI
-//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10). Every test
+//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357). Every test
 //! starts host processes and reads the firewall store, read-only; nothing
 //! needs administrator rights and nothing is changed.
 //!
@@ -141,12 +141,14 @@ fn a_stalled_check_is_undetermined() {
     );
 }
 
-/// T-10 and T-7: while a host runs, its image cannot be renamed, deleted or
-/// rewritten; a DLL planted beside it is not loaded by the host or by the
-/// child; and the child does not outlive the host.
+/// T-7 and the planted files: host and child run beside files named like
+/// their imports without loading them, and the child does not outlive the
+/// host. A running host's image can be renamed once the child is started,
+/// as an upgrade's rollback does (`service::image`), with host and child
+/// both alive.
 #[test]
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
-fn a_running_host_pins_its_image_and_owns_its_child() {
+fn a_host_owns_its_child_and_leaves_its_image_to_an_upgrade() {
     let image = Image::new();
     let path = image.path();
     // Not a DLL at all: a process that tried to load one of these from its
@@ -165,26 +167,18 @@ fn a_running_host_pins_its_image_and_owns_its_child() {
         "host and child run beside the planted files: {line}"
     );
     let mut host = image.doctor("unlisted,hang").spawn().unwrap();
-    // The pin is the first thing the host does; the child follows within a
-    // moment and then stalls for a minute.
+    // The child follows within a moment and then stalls for a minute.
     std::thread::sleep(Duration::from_secs(5));
-    let moved = path.with_extension("moved");
-    let renamed = fs::rename(&path, &moved);
-    let deleted = fs::remove_file(&path);
-    let rewritten = fs::OpenOptions::new().write(true).open(&path);
+    let failed = path.with_extension("failed");
+    let renamed = fs::rename(&path, &failed);
     let alive = host.try_wait().unwrap().is_none();
     kill(host);
     assert!(alive, "the host ended early");
-    assert!(renamed.is_err(), "the running image was renamed");
-    assert!(deleted.is_err(), "the running image was deleted");
-    assert!(
-        rewritten.is_err(),
-        "the running image was opened for writing"
-    );
+    renamed.expect("a running image is renamed, as a rollback does");
     // The host is gone. Its child ran from the same file and would stall
     // for a minute: the file can go only once the job has ended the child.
     let deadline = Instant::now() + Duration::from_secs(8);
-    while let Err(error) = fs::remove_file(&path) {
+    while let Err(error) = fs::remove_file(&failed) {
         assert!(
             Instant::now() < deadline,
             "the child outlived the host: {error}"
@@ -193,40 +187,148 @@ fn a_running_host_pins_its_image_and_owns_its_child() {
     }
 }
 
-/// T-10: an image replaced before the host could pin it is never started
-/// again. `pindelay` holds the pin back for a few seconds; in that time the
-/// running file is moved away and another file takes its path.
+/// T-10: from the moment the host has identified its image until the child
+/// exists (`holdspawn` keeps that open for six seconds), the image cannot
+/// be renamed, deleted or rewritten, and neither folder above it can be
+/// renamed.
 #[test]
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
-fn a_swapped_image_is_never_started() {
+fn the_image_is_held_while_the_child_is_started() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("outer").join("inner");
+    fs::create_dir_all(&parent).unwrap();
+    let path = parent.join("etd-host.exe");
+    fs::copy(env!("CARGO_BIN_EXE_etd-host"), &path).unwrap();
+    let mut command = Command::new(&path);
+    command
+        .no_window()
+        .arg("doctor")
+        .env("ETD_CI_FW", "unlisted,holdspawn")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let host = command.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let moved = path.with_extension("moved");
+    let renamed = fs::rename(&path, &moved);
+    let deleted = fs::remove_file(&path);
+    let rewritten = fs::OpenOptions::new().write(true).open(&path);
+    let inner = fs::rename(&parent, root.path().join("outer").join("other"));
+    let outer = fs::rename(root.path().join("outer"), root.path().join("other"));
+    let output = host.wait_with_output().unwrap();
+    let line = firewall_line(&String::from_utf8_lossy(&output.stdout));
+    assert!(renamed.is_err(), "the held image was renamed");
+    assert!(deleted.is_err(), "the held image was deleted");
+    assert!(rewritten.is_err(), "the held image was opened for writing");
+    assert!(inner.is_err(), "the image's folder was renamed");
+    assert!(outer.is_err(), "the folder above the image's was renamed");
+    assert!(
+        line.starts_with("Firewall cleanup: supported (self-checked: "),
+        "{line}"
+    );
+}
+
+/// T-10: the child is the file the host runs from, whatever is at the path
+/// the host was started with. The running file is moved away and something
+/// that is no program takes its place before the check: the check still
+/// runs, from the moved file.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn a_file_put_in_the_image_s_place_is_never_started() {
     let image = Image::new();
     let path = image.path();
-    let host = image.doctor("unlisted,pindelay").spawn().unwrap();
+    let host = image.doctor("unlisted,checkdelay").spawn().unwrap();
     std::thread::sleep(Duration::from_millis(1500));
-    let original = swap(&path);
+    let original = path.with_extension("original");
+    fs::rename(&path, &original).expect("a running image can be renamed");
+    fs::write(&path, b"not a program").unwrap();
     let output = host.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = firewall_line(&stdout);
+    let line = firewall_line(&String::from_utf8_lossy(&output.stdout));
     assert!(
-        line.starts_with("Firewall cleanup: undetermined: fw_check_interrupted build="),
-        "{line}"
-    );
-    assert!(
-        line.contains("the host image could not be verified"),
-        "{line}"
-    );
-    assert!(
-        line.contains("is not the file this process runs from"),
+        line.starts_with("Firewall cleanup: supported (self-checked: "),
         "{line}"
     );
     let _ = fs::remove_file(original);
 }
 
-/// Move the file at `path` away and put a copy of it there: the same bytes
-/// in another file. Returns where the original went.
-fn swap(path: &Path) -> PathBuf {
-    let original = path.with_extension("original");
-    fs::rename(path, &original).expect("an unpinned running image can be renamed");
-    fs::copy(&original, path).unwrap();
-    original
+fn junction(link: &Path, target: &Path) {
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    let mut command = Command::new(cmd);
+    command
+        .no_window()
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = command.status();
+}
+
+/// B2 (opus, msg#2357): a host started through a junction, while the
+/// junction is pointed back and forth between its folder and one holding
+/// another `etd-host.exe`. The child is the real file every time; the other
+/// file is never started. `checkdelay` and `holdspawn` keep the host inside
+/// the check for ten seconds while the junction flips.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn a_flipping_junction_never_gets_another_file_started() {
+    let image = Image::new();
+    let other = tempfile::tempdir().unwrap();
+    // If this were started it would not be a host: the check would read
+    // something that is no result.
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    fs::copy(cmd, other.path().join("etd-host.exe")).unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("app");
+    for round in 0..3 {
+        junction(&link, image.dir.path());
+        let mut command = Command::new(link.join("etd-host.exe"));
+        command
+            .no_window()
+            .arg("doctor")
+            .env("ETD_CI_FW", "unlisted,checkdelay,holdspawn")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let host = command.spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flipper = {
+            let (stop, link) = (stop.clone(), link.clone());
+            let (real, other) = (image.dir.path().to_owned(), other.path().to_owned());
+            std::thread::spawn(move || {
+                let mut flips = 0u32;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = fs::remove_dir(&link);
+                    junction(
+                        &link,
+                        if flips.is_multiple_of(2) {
+                            &other
+                        } else {
+                            &real
+                        },
+                    );
+                    flips += 1;
+                }
+                let _ = fs::remove_dir(&link);
+                flips
+            })
+        };
+        let output = host.wait_with_output().unwrap();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let flips = flipper.join().unwrap();
+        let line = firewall_line(&String::from_utf8_lossy(&output.stdout));
+        println!("round {round}: {flips} flips: {line}");
+        assert!(flips > 10, "the junction flipped only {flips} times");
+        assert!(
+            line.starts_with("Firewall cleanup: supported (self-checked: "),
+            "{line}"
+        );
+    }
 }

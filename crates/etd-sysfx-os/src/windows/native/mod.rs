@@ -11,11 +11,7 @@ mod net;
 mod reg;
 mod scm;
 
-pub(super) use fw::{
-    SHUTDOWN_WAIT,
-    check::{child as firewall_selfcheck_child, pin as pin_image},
-    quiesce, shutdown,
-};
+pub(super) use fw::{SHUTDOWN_WAIT, check::child as firewall_selfcheck_child, quiesce, shutdown};
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row
 /// instead of failing the whole query.

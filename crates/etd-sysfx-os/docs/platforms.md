@@ -56,12 +56,16 @@ judged first, read-only:
   (also when the child faults). A stopped firewall service, a timeout, a killed child or
   a verdict about another FirewallAPI.dll version than the one loaded is answered as
   such and asked again on the next call. Nothing is written to disk.
-- Before the child is started the host checks its own image file. It pins the file at
-  start-up (opened without write or delete sharing, so it cannot be renamed, deleted or
-  rewritten while the host runs), checks that the pinned file is the one the process
-  runs from, and compares file ids again before every start. In the portable layout the
-  image is in a folder the user can write; without this, a replaced file would be
-  started with the host's administrator token.
+- The child is started only from the file the host itself runs from. In the portable
+  layout the image is in a folder the user can write, and the path the host was started
+  with may run through a junction the user can point elsewhere; a file put in its place
+  would otherwise be started with the host's administrator token. For each start the
+  host opens its running image by the name the kernel has for it, takes that file's
+  final path (no link or junction left in it), opens the path without write or delete
+  sharing, and requires the same volume and file id as the running image. It keeps
+  that handle until the child exists, so the file cannot be renamed, deleted or
+  rewritten in between and no folder above it can be renamed. The handle is not kept
+  longer: an upgrade renames a running image.
 
 On every listing and deletion, whatever the build: a rule that could be ours (its id is
 on record, its name starts with `EasyTier `, or its group is EasyTier; a package's or a
@@ -75,7 +79,7 @@ and the app words what the user sees from it:
 
 | Reason | Meaning | Remembered |
 |---|---|---|
-| `fw_unavailable` | The layout does not read this build's rules, or the build is not 64-bit Windows 10/11 | For the life of the process |
+| `fw_unavailable` | The layout does not read this build's rules (by the counts, or the child faulted), FirewallAPI.dll lacks a function, or the build is not 64-bit Windows 10/11. Never from the status of a call | For the life of the process |
 | `fw_service_stopped` | The firewall service cannot be reached | No |
 | `fw_check_interrupted` | The self-check gave no verdict (timeout, killed child, start failure, image not verified, nothing to judge by) | No |
 | `fw_timeout` | A call outlived its bound; its outcome is unknown | No |

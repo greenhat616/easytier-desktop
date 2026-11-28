@@ -47,6 +47,8 @@ use serving::policy;
 #[cfg(windows)]
 use serving::valid_sid;
 pub(crate) use serving::{LayoutLock, serve_with_deps_and};
+#[path = "cleanup_result.rs"]
+pub(crate) mod cleanup_result;
 #[path = "session.rs"]
 mod session;
 #[path = "upgrade.rs"]
@@ -54,6 +56,12 @@ pub(crate) mod upgrade;
 // Used by main.rs; tests that include this file do not.
 #[cfg_attr(test, allow(unused_imports))]
 pub(crate) use session::SessionRefusal;
+/// The process exit code of a failed command: a session refusal's own code
+/// (3 to 6), otherwise 1.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn exit_status(error: &anyhow::Error) -> u8 {
+    SessionRefusal::find(error).map_or(1, |refusal| refusal.exit_code())
+}
 /// See [`serving::RUNTIME_SHUTDOWN`].
 pub(crate) const RUNTIME_SHUTDOWN: std::time::Duration = serving::RUNTIME_SHUTDOWN;
 /// See [`serving::stop_worst_case`].
@@ -990,6 +998,7 @@ async fn reclaim_with(
     for item in &left {
         let line = left_in_place(item, observer).await;
         println!("  {line}");
+        cleanup_result::record_left_in_place(&line);
     }
     // Their records close: the drivers stay, never ours to delete. A
     // swept driver has no record (nothing to close; found again next time
@@ -1214,30 +1223,40 @@ fn reclaim_outcome(
     });
     // Each blocker, one line each, in the style of "left in place" (an
     // administrator running the CLI sees why, msg#2306).
-    let blocking: Vec<String> = open_blocking
+    use cleanup_result::{Cause, CauseClass, ReclaimIncomplete};
+    let blocking: Vec<Cause> = open_blocking
         .map(|e| {
-            format!(
-                "blocking: open record {} {} {} ({:?})",
-                e.id.0,
-                e.kind,
-                object_text(&e.key),
-                e.state
+            Cause::new(
+                CauseClass::OpenRecord,
+                format!(
+                    "open record {} {} {} ({:?})",
+                    e.id.0,
+                    e.kind,
+                    object_text(&e.key),
+                    e.state
+                ),
             )
         })
         .chain(candidates.iter().map(|c| {
-            format!(
-                "blocking: candidate {} {}; {}",
-                c.kind,
-                object_text(&c.key),
-                source_text(&c.source)
+            Cause::new(
+                CauseClass::Candidate,
+                format!(
+                    "candidate {} {}; {}",
+                    c.kind,
+                    object_text(&c.key),
+                    source_text(&c.source)
+                ),
             )
         }))
         .chain(conflicts.iter().map(|c| {
-            format!(
-                "blocking: conflict {} {}; the name now belongs to another object (record {})",
-                c.kind,
-                object_text(&c.key),
-                c.effect.0
+            Cause::new(
+                CauseClass::Conflict,
+                format!(
+                    "conflict {} {}; the name now belongs to another object (record {})",
+                    c.kind,
+                    object_text(&c.key),
+                    c.effect.0
+                ),
             )
         }))
         .chain(
@@ -1246,9 +1265,12 @@ fn reclaim_outcome(
                 .iter()
                 .filter(|g| g.outcome != GenerationOutcome::Closed)
                 .map(|g| {
-                    format!(
-                        "blocking: generation {} epoch {} not closed ({:?})",
-                        g.instance.0, g.epoch.0, g.outcome
+                    Cause::new(
+                        CauseClass::Generation,
+                        format!(
+                            "generation {} epoch {} not closed ({:?})",
+                            g.instance.0, g.epoch.0, g.outcome
+                        ),
                     )
                 }),
         )
@@ -1257,14 +1279,11 @@ fn reclaim_outcome(
                 .notes
                 .iter()
                 .filter(|note| note.starts_with("sweep failed:"))
-                .map(|note| format!("blocking: {note}")),
+                .map(|note| Cause::sweep(note)),
         )
         .collect();
     if !blocking.is_empty() {
-        bail!(
-            "reclaim incomplete; keeping ownership data for retry\n  {}",
-            blocking.join("\n  ")
-        );
+        return Err(ReclaimIncomplete { blockers: blocking }.into());
     }
     let mut left: Vec<LeftInPlace> = preexisting
         .iter()

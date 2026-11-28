@@ -458,6 +458,9 @@ pub(super) async fn drain(purge: bool) -> Result<()> {
         NativeHostFilesystem
             .remove_session_roots()
             .map_err(refusal)?;
+        // The clean-up results the app read (topic#51 msg#2338): an
+        // uninstall leaves nothing of ours behind.
+        NativeHostFilesystem.remove_cleanup_results()?;
     }
     Ok(())
 }

@@ -1,0 +1,399 @@
+//! The elevated clean-up's result for the unelevated UI (topic#51 msg#2333,
+//! msg#2338): `reclaim --mode elevated-session --result-nonce <hex>` writes
+//! what stopped it, or what it left in place, to the protected results file
+//! the UI reads (`etd_sysfx_os::service::read_cleanup_result`). The UI starts
+//! the clean-up through UAC, which cannot carry its output back.
+//!
+//! The format, version 1, one JSON object:
+//! `{"version":1,"nonce":"<32 hex>","exit_code":<0..255>,"causes":[…],"left_in_place":["…"]}`;
+//! a cause is `{"class":"<class>","text":"…"}` plus, for `sweep_unverified`,
+//! `"component"` and `"windows_build"` when known. Classes: `open_record`,
+//! `candidate`, `conflict`, `generation`, `sweep_unverified`, `refused`,
+//! `error`. The UI (etd-app `cleanup_report`) rejects anything else.
+// main.rs uses the writer; tests that include host.rs do not.
+#![cfg_attr(test, allow(dead_code))]
+use super::SessionRefusal;
+use serde::Serialize;
+use std::sync::Mutex;
+
+pub const VERSION: u32 = 1;
+/// Lines kept per list; the rest is counted in the last line.
+const MAX_LINES: usize = 100;
+
+/// Why a clean-up stopped, by kind (a closed set the UI maps to words).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CauseClass {
+    /// A record of this ledger whose change is not undone yet.
+    OpenRecord,
+    /// An object this installation can prove it made that was not removed.
+    Candidate,
+    /// A name a record holds now belongs to another object.
+    Conflict,
+    /// A generation that could not be closed.
+    Generation,
+    /// A part of the machine-wide check could not run, so nothing is proven
+    /// for that part.
+    SweepUnverified,
+    /// The session host refused (its own exit codes 3 to 6).
+    Refused,
+    /// Any other error.
+    Error,
+}
+
+/// One reason, as the CLI prints it after `blocking: `.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Cause {
+    pub class: CauseClass,
+    pub text: String,
+    /// `sweep_unverified` only: the sweep class that failed (`firewall`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
+    /// `sweep_unverified` only: the reason code (`fw_unavailable`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// `sweep_unverified` only: the Windows build its message names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_build: Option<String>,
+    /// `sweep_unverified` only: the object it names (a firewall rule).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+impl Cause {
+    pub fn new(class: CauseClass, text: String) -> Self {
+        Self {
+            class,
+            text,
+            component: None,
+            reason: None,
+            windows_build: None,
+            subject: None,
+        }
+    }
+
+    /// A failed sweep note (`sweep failed: …`), with what it names when it
+    /// names it (the contract with the firewall sweep, msg#2350): the sweep
+    /// class (`sweep class <name> failed`), a reason code (the first
+    /// `fw_…` token), the Windows build (`build=<digits>`, or the older
+    /// `on this Windows build: <version>`) and a rule (`rule="<name>"`).
+    pub fn sweep(note: &str) -> Self {
+        let after = |marker: &str| note.find(marker).map(|at| &note[at + marker.len()..]);
+        let token =
+            |text: &str| -> String { text.trim_end_matches([':', ',', ';', '.', ')']).to_owned() };
+        let component = after("sweep class ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(token);
+        let reason = note.split_whitespace().map(token).find(|word| {
+            word.len() > 3
+                && word.starts_with("fw_")
+                && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        });
+        let digits = |build: &str| {
+            !build.is_empty() && build.chars().all(|c| c.is_ascii_digit() || c == '.')
+        };
+        let windows_build = note
+            .split_whitespace()
+            .find_map(|word| word.strip_prefix("build="))
+            .map(token)
+            .or_else(|| {
+                after("on this Windows build: ")
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(token)
+            })
+            .filter(|build| digits(build));
+        let subject = after("rule=\"")
+            .and_then(|rest| rest.split_once('"'))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| !name.is_empty());
+        Self {
+            class: CauseClass::SweepUnverified,
+            text: note.to_owned(),
+            component,
+            reason,
+            windows_build,
+            subject,
+        }
+    }
+}
+
+/// `reclaim` stopped on these; nothing it could not prove was released.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReclaimIncomplete {
+    pub blockers: Vec<Cause>,
+}
+
+impl std::fmt::Display for ReclaimIncomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("reclaim incomplete; keeping ownership data for retry")?;
+        for blocker in &self.blockers {
+            write!(f, "\n  blocking: {}", blocker.text)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ReclaimIncomplete {}
+
+static LEFT_IN_PLACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A "left in place" line the reclaim printed, kept for the result.
+pub fn record_left_in_place(line: &str) {
+    let mut left = LEFT_IN_PLACE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    left.push(line.to_owned());
+}
+
+fn capped(mut lines: Vec<String>) -> Vec<String> {
+    if lines.len() > MAX_LINES {
+        let more = lines.len() - (MAX_LINES - 1);
+        lines.truncate(MAX_LINES - 1);
+        lines.push(format!("… and {more} more"));
+    }
+    lines
+}
+
+/// The causes of `result`: the blockers of an incomplete reclaim, a
+/// refusal, or the error itself.
+pub fn causes(result: &anyhow::Result<()>) -> Vec<Cause> {
+    let Err(error) = result else {
+        return Vec::new();
+    };
+    if let Some(incomplete) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ReclaimIncomplete>())
+    {
+        return incomplete.blockers.clone();
+    }
+    let class = if SessionRefusal::find(error).is_some() {
+        CauseClass::Refused
+    } else {
+        CauseClass::Error
+    };
+    vec![Cause::new(class, format!("{error:#}"))]
+}
+
+#[derive(Serialize)]
+struct Document<'a> {
+    version: u32,
+    nonce: &'a str,
+    exit_code: u8,
+    causes: &'a [Cause],
+    left_in_place: &'a [String],
+}
+
+/// The result document, at most `limit` bytes: the longest lists are
+/// shortened until it fits.
+pub fn render(
+    nonce: &str,
+    exit_code: u8,
+    causes: Vec<Cause>,
+    left_in_place: Vec<String>,
+    limit: usize,
+) -> Vec<u8> {
+    let mut causes = causes;
+    if causes.len() > MAX_LINES {
+        let more = causes.len() - (MAX_LINES - 1);
+        causes.truncate(MAX_LINES - 1);
+        causes.push(Cause::new(CauseClass::Error, format!("… and {more} more")));
+    }
+    let mut left = capped(left_in_place);
+    loop {
+        let document = serde_json::to_vec(&Document {
+            version: VERSION,
+            nonce,
+            exit_code,
+            causes: &causes,
+            left_in_place: &left,
+        })
+        .expect("a result serializes");
+        if document.len() <= limit || (causes.is_empty() && left.is_empty()) {
+            return document;
+        }
+        for text in causes
+            .iter_mut()
+            .map(|cause| &mut cause.text)
+            .chain(left.iter_mut())
+        {
+            if text.len() > 200 {
+                let mut end = 200;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push('…');
+            }
+        }
+        if left.len() > 1 {
+            left.truncate(left.len() / 2);
+        } else if causes.len() > 1 {
+            causes.truncate(causes.len() / 2);
+        } else {
+            left.clear();
+            causes.truncate(1);
+            if let Some(cause) = causes.first_mut() {
+                cause.text.truncate(cause.text.len().min(1024));
+            }
+            if serde_json::to_vec(&Document {
+                version: VERSION,
+                nonce,
+                exit_code,
+                causes: &causes,
+                left_in_place: &left,
+            })
+            .map_or(true, |document| document.len() > limit)
+            {
+                causes.clear();
+            }
+        }
+    }
+}
+
+/// A `--result-nonce`: exactly 32 lower-case hex characters.
+pub fn nonce(text: &str) -> Result<String, String> {
+    if text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Ok(text.to_owned())
+    } else {
+        Err("expected 32 lower-case hex characters".into())
+    }
+}
+
+/// Write the result of this run for the UI. A failure to write is reported
+/// on stderr and changes nothing else: the UI then falls back to the exit
+/// code.
+#[cfg(windows)]
+pub fn publish(nonce: &str, result: &anyhow::Result<()>) {
+    use etd_sysfx_os::service::{HostFilesystem as _, NativeHostFilesystem, RESULT_LIMIT};
+    let exit_code = match result {
+        Ok(()) => 0,
+        Err(error) => super::exit_status(error),
+    };
+    let left = std::mem::take(
+        &mut *LEFT_IN_PLACE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    let document = render(nonce, exit_code, causes(result), left, RESULT_LIMIT);
+    if let Err(error) = NativeHostFilesystem.write_cleanup_result(&document) {
+        eprintln!("etd-host: the clean-up result for the app was not written: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_nonce_is_32_lower_case_hex() {
+        assert_eq!(nonce(NONCE).unwrap(), NONCE);
+        for bad in [
+            "",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "0123456789abcdef0123456789abcde",
+            "0123456789abcdef0123456789abcdef0",
+            "0123456789abcdef0123456789abcdeg",
+            "0123456789abcdef 123456789abcdef",
+        ] {
+            assert!(nonce(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_sweep_names_its_part_and_the_windows_build() {
+        // The human's output, msg#2320.
+        let note = "sweep failed: indeterminate: Windows sweep class firewall failed: Windows error 50: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed and its self-check failed: firewall cleanup not supported on this Windows build: rule CDPSvc-WFD-In-TCP has status 0x20000 (status 50)";
+        let cause = Cause::sweep(note);
+        assert_eq!(cause.class, CauseClass::SweepUnverified);
+        assert_eq!(cause.component.as_deref(), Some("firewall"));
+        assert_eq!(cause.windows_build.as_deref(), Some("10.0.26300"));
+        assert_eq!((cause.reason, cause.subject), (None, None));
+        assert_eq!(cause.text, note);
+        let bare = Cause::sweep("sweep failed: indeterminate");
+        assert_eq!((bare.component, bare.windows_build), (None, None));
+    }
+
+    #[test]
+    fn a_failed_sweep_carries_the_firewall_reason_code() {
+        let unavailable = Cause::sweep(
+            "sweep failed: indeterminate: Windows sweep class firewall failed: fw_unavailable build=26300: layout unreadable",
+        );
+        assert_eq!(unavailable.reason.as_deref(), Some("fw_unavailable"));
+        assert_eq!(unavailable.windows_build.as_deref(), Some("26300"));
+        let damaged = Cause::sweep(
+            "sweep failed: indeterminate: Windows sweep class firewall failed: fw_rule_damaged rule=\"EasyTier etd0a1b2c3d - Inbound\": status 0x80001",
+        );
+        assert_eq!(damaged.reason.as_deref(), Some("fw_rule_damaged"));
+        assert_eq!(
+            damaged.subject.as_deref(),
+            Some("EasyTier etd0a1b2c3d - Inbound")
+        );
+        // Not a code: upper case, or a bare prefix.
+        assert_eq!(Cause::sweep("sweep failed: FW_X fw_ x").reason, None);
+    }
+
+    #[test]
+    fn the_causes_are_the_blockers_or_the_error() {
+        let blockers = vec![Cause::sweep("sweep failed: x")];
+        let incomplete: anyhow::Result<()> = Err(anyhow::Error::new(ReclaimIncomplete {
+            blockers: blockers.clone(),
+        })
+        .context("elevated session of S-1-5-21-1"));
+        assert_eq!(causes(&incomplete), blockers);
+        let other: anyhow::Result<()> = Err(anyhow::anyhow!("the ledger is locked"));
+        assert_eq!(
+            causes(&other),
+            [Cause::new(CauseClass::Error, "the ledger is locked".into())]
+        );
+        let refused: anyhow::Result<()> = Err(SessionRefusal::ServiceInstalled.into());
+        assert_eq!(causes(&refused)[0].class, CauseClass::Refused);
+        assert!(causes(&Ok(())).is_empty());
+    }
+
+    /// The document the UI parses (etd-app `cleanup_report`, which has the
+    /// same example).
+    #[test]
+    fn the_document_is_the_one_the_ui_reads() {
+        let document = render(
+            NONCE,
+            1,
+            vec![Cause::sweep(
+                "sweep failed: indeterminate: Windows sweep class firewall failed: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed",
+            )],
+            vec!["left in place: driver service wintun; found, not proven ours".into()],
+            64 * 1024,
+        );
+        let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "version": 1,
+                "nonce": NONCE,
+                "exit_code": 1,
+                "causes": [{
+                    "class": "sweep_unverified",
+                    "text": "sweep failed: indeterminate: Windows sweep class firewall failed: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed",
+                    "component": "firewall",
+                    "windows_build": "10.0.26300"
+                }],
+                "left_in_place": ["left in place: driver service wintun; found, not proven ours"]
+            })
+        );
+    }
+
+    #[test]
+    fn a_long_result_is_shortened_to_fit() {
+        let causes = (0..500)
+            .map(|n| Cause::new(CauseClass::Candidate, format!("{n} {}", "x".repeat(400))))
+            .collect();
+        let left = (0..500)
+            .map(|n| format!("{n} {}", "y".repeat(400)))
+            .collect();
+        let document = render(NONCE, 1, causes, left, 64 * 1024);
+        assert!(document.len() <= 64 * 1024, "{}", document.len());
+        let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
+        assert!(!value["causes"].as_array().unwrap().is_empty());
+    }
+}

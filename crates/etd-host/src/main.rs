@@ -123,6 +123,12 @@ enum Action {
         /// state, not only the current user's.
         #[arg(long)]
         all_users: bool,
+        /// With --mode elevated-session, from the app: write this run's
+        /// result, tagged with this nonce (32 lower-case hex characters),
+        /// for the app to read.
+        #[arg(long, value_name = "HEX", value_parser = host::cleanup_result::nonce,
+              conflicts_with = "purge")]
+        result_nonce: Option<String>,
     },
     /// Read-only diagnostic information (no special privileges required).
     Doctor,
@@ -148,9 +154,7 @@ fn main() -> ExitCode {
             eprintln!("etd-host: {error:#}");
             // The elevated session's refusals have their own exit codes,
             // so the UI can tell them apart.
-            host::SessionRefusal::find(&error).map_or(ExitCode::FAILURE, |refusal| {
-                ExitCode::from(refusal.exit_code())
-            })
+            ExitCode::from(host::exit_status(&error))
         }
     }
 }
@@ -198,7 +202,19 @@ fn execute(cli: Cli) -> Result<()> {
             all,
             purge,
             all_users,
-        } => run_bounded(runtime, host::reclaim(mode.into(), all, purge, all_users)).0,
+            result_nonce,
+        } => {
+            anyhow::ensure!(
+                result_nonce.is_none() || matches!(mode, Mode::ElevatedSession),
+                "--result-nonce applies only to --mode elevated-session"
+            );
+            let result = run_bounded(runtime, host::reclaim(mode.into(), all, purge, all_users)).0;
+            #[cfg(windows)]
+            if let Some(nonce) = &result_nonce {
+                host::cleanup_result::publish(nonce, &result);
+            }
+            result
+        }
         Action::RemoveCore { mode, version } => {
             run_bounded(runtime, host::remove_core(mode.into(), &version)).0
         }

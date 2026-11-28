@@ -389,44 +389,91 @@ fn same_user() -> Result<(), String> {
 /// and nothing below High integrity may read or write it. The child runs as
 /// the user at Medium integrity, and by default every process of that user
 /// could open it and make it print a result of their own.
-struct Guard(::windows::Win32::Security::PSECURITY_DESCRIPTOR);
-impl Guard {
-    const SDDL: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NWNR;;;HI)";
-    /// `None` for a host without administrator rights, which may not name
-    /// that owner or that label; its child is no more open than itself.
-    fn new() -> io::Result<Option<Self>> {
+///
+/// The owner and the access list are given when the process is created, so
+/// there is no moment it is open. The label cannot be: a process created
+/// with a High label under a Medium token is refused (privilege not held),
+/// so it is set on the suspended process and its thread before they run.
+struct Guard {
+    open: Descriptor,
+    label: Descriptor,
+}
+struct Descriptor(::windows::Win32::Security::PSECURITY_DESCRIPTOR);
+impl Descriptor {
+    fn new(sddl: &str) -> io::Result<Self> {
         use ::windows::Win32::Security::Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         };
-        let form = crate::windows::token::host_token().map_err(|e| io::Error::other(e.message))?;
-        if form == HostToken::Standard {
-            return Ok(None);
-        }
         let mut descriptor = ::windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
         // SAFETY: the descriptor is allocated by the call and freed in Drop.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &::windows::core::HSTRING::from(Self::SDDL),
+                &::windows::core::HSTRING::from(sddl),
                 SDDL_REVISION_1,
                 &mut descriptor,
                 None,
             )
         }?;
-        Ok(Some(Self(descriptor)))
-    }
-    fn attributes(&self) -> ::windows::Win32::Security::SECURITY_ATTRIBUTES {
-        ::windows::Win32::Security::SECURITY_ATTRIBUTES {
-            nLength: size_of::<::windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: false.into(),
-        }
+        Ok(Self(descriptor))
     }
 }
-impl Drop for Guard {
+impl Drop for Descriptor {
     fn drop(&mut self) {
         use ::windows::Win32::Foundation::{HLOCAL, LocalFree};
         // SAFETY: allocated by the conversion, freed once.
         let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+impl Guard {
+    /// `None` for a host without administrator rights, which may not name
+    /// that owner or that label; its child is no more open than itself.
+    fn new() -> io::Result<Option<Self>> {
+        let form = crate::windows::token::host_token().map_err(|e| io::Error::other(e.message))?;
+        if form == HostToken::Standard {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            open: Descriptor::new("O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)")?,
+            label: Descriptor::new("S:(ML;;NWNR;;;HI)")?,
+        }))
+    }
+    fn attributes(&self) -> ::windows::Win32::Security::SECURITY_ATTRIBUTES {
+        ::windows::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: size_of::<::windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.open.0.0,
+            bInheritHandle: false.into(),
+        }
+    }
+    /// Put the label on a process or thread this host created.
+    fn label(&self, object: HANDLE) -> io::Result<()> {
+        use ::windows::Win32::Security::{
+            Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo},
+            GetSecurityDescriptorSacl, LABEL_SECURITY_INFORMATION,
+        };
+        let (mut present, mut defaulted) = (false.into(), false.into());
+        let mut sacl = std::ptr::null_mut();
+        // SAFETY: a descriptor made by `Descriptor::new`; the list points
+        // into it and is used while it lives. The handle is one the process
+        // creation returned, with every access.
+        let code = unsafe {
+            GetSecurityDescriptorSacl(self.label.0, &mut present, &mut sacl, &mut defaulted)?;
+            SetSecurityInfo(
+                object,
+                SE_KERNEL_OBJECT,
+                LABEL_SECURITY_INFORMATION,
+                None,
+                None,
+                None,
+                Some(sacl),
+            )
+        };
+        if code.0 != 0 {
+            return Err(io::Error::other(format!(
+                "the child could not be labelled: {}",
+                io::Error::from_raw_os_error(code.0 as i32)
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -721,6 +768,10 @@ fn spawn(image: Held) -> io::Result<Raw> {
     // the child does.
     drop(write);
     job.assign(child.handle())?;
+    if let Some(guard) = &guard {
+        guard.label(child.handle())?;
+        guard.label(HANDLE(thread.as_raw_handle()))?;
+    }
     // SAFETY: the suspended main thread of the child.
     if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
         return Err(io::Error::last_os_error());

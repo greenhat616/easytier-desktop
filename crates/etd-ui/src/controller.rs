@@ -339,6 +339,14 @@ impl UiController {
         }
     }
 
+    /// Shows or hides the last clean-up's Details lines.
+    pub fn toggle_cleanup_details(&self, cx: &mut App) {
+        self.model.update(cx, |m, cx| {
+            m.cleanup_details_open = !m.cleanup_details_open;
+            cx.notify();
+        });
+    }
+
     /// Runs the session clean-up off the UI thread (one UAC prompt when
     /// unelevated). The user connects again afterwards.
     pub fn request_session_cleanup(&self, all_users: bool, cx: &mut App) {
@@ -353,6 +361,8 @@ impl UiController {
         }
         self.model.update(cx, |m, cx| {
             m.cleanup_status = Some(InstallStatus::InProgress);
+            m.cleanup_details.clear();
+            m.cleanup_details_open = false;
             cx.notify();
         });
         let ctrl = self.clone();
@@ -371,10 +381,12 @@ impl UiController {
             }
             cx.update(|cx| {
                 ctrl.model.update(cx, |m, cx| {
-                    m.cleanup_status = Some(match result {
-                        Ok(()) => InstallStatus::Succeeded,
-                        Err(error) => InstallStatus::Failed(error.user_text()),
-                    });
+                    let (status, details) = match result {
+                        Ok(done) => (InstallStatus::Succeeded, done.left_in_place),
+                        Err(error) => (InstallStatus::Failed(error.user_text()), error.details()),
+                    };
+                    m.cleanup_status = Some(status);
+                    m.cleanup_details = details;
                     cx.notify();
                 });
             });

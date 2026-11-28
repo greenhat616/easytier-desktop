@@ -82,6 +82,11 @@ pub struct UiModel {
     pub host_choice: Option<HostChoice>,
     /// Progress of "clean up leftovers" of the elevated session.
     pub cleanup_status: Option<InstallStatus>,
+    /// What the last clean-up reported, one cleaned line each (its causes,
+    /// and what it left in place because it is not EasyTier's).
+    pub cleanup_details: Vec<String>,
+    /// Whether those lines are shown.
+    pub cleanup_details_open: bool,
 }
 
 impl UiModel {
@@ -100,6 +105,8 @@ impl UiModel {
             ui_elevation: None,
             host_choice: None,
             cleanup_status: None,
+            cleanup_details: Vec::new(),
+            cleanup_details_open: false,
         }
     }
 

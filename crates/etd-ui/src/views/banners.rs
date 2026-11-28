@@ -257,13 +257,15 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         )
     };
 
-    let (session_available, host_choice, cleanup_status, session_exited) = {
+    let (session_available, host_choice, cleanup_status, session_exited, details, details_open) = {
         let model = view.controller.model.read(cx);
         (
             model.session_form_available(),
             model.host_choice,
             model.cleanup_status.clone(),
             model.store.session_host_exited,
+            model.cleanup_details.clone(),
+            model.cleanup_details_open,
         )
     };
 
@@ -276,18 +278,35 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         items.push(render_reconnecting_banner(attempt, cx));
     }
     match &cleanup_status {
-        Some(InstallStatus::Failed(error)) => items.push(render_simple_alert(
+        Some(InstallStatus::Failed(error)) => items.push(render_cleanup_result(
             "banner-cleanup-failed",
             format!("Clean-up failed: {error}"),
             InfoSeverity::Error,
+            &details,
+            details_open,
             cx,
         )),
-        Some(InstallStatus::Succeeded) => items.push(render_simple_alert(
-            "banner-cleanup-done",
-            "Leftovers cleaned up. Press Connect to start again.".to_owned(),
-            InfoSeverity::Success,
-            cx,
-        )),
+        Some(InstallStatus::Succeeded) => {
+            let msg = if details.is_empty() {
+                "Leftovers cleaned up. Press Connect to start again.".to_owned()
+            } else {
+                format!(
+                    "Leftovers cleaned up. Press Connect to start again. {} that belong to other software were left alone.",
+                    match details.len() {
+                        1 => "1 item".to_owned(),
+                        n => format!("{n} items"),
+                    }
+                )
+            };
+            items.push(render_cleanup_result(
+                "banner-cleanup-done",
+                msg,
+                InfoSeverity::Success,
+                &details,
+                details_open,
+                cx,
+            ));
+        }
         _ => {}
     }
     if !cut_instances.is_empty() {
@@ -683,6 +702,61 @@ fn render_keep_window_banner(cx: &mut Context<MainView>) -> AnyElement {
         .status()
         .close(btn)
         .render(cx)
+}
+
+/// The clean-up's outcome, with its reported lines behind a Details toggle
+/// (topic#51 msg#2338). The lines were cleaned when read (no control or
+/// bidi characters, capped) and are rendered as plain text.
+#[inline(never)]
+fn render_cleanup_result(
+    id: &'static str,
+    msg: String,
+    severity: InfoSeverity,
+    details: &[String],
+    open: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let mut bar = FluentInfoBar::new(id, severity, msg).title(if severity == InfoSeverity::Error {
+        "Problem"
+    } else {
+        "Done"
+    });
+    if !details.is_empty() {
+        bar = bar.actions([action_button(
+            "btn-cleanup-details",
+            if open { "Hide Details" } else { "Details" },
+            BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
+            cx.listener(|this, _, _, cx| {
+                this.controller.toggle_cleanup_details(cx);
+            }),
+        )]);
+    }
+    let bar = bar.render(cx);
+    if !open || details.is_empty() {
+        return bar;
+    }
+    let fg = cx.theme().muted_foreground;
+    div()
+        .id("cleanup-details")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(bar)
+        .child(
+            div()
+                .id("cleanup-details-lines")
+                .flex()
+                .flex_col()
+                .px_4()
+                .text_xs()
+                .text_color(fg)
+                .children(
+                    details
+                        .iter()
+                        .map(|line| div().child(SharedString::from(line.clone()))),
+                ),
+        )
+        .into_any_element()
 }
 
 #[inline(never)]

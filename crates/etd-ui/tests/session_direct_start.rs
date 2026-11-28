@@ -9,9 +9,13 @@
 //! directly, and the uninstaller's purge, beside other software's objects.
 #![cfg(windows)]
 
-use etd_app::launcher_session::{
-    ElevatedSessionConfig, ElevationStarter, RECLAIM_ARGS, SESSION_HOST_ARGS, StartError,
-    StartedProcess, UiElevation, reclaim_session_leftovers, start_elevated,
+use etd_app::{
+    cleanup_report::CauseClass,
+    launcher_session::{
+        CleanupError, CleanupResults, ElevatedSessionConfig, ElevationStarter, RECLAIM_ARGS,
+        SESSION_HOST_ARGS, StartError, StartedProcess, UiElevation, reclaim_session_leftovers,
+        start_elevated,
+    },
 };
 use etd_ipc::{Connector, platform::LocalConnector};
 use etd_ui::composition::WindowsElevationStarter;
@@ -191,13 +195,43 @@ fn describe(output: &std::process::Output) -> String {
     )
 }
 
+/// The UI's reader of the clean-up's own result (topic#51 msg#2338).
+struct ProtectedResults;
+
+impl CleanupResults for ProtectedResults {
+    fn read(&self) -> io::Result<Vec<u8>> {
+        etd_sysfx_os::service::read_cleanup_result()
+    }
+}
+
+/// Ends the session host the way Task Manager's End task does.
+fn kill(how: &str, config: &ElevatedSessionConfig, host: &mut dyn StartedProcess) {
+    let pid = connect(config, host).peer.pid;
+    let killed = Command::new(system32("taskkill.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{how}: taskkill: {killed:?}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while host.exit_code().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{how}: the host survived the kill"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// The smoke test's steps 3 and 4 (msg#2290) on a machine with other
 /// software's EasyTier-looking objects: the session host is killed (Task
 /// Manager's End task), then the UI's Clean Up runs
 /// `etd-host reclaim --mode elevated-session` the same way, through runas
 /// and, from an elevated UI, directly. The foreign objects are not this
-/// ledger's: they are listed, left in place, and do not fail the clean-up.
-/// A failure carries the reclaim's own output.
+/// ledger's: they are listed, left in place, and do not fail the clean-up;
+/// the UI learns of them through the result file. A clean-up that fails
+/// names its cause to the UI the same way (msg#2338). A failure of the test
+/// carries the reclaim's own output.
 #[test]
 #[ignore = "elevated Windows CI runner only"]
 fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
@@ -207,35 +241,69 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
         ("runas", &ThroughConsent),
         ("direct", &WindowsElevationStarter),
     ];
+    let limit = Duration::from_secs(120);
     for (how, starter) in starters {
         let mut host = start_elevated(starter, &config.program, &SESSION_HOST_ARGS)
             .unwrap_or_else(|error| panic!("{how}: start: {error}"));
-        let pid = connect(&config, host.as_mut()).peer.pid;
-        let killed = Command::new(system32("taskkill.exe"))
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["/F", "/PID", &pid.to_string()])
-            .output()
-            .unwrap();
-        assert!(killed.status.success(), "{how}: taskkill: {killed:?}");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while host.exit_code().unwrap().is_none() {
-            assert!(
-                Instant::now() < deadline,
-                "{how}: the host survived the kill"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        kill(how, &config, host.as_mut());
 
-        if let Err(error) =
-            reclaim_session_leftovers(starter, &config.program, false, Duration::from_secs(120))
-        {
-            panic!(
+        let done = match reclaim_session_leftovers(
+            starter,
+            &config.program,
+            false,
+            limit,
+            &ProtectedResults,
+        ) {
+            Ok(done) => done,
+            Err(error) => panic!(
                 "{how}: Clean Up after a killed host failed: {error:?}\n\
                  the same reclaim run again from the test: {}",
                 describe(&reclaim_captured(&config.program)),
+            ),
+        };
+        // What it left in place reached the UI through the result file.
+        let left = done.left_in_place.join("\n").to_ascii_lowercase();
+        for name in ["wintun", r"easytier\magicdns"] {
+            assert!(
+                left.contains(name) && left.contains("not proven ours"),
+                "{how}: {name} not reported to the UI: {:?}",
+                done.left_in_place
             );
         }
         eprintln!("{how}: Clean Up after a killed host succeeded");
+
+        // While a session host runs, its lock stops the clean-up: the UI
+        // gets the real exit code and the cause the clean-up reported.
+        let mut running = start_elevated(starter, &config.program, &SESSION_HOST_ARGS)
+            .unwrap_or_else(|error| panic!("{how}: start: {error}"));
+        connect(&config, running.as_mut());
+        let error =
+            reclaim_session_leftovers(starter, &config.program, false, limit, &ProtectedResults)
+                .expect_err("a clean-up beside a running host");
+        match &error {
+            CleanupError::Failed {
+                code: 1,
+                report: Some(report),
+            } => {
+                assert_eq!(report.causes.len(), 1, "{how}: {report:?}");
+                assert_eq!(
+                    report.causes[0].class,
+                    CauseClass::Error,
+                    "{how}: {report:?}"
+                );
+            }
+            other => panic!("{how}: expected a reported failure, got {other:?}"),
+        }
+        let text = error.user_text();
+        assert!(
+            text.starts_with("The clean-up stopped with an error: ") && !text.contains("exit code"),
+            "{how}: {text}"
+        );
+        assert!(!error.details().is_empty(), "{how}");
+        eprintln!("{how}: the UI was told: {text}");
+        kill(how, &config, running.as_mut());
+        reclaim_session_leftovers(starter, &config.program, false, limit, &ProtectedResults)
+            .unwrap_or_else(|error| panic!("{how}: Clean Up after the second kill: {error:?}"));
     }
 
     // The CLI lists what it left in place.
@@ -252,7 +320,10 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
 
     // The uninstaller's purge on the same machine (topic#51 msg#2306): the
     // unrecorded MagicDNS key and the shared driver are listed and left in
-    // place; the purge completes.
+    // place; the purge completes, and removes the clean-up results too.
+    let results =
+        PathBuf::from(std::env::var_os("ProgramData").unwrap()).join("EasyTierDesk.results");
+    assert!(results.is_dir(), "the UI's clean-ups wrote their results");
     let purged = Command::new(&config.program)
         .creation_flags(CREATE_NO_WINDOW)
         .args(PURGE_ARGS)
@@ -267,6 +338,7 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
         describe(&purged)
     );
     system_tool("reg.exe", &["query", MAGIC_DNS]);
+    assert!(!results.exists(), "the purge left {}", results.display());
 }
 
 #[test]

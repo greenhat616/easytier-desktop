@@ -10,7 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use etd_app::launcher_session::CleanupError;
+use etd_app::launcher_session::{CleanupDone, CleanupError, CleanupResults};
 use etd_app::{
     AppServices, HostClientFactory, HostLauncher, HostTarget, LaunchError, ProfileStore,
     launcher_session::{ElevationStarter, UiElevation},
@@ -286,7 +286,19 @@ impl ElevationStarter for WindowsElevationStarter {
 pub trait SessionCleaner: Send + Sync {
     /// Blocking until any prompt is answered; called on a thread of its own
     /// ([`etd_app::launcher_session::on_own_thread`]).
-    fn clean_up(&self, all_users: bool) -> Result<(), CleanupError>;
+    fn clean_up(&self, all_users: bool) -> Result<CleanupDone, CleanupError>;
+}
+
+/// The elevated clean-up's own result file (topic#51 msg#2338), read with
+/// the checks in `etd_sysfx_os::service::read_cleanup_result`.
+#[cfg(windows)]
+struct ProtectedCleanupResults;
+
+#[cfg(windows)]
+impl CleanupResults for ProtectedCleanupResults {
+    fn read(&self) -> std::io::Result<Vec<u8>> {
+        etd_sysfx_os::service::read_cleanup_result()
+    }
 }
 
 /// The sibling `etd-host`, Windows only.
@@ -309,15 +321,20 @@ impl PlatformSessionCleaner {
 }
 
 impl SessionCleaner for PlatformSessionCleaner {
-    fn clean_up(&self, all_users: bool) -> Result<(), CleanupError> {
+    fn clean_up(&self, all_users: bool) -> Result<CleanupDone, CleanupError> {
         let (Some(starter), Some(program)) = (&self.starter, &self.program) else {
             return Err(CleanupError::Unsupported);
         };
+        #[cfg(windows)]
+        let results = ProtectedCleanupResults;
+        #[cfg(not(windows))]
+        let results = etd_app::launcher_session::NoCleanupResults;
         etd_app::launcher_session::reclaim_session_leftovers(
             starter.as_ref(),
             program,
             all_users,
             std::time::Duration::from_secs(300),
+            &results,
         )
     }
 }

@@ -251,6 +251,10 @@ pub(super) fn closed_copy(variant: u8) -> Result<Handle, WinError> {
         2 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;{user})(A;;RC;;;OW)"),
         3 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;{user})(A;;RC;;;OW)"),
         4 => format!("D:(D;;0xC03B3;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)"),
+        5 => format!("D:(A;;GA;;;{user})(A;;GA;;;SY)(A;;RC;;;OW)"),
+        6 => format!("D:(D;;0xC03B3;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)"),
+        7 => "D:(A;;GA;;;SY)(A;;GA;;;BA)".into(),
+        8 => format!("D:(D;;0xC0010;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)(A;;RC;;;OW)"),
         _ => format!("D:(A;;GA;;;{user})(A;;GA;;;SY)"),
     })
 }

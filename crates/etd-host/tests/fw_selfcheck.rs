@@ -487,7 +487,7 @@ fn a_host_of_another_account_does_not_run_the_check() {
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
 fn experiment_default_access_lists() {
     let image = Image::new();
-    for n in 0..=4 {
+    for n in 5..=8 {
         let (plain, _) = image.line(&format!("unlisted,token,dacl{n}"));
         println!("dacl{n} starts: {plain}");
         let (line, _) = image.line(&format!("unlisted,openchild,pause,token,dacl{n}"));

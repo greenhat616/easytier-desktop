@@ -1041,11 +1041,30 @@ fn decide(platform: &impl Platform) -> Decision {
 /// The lasting decision of this process, once there is one.
 static DECIDED: Mutex<Option<Result<(Api, Acceptance), WinError>>> = Mutex::new(None);
 
-/// FirewallAPI and how the build was accepted. Runs on the firewall thread;
-/// on an unlisted build the first call (host start) runs the self-check.
-fn loaded() -> Result<(Api, Acceptance), WinError> {
+/// The last answer that was not lasting, and when it was reached.
+static PASSING: Mutex<Option<(Instant, WinError)>> = Mutex::new(None);
+
+/// Whether a failure reached at `reached` also answers a call made at
+/// `asked`: only a call that was already waiting then. Calls queue behind
+/// one another on the firewall thread; without this each of them would run
+/// the self-check again, one limit after the other, and the later ones
+/// would time out instead of hearing why. A call made after the answer is
+/// a new question.
+fn answers(reached: Instant, asked: Instant) -> bool {
+    asked <= reached
+}
+
+/// FirewallAPI and how the build was accepted, for a call made at `asked`.
+/// Runs on the firewall thread; on an unlisted build the first call (host
+/// start) runs the self-check.
+fn loaded(asked: Instant) -> Result<(Api, Acceptance), WinError> {
     if let Some(decided) = lock(&DECIDED).clone() {
         return decided;
+    }
+    if let Some((reached, error)) = lock(&PASSING).clone()
+        && answers(reached, asked)
+    {
+        return Err(error);
     }
     let decision = decide(&System);
     match &decision.result {
@@ -1064,11 +1083,10 @@ fn loaded() -> Result<(Api, Acceptance), WinError> {
     }
     if decision.lasting {
         *lock(&DECIDED) = Some(decision.result.clone());
+    } else if let Err(error) = &decision.result {
+        *lock(&PASSING) = Some((Instant::now(), error.clone()));
     }
     decision.result
-}
-fn api() -> Result<Api, WinError> {
-    loaded().map(|(api, _)| api)
 }
 
 /// Run `work` on the firewall thread, waiting at most [`CALL_BOUND`], and
@@ -1081,7 +1099,8 @@ fn call<R: Send + 'static>(
     } else {
         CALL_BOUND + check::LIMIT
     };
-    worker().run(bound, move || api().and_then(work))
+    let asked = Instant::now();
+    worker().run(bound, move || loaded(asked).and_then(|(api, _)| work(api)))
 }
 
 /// Host shutdown: admit no further call, drop queued ones, and wait up to
@@ -1237,11 +1256,12 @@ fn delete_with(api: Api, c: &Credential, stored: &dyn Stored) -> Result<&'static
 pub(super) fn warm() {
     let w = worker();
     let epoch = lock(&w.busy).epoch;
+    let asked = Instant::now();
     if let Some(queue) = lock(&w.queue).as_ref() {
         let _ = queue.send((
             epoch,
-            Box::new(|| {
-                let _ = loaded();
+            Box::new(move || {
+                let _ = loaded(asked);
             }),
         ));
     }
@@ -1255,7 +1275,8 @@ pub(super) fn supported() -> Result<Acceptance, WinError> {
     if let Some(decided) = lock(&DECIDED).clone() {
         return decided.map(|(_, acceptance)| acceptance);
     }
-    call(|_| loaded().map(|(_, acceptance)| acceptance))
+    let asked = Instant::now();
+    call(move |_| loaded(asked).map(|(_, acceptance)| acceptance))
 }
 
 #[cfg(test)]
@@ -1988,6 +2009,16 @@ mod tests {
         let old = Old(old);
         assert_eq!(refused(&decide(&old)), (reason::UNAVAILABLE, true));
         assert_eq!(old.0.checks.get(), 0);
+    }
+
+    /// A failure that may pass answers the calls that were waiting for it
+    /// and no later one.
+    #[test]
+    fn a_passing_failure_answers_only_the_calls_already_waiting() {
+        let reached = Instant::now();
+        assert!(answers(reached, reached - Duration::from_secs(3)));
+        assert!(answers(reached, reached));
+        assert!(!answers(reached, reached + Duration::from_millis(1)));
     }
 
     #[test]

@@ -260,7 +260,13 @@ impl CleanupError {
             } if report.headline().is_some() => {
                 report.headline().unwrap_or_default()
             }
-            Self::Failed { code, .. } => format!(
+            Self::Failed {
+                code,
+                report: Some(_),
+            } => format!(
+                "The clean-up stopped with an error (exit code {code}). See Details for what it reported. {RETRY}"
+            ),
+            Self::Failed { code, report: None } => format!(
                 "The clean-up stopped with an error (exit code {code}) and left no details. Some network changes may remain. {RETRY}"
             ),
             Self::Timeout(limit) => format!(
@@ -296,11 +302,27 @@ impl From<LaunchError> for CleanupError {
     }
 }
 
-/// A clean-up that finished: what it left in place because it is not
-/// EasyTier's (cleaned lines; empty if nothing, or if nothing was readable).
+/// A clean-up that finished: what it left in place (empty if nothing, or
+/// if nothing was readable).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanupDone {
-    pub left_in_place: Vec<String>,
+    pub left_in_place: cleanup_report::LeftInPlace,
+}
+
+impl CleanupDone {
+    /// The success banner's text.
+    pub fn user_text(&self) -> String {
+        const DONE: &str = "Leftovers cleaned up. Press Connect to start again.";
+        match self.left_in_place.summary() {
+            Some(summary) => format!("{DONE} {summary}"),
+            None => DONE.into(),
+        }
+    }
+
+    /// Lines for the Details expander.
+    pub fn details(&self) -> Vec<String> {
+        self.left_in_place.details()
+    }
 }
 
 /// Where the clean-up's own result is read from (the UI: the protected

@@ -262,7 +262,7 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
             ),
         };
         // What it left in place reached the UI through the result file.
-        let left = done.left_in_place.join("\n").to_ascii_lowercase();
+        let left = done.details().join("\n").to_ascii_lowercase();
         for name in ["wintun", r"easytier\magicdns"] {
             assert!(
                 left.contains(name) && left.contains("not proven ours"),
@@ -270,6 +270,12 @@ fn a_killed_session_host_is_cleaned_up_like_the_ui_does() {
                 done.left_in_place
             );
         }
+        // Worded by standing: found by name only, not "other software's".
+        let text = done.user_text();
+        assert!(
+            text.contains("couldn't prove") && !text.contains("belong to other software"),
+            "{how}: {text}"
+        );
         eprintln!("{how}: Clean Up after a killed host succeeded");
 
         // While a session host runs, its lock stops the clean-up: the UI

@@ -5,11 +5,15 @@
 //! the clean-up through UAC, which cannot carry its output back.
 //!
 //! The format, version 1, one JSON object:
-//! `{"version":1,"nonce":"<32 hex>","exit_code":<0..255>,"causes":[…],"left_in_place":["…"]}`;
-//! a cause is `{"class":"<class>","text":"…"}` plus, for `sweep_unverified`,
-//! `"component"` and `"windows_build"` when known. Classes: `open_record`,
-//! `candidate`, `conflict`, `generation`, `sweep_unverified`, `refused`,
-//! `error`. The UI (etd-app `cleanup_report`) rejects anything else.
+//! `{"version":1,"nonce":"<32 hex>","exit_code":<0..255>,"causes":[…],
+//! "omitted"?:N,"left_in_place":[…],"left_omitted"?:N}`.
+//! A cause is `{"class":"<class>","text":"…"}` plus, for `sweep_unverified`,
+//! `"component"`, `"reason"`, `"windows_build"` and `"subject"` when known.
+//! Classes: `open_record`, `candidate`, `conflict`, `generation`,
+//! `sweep_unverified`, `refused`, `error`. A left-in-place item is
+//! `{"standing":"not_proven_ours"|"shared_driver"|"preexisting_driver","text":"…"}`.
+//! `omitted` and `left_omitted` count what was left out to fit. The UI
+//! (etd-app `cleanup_report`) rejects anything else.
 // main.rs uses the writer on Windows only (the elevated session form);
 // tests that include host.rs do not use it.
 #![cfg_attr(any(test, not(windows)), allow(dead_code))]
@@ -136,23 +140,38 @@ impl std::fmt::Display for ReclaimIncomplete {
 
 impl std::error::Error for ReclaimIncomplete {}
 
-static LEFT_IN_PLACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Why an object was left in place, as the UI words it (opus msg#2353 m2):
+/// only a shared driver is "also used by other software".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftStanding {
+    /// Found by our prefix or a shared name only: not proven ours.
+    NotProvenOurs,
+    /// A shared driver service of ours (a purge).
+    SharedDriver,
+    /// A shared driver service that already existed or is another
+    /// program's (a purge).
+    PreexistingDriver,
+}
+
+/// One object left in place, with the line the CLI printed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Left {
+    pub standing: LeftStanding,
+    pub text: String,
+}
+
+static LEFT_IN_PLACE: Mutex<Vec<Left>> = Mutex::new(Vec::new());
 
 /// A "left in place" line the reclaim printed, kept for the result.
-pub fn record_left_in_place(line: &str) {
+pub fn record_left_in_place(standing: LeftStanding, line: &str) {
     let mut left = LEFT_IN_PLACE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    left.push(line.to_owned());
-}
-
-fn capped(mut lines: Vec<String>) -> Vec<String> {
-    if lines.len() > MAX_LINES {
-        let more = lines.len() - (MAX_LINES - 1);
-        lines.truncate(MAX_LINES - 1);
-        lines.push(format!("… and {more} more"));
-    }
-    lines
+    left.push(Left {
+        standing,
+        text: line.to_owned(),
+    });
 }
 
 /// The causes of `result`: the blockers of an incomplete reclaim, a
@@ -181,72 +200,74 @@ struct Document<'a> {
     nonce: &'a str,
     exit_code: u8,
     causes: &'a [Cause],
-    left_in_place: &'a [String],
+    /// Causes left out to fit (opus msg#2353 m1): the reader knows the list
+    /// is incomplete and claims nothing from what it does not see.
+    #[serde(skip_serializing_if = "is_zero")]
+    omitted: usize,
+    left_in_place: &'a [Left],
+    #[serde(skip_serializing_if = "is_zero")]
+    left_omitted: usize,
 }
 
-/// The result document, at most `limit` bytes: the longest lists are
-/// shortened until it fits.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Shorten `text` to at most `max` bytes, on a character boundary.
+fn shorten(text: &mut String, max: usize) {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+}
+
+/// The result document, at most `limit` bytes: at most [`MAX_LINES`] of
+/// each list, then long texts, then the left-in-place items, then the
+/// causes are shortened until it fits; what is left out is counted.
 pub fn render(
     nonce: &str,
     exit_code: u8,
     causes: Vec<Cause>,
-    left_in_place: Vec<String>,
+    left_in_place: Vec<Left>,
     limit: usize,
 ) -> Vec<u8> {
+    let (causes_total, left_total) = (causes.len(), left_in_place.len());
     let mut causes = causes;
-    if causes.len() > MAX_LINES {
-        let more = causes.len() - (MAX_LINES - 1);
-        causes.truncate(MAX_LINES - 1);
-        causes.push(Cause::new(CauseClass::Error, format!("… and {more} more")));
-    }
-    let mut left = capped(left_in_place);
+    let mut left = left_in_place;
+    causes.truncate(MAX_LINES);
+    left.truncate(MAX_LINES);
+    let mut shortened = false;
     loop {
         let document = serde_json::to_vec(&Document {
             version: VERSION,
             nonce,
             exit_code,
             causes: &causes,
+            omitted: causes_total - causes.len(),
             left_in_place: &left,
+            left_omitted: left_total - left.len(),
         })
         .expect("a result serializes");
         if document.len() <= limit || (causes.is_empty() && left.is_empty()) {
             return document;
         }
-        for text in causes
-            .iter_mut()
-            .map(|cause| &mut cause.text)
-            .chain(left.iter_mut())
-        {
-            if text.len() > 200 {
-                let mut end = 200;
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
-                text.push('…');
-            }
-        }
-        if left.len() > 1 {
-            left.truncate(left.len() / 2);
-        } else if causes.len() > 1 {
-            causes.truncate(causes.len() / 2);
-        } else {
-            left.clear();
-            causes.truncate(1);
-            if let Some(cause) = causes.first_mut() {
-                cause.text.truncate(cause.text.len().min(1024));
-            }
-            if serde_json::to_vec(&Document {
-                version: VERSION,
-                nonce,
-                exit_code,
-                causes: &causes,
-                left_in_place: &left,
-            })
-            .map_or(true, |document| document.len() > limit)
+        if !shortened {
+            for text in causes
+                .iter_mut()
+                .map(|cause| &mut cause.text)
+                .chain(left.iter_mut().map(|item| &mut item.text))
             {
-                causes.clear();
+                shorten(text, 200);
             }
+            shortened = true;
+        } else if !left.is_empty() {
+            left.truncate(left.len() / 2);
+        } else {
+            causes.truncate(causes.len() / 2);
         }
     }
 }
@@ -363,7 +384,10 @@ mod tests {
             vec![Cause::sweep(
                 "sweep failed: indeterminate: Windows sweep class firewall failed: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed",
             )],
-            vec!["left in place: driver service wintun; found, not proven ours".into()],
+            vec![Left {
+                standing: LeftStanding::NotProvenOurs,
+                text: "left in place: driver service wintun; found, not proven ours".into(),
+            }],
             64 * 1024,
         );
         let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
@@ -379,7 +403,10 @@ mod tests {
                     "component": "firewall",
                     "windows_build": "10.0.26300"
                 }],
-                "left_in_place": ["left in place: driver service wintun; found, not proven ours"]
+                "left_in_place": [{
+                    "standing": "not_proven_ours",
+                    "text": "left in place: driver service wintun; found, not proven ours"
+                }]
             })
         );
     }
@@ -390,11 +417,31 @@ mod tests {
             .map(|n| Cause::new(CauseClass::Candidate, format!("{n} {}", "x".repeat(400))))
             .collect();
         let left = (0..500)
-            .map(|n| format!("{n} {}", "y".repeat(400)))
+            .map(|n| Left {
+                standing: LeftStanding::SharedDriver,
+                text: format!("{n} {}", "y".repeat(400)),
+            })
             .collect();
         let document = render(NONCE, 1, causes, left, 64 * 1024);
         assert!(document.len() <= 64 * 1024, "{}", document.len());
         let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
-        assert!(!value["causes"].as_array().unwrap().is_empty());
+        let kept = value["causes"].as_array().unwrap().len();
+        assert!(kept > 0);
+        assert_eq!(value["omitted"].as_u64().unwrap() as usize + kept, 500);
+        assert!(
+            value["causes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|cause| cause["class"] == "candidate"),
+            "no marker among the causes"
+        );
+        // Nothing omitted: no field.
+        let small = render(NONCE, 1, Vec::new(), Vec::new(), 64 * 1024);
+        assert!(!String::from_utf8(small).unwrap().contains("omitted"));
+        // A multi-byte text is cut on a character boundary.
+        let mut text = "é".repeat(150);
+        shorten(&mut text, 201);
+        assert!(text.ends_with('…'));
     }
 }

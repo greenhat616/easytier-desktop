@@ -87,6 +87,9 @@ pub struct UiModel {
     pub cleanup_details: Vec<String>,
     /// Whether those lines are shown.
     pub cleanup_details_open: bool,
+    /// The success text of the last clean-up (what it left in place, by
+    /// standing).
+    pub cleanup_done_text: Option<String>,
 }
 
 impl UiModel {
@@ -107,6 +110,7 @@ impl UiModel {
             cleanup_status: None,
             cleanup_details: Vec::new(),
             cleanup_details_open: false,
+            cleanup_done_text: None,
         }
     }
 

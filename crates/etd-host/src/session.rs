@@ -460,7 +460,11 @@ pub(super) async fn drain(purge: bool) -> Result<()> {
             .map_err(refusal)?;
         // The clean-up results the app read (topic#51 msg#2338): an
         // uninstall leaves nothing of ours behind.
-        NativeHostFilesystem.remove_cleanup_results()?;
+        // A failure (the app holding the file open) is not worth failing
+        // an uninstall for (opus msg#2353 n1).
+        if let Err(error) = NativeHostFilesystem.remove_cleanup_results() {
+            tracing::warn!(%error, "the clean-up results were not removed");
+        }
     }
     Ok(())
 }

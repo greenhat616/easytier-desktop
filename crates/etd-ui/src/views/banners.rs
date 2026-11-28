@@ -264,10 +264,14 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             model.host_choice,
             model.cleanup_status.clone(),
             model.store.session_host_exited,
-            model.cleanup_details.clone(),
+            (
+                model.cleanup_details.clone(),
+                model.cleanup_done_text.clone(),
+            ),
             model.cleanup_details_open,
         )
     };
+    let (details, done_text) = details;
 
     if session_exited {
         items.push(render_session_exited_banner(
@@ -287,17 +291,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             cx,
         )),
         Some(InstallStatus::Succeeded) => {
-            let msg = if details.is_empty() {
-                "Leftovers cleaned up. Press Connect to start again.".to_owned()
-            } else {
-                format!(
-                    "Leftovers cleaned up. Press Connect to start again. {} that belong to other software were left alone.",
-                    match details.len() {
-                        1 => "1 item".to_owned(),
-                        n => format!("{n} items"),
-                    }
-                )
-            };
+            let msg = done_text
+                .unwrap_or_else(|| "Leftovers cleaned up. Press Connect to start again.".into());
             items.push(render_cleanup_result(
                 "banner-cleanup-done",
                 msg,

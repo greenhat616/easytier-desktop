@@ -998,7 +998,14 @@ async fn reclaim_with(
     for item in &left {
         let line = left_in_place(item, observer).await;
         println!("  {line}");
-        cleanup_result::record_left_in_place(&line);
+        cleanup_result::record_left_in_place(
+            match item.standing {
+                Standing::NotProvenOurs => cleanup_result::LeftStanding::NotProvenOurs,
+                Standing::SharedDriver => cleanup_result::LeftStanding::SharedDriver,
+                Standing::PreexistingDriver => cleanup_result::LeftStanding::PreexistingDriver,
+            },
+            &line,
+        );
     }
     // Their records close: the drivers stay, never ours to delete. A
     // swept driver has no record (nothing to close; found again next time

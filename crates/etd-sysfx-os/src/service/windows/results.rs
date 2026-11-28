@@ -21,7 +21,8 @@ use ::windows::Win32::{
         GetSecurityDescriptorControl, SE_DACL_PROTECTED,
     },
     Storage::FileSystem::{
-        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OPEN_REPARSE_POINT,
+        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL,
+        FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
     },
 };
 use std::{
@@ -81,6 +82,21 @@ fn result_file_conforms(owner: &str, protected: bool, aces: &[Ace], sid: &str) -
             .iter()
             .any(|ace| allowed(ace, ADMINISTRATORS, FILE_ALL))
         && aces.iter().any(|ace| allowed(ace, sid, FILE_READ))
+}
+
+/// What the reader accepts (opus msg#2353 m3): the written descriptor for
+/// this SID exactly, and a single link (not a hard link to another file).
+fn readable_result(owner: &str, protected: bool, aces: &[Ace], sid: &str, links: u32) -> bool {
+    links == 1 && result_file_conforms(owner, protected, aces, sid)
+}
+
+/// The number of links of an open file.
+fn links(file: &File) -> io::Result<u32> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: a live file handle and an owned output structure.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+        .map_err(other)?;
+    Ok(info.nNumberOfLinks)
 }
 
 /// Owner, DACL-protected flag and entries of an open file.
@@ -215,9 +231,9 @@ const READ_CONTROL: u32 = 0x0002_0000;
 
 /// The current user's clean-up result, as the unelevated UI reads it: the
 /// path from HKLM, the file opened without following a reparse point and
-/// read-only, then required to be a regular file owned by SYSTEM or
-/// Administrators (checked on the handle) and at most [`RESULT_LIMIT`]
-/// bytes (checked while reading).
+/// read-only, then required, on the handle, to be a regular file with one
+/// link and exactly the descriptor the writer gives it for this SID, and
+/// at most [`RESULT_LIMIT`] bytes (checked while reading).
 pub fn read_cleanup_result() -> io::Result<Vec<u8>> {
     let sid = current_sid()?;
     let path = results_dir()?.join(result_name(&sid)?);
@@ -230,8 +246,8 @@ pub fn read_cleanup_result() -> io::Result<Vec<u8>> {
     if !metadata.is_file() || metadata.file_attributes() & REPARSE != 0 {
         return Err(denied());
     }
-    let (owner, _, _) = descriptor(&file)?;
-    if !matches!(owner.as_str(), SYSTEM | ADMINISTRATORS) {
+    let (owner, protected, aces) = descriptor(&file)?;
+    if !readable_result(&owner, protected, &aces, &sid, links(&file)?) {
         return Err(denied());
     }
     let mut content = Vec::new();
@@ -332,6 +348,28 @@ mod tests {
             true,
             &exact()[..2],
             USER
+        ));
+    }
+
+    #[test]
+    fn the_reader_wants_the_written_descriptor_and_one_link() {
+        assert!(readable_result(ADMINISTRATORS, true, &exact(), USER, 1));
+        // A hard link to another file.
+        assert!(!readable_result(ADMINISTRATORS, true, &exact(), USER, 2));
+        // A file owned by SYSTEM with another DACL (any system file).
+        let system_file = vec![
+            ace(SYSTEM, FILE_ALL),
+            ace(ADMINISTRATORS, FILE_ALL),
+            ace("S-1-5-32-545", FILE_READ),
+        ];
+        assert!(!readable_result(SYSTEM, true, &system_file, USER, 1));
+        // Another user's result.
+        assert!(!readable_result(
+            ADMINISTRATORS,
+            true,
+            &exact(),
+            "S-1-5-21-1-2-3-1002",
+            1
         ));
     }
 

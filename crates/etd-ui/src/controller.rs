@@ -382,7 +382,10 @@ impl UiController {
             cx.update(|cx| {
                 ctrl.model.update(cx, |m, cx| {
                     let (status, details) = match result {
-                        Ok(done) => (InstallStatus::Succeeded, done.left_in_place),
+                        Ok(done) => {
+                            m.cleanup_done_text = Some(done.user_text());
+                            (InstallStatus::Succeeded, done.details())
+                        }
                         Err(error) => (InstallStatus::Failed(error.user_text()), error.details()),
                     };
                     m.cleanup_status = Some(status);

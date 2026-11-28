@@ -557,7 +557,10 @@ impl CleanupResults for Written<'_> {
                 "reason": "fw_unavailable",
                 "windows_build": "26300"
             }],
-            "left_in_place": ["left in place: driver service wintun; found, not proven ours"]
+            "left_in_place": [{
+                "standing": "not_proven_ours",
+                "text": "left in place: driver service wintun; found, not proven ours"
+            }]
         });
         Ok(serde_json::to_vec(&document).unwrap())
     }
@@ -635,11 +638,14 @@ fn a_failed_clean_up_names_the_cause_it_reported() {
         exit_code: 0,
         nonce: None,
     };
+    let done = reclaim_session_leftovers(&world, &program(), false, second, &written).unwrap();
     assert_eq!(
-        reclaim_session_leftovers(&world, &program(), false, second, &written)
-            .unwrap()
-            .left_in_place,
+        done.details(),
         ["left in place: driver service wintun; found, not proven ours"]
+    );
+    assert_eq!(
+        done.user_text(),
+        "Leftovers cleaned up. Press Connect to start again. 1 item EasyTier couldn't prove was its own was left in place. See Details."
     );
 }
 

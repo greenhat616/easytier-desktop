@@ -401,7 +401,9 @@ invoking user's SID. It contains:
   `candidate`, `conflict`, `generation` or `sweep_unverified`, the last with the sweep
   part, the firewall reason code, the Windows build and the rule when the note names
   them; or the refusal or error;
-- the "left in place" lines.
+- the "left in place" items, each with its standing (not proven ours, shared driver,
+  pre-existing driver);
+- counts of causes and items left out to fit (`omitted`, `left_omitted`).
 
 Nothing else goes in: no credentials or observations. With `--all-users` it holds other
 users' SIDs, instance ids and paths, readable by the invoking administrator's

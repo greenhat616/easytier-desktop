@@ -12,7 +12,8 @@
 //!
 //! Format (version 1, written by etd-host `cleanup_result`):
 //! `{"version":1,"nonce":"<32 hex>","exit_code":N,"causes":[{"class":…,"text":…,
-//! "component"?,"reason"?,"windows_build"?,"subject"?}],"left_in_place":["…"]}`.
+//! "component"?,"reason"?,"windows_build"?,"subject"?}],"omitted"?:N,
+//! "left_in_place":[{"standing":…,"text":…}],"left_omitted"?:N}`.
 use serde::Deserialize;
 
 /// The format this UI reads.
@@ -55,6 +56,27 @@ struct RawCause {
     subject: Option<String>,
 }
 
+/// Why an object was left in place (the closed set etd-host writes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftStanding {
+    /// Found by EasyTier's prefix or a shared name only: not proven
+    /// EasyTier's own.
+    NotProvenOurs,
+    /// A shared driver service (wintun, WinDivert) EasyTier installed.
+    SharedDriver,
+    /// A shared driver service that already existed or is another
+    /// program's.
+    PreexistingDriver,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLeft {
+    standing: LeftStanding,
+    text: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawResult {
@@ -62,7 +84,86 @@ struct RawResult {
     nonce: String,
     exit_code: u32,
     causes: Vec<RawCause>,
-    left_in_place: Vec<String>,
+    #[serde(default)]
+    omitted: u32,
+    left_in_place: Vec<RawLeft>,
+    #[serde(default)]
+    left_omitted: u32,
+}
+
+/// The most causes or left-in-place items kept from one document (etd-host
+/// writes at most 100 of each).
+const MAX_ITEMS: usize = 200;
+
+/// One object left in place, cleaned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftItem {
+    pub standing: LeftStanding,
+    pub text: String,
+}
+
+/// What a finished clean-up left in place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftInPlace {
+    pub items: Vec<LeftItem>,
+    /// Items the clean-up counted but left out of its result.
+    pub omitted: usize,
+}
+
+impl LeftInPlace {
+    fn count(&self, standings: &[LeftStanding]) -> usize {
+        self.items
+            .iter()
+            .filter(|item| standings.contains(&item.standing))
+            .count()
+    }
+
+    /// The sentences after "Leftovers cleaned up.", by standing (opus
+    /// msg#2353 m2): only shared drivers are "also used by other
+    /// software"; the rest EasyTier could not prove were its own.
+    pub fn summary(&self) -> Option<String> {
+        let unproven = self.count(&[LeftStanding::NotProvenOurs]);
+        let shared = self.count(&[LeftStanding::SharedDriver, LeftStanding::PreexistingDriver]);
+        let mut sentences = Vec::new();
+        if unproven > 0 {
+            sentences.push(format!(
+                "{} EasyTier couldn't prove {} its own {} left in place.",
+                plural(unproven, "item", "items"),
+                if unproven == 1 { "was" } else { "were" },
+                if unproven == 1 { "was" } else { "were" },
+            ));
+        }
+        if shared > 0 {
+            sentences.push(format!(
+                "{} also used by other software {} left in place.",
+                plural(shared, "shared driver", "shared drivers"),
+                if shared == 1 { "was" } else { "were" },
+            ));
+        }
+        if self.omitted > 0 {
+            sentences.push(format!(
+                "{} more {} not listed.",
+                self.omitted,
+                if self.omitted == 1 { "was" } else { "were" },
+            ));
+        }
+        (!sentences.is_empty()).then(|| format!("{} See Details.", sentences.join(" ")))
+    }
+
+    /// One line per item, for Details.
+    pub fn details(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| item.text.clone())
+            .take(MAX_DETAILS)
+            .collect();
+        let hidden = self.items.len() - lines.len() + self.omitted;
+        if hidden > 0 {
+            lines.push(format!("… and {hidden} more"));
+        }
+        lines
+    }
 }
 
 /// One reason, cleaned.
@@ -83,8 +184,13 @@ pub struct Cause {
 /// The causes and the left-in-place lines of one clean-up run, cleaned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupReport {
+    /// Every cause the document holds (the headline counts all of them;
+    /// only Details is capped, opus msg#2353 m1).
     pub causes: Vec<Cause>,
-    pub left_in_place: Vec<String>,
+    /// Causes the clean-up counted but left out of its result: nothing is
+    /// claimed about them.
+    pub omitted: usize,
+    pub left_in_place: LeftInPlace,
     /// Only the current user's ledger was judged (not `--all-users`), so
     /// "its records are all closed" can be proven.
     pub own_ledger_only: bool,
@@ -142,10 +248,12 @@ pub fn parse(
     if raw.version != VERSION || raw.nonce != nonce || raw.exit_code != exit_code {
         return None;
     }
+    let kept = raw.causes.len().min(MAX_ITEMS);
+    let omitted = raw.causes.len() - kept + raw.omitted as usize;
     let causes = raw
         .causes
         .into_iter()
-        .take(MAX_DETAILS)
+        .take(MAX_ITEMS)
         .map(|cause| Cause {
             class: cause.class,
             text: clean(&cause.text),
@@ -155,14 +263,22 @@ pub fn parse(
             subject: cause.subject.map(|s| clean(&s)).filter(|s| !s.is_empty()),
         })
         .collect();
-    let left_in_place = raw
-        .left_in_place
-        .iter()
-        .take(MAX_DETAILS)
-        .map(|line| clean(line))
-        .collect();
+    let left_kept = raw.left_in_place.len().min(MAX_ITEMS);
+    let left_in_place = LeftInPlace {
+        omitted: raw.left_in_place.len() - left_kept + raw.left_omitted as usize,
+        items: raw
+            .left_in_place
+            .into_iter()
+            .take(MAX_ITEMS)
+            .map(|item| LeftItem {
+                standing: item.standing,
+                text: clean(&item.text),
+            })
+            .collect(),
+    };
     Some(CleanupReport {
         causes,
+        omitted,
         left_in_place,
         own_ledger_only,
     })
@@ -233,7 +349,7 @@ impl CleanupReport {
                 "{} EasyTier made could not be undone yet; they stay on record, and the next Clean Up or Connect retries them.",
                 plural(records, "network change", "network changes")
             ));
-        } else if self.own_ledger_only && failed == 0 {
+        } else if self.own_ledger_only && failed == 0 && self.omitted == 0 {
             sentences.push("EasyTier's records of its own network changes are all closed.".into());
         }
         let candidates = self.count(&[CauseClass::Candidate]);
@@ -263,6 +379,17 @@ impl CleanupReport {
                 _ => (),
             }
         }
+        if self.omitted > 0 {
+            sentences.push(format!(
+                "{} more {} not recorded; see Details.",
+                self.omitted,
+                if self.omitted == 1 {
+                    "reason was"
+                } else {
+                    "reasons were"
+                },
+            ));
+        }
         sentences.dedup();
         Some(sentences.join(" "))
     }
@@ -279,12 +406,18 @@ impl CleanupReport {
             CauseClass::Refused => "Refused",
             CauseClass::Error => "Error",
         };
-        self.causes
+        let mut lines: Vec<String> = self
+            .causes
             .iter()
             .map(|cause| format!("{}: {}", label(cause.class), cause.text))
-            .chain(self.left_in_place.iter().cloned())
             .take(MAX_DETAILS)
-            .collect()
+            .collect();
+        let hidden = self.causes.len() - lines.len() + self.omitted;
+        if hidden > 0 {
+            lines.push(format!("… and {hidden} more reasons"));
+        }
+        lines.extend(self.left_in_place.details());
+        lines
     }
 }
 
@@ -296,7 +429,7 @@ mod tests {
 
     /// What etd-host writes for the human's machine (msg#2320); the same
     /// document as etd-host's `the_document_is_the_one_the_ui_reads`.
-    const SMOKE: &str = r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","exit_code":1,"causes":[{"class":"sweep_unverified","text":"sweep failed: indeterminate: Windows sweep class firewall failed: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed","component":"firewall","windows_build":"10.0.26300"}],"left_in_place":["left in place: driver service wintun; found, not proven ours"]}"#;
+    const SMOKE: &str = r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","exit_code":1,"causes":[{"class":"sweep_unverified","text":"sweep failed: indeterminate: Windows sweep class firewall failed: firewall cleanup not supported on this Windows build: 10.0.26300 is not listed","component":"firewall","windows_build":"10.0.26300"}],"left_in_place":[{"standing":"not_proven_ours","text":"left in place: driver service wintun; found, not proven ours"}]}"#;
 
     #[test]
     fn the_smoke_machines_result_names_the_firewall_and_the_build() {
@@ -377,13 +510,21 @@ mod tests {
                 .unwrap()
                 .contains("Part of the clean-up couldn't be checked")
         );
-        // Many causes: Details is capped.
+        // Many left-in-place items: Details is capped and says so.
         let many = SMOKE.replace(
             r#""left_in_place":["#,
-            &format!(r#""left_in_place":[{}"#, r#""x","#.repeat(200)),
+            &format!(
+                r#""left_in_place":[{}"#,
+                r#"{"standing":"shared_driver","text":"x"},"#.repeat(150)
+            ),
         );
         let report = parse(many.as_bytes(), NONCE, 1, true).unwrap();
-        assert_eq!(report.details().len(), MAX_DETAILS);
+        let details = report.left_in_place.details();
+        assert_eq!(details.len(), MAX_DETAILS + 1);
+        assert_eq!(details.last().unwrap(), "… and 101 more");
+        // An unknown standing rejects the document.
+        let odd = SMOKE.replace("not_proven_ours", "ours");
+        assert!(parse(odd.as_bytes(), NONCE, 1, true).is_none());
     }
 
     #[test]
@@ -443,7 +584,8 @@ mod tests {
                     subject: None,
                 })
                 .collect(),
-            left_in_place: Vec::new(),
+            omitted: 0,
+            left_in_place: LeftInPlace::default(),
             own_ledger_only: true,
         };
         let open = report(&[CauseClass::OpenRecord, CauseClass::Generation])
@@ -462,6 +604,98 @@ mod tests {
             "{candidate}"
         );
         assert_eq!(report(&[]).headline(), None);
+    }
+
+    /// opus msg#2353 m1: 61 candidates, then a generation and a firewall
+    /// part: counted from the whole list, never "all closed".
+    #[test]
+    fn the_headline_counts_every_cause_not_only_the_shown_ones() {
+        let cause = |class: &str| serde_json::json!({ "class": class, "text": "x" });
+        let mut causes: Vec<_> = (0..61).map(|_| cause("candidate")).collect();
+        causes.push(cause("generation"));
+        causes.push(serde_json::json!({
+            "class": "sweep_unverified",
+            "text": "sweep failed",
+            "component": "firewall",
+            "reason": "fw_timeout"
+        }));
+        let document = serde_json::json!({
+            "version": 1,
+            "nonce": NONCE,
+            "exit_code": 1,
+            "causes": causes,
+            "left_in_place": []
+        });
+        let report = parse(document.to_string().as_bytes(), NONCE, 1, true).unwrap();
+        let headline = report.headline().unwrap();
+        assert!(!headline.contains("all closed"), "{headline}");
+        assert!(
+            headline.starts_with("1 network change EasyTier made"),
+            "{headline}"
+        );
+        assert!(headline.contains("61 objects named"), "{headline}");
+        assert!(
+            headline.contains("Windows Firewall didn't answer in time"),
+            "{headline}"
+        );
+        assert!(!headline.contains("error"), "{headline}");
+        let details = report.details();
+        assert_eq!(details.len(), MAX_DETAILS + 1);
+        assert_eq!(details.last().unwrap(), "… and 13 more reasons");
+
+        // Causes the clean-up left out: no claim about them, and not an
+        // error either.
+        let mut document = document;
+        document["causes"] = serde_json::json!([cause("candidate")]);
+        document["omitted"] = serde_json::json!(5);
+        let report = parse(document.to_string().as_bytes(), NONCE, 1, true).unwrap();
+        let headline = report.headline().unwrap();
+        assert!(
+            !headline.contains("all closed") && !headline.contains("error"),
+            "{headline}"
+        );
+        assert!(
+            headline.contains("5 more reasons were not recorded"),
+            "{headline}"
+        );
+    }
+
+    /// opus msg#2353 m2: what was left in place is worded by standing.
+    #[test]
+    fn what_was_left_in_place_is_worded_by_standing() {
+        let left = |standings: &[LeftStanding]| LeftInPlace {
+            items: standings
+                .iter()
+                .map(|&standing| LeftItem {
+                    standing,
+                    text: "x".into(),
+                })
+                .collect(),
+            omitted: 0,
+        };
+        assert_eq!(left(&[]).summary(), None);
+        assert_eq!(
+            left(&[LeftStanding::NotProvenOurs, LeftStanding::NotProvenOurs])
+                .summary()
+                .unwrap(),
+            "2 items EasyTier couldn't prove were its own were left in place. See Details."
+        );
+        assert_eq!(
+            left(&[
+                LeftStanding::SharedDriver,
+                LeftStanding::NotProvenOurs,
+                LeftStanding::PreexistingDriver
+            ])
+            .summary()
+            .unwrap(),
+            "1 item EasyTier couldn't prove was its own was left in place. 2 shared drivers also used by other software were left in place. See Details."
+        );
+        assert!(
+            !left(&[LeftStanding::NotProvenOurs])
+                .summary()
+                .unwrap()
+                .contains("other software")
+        );
     }
 
     #[test]

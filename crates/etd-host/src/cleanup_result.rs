@@ -10,8 +10,9 @@
 //! `"component"` and `"windows_build"` when known. Classes: `open_record`,
 //! `candidate`, `conflict`, `generation`, `sweep_unverified`, `refused`,
 //! `error`. The UI (etd-app `cleanup_report`) rejects anything else.
-// main.rs uses the writer; tests that include host.rs do not.
-#![cfg_attr(test, allow(dead_code))]
+// main.rs uses the writer on Windows only (the elevated session form);
+// tests that include host.rs do not use it.
+#![cfg_attr(any(test, not(windows)), allow(dead_code))]
 use super::SessionRefusal;
 use serde::Serialize;
 use std::sync::Mutex;

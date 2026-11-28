@@ -10,7 +10,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use etd_app::launcher_session::{CleanupDone, CleanupError, CleanupResults};
+#[cfg(windows)]
+use etd_app::launcher_session::CleanupResults;
+use etd_app::launcher_session::{CleanupDone, CleanupError};
 use etd_app::{
     AppServices, HostClientFactory, HostLauncher, HostTarget, LaunchError, ProfileStore,
     launcher_session::{ElevationStarter, UiElevation},

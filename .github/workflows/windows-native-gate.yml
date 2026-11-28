@@ -54,6 +54,10 @@ jobs:
           cargo xtask fetch-cores --target host --bundle target/debug/cores
           cargo nextest list --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_native_parity --test windows_fence
           cargo nextest list --locked --profile privileged -p etd-host --run-ignored only --test install_roundtrip
+      # doc#27: each image's store judged by the self-check as if its build
+      # were unlisted (child process, image pin, job). Read-only.
+      - name: Firewall self-check of this image
+        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck --no-fail-fast --success-output immediate
       - name: Fetch Process Monitor
         id: procmon
         shell: pwsh

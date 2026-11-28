@@ -1031,17 +1031,57 @@ fn image_path(observation: Option<&Observation>) -> Option<String> {
         .and_then(|v| v["image_path"].as_str().map(str::to_owned))
 }
 
-/// A shared driver service a purge leaves in place: a candidate (ours to
-/// list, never to delete), or a conflict (it already existed or belongs to
-/// other software).
+/// What a reclaim leaves in place and lists: in a purge, a shared driver
+/// service, as a candidate (ours to list, never to delete) or a conflict (it
+/// already existed or belongs to other software); outside a purge, an object
+/// the sweep found that this ledger cannot prove its own.
 #[derive(Debug, Clone, PartialEq)]
 struct LeftInPlace {
     /// Candidate or conflict id of its record, for closing it (KEEP);
-    /// `None` for a driver the sweep found without a record.
+    /// `None` for an object the sweep found without a record.
     record: Option<String>,
+    kind: EffectKind,
     key: ObjectKey,
     observation: Option<Observation>,
-    preexisting: bool,
+    standing: Standing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// A shared driver service of ours (a purge).
+    SharedDriver,
+    /// A shared driver service that already existed or belongs to other
+    /// software (a purge).
+    PreexistingDriver,
+    /// Swept outside a purge by our product prefix or a shared name only:
+    /// possibly another installation's or other software's.
+    NotProvenOurs,
+}
+
+/// A swept object only our product prefix, or a name other software shares
+/// (`wintun`, `WinDivert`, upstream EasyTier's MagicDNS key), points at: no
+/// record of this ledger names it and no name was derived from this
+/// installation, so it may be another installation's or other software's.
+/// Program firewall rules are excluded: the sweep finds them only under this
+/// root's own kernel store, which proves them ours.
+fn not_proven_ours(candidate: &Candidate) -> bool {
+    candidate.source == CandidateSource::Swept(etd_sysfx::FoundBy::PrefixOnly)
+        && candidate.kind != EffectKind::WinProgramFirewallRule
+}
+
+/// An object as a person reads it in the CLI output.
+fn object_text(key: &ObjectKey) -> String {
+    match key {
+        ObjectKey::Service { name } => format!("service {name}"),
+        ObjectKey::Registry { key, value: None } => format!("registry key {key}"),
+        ObjectKey::Registry {
+            key,
+            value: Some(value),
+        } => format!("registry value {key}\\{value}"),
+        ObjectKey::Rule { name, .. } => format!("firewall rule {name}"),
+        ObjectKey::NetworkProfile { profile_name } => format!("network profile {profile_name}"),
+        other => format!("{other:?}"),
+    }
 }
 
 /// What to tell about a shared driver left in place. The image path comes
@@ -1050,6 +1090,13 @@ struct LeftInPlace {
 /// its file (topic#40 msg#1390).
 async fn left_in_place(item: &LeftInPlace, observer: &dyn SystemObserver) -> String {
     let (key, observation) = (&item.key, item.observation.as_ref());
+    if item.standing == Standing::NotProvenOurs {
+        return format!(
+            "left in place: {} {}; found, not proven ours (another installation or other software)",
+            item.kind,
+            object_text(key)
+        );
+    }
     let name = match key {
         ObjectKey::Service { name } => name.clone(),
         other => format!("{other:?}"),
@@ -1076,7 +1123,7 @@ async fn left_in_place(item: &LeftInPlace, observer: &dyn SystemObserver) -> Str
             Err(_) => "unknown (query timed out)".into(),
         },
     };
-    if item.preexisting {
+    if item.standing == Standing::PreexistingDriver {
         format!(
             "left in place: pre-existing shared driver service {name} image {image}; it belongs to other software"
         )
@@ -1096,9 +1143,12 @@ const IMAGE_LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 /// services (Product scope): we never delete one, so a candidate (ruling
 /// topic#40 msg#1279) and a conflict, a driver that already existed or
 /// belongs to other software (msg#1453), are listed and their records
-/// closed. Any other candidate, any other conflict, any other open record,
-/// an unclosed generation or a failed sweep still blocks, so ownership data
-/// stays for a retry.
+/// closed. Outside a purge only what this ledger owns or can prove is judged
+/// (the ES ownership rule, topic#51 msg#2302): a swept object
+/// [`not_proven_ours`] is listed and left in place, and stays in the Reclaim
+/// Report for an administrator. Any other candidate, any other conflict, any
+/// other open record, an unclosed generation or a failed sweep still blocks,
+/// so ownership data stays for a retry.
 fn reclaim_outcome(
     report: &ReclaimReport,
     open: &[Effect],
@@ -1108,6 +1158,9 @@ fn reclaim_outcome(
     let (shared, candidates): (Vec<_>, Vec<_>) = report.candidates.iter().partition(|c| {
         purge && (shared_driver(c.kind, c.scope.as_ref()) || swept_shared_driver(c))
     });
+    let (unproven, candidates): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|c| !purge && not_proven_ours(c));
     let (preexisting, conflicts): (Vec<_>, Vec<_>) = report.conflicts.iter().partition(|c| {
         purge
             && record(&c.effect).is_some_and(|e| {
@@ -1137,17 +1190,19 @@ fn reclaim_outcome(
         .iter()
         .map(|c| LeftInPlace {
             record: Some(c.id.clone()),
+            kind: c.kind,
             key: c.key.clone(),
             observation: record(&c.effect).and_then(|e| e.observation.clone()),
-            preexisting: true,
+            standing: Standing::PreexistingDriver,
         })
         .collect();
     for c in shared {
         let item = LeftInPlace {
             record: matches!(c.source, CandidateSource::PlannedRecord { .. }).then(|| c.id.clone()),
+            kind: c.kind,
             key: c.key.clone(),
             observation: c.observation.clone(),
-            preexisting: false,
+            standing: Standing::SharedDriver,
         };
         // A swept driver that a record already names is told once (service
         // names are case-insensitive).
@@ -1157,6 +1212,14 @@ fn reclaim_outcome(
         }
         left.push(item);
     }
+    // No record: nothing is closed; the next sweep finds them again.
+    left.extend(unproven.into_iter().map(|c| LeftInPlace {
+        record: None,
+        kind: c.kind,
+        key: c.key.clone(),
+        observation: c.observation.clone(),
+        standing: Standing::NotProvenOurs,
+    }));
     Ok(left)
 }
 
@@ -1740,7 +1803,7 @@ mod reclaim_outcome_tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].key, driver("wintun"));
         assert_eq!(left[0].record.as_deref(), Some("1"));
-        assert!(!left[0].preexisting);
+        assert_eq!(left[0].standing, Standing::SharedDriver);
     }
 
     /// An observer that only answers driver lookups, as told (`None`:
@@ -1780,9 +1843,14 @@ mod reclaim_outcome_tests {
     fn item(observation: Option<Observation>, preexisting: bool) -> LeftInPlace {
         LeftInPlace {
             record: Some("1".into()),
+            kind: EffectKind::Driver,
             key: driver("wintun"),
             observation,
-            preexisting,
+            standing: if preexisting {
+                Standing::PreexistingDriver
+            } else {
+                Standing::SharedDriver
+            },
         }
     }
 
@@ -1868,7 +1936,7 @@ mod reclaim_outcome_tests {
             Some("c7"),
             "closed through its conflict id"
         );
-        assert!(left[0].preexisting);
+        assert_eq!(left[0].standing, Standing::PreexistingDriver);
         let unused = Drivers(Some(Err(ObserveError::Os {
             code: 1,
             message: "not asked".into(),
@@ -1993,9 +2061,118 @@ mod reclaim_outcome_tests {
         let left = reclaim_outcome(&both, std::slice::from_ref(&held), true).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].record.as_deref(), Some("c7"));
-        // Only the shared names, only in a purge.
+        // Only the shared names, in a purge.
         assert!(reclaim_outcome(&report(vec![swept("tap0901")]), &[], true).is_err());
-        assert!(reclaim_outcome(&report(vec![swept("wintun")]), &[], false).is_err());
+    }
+
+    fn swept_by(origin: etd_sysfx::FoundBy, kind: EffectKind, key: ObjectKey) -> Candidate {
+        Candidate {
+            id: format!("swept-{key:?}"),
+            kind,
+            key,
+            scope: None,
+            observation: None,
+            source: CandidateSource::Swept(origin),
+        }
+    }
+
+    fn magic_dns() -> ObjectKey {
+        ObjectKey::Registry {
+            key: r"HKLM\SOFTWARE\EasyTier\MagicDNS".into(),
+            value: None,
+        }
+    }
+
+    /// The smoke test's step 4 (topic#51 msg#2290): a session clean-up on a
+    /// machine with other software's wintun service and upstream EasyTier's
+    /// MagicDNS key. Outside a purge, what only our prefix or a shared name
+    /// points at is listed, left in place and does not block (msg#2302).
+    #[tokio::test]
+    async fn outside_a_purge_objects_not_proven_ours_are_listed_and_do_not_block() {
+        use etd_sysfx::FoundBy;
+        let prefixed_rule = ObjectKey::Rule {
+            name: "EasyTier etd0a1b2c3d - Inbound".into(),
+            group: Some("EasyTier".into()),
+        };
+        let found = report(vec![
+            swept_by(FoundBy::PrefixOnly, EffectKind::Driver, driver("wintun")),
+            swept_by(
+                FoundBy::PrefixOnly,
+                EffectKind::WinMagicDnsRecovery,
+                magic_dns(),
+            ),
+            swept_by(
+                FoundBy::PrefixOnly,
+                EffectKind::WinFirewallRule,
+                prefixed_rule,
+            ),
+        ]);
+        let left = reclaim_outcome(&found, &[], false).unwrap();
+        assert_eq!(left.len(), 3);
+        assert!(
+            left.iter()
+                .all(|item| item.standing == Standing::NotProvenOurs && item.record.is_none())
+        );
+        let unused = Drivers(Some(Err(ObserveError::Os {
+            code: 1,
+            message: "not asked".into(),
+        })));
+        assert_eq!(
+            left_in_place(&left[0], &unused).await,
+            format!(
+                "left in place: {} service wintun; found, not proven ours (another installation or other software)",
+                EffectKind::Driver
+            )
+        );
+        let magic = left_in_place(&left[1], &unused).await;
+        assert!(
+            magic.contains(r"registry key HKLM\SOFTWARE\EasyTier\MagicDNS")
+                && magic.contains("not proven ours"),
+            "{magic}"
+        );
+
+        // A purge stays strict: a non-driver object found by prefix blocks.
+        assert!(reclaim_outcome(&found, &[], true).is_err());
+    }
+
+    #[test]
+    fn outside_a_purge_what_this_ledger_owns_or_can_prove_still_blocks() {
+        use etd_sysfx::FoundBy;
+        let instance = etd_contract::InstanceId::from("a");
+        let registry = ObjectKey::Registry {
+            key: r"HKLM\SYSTEM\x\{guid}".into(),
+            value: Some("v".into()),
+        };
+        // A name derived from this installation's key and repair index.
+        let derived = swept_by(
+            FoundBy::DerivedName { instance },
+            EffectKind::WinRegistryValue,
+            registry,
+        );
+        assert!(reclaim_outcome(&report(vec![derived]), &[], false).is_err());
+        // An exclusive-container object that could not be removed.
+        let fence = swept_by(
+            FoundBy::ExclusiveContainer,
+            EffectKind::WinFenceFilter,
+            ObjectKey::Service {
+                name: "filter".into(),
+            },
+        );
+        assert!(reclaim_outcome(&report(vec![fence]), &[], false).is_err());
+        // A program rule under this root's own kernel store.
+        let program_rule = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinProgramFirewallRule,
+            ObjectKey::Rule {
+                name: r"EasyTier C:\cores\x\easytier-core.exe (Inbound)".into(),
+                group: Some("EasyTier".into()),
+            },
+        );
+        assert!(reclaim_outcome(&report(vec![program_rule]), &[], false).is_err());
+        // A failed sweep.
+        let mut failed = report(Vec::new());
+        failed.notes.push("sweep failed: indeterminate".into());
+        assert!(reclaim_outcome(&failed, &[], false).is_err());
     }
 }
 

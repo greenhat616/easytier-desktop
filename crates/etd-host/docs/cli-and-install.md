@@ -364,7 +364,13 @@ an installation it did not make.
 `reclaim` opens the ledger under the singleton lock (plus the maintenance lock in
 service mode) and runs `reclaim_all`: scope `Instances`, or `Everything` with
 `--purge` (which first commits a `PurgeAll`). It prints the report and fails with
-"reclaim incomplete" if anything remains. `--all` is the required explicit switch
+"reclaim incomplete" if anything remains. Without `--purge` it judges only what
+its ledger owns or can prove (in every mode, topic#51 msg#2302): an object the
+sweep found by our product prefix or a shared name alone (a `wintun` or
+`WinDivert` service, upstream EasyTier's MagicDNS key, a prefixed interface, rule
+or profile no record and no derived name points at) is printed as "left in place
+… found, not proven ours" and stays in the Reclaim Report for an administrator;
+it does not fail the command. `--purge` stays strict. `--all` is the required explicit switch
 for `--purge` (`reclaim --all --purge`, as the uninstaller calls it); without
 `--purge` it changes nothing, and every instance is reclaimed either way.
 

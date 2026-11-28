@@ -360,8 +360,33 @@ pub(super) fn thread_identity() -> Result<ProbeIdentity, WinError> {
     unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut raw) }
         .map_err(WinError::windows)?;
     let token = Handle(raw);
-    let user = sid_string(TokenUserBuffer::read(&token)?.sid())?;
-    let groups = token_info(&token, TokenGroups)?;
+    let mut identity = identity_of(&token)?;
+    let mut level = SECURITY_IMPERSONATION_LEVEL::default();
+    let mut size = 0;
+    // SAFETY: the output is a SECURITY_IMPERSONATION_LEVEL of the stated size.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenImpersonationLevel,
+            Some((&raw mut level).cast()),
+            size_of::<SECURITY_IMPERSONATION_LEVEL>() as u32,
+            &mut size,
+        )
+    }
+    .map_err(WinError::windows)?;
+    identity.impersonating = level == SecurityImpersonation;
+    Ok(identity)
+}
+
+/// This process's own token, read the same way. `impersonating` is false:
+/// it is a primary token.
+pub(super) fn process_identity() -> Result<ProbeIdentity, WinError> {
+    identity_of(&own_token(TOKEN_QUERY)?)
+}
+
+fn identity_of(token: &Handle) -> Result<ProbeIdentity, WinError> {
+    let user = sid_string(TokenUserBuffer::read(token)?.sid())?;
+    let groups = token_info(token, TokenGroups)?;
     // SAFETY: the buffer holds a TOKEN_GROUPS with GroupCount entries; the
     // SIDs point into the same buffer.
     let (admins_deny_only, admins_enabled, system_group) = unsafe {
@@ -386,7 +411,7 @@ pub(super) fn thread_identity() -> Result<ProbeIdentity, WinError> {
         )
     };
     let local_system = system_group || user == "S-1-5-18";
-    let label = token_info(&token, TokenIntegrityLevel)?;
+    let label = token_info(token, TokenIntegrityLevel)?;
     // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL whose SID points into
     // it; the last sub-authority is the integrity RID.
     let integrity = unsafe {
@@ -397,25 +422,12 @@ pub(super) fn thread_identity() -> Result<ProbeIdentity, WinError> {
         }
         *GetSidSubAuthority(sid, u32::from(count) - 1)
     };
-    let mut level = SECURITY_IMPERSONATION_LEVEL::default();
-    let mut size = 0;
-    // SAFETY: the output is a SECURITY_IMPERSONATION_LEVEL of the stated size.
-    unsafe {
-        GetTokenInformation(
-            token.0,
-            TokenImpersonationLevel,
-            Some((&raw mut level).cast()),
-            size_of::<SECURITY_IMPERSONATION_LEVEL>() as u32,
-            &mut size,
-        )
-    }
-    .map_err(WinError::windows)?;
     Ok(ProbeIdentity {
         user,
         admins_deny_only,
         admins_enabled,
         local_system,
         integrity,
-        impersonating: level == SecurityImpersonation,
+        impersonating: false,
     })
 }

@@ -13,6 +13,7 @@
 //! the child is created, as a second line.
 use super::verdict::{Counts, Verdict, count, verdict};
 use super::{Api, ListError, LoadError, Store, StoredValue, WinError};
+use crate::windows::token::HostToken;
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
 use serde_json::{Value, json};
 use std::{
@@ -56,7 +57,9 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 /// the build as unlisted; `crash` and `hang` make the child fault or stall;
 /// `checkdelay` waits before the check, `holdspawn` between holding the
 /// image and starting the child; with `token` the child says nothing unless
-/// it runs without the host's rights. Never in a product build.
+/// it runs without the host's rights; `otheruser` has somebody else signed
+/// in to the session; `openchild` checks who can open the child. Never in a
+/// product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -332,6 +335,9 @@ pub(super) fn run() -> Outcome {
     if ci("checkdelay") {
         std::thread::sleep(Duration::from_secs(4));
     }
+    if let Err(why) = same_user() {
+        return Outcome::Interrupted(why);
+    }
     let image = match hold() {
         Ok(image) => image,
         Err(why) => {
@@ -344,6 +350,120 @@ pub(super) fn run() -> Outcome {
     match spawn(image) {
         Ok(raw) => outcome(&raw),
         Err(e) => Outcome::Interrupted(format!("the check could not be started: {e}")),
+    }
+}
+
+/// Whether a host running as `own` may start the child in a session where
+/// `signed_in` is at the desktop (opus m1, msg#2369). The child runs as the
+/// host's user without that user's administrator rights. When the host is
+/// another administrator than the person signed in (their UAC prompt was
+/// answered with that administrator's password), a file the signed-in user
+/// got started would run as the administrator's account: no administrator
+/// rights, but that account's files. The service is not a person and its
+/// image is where only administrators write.
+fn user_allowed(form: HostToken, own: &str, signed_in: Option<&str>) -> bool {
+    form == HostToken::System || signed_in.is_none_or(|user| user == own)
+}
+
+fn same_user() -> Result<(), String> {
+    use crate::windows::token::{host_token, host_user, session_user};
+    let read = |e: WinError| format!("the user of this session could not be read: {}", e.message);
+    let form = host_token().map_err(read)?;
+    let own = host_user().map_err(read)?;
+    let mut signed_in = session_user().map_err(read)?;
+    if ci("otheruser") {
+        signed_in = Some("S-1-5-21-1-2-3-1001".into());
+    }
+    if user_allowed(form, &own, signed_in.as_deref()) {
+        Ok(())
+    } else {
+        Err(
+            "the check is not run by a host of another account than the one signed in to this session"
+                .into(),
+        )
+    }
+}
+
+/// What others may do with the child process and its thread (opus m2,
+/// msg#2369): SYSTEM and Administrators everything, nobody else anything,
+/// and nothing below High integrity may read or write it. The child runs as
+/// the user at Medium integrity, and by default every process of that user
+/// could open it and make it print a result of their own.
+struct Guard(::windows::Win32::Security::PSECURITY_DESCRIPTOR);
+impl Guard {
+    const SDDL: &str = "O:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)S:(ML;;NWNR;;;HI)";
+    /// `None` for a host without administrator rights, which may not name
+    /// that owner or that label; its child is no more open than itself.
+    fn new() -> io::Result<Option<Self>> {
+        use ::windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        let form = crate::windows::token::host_token().map_err(|e| io::Error::other(e.message))?;
+        if form == HostToken::Standard {
+            return Ok(None);
+        }
+        let mut descriptor = ::windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the descriptor is allocated by the call and freed in Drop.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &::windows::core::HSTRING::from(Self::SDDL),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
+        }?;
+        Ok(Some(Self(descriptor)))
+    }
+    fn attributes(&self) -> ::windows::Win32::Security::SECURITY_ATTRIBUTES {
+        ::windows::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: size_of::<::windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+impl Drop for Guard {
+    fn drop(&mut self) {
+        use ::windows::Win32::Foundation::{HLOCAL, LocalFree};
+        // SAFETY: allocated by the conversion, freed once.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
+/// A CI fixture for [`Guard`]: this host can open its child for writing to
+/// its memory, and a thread of it with the child's own kind of token (the
+/// user, Medium integrity, Administrators deny-only) cannot.
+#[cfg(feature = "ci-test-fixtures")]
+fn guard_holds(child: HANDLE) -> io::Result<()> {
+    use ::windows::Win32::{
+        Security::RevertToSelf,
+        System::Threading::{GetProcessId, OpenProcess, PROCESS_VM_WRITE, SetThreadToken},
+    };
+    let open = |pid: u32| {
+        // SAFETY: opens a process by id; the handle is closed at once.
+        unsafe { OpenProcess(PROCESS_VM_WRITE, false, pid) }.map(|handle| {
+            // SAFETY: just opened.
+            let _ = unsafe { CloseHandle(handle) };
+        })
+    };
+    // SAFETY: an open process handle.
+    let pid = unsafe { GetProcessId(child) };
+    open(pid).map_err(|e| io::Error::other(format!("ci: the host cannot open its child: {e}")))?;
+    let token = crate::windows::token::restricted_impersonation()
+        .map_err(|e| io::Error::other(e.message))?;
+    // SAFETY: an impersonation token of this process's own user.
+    unsafe { SetThreadToken(None, Some(token.0)) }?;
+    let as_user = open(pid);
+    // SAFETY: ends this thread's impersonation.
+    if unsafe { RevertToSelf() }.is_err() {
+        // Never go on as an identity that is not the host's.
+        std::process::abort();
+    }
+    match as_user {
+        Ok(()) => Err(io::Error::other(
+            "ci: the user's own token opened the child",
+        )),
+        Err(_) => Ok(()),
     }
 }
 
@@ -498,11 +618,11 @@ impl Drop for Child {
 /// wait: the child runs from the file by then.
 fn spawn(image: Held) -> io::Result<Raw> {
     use ::windows::Win32::{
-        Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
+        Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle},
         System::Threading::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-            EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, PROCESS_INFORMATION, ResumeThread,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     };
     use ::windows::core::{PCWSTR, PWSTR};
@@ -510,10 +630,29 @@ fn spawn(image: Held) -> io::Result<Raw> {
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
     let token =
         crate::windows::token::restricted_copy().map_err(|e| io::Error::other(e.message))?;
+    let guard = Guard::new()?;
+    let attributes = guard.as_ref().map(Guard::attributes);
+    let attributes = attributes.as_ref().map(std::ptr::from_ref);
     let (out, write) = io::pipe()?;
+    // The child gets a copy made for it; the pipe's own end stays as it
+    // was made and is closed here.
+    let mut copy = HANDLE::default();
+    // SAFETY: an open handle of this process, copied within it; the copy is
+    // owned below.
+    let write = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            HANDLE(write.as_raw_handle()),
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            true,
+            DUPLICATE_SAME_ACCESS,
+        )?;
+        drop(write);
+        OwnedHandle::from_raw_handle(copy.0)
+    };
     let write_handle = HANDLE(write.as_raw_handle());
-    // SAFETY: an open handle of this process.
-    unsafe { SetHandleInformation(write_handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }?;
     let mut inherit = Inherit::only(write_handle)?;
 
     let application = wide(image.path.as_os_str());
@@ -548,16 +687,17 @@ fn spawn(image: Held) -> io::Result<Raw> {
     let job = Job::new()?;
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: every buffer outlives the call and the command line is
-    // mutable, as the call requires; the token is a restricted copy of this
-    // process's primary token; `startup` is the extended structure the flag
+    // mutable, as the call requires; the security attributes point at
+    // `guard`, which lives to the end of this function; the token is a
+    // restricted copy of this process's primary token; `startup` is the extended structure the flag
     // announces; the returned handles are taken over below.
     unsafe {
         CreateProcessAsUserW(
             Some(token.0),
             PCWSTR(application.as_ptr()),
             Some(PWSTR(command_line.as_mut_ptr())),
-            None,
-            None,
+            attributes,
+            attributes,
             true,
             CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT
@@ -586,21 +726,29 @@ fn spawn(image: Held) -> io::Result<Raw> {
         return Err(io::Error::last_os_error());
     }
     drop(thread);
-    let reader = std::thread::Builder::new()
+    #[cfg(feature = "ci-test-fixtures")]
+    if ci("openchild") {
+        guard_holds(child.handle())?;
+    }
+    let (done, read) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
         .name("etd-fw-check".into())
         .spawn(move || {
             let mut buffer = Vec::new();
             let _ = out.take(MAX_OUTPUT as u64 + 1).read_to_end(&mut buffer);
-            buffer
+            let _ = done.send(buffer);
         })?;
     let exit = child.wait(Instant::now() + LIMIT);
     // Ends the child if it still runs, and with it the pipe.
     drop(child);
     drop(job);
-    Ok(Raw {
-        exit,
-        out: reader.join().unwrap_or_default(),
-    })
+    // The pipe ends with the child, unless another process started by this
+    // host in the instant the copy existed inherited it too (opus n1). Then
+    // the read is left behind, and nothing counts as read.
+    let out = read
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
+    Ok(Raw { exit, out })
 }
 
 // ---- The image the child is started from (opus B1 msg#2348, B2 msg#2357) ----
@@ -855,6 +1003,19 @@ mod tests {
         for code in [50, 87, 1745, 1783, 5, 1460, 14, -1] {
             assert_eq!(kind(code), Kind::CouldNotCheck);
         }
+    }
+
+    /// m1: the host of another account than the one at the desktop does
+    /// not start the child; the service, and a session nobody is signed in
+    /// to, do.
+    #[test]
+    fn a_host_of_another_account_does_not_check() {
+        let (alice, bob) = ("S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002");
+        assert!(user_allowed(HostToken::Elevated, alice, Some(alice)));
+        assert!(!user_allowed(HostToken::Elevated, alice, Some(bob)));
+        assert!(!user_allowed(HostToken::Standard, alice, Some(bob)));
+        assert!(user_allowed(HostToken::Elevated, alice, None));
+        assert!(user_allowed(HostToken::System, "S-1-5-18", Some(bob)));
     }
 
     /// The child is started only from the file this process runs from.

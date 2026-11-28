@@ -1,7 +1,7 @@
 //! The firewall self-check of an unlisted Windows build, with the real
 //! FirewallAPI.dll and the real child process, on disposable Windows CI
-//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357, and B3,
-//! msg#2365). Every test starts host processes and reads the firewall store,
+//! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357, B3,
+//! msg#2365, m1 and m2, msg#2369). Every test starts host processes and reads the firewall store,
 //! read-only; nothing is changed.
 //!
 //! The runner images are listed builds, so `ETD_CI_FW=unlisted` (a
@@ -435,4 +435,38 @@ fn a_renamed_running_image_gives_a_verdict_or_none() {
         }
     }
     println!("{verdicts} verdicts, {none} without");
+}
+
+/// m2 (opus, msg#2369): the user's other processes cannot open the child.
+/// With `openchild` the host tries, once as itself (which must work) and
+/// once on a thread with the user's own Medium token (which must not), and
+/// gives no verdict unless both are so. The child still answers.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn the_user_s_own_token_cannot_open_the_child() {
+    let image = Image::new();
+    let (line, _) = image.line("unlisted,openchild,token");
+    println!("{line}");
+    assert!(
+        line.starts_with("Firewall cleanup: supported (self-checked: T="),
+        "{line}"
+    );
+    let (plain, _) = image.line("unlisted");
+    assert_eq!(counts(&line), counts(&plain), "{line} / {plain}");
+}
+
+/// m1 (opus, msg#2369): a host of another account than the one signed in
+/// to its session does not run the check. `otheruser` has somebody else
+/// signed in.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn a_host_of_another_account_does_not_run_the_check() {
+    let (line, took) = Image::new().line("unlisted,otheruser");
+    println!("{line}");
+    assert!(
+        line.starts_with("Firewall cleanup: undetermined: fw_check_interrupted build="),
+        "{line}"
+    );
+    assert!(line.contains("another account"), "{line}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }

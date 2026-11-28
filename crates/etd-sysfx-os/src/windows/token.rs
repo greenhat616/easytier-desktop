@@ -13,8 +13,8 @@ use ::windows::{
             },
             CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
             GetSecurityDescriptorDacl, GetSidSubAuthority, GetSidSubAuthorityCount,
-            GetTokenInformation, IsWellKnownSid, PSECURITY_DESCRIPTOR, PSID,
-            SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+            GetTokenInformation, IsWellKnownSid, LookupAccountNameW, PSECURITY_DESCRIPTOR, PSID,
+            SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SID_NAME_USE,
             SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
             TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_IMPERSONATE,
             TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
@@ -137,6 +137,87 @@ pub(super) fn host_token() -> Result<HostToken, WinError> {
 /// The current process's user SID in string form.
 pub(super) fn host_user() -> Result<String, WinError> {
     sid_string(TokenUserBuffer::read(&own_token(TOKEN_QUERY)?)?.sid())
+}
+
+#[link(name = "wtsapi32")]
+unsafe extern "system" {
+    fn WTSQuerySessionInformationW(
+        server: HANDLE,
+        session: u32,
+        class: i32,
+        buffer: *mut *mut u16,
+        bytes: *mut u32,
+    ) -> i32;
+    fn WTSFreeMemory(memory: *mut std::ffi::c_void);
+}
+/// WTS_CURRENT_SESSION.
+const THIS_SESSION: u32 = u32::MAX;
+/// WTS_INFO_CLASS: WTSUserName and WTSDomainName.
+const SESSION_USER_NAME: i32 = 5;
+const SESSION_DOMAIN_NAME: i32 = 7;
+
+/// A string the terminal services keep about this process's session.
+fn session_text(class: i32) -> Result<String, WinError> {
+    let mut buffer = std::ptr::null_mut::<u16>();
+    let mut bytes = 0u32;
+    // SAFETY: the local server and this session; the call allocates the
+    // buffer, which is freed below.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            HANDLE::default(),
+            THIS_SESSION,
+            class,
+            &mut buffer,
+            &mut bytes,
+        )
+    };
+    if ok == 0 || buffer.is_null() {
+        return Err(WinError::windows(::windows::core::Error::from_thread()));
+    }
+    // SAFETY: `bytes` bytes of UTF-16 were written to the buffer.
+    let units = unsafe { std::slice::from_raw_parts(buffer, bytes as usize / 2) }.to_vec();
+    // SAFETY: allocated by the call above, freed once.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+    let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+    String::from_utf16(&units[..end]).map_err(|_| WinError::invalid("session text is not UTF-16"))
+}
+
+/// The SID of the user signed in to this process's session; `None` in a
+/// session nobody is signed in to (services, a build agent). This is the
+/// person at the desktop, which the process's own token need not be: a
+/// standard user's UAC prompt answered with an administrator's password
+/// starts the process as that administrator.
+pub(super) fn session_user() -> Result<Option<String>, WinError> {
+    let name = session_text(SESSION_USER_NAME)?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let domain = session_text(SESSION_DOMAIN_NAME)?;
+    let account = if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}\\{name}")
+    };
+    let mut sid = [0u64; (SECURITY_MAX_SID_SIZE as usize).div_ceil(8)];
+    let mut sid_size = SECURITY_MAX_SID_SIZE;
+    let mut referenced = [0u16; 512];
+    let mut referenced_size = referenced.len() as u32;
+    let mut kind = SID_NAME_USE::default();
+    let psid = PSID(sid.as_mut_ptr().cast());
+    // SAFETY: both buffers are writable for the sizes given.
+    unsafe {
+        LookupAccountNameW(
+            None,
+            &HSTRING::from(account),
+            Some(psid),
+            &mut sid_size,
+            Some(PWSTR(referenced.as_mut_ptr())),
+            &mut referenced_size,
+            &mut kind,
+        )
+    }
+    .map_err(WinError::windows)?;
+    sid_string(psid).map(Some)
 }
 
 /// A well-known SID in a buffer of the maximum SID size.

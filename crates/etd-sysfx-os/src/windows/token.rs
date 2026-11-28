@@ -243,8 +243,16 @@ pub(super) fn restricted_copy() -> Result<Handle, WinError> {
 /// the user could open a thread of the child and make it print a result of
 /// its own. The child reaches what it creates through the handles it gets
 /// back, which carry every access whatever the descriptor says.
-pub(super) fn closed_copy() -> Result<Handle, WinError> {
-    restricted(|_| "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)".into())
+pub(super) fn closed_copy(variant: u8) -> Result<Handle, WinError> {
+    // EXPERIMENT (one CI round): which default access list lets the child
+    // start and keeps the user's token out of its threads.
+    restricted(|user| match variant {
+        1 => "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)".into(),
+        2 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;{user})(A;;RC;;;OW)"),
+        3 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;{user})(A;;RC;;;OW)"),
+        4 => format!("D:(D;;0xC03B3;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)"),
+        _ => format!("D:(A;;GA;;;{user})(A;;GA;;;SY)"),
+    })
 }
 
 fn restricted(default_dacl: impl Fn(&str) -> String) -> Result<Handle, WinError> {

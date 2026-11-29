@@ -1,0 +1,54 @@
+# topic#64: stopping the installed Windows service while no instance runs
+# is short and gives the host lock back, whatever its clients are doing.
+# On each Windows Server image, since the other installed-service jobs run
+# on one.
+name: Service stop
+on:
+  push:
+    branches: [main, fix/svc-stop-drain]
+    paths:
+      - 'crates/etd-host/src/serving.rs'
+      - 'crates/etd-host/src/host.rs'
+      - 'crates/etd-host/tests/service_stop.rs'
+      - 'crates/etd-host-core/src/**'
+      - 'crates/etd-ipc/src/**'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/service-stop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  stop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CI: 'true'
+      ETD_HOST_CI_INSTALL: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      # `etd-host install` imports cores/<version> beside its image, here
+      # the test build's.
+      - name: Fetch the release kernel beside the host image
+        run: cargo xtask fetch-cores --target host --bundle target/debug/cores
+      - name: Stop the installed service under each kind of client
+        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test service_stop --success-output immediate

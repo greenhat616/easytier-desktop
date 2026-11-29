@@ -441,6 +441,15 @@ fn firewall_refusal(message: &str) -> String {
             "The check of Windows Firewall was interrupted. Try again.".into()
         }
         Some(("fw_timeout", _)) => "Windows Firewall didn't answer in time. Try again.".into(),
+        Some(("fw_powershell_failed", _)) => format!(
+            "Firewall rules couldn't be managed through PowerShell: {}",
+            message
+                .split_once(": ")
+                .map_or(message, |(_, details)| details)
+                .lines()
+                .next()
+                .unwrap_or_default()
+        ),
         _ => message.to_owned(),
     }
 }
@@ -1425,7 +1434,10 @@ fn firewall_fallback_note(fallback: &str) -> String {
 /// section 5.3, human ruling msg#2390; the full text is in
 /// etd-sysfx-os/docs/platforms.md).
 #[cfg_attr(not(windows), allow(dead_code))]
-const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows version.      PowerShell then runs with this host's rights. When the host is not the system service, it      also reads and writes places that belong to your user account, so a program already      running as you without administrator rights could use it to gain them.";
+const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows \
+     version. PowerShell then runs with this host's rights. When the host is not the system \
+     service, it also reads and writes places that belong to your user account, so a program \
+     already running as you without administrator rights could use it to gain them.";
 
 pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -> Result<()> {
     ensure!(
@@ -1809,6 +1821,10 @@ mod firewall_text_tests {
             firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
             "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
              this Windows version, so it wasn't started."
+        );
+        assert_eq!(
+            firewall_refusal("fw_powershell_failed build=26300: the shell ended (exit 1)"),
+            "Firewall rules couldn't be managed through PowerShell: the shell ended (exit 1)"
         );
         assert_eq!(
             firewall_refusal("fw_service_stopped: FWOpenPolicyStore failed (status 1722)"),

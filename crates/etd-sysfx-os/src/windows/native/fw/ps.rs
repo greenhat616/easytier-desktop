@@ -301,9 +301,11 @@ enum Level {
     /// The executable and the directory it is in: any right to change them,
     /// their security or their entries.
     Own,
-    /// A directory further up. Adding a subdirectory there is left out:
-    /// Windows gives it to every user at a drive's root, and a new folder
-    /// beside the ones on the path replaces none of them.
+    /// A directory further up: only what lets somebody take an entry on
+    /// the path away or change the directory's security. Adding to it is
+    /// left out: Windows lets every user add folders at a drive's root and
+    /// files and folders to ProgramData (above the session host's profile),
+    /// and a new entry beside the ones on the path replaces none of them.
     Above,
 }
 
@@ -320,13 +322,15 @@ const WRITE_RIGHTS: u32 = 0x0002
     | 0x0008_0000
     | 0x1000_0000
     | 0x4000_0000;
-const ADD_SUBDIRECTORY: u32 = 0x0004;
+/// FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_EA,
+/// FILE_WRITE_ATTRIBUTES.
+const ADDING: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0100;
 
 /// Whether an allow entry with `mask` lets its principal change the object.
 fn writes(mask: u32, level: Level) -> bool {
     let rights = match level {
         Level::Own => WRITE_RIGHTS,
-        Level::Above => WRITE_RIGHTS & !ADD_SUBDIRECTORY,
+        Level::Above => WRITE_RIGHTS & !ADDING,
     };
     mask & rights != 0
 }
@@ -673,13 +677,12 @@ fn block(variables: &[(String, OsString)]) -> Vec<u16> {
 /// blank lines (it has no here-strings and no line continuations). The CI
 /// operations exist only with the `ci-test-fixtures` feature.
 fn script() -> String {
-    let ci = if cfg!(feature = "ci-test-fixtures") {
-        include_str!("firewall_ci.ps1")
-    } else {
-        ""
-    };
+    #[cfg(feature = "ci-test-fixtures")]
+    const CI: &str = include_str!("firewall_ci.ps1");
+    #[cfg(not(feature = "ci-test-fixtures"))]
+    const CI: &str = "";
     include_str!("firewall.ps1")
-        .replace("#@ci", ci)
+        .replace("#@ci", CI)
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
@@ -1480,7 +1483,7 @@ mod tests {
     }
 
     #[test]
-    fn only_adding_a_folder_is_let_through_and_only_above() {
+    fn only_adding_is_let_through_and_only_above() {
         // Modify, as Users have it on a folder they may write.
         assert!(writes(0x0013_01BF, Level::Own));
         assert!(writes(0x0013_01BF, Level::Above));
@@ -1490,8 +1493,11 @@ mod tests {
         // "Create folders", as every user has it at a drive's root.
         assert!(writes(0x0004, Level::Own));
         assert!(!writes(0x0004, Level::Above));
-        // "Create files" is never let through.
-        assert!(writes(0x0002, Level::Above));
+        // What Users have on ProgramData: create files and folders, write
+        // attributes.
+        assert!(writes(0x0116, Level::Own));
+        assert!(!writes(0x0116, Level::Above));
+        // Taking an entry away or changing the security never is.
         for right in [0x40, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000] {
             assert!(writes(right, Level::Above), "{right:#x}");
         }

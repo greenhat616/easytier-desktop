@@ -1444,6 +1444,18 @@ pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
             return Ok(Vec::new());
         }
         "pid" => return Ok(vec![json!(ps::last_pid())]),
+        "token" => {
+            use crate::windows::token;
+            let identity = token::process_identity()?;
+            return Ok(vec![json!({
+                "form": format!("{:?}", token::host_token()?),
+                "elevation_type": token::elevation_type()?,
+                "integrity": identity.integrity,
+                "administrators_enabled": identity.admins_enabled,
+                "local_system": identity.local_system,
+            })]);
+        }
+        "fallback" => return Ok(vec![json!(fallback_active())]),
         "quiesce" => return quiesce().map(|()| Vec::new()),
         "choose" => {
             let form = crate::windows::token::host_token()?;

@@ -12,9 +12,27 @@ pub fn remove_service_boot_marker() -> Result<(), crate::OsError> {
         message: e.message,
     })
 }
+/// What a description of the PowerShell fallback starts with, in the answer
+/// of [`firewall_cleanup_supported`].
+pub const FIREWALL_FALLBACK_PREFIX: &str = native::FALLBACK_PREFIX;
+/// The PowerShell fallback this process handles firewall rules through, if
+/// it has decided on it: "PowerShell fallback (<shell>, <path>): <why the
+/// native path is not used>". For the reclaim report; decides nothing.
+pub fn firewall_fallback_active() -> Option<String> {
+    native::firewall_fallback_active()
+}
+/// The protected, empty directory the PowerShell of the firewall fallback
+/// gets as its profile under an elevated host that is not SYSTEM (the
+/// session host's `<SID>\profile`). The session host sets it before it
+/// serves; it is verified again each time a shell is started.
+pub fn set_firewall_shell_profile(profile: Option<std::path::PathBuf>) {
+    native::set_firewall_shell_profile(profile);
+}
 /// Whether firewall cleanup is available on this Windows build (doc#27
-/// section 3), for doctor and the launch gate. `Ok`: how the build was
-/// accepted, "listed" or "self-checked: T=.. X=.. U=.. R=.. C=.. A=..".
+/// sections 3 and 4), for doctor and the launch gate. `Ok`: how the build
+/// was accepted, "listed" or "self-checked: T=.. X=.. U=.. R=.. C=.. A=..",
+/// or, when the 2.27 layout does not read this build and rules are handled
+/// through PowerShell, [`FIREWALL_FALLBACK_PREFIX`], the shell and why.
 /// `Err`: the message starts with the cause, as every firewall error's
 /// does: `fw_<reason> build=<n>: <details>`. `fw_unavailable` is decided
 /// for the life of the process (the 2.27 rule layout does not read this

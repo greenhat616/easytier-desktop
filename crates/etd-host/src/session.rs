@@ -388,6 +388,9 @@ pub(super) async fn acquire(layout: &HostLayout) -> Result<LayoutLock> {
         "the session profile directory {} is missing",
         profile.display()
     );
+    // The PowerShell of the firewall fallback gets it as its profile too
+    // (doc#27 section 4.3), and verifies it each time it is started.
+    etd_sysfx_os::windows::set_firewall_shell_profile(Some(profile.to_path_buf()));
     std::env::set_current_dir(layout.state.parent().context("missing session root")?)?;
     let guard = LayoutLock::new(
         NativeHostFilesystem.lock(layout)?,

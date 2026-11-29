@@ -14,6 +14,12 @@
 //! and a failure that may pass (a stopped service, a timeout, a killed
 //! child) is never remembered.
 //!
+//! A build whose layout the child reported unreadable is not left without
+//! cleanup (section 4, human ruling msg#2390): the two operations then go
+//! through the firewall cmdlets of a PowerShell this host starts ([`ps`]).
+//! Only a verdict the child returned leads there; in the system service a
+//! crash of the child does too. Missing evidence never does.
+//!
 //! On every call (section 3.3) a rule that could be ours and cannot be read
 //! stops the call, a foreign one is skipped, and a rule is absent only when
 //! the registry agrees.
@@ -37,7 +43,7 @@ use std::{
     ffi::c_void,
     fmt::Write as _,
     sync::{
-        Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicU32, Ordering},
         mpsc,
     },
@@ -45,6 +51,7 @@ use std::{
 };
 
 pub(in crate::windows) mod check;
+pub(in crate::windows) mod ps;
 mod verdict;
 
 pub use verdict::Counts;
@@ -99,6 +106,9 @@ pub(in crate::windows) mod reason {
     pub const RULE_CHANGED: &str = "fw_rule_changed";
     /// The rule is still there after its deletion.
     pub const STILL_PRESENT: &str = "fw_still_present";
+    /// The PowerShell fallback could not be started, ended, or answered
+    /// with an error.
+    pub const POWERSHELL_FAILED: &str = "fw_powershell_failed";
 }
 
 /// The running build number once known, for the `build=` of an error.
@@ -313,20 +323,41 @@ fn build() -> Result<(u32, u32, u32), WinError> {
 }
 
 /// How this Windows build was accepted for firewall cleanup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Acceptance {
     /// On [`SUPPORTED_BUILDS`].
     Listed,
     /// Not listed; the read-only self-check accepted the layout, by these
     /// counts.
     SelfChecked(Counts),
+    /// The 2.27 layout does not read this build (`why`); firewall rules are
+    /// handled through this PowerShell instead.
+    Fallback { shell: ps::Shell, why: String },
 }
+/// What every description of the fallback starts with; doctor and the
+/// reclaim report tell it from the native path by this.
+pub(in crate::windows) const FALLBACK_PREFIX: &str = "PowerShell fallback (";
 impl std::fmt::Display for Acceptance {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Listed => f.write_str("listed"),
             Self::SelfChecked(counts) => write!(f, "self-checked: {counts}"),
+            Self::Fallback { shell, why } => write!(f, "{FALLBACK_PREFIX}{shell}): {why}"),
         }
+    }
+}
+
+/// What the two operations go through.
+#[derive(Clone)]
+enum Backend {
+    /// FirewallAPI.dll's flat functions, in this process.
+    Native(Api),
+    /// The firewall cmdlets of a PowerShell this host starts.
+    Shell(Arc<ps::Shell>),
+}
+impl From<Api> for Backend {
+    fn from(api: Api) -> Self {
+        Self::Native(api)
     }
 }
 
@@ -421,6 +452,52 @@ enum ListError {
     /// The list is not what its count says: evidence against the layout in
     /// the self-check, an incomplete list on a call.
     Structure(String),
+    /// The fallback could not list the rules; the error names its cause.
+    Fault(WinError),
+}
+
+/// The rules of the persistent store, by either way of reaching them.
+trait Rules {
+    /// Every rule as it reads. `recorded`: the rule the caller has on
+    /// record (the fallback reads its application condition too).
+    fn seen(&self, recorded: &[&str]) -> Result<Vec<Seen>, ListError>;
+    /// Delete the rule with the id of `c`.
+    fn delete(&self, c: &Credential) -> Result<(), WinError>;
+}
+impl Rules for Store {
+    fn seen(&self, _: &[&str]) -> Result<Vec<Seen>, ListError> {
+        Store::seen(self)
+    }
+    fn delete(&self, c: &Credential) -> Result<(), WinError> {
+        // By the id on record, never by a string read through the layout.
+        Store::delete(self, &c.id).map_err(call_failed)
+    }
+}
+/// The cmdlets' view of the store. `stored`: the registry, which says which
+/// rules belong to a package or a user.
+struct Cmdlets<'a> {
+    shell: &'a ps::Shell,
+    stored: &'a dyn Stored,
+}
+impl Rules for Cmdlets<'_> {
+    fn seen(&self, recorded: &[&str]) -> Result<Vec<Seen>, ListError> {
+        ps::seen(self.shell, recorded, self.stored)
+    }
+    fn delete(&self, c: &Credential) -> Result<(), WinError> {
+        ps::delete(self.shell, c)
+    }
+}
+
+/// The store through `backend`; `write`: for a deletion.
+fn open<'a>(
+    backend: &'a Backend,
+    write: bool,
+    stored: &'a dyn Stored,
+) -> Result<Box<dyn Rules + 'a>, WinError> {
+    Ok(match backend {
+        Backend::Native(api) => Box::new(Store::open(*api, write).map_err(call_failed)?),
+        Backend::Shell(shell) => Box::new(Cmdlets { shell, stored }),
+    })
 }
 
 /// An open local policy store, closed on drop.
@@ -724,10 +801,11 @@ impl Survey {
 ///   that could be ours and is not in the list by id.
 ///
 /// A foreign rule that cannot be read is logged and left out.
-fn survey(store: &Store, stored: &dyn Stored, recorded: &[&str]) -> Result<Survey, WinError> {
-    let seen = store.seen().map_err(|e| match e {
+fn survey(store: &dyn Rules, stored: &dyn Stored, recorded: &[&str]) -> Result<Survey, WinError> {
+    let seen = store.seen(recorded).map_err(|e| match e {
         ListError::Call(e) => call_failed(e),
         ListError::Structure(what) => fault(reason::LIST_INCOMPLETE, None, what),
+        ListError::Fault(e) => e,
     })?;
     let mut rows = Vec::new();
     let mut ids = HashSet::new();
@@ -899,12 +977,27 @@ impl Worker {
         if close {
             lock(&self.queue).take();
         }
-        let deadline = Instant::now() + wait;
+        let started = Instant::now();
+        let deadline = started + wait;
+        // A call in flight through the fallback gets this long, then its
+        // PowerShell is ended, which ends the call.
+        let mut drain = Some(started + ps::DRAIN.min(wait));
         let mut busy = lock(&self.busy);
         busy.epoch += 1;
         busy.closed |= close;
         while busy.in_flight {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let mut left = deadline.saturating_duration_since(Instant::now());
+            if let Some(at) = drain {
+                let until = at.saturating_duration_since(Instant::now());
+                if until.is_zero() {
+                    drain = None;
+                    drop(busy);
+                    ps::stop();
+                    busy = lock(&self.busy);
+                    continue;
+                }
+                left = left.min(until);
+            }
             if left.is_zero() {
                 busy.closed = true;
                 drop(busy);
@@ -937,6 +1030,9 @@ trait Platform {
     fn load(&self) -> Result<(Api, String), LoadError>;
     /// Run the self-check child once.
     fn check(&self) -> check::Outcome;
+    /// The PowerShell to fall back to, or why there is none. `crashed`: the
+    /// child crashed instead of returning a verdict.
+    fn fallback(&self, crashed: bool) -> Result<ps::Shell, String>;
 }
 struct System;
 impl Platform for System {
@@ -952,13 +1048,18 @@ impl Platform for System {
     fn check(&self) -> check::Outcome {
         check::run()
     }
+    fn fallback(&self, crashed: bool) -> Result<ps::Shell, String> {
+        let form = crate::windows::token::host_token()
+            .map_err(|e| format!("the form of this host could not be read: {}", e.message))?;
+        ps::choose(form, crashed)
+    }
 }
 
 /// The answer, and whether it holds for the life of the process. Only a
 /// verdict is remembered: accepted, or the layout does not read this build.
 /// A failure that may pass is answered and asked again next time.
 struct Decision {
-    result: Result<(Api, Acceptance), WinError>,
+    result: Result<(Backend, Acceptance), WinError>,
     lasting: bool,
 }
 
@@ -972,6 +1073,19 @@ fn decide(platform: &impl Platform) -> Decision {
         lasting: false,
     };
     let interrupted = |why: String| passing(fault(reason::CHECK_INTERRUPTED, None, why));
+    // The native path is given up for good (doc#27 section 4.1): through
+    // PowerShell if there is one this host may use, otherwise not at all.
+    let not_accepted = |why: String, crashed: bool| match platform.fallback(crashed) {
+        Ok(shell) => lasting(Ok((
+            Backend::Shell(Arc::new(shell.clone())),
+            Acceptance::Fallback { shell, why },
+        ))),
+        Err(none) => lasting(Err(fault(
+            reason::UNAVAILABLE,
+            None,
+            format_args!("{why}; PowerShell is not used instead: {none}"),
+        ))),
+    };
     let version = match platform.build() {
         Ok(version) => version,
         Err(e) => return interrupted(format!("{} failed (status {})", e.message, e.code)),
@@ -999,18 +1113,15 @@ fn decide(platform: &impl Platform) -> Decision {
         }
     };
     if listed && !platform.unlisted() {
-        return lasting(Ok((api, Acceptance::Listed)));
+        return lasting(Ok((api.into(), Acceptance::Listed)));
     }
     let report = match platform.check() {
         check::Outcome::Reported(report) => report,
         check::Outcome::Crashed(status) => {
-            return lasting(Err(fault(
-                reason::UNAVAILABLE,
-                None,
-                format_args!(
-                    "the read-only check of the firewall rules crashed (status {status:#x})"
-                ),
-            )));
+            return not_accepted(
+                format!("the read-only check of the firewall rules crashed (status {status:#x})"),
+                true,
+            );
         }
         check::Outcome::Interrupted(why) => return interrupted(why),
     };
@@ -1024,22 +1135,21 @@ fn decide(platform: &impl Platform) -> Decision {
         ));
     }
     match report.kind {
-        check::Kind::Accepted => lasting(Ok((api, Acceptance::SelfChecked(report.counts)))),
-        check::Kind::Unreadable => lasting(Err(fault(
-            reason::UNAVAILABLE,
-            None,
-            format_args!(
+        check::Kind::Accepted => lasting(Ok((api.into(), Acceptance::SelfChecked(report.counts)))),
+        check::Kind::Unreadable => not_accepted(
+            format!(
                 "the firewall rules of this Windows build cannot be read reliably: {} ({}; FirewallAPI.dll {dll})",
                 report.reason, report.counts
             ),
-        ))),
+            false,
+        ),
         check::Kind::ServiceStopped => passing(fault(reason::SERVICE_STOPPED, None, report.reason)),
         check::Kind::CouldNotCheck => interrupted(report.reason),
     }
 }
 
 /// The lasting decision of this process, once there is one.
-static DECIDED: Mutex<Option<Result<(Api, Acceptance), WinError>>> = Mutex::new(None);
+static DECIDED: Mutex<Option<Result<(Backend, Acceptance), WinError>>> = Mutex::new(None);
 
 /// The last answer that was not lasting, and when it was reached.
 static PASSING: Mutex<Option<(Instant, WinError)>> = Mutex::new(None);
@@ -1057,7 +1167,7 @@ fn answers(reached: Instant, asked: Instant) -> bool {
 /// FirewallAPI and how the build was accepted, for a call made at `asked`.
 /// Runs on the firewall thread; on an unlisted build the first call (host
 /// start) runs the self-check.
-fn loaded(asked: Instant) -> Result<(Api, Acceptance), WinError> {
+fn loaded(asked: Instant) -> Result<(Backend, Acceptance), WinError> {
     if let Some(decided) = lock(&DECIDED).clone() {
         return decided;
     }
@@ -1090,24 +1200,31 @@ fn loaded(asked: Instant) -> Result<(Api, Acceptance), WinError> {
 }
 
 /// Run `work` on the firewall thread, waiting at most [`CALL_BOUND`], and
-/// the self-check's limit more while the build is not decided yet.
+/// the self-check's limit more while the build is not decided yet. Through
+/// the fallback a caller waits one request's deadline more: a request that
+/// reaches it is ended there, and says so.
 fn call<R: Send + 'static>(
-    work: impl FnOnce(Api) -> Result<R, WinError> + Send + 'static,
+    work: impl FnOnce(Backend) -> Result<R, WinError> + Send + 'static,
 ) -> Result<R, WinError> {
-    let bound = if lock(&DECIDED).is_some() {
-        CALL_BOUND
-    } else {
-        CALL_BOUND + check::LIMIT
+    let bound = match &*lock(&DECIDED) {
+        Some(Ok((Backend::Shell(_), _))) => CALL_BOUND + ps::DEADLINE,
+        Some(_) => CALL_BOUND,
+        None => CALL_BOUND + check::LIMIT,
     };
     let asked = Instant::now();
-    worker().run(bound, move || loaded(asked).and_then(|(api, _)| work(api)))
+    worker().run(bound, move || {
+        loaded(asked).and_then(|(backend, _)| work(backend))
+    })
 }
 
 /// Host shutdown: admit no further call, drop queued ones, and wait up to
 /// [`SHUTDOWN_WAIT`] for the call in flight. `Err`: one is still in flight;
 /// the host then keeps its lock until the process ends.
 pub(crate) fn shutdown() -> Result<(), WinError> {
-    worker().settle(SHUTDOWN_WAIT, true)
+    let settled = worker().settle(SHUTDOWN_WAIT, true);
+    // The idle PowerShell of the fallback, if there is one.
+    ps::stop();
+    settled
 }
 
 /// Before a host lock is released (rule 4, doc#17): drop queued calls and
@@ -1116,9 +1233,11 @@ pub(crate) fn shutdown() -> Result<(), WinError> {
 /// success. `Err`: still in flight; the lock must be kept until the process
 /// ends. Starts nothing in a process that never used the firewall.
 pub(crate) fn quiesce() -> Result<(), WinError> {
-    WORKER
+    let settled = WORKER
         .get()
-        .map_or(Ok(()), |w| w.settle(SHUTDOWN_WAIT, false))
+        .map_or(Ok(()), |w| w.settle(SHUTDOWN_WAIT, false));
+    ps::stop();
+    settled
 }
 
 // ---- Operations ----
@@ -1146,18 +1265,26 @@ fn program_rule_name(name: &str) -> bool {
 /// caller has on record, so that not finding it is checked against the
 /// registry.
 pub(super) fn rows(name: Option<String>, recorded: Option<String>) -> Result<Vec<Value>, WinError> {
-    call(move |api| rows_with(api, name.as_deref(), recorded.as_deref(), &Hklm::open()?))
+    call(move |backend| {
+        rows_with(
+            backend,
+            name.as_deref(),
+            recorded.as_deref(),
+            &Hklm::open()?,
+        )
+    })
 }
 
 fn rows_with(
-    api: Api,
+    backend: impl Into<Backend>,
     name: Option<&str>,
     recorded: Option<&str>,
     stored: &dyn Stored,
 ) -> Result<Vec<Value>, WinError> {
-    let store = Store::open(api, false).map_err(call_failed)?;
+    let backend = backend.into();
+    let store = open(&backend, false, stored)?;
     let recorded: Vec<&str> = recorded.into_iter().collect();
-    let survey = survey(&store, stored, &recorded)?;
+    let survey = survey(&*store, stored, &recorded)?;
     drop(store);
     for id in &recorded {
         absence_proven(&survey, stored, id)?;
@@ -1203,12 +1330,17 @@ pub(super) struct Credential {
 /// Delete the one rule with `c.id` after checking `c` on it, then verify it
 /// is gone from a fresh enumeration and from the registry.
 pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
-    call(move |api| delete_with(api, &c, &Hklm::open()?))
+    call(move |backend| delete_with(backend, &c, &Hklm::open()?))
 }
 
-fn delete_with(api: Api, c: &Credential, stored: &dyn Stored) -> Result<&'static str, WinError> {
-    let store = Store::open(api, true).map_err(call_failed)?;
-    let before = survey(&store, stored, &[&c.id])?;
+fn delete_with(
+    backend: impl Into<Backend>,
+    c: &Credential,
+    stored: &dyn Stored,
+) -> Result<&'static str, WinError> {
+    let backend = backend.into();
+    let store = open(&backend, true, stored)?;
+    let before = survey(&*store, stored, &[&c.id])?;
     let matching: Vec<&RuleRow> = before
         .rows
         .iter()
@@ -1240,8 +1372,8 @@ fn delete_with(api: Api, c: &Credential, stored: &dyn Stored) -> Result<&'static
         }
     }
     // By the id on record, never by a string read through the layout.
-    store.delete(&c.id).map_err(call_failed)?;
-    let after = survey(&store, stored, &[&c.id])?;
+    store.delete(c)?;
+    let after = survey(&*store, stored, &[&c.id])?;
     if after.lists(&c.id) || stored.get(&c.id)? != StoredValue::Absent {
         return Err(fault(
             reason::STILL_PRESENT,
@@ -1277,6 +1409,92 @@ pub(super) fn supported() -> Result<Acceptance, WinError> {
     }
     let asked = Instant::now();
     call(move |_| loaded(asked).map(|(_, acceptance)| acceptance))
+}
+
+/// The fallback this process has decided on, described, if it has: for the
+/// reclaim report. Decides nothing.
+pub(in crate::windows) fn fallback_active() -> Option<String> {
+    match &*lock(&DECIDED) {
+        Some(Ok((_, acceptance @ Acceptance::Fallback { .. }))) => Some(acceptance.to_string()),
+        _ => None,
+    }
+}
+
+/// Disposable CI runners only: a request answered through the fallback,
+/// whatever this build is. `shell` names the shell (`pwsh`, `powershell`),
+/// `options` how it is started when not as the product starts it.
+#[cfg(feature = "ci-test-fixtures")]
+pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
+    let text = |key: &str| {
+        request[key]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let need = |key: &str| text(key).ok_or_else(|| WinError::invalid(format!("missing {key}")));
+    let op = need("op")?;
+    match op.as_str() {
+        "vet" => {
+            return ps::ci_vet(std::path::Path::new(&need("path")?))
+                .map(|()| Vec::new())
+                .map_err(WinError::invalid);
+        }
+        "profile" => {
+            ps::set_profile(text("path").map(Into::into));
+            return Ok(Vec::new());
+        }
+        "pid" => return Ok(vec![json!(ps::last_pid())]),
+        "quiesce" => return quiesce().map(|()| Vec::new()),
+        "choose" => {
+            let form = crate::windows::token::host_token()?;
+            return ps::choose(form, request["crashed"] == true)
+                .map(|shell| vec![json!(shell.to_string())])
+                .map_err(WinError::invalid);
+        }
+        _ => {}
+    }
+    let kind =
+        ps::Kind::named(&need("shell")?).ok_or_else(|| WinError::invalid("no such shell"))?;
+    if op == "session_form" {
+        return Ok(vec![json!(ps::ci_session_form(kind))]);
+    }
+    let shell = Arc::new(ps::ci_shell(kind, &request["options"]).map_err(WinError::invalid)?);
+    enum Work {
+        Rows(Option<String>, Option<String>),
+        Delete(Credential),
+        Other(Value),
+    }
+    let work = match op.as_str() {
+        "firewall" => Work::Rows(text("name"), text("recorded")),
+        "delete_firewall" => {
+            let program = match text("program") {
+                Some(program) => Some((program, need("direction")?)),
+                None => None,
+            };
+            Work::Delete(Credential {
+                id: need("id")?,
+                name: need("name")?,
+                group: request["group"].as_str().map(str::to_owned),
+                program,
+            })
+        }
+        _ => Work::Other(request.clone()),
+    };
+    worker().run(CALL_BOUND + ps::DEADLINE, move || {
+        let backend = Backend::Shell(shell.clone());
+        match work {
+            Work::Rows(name, recorded) => rows_with(
+                backend,
+                name.as_deref(),
+                recorded.as_deref(),
+                &Hklm::open()?,
+            ),
+            Work::Delete(credential) => {
+                delete_with(backend, &credential, &Hklm::open()?).map(|done| vec![json!(done)])
+            }
+            Work::Other(request) => ps::ci_request(&shell, &request),
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1858,6 +2076,10 @@ mod tests {
         missing: bool,
         outcome: check::Outcome,
         checks: Cell<u32>,
+        /// The PowerShell to fall back to, if this machine has one.
+        shell: Option<ps::Shell>,
+        /// How often it was asked for, and whether after a crash.
+        asked: RefCell<Vec<bool>>,
     }
     impl Platform for Plat {
         fn build(&self) -> Result<(u32, u32, u32), WinError> {
@@ -1875,6 +2097,12 @@ mod tests {
         fn check(&self) -> check::Outcome {
             self.checks.set(self.checks.get() + 1);
             self.outcome.clone()
+        }
+        fn fallback(&self, crashed: bool) -> Result<ps::Shell, String> {
+            self.asked.borrow_mut().push(crashed);
+            self.shell
+                .clone()
+                .ok_or_else(|| "PowerShell was not found".into())
         }
     }
     fn report(kind: check::Kind, reason: &str) -> check::Outcome {
@@ -1900,6 +2128,8 @@ mod tests {
             missing: false,
             outcome,
             checks: Cell::new(0),
+            shell: None,
+            asked: RefCell::new(Vec::new()),
         }
     }
     fn refused(d: &Decision) -> (&str, bool) {
@@ -2005,10 +2235,102 @@ mod tests {
             fn check(&self) -> check::Outcome {
                 self.0.check()
             }
+            fn fallback(&self, crashed: bool) -> Result<ps::Shell, String> {
+                self.0.fallback(crashed)
+            }
         }
         let old = Old(old);
         assert_eq!(refused(&decide(&old)), (reason::UNAVAILABLE, true));
         assert_eq!(old.0.checks.get(), 0);
+        assert!(old.0.asked.borrow().is_empty());
+    }
+
+    fn pwsh() -> ps::Shell {
+        ps::Shell {
+            kind: ps::Kind::Pwsh,
+            exe: r"C:\Program Files\PowerShell\7\pwsh.exe".into(),
+            version: Some("7.5.2.500".into()),
+            options: ps::Options::of(ps::Kind::Pwsh),
+        }
+    }
+
+    /// doc#27 section 4.1: only a verdict the child returned leads to the
+    /// fallback (and a crash, which the platform lets through only in the
+    /// service form); it is then the lasting answer.
+    #[test]
+    fn an_unreadable_layout_falls_back_to_powershell() {
+        let with_shell = |outcome| Plat {
+            shell: Some(pwsh()),
+            ..plat(26300, outcome)
+        };
+        let p = with_shell(report(check::Kind::Unreadable, "too few"));
+        let d = decide(&p);
+        assert!(d.lasting);
+        let (backend, acceptance) = d.result.unwrap();
+        assert!(matches!(backend, Backend::Shell(shell) if *shell == pwsh()));
+        assert_eq!(
+            acceptance.to_string(),
+            "PowerShell fallback (pwsh 7.5.2, C:\\Program Files\\PowerShell\\7\\pwsh.exe): the firewall rules of this Windows build cannot be read reliably: too few (T=400 X=0 U=399 R=399 C=390 A=390; FirewallAPI.dll 10.0.26300.7)"
+        );
+        assert_eq!(*p.asked.borrow(), [false]);
+
+        let p = with_shell(check::Outcome::Crashed(0xC000_0005));
+        assert!(matches!(
+            decide(&p).result.unwrap().1,
+            Acceptance::Fallback { .. }
+        ));
+        assert_eq!(*p.asked.borrow(), [true]);
+    }
+
+    /// Nothing but a verdict asks for PowerShell: not a listed build, not an
+    /// accepted one, not missing evidence, not another API.
+    #[test]
+    fn nothing_else_asks_for_powershell() {
+        let with_shell = |build, outcome| Plat {
+            shell: Some(pwsh()),
+            ..plat(build, outcome)
+        };
+        let mut never = vec![
+            with_shell(26100, report(check::Kind::Unreadable, "x")),
+            with_shell(26300, report(check::Kind::Accepted, "")),
+            with_shell(26300, report(check::Kind::ServiceStopped, "x")),
+            with_shell(26300, report(check::Kind::CouldNotCheck, "x")),
+            with_shell(26300, check::Outcome::Interrupted("killed".into())),
+            with_shell(
+                26300,
+                check::Outcome::Interrupted("the check did not finish".into()),
+            ),
+        ];
+        never.push(Plat {
+            missing: true,
+            ..with_shell(26300, report(check::Kind::Unreadable, "x"))
+        });
+        never.push(Plat {
+            dll: "10.0.26300.8",
+            ..with_shell(26300, report(check::Kind::Unreadable, "x"))
+        });
+        for p in &never {
+            let d = decide(p);
+            assert!(
+                !matches!(d.result, Ok((Backend::Shell(_), _))),
+                "build {}",
+                p.build
+            );
+            assert!(p.asked.borrow().is_empty(), "build {}", p.build);
+        }
+    }
+
+    /// Without a usable PowerShell the build stays without cleanup, and the
+    /// error says why PowerShell was not used.
+    #[test]
+    fn no_usable_powershell_leaves_cleanup_unavailable() {
+        let d = decide(&plat(26300, report(check::Kind::Unreadable, "too few")));
+        assert_eq!(refused(&d), (reason::UNAVAILABLE, true));
+        let message = &d.result.as_ref().err().unwrap().message;
+        assert!(
+            message.ends_with("; PowerShell is not used instead: PowerShell was not found"),
+            "{message}"
+        );
     }
 
     /// A failure that may pass answers the calls that were waiting for it

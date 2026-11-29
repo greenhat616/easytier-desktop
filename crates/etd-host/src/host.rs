@@ -651,14 +651,24 @@ pub fn doctor() -> Result<()> {
 }
 
 /// Doctor's firewall cleanup line (doc#27 section 8): supported, as a listed
-/// build or by the self-check with its counts; not available, when the
-/// rule layout does not read this build; or undetermined, when the question
+/// build or by the self-check with its counts; the PowerShell fallback,
+/// with the shell and the reason the native path is not used, and its risk
+/// on a second line; not available, when the rule layout does not read
+/// this build and there is no fallback; or undetermined, when the question
 /// could not be answered this time (a stopped service, an interrupted
 /// check). The self-check is read-only and needs no administrator rights.
 #[cfg(windows)]
 fn firewall_cleanup_line(support: Result<String, etd_sysfx_os::OsError>) -> String {
     use etd_sysfx_os::OsError;
     match support {
+        Ok(accepted_by)
+            if accepted_by.starts_with(etd_sysfx_os::windows::FIREWALL_FALLBACK_PREFIX) =>
+        {
+            format!(
+                "Firewall cleanup: {accepted_by}
+{FIREWALL_FALLBACK_RISK}"
+            )
+        }
         Ok(accepted_by) => format!("Firewall cleanup: supported ({accepted_by})"),
         Err(OsError::Os { message, .. })
             if matches!(firewall_cause(&message), Some(("fw_unavailable", _))) =>
@@ -1398,7 +1408,24 @@ fn print_report(report: &ReclaimReport) {
     for note in &report.notes {
         println!("  {note}");
     }
+    #[cfg(windows)]
+    if let Some(fallback) = etd_sysfx_os::windows::firewall_fallback_active() {
+        println!("  {}", firewall_fallback_note(&fallback));
+    }
 }
+
+/// What a reclaim says when firewall rules went through the PowerShell
+/// fallback (doc#27 section 8): which shell, and why not the native path.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_fallback_note(fallback: &str) -> String {
+    format!("Firewall rules were handled through PowerShell on this Windows version: {fallback}")
+}
+
+/// The risk of the PowerShell fallback, for whoever reads doctor (doc#27
+/// section 5.3, human ruling msg#2390; the full text is in
+/// etd-sysfx-os/docs/platforms.md).
+#[cfg_attr(not(windows), allow(dead_code))]
+const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows version.      PowerShell then runs with this host's rights. When the host is not the system service, it      also reads and writes places that belong to your user account, so a program already      running as you without administrator rights could use it to gain them.";
 
 pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -> Result<()> {
     ensure!(
@@ -1834,6 +1861,27 @@ mod doctor_tests {
         assert_eq!(
             firewall_cleanup_line(Ok("self-checked: T=412 X=0 U=410 R=410 C=398 A=398".into())),
             "Firewall cleanup: supported (self-checked: T=412 X=0 U=410 R=410 C=398 A=398)"
+        );
+        // The fallback is named with its shell and its reason, and the risk
+        // follows on a line of its own.
+        let fallback = r"PowerShell fallback (pwsh 7.5.2, C:\Program Files\PowerShell\pwsh.exe): the firewall rules of this Windows build cannot be read reliably: too few";
+        let line = firewall_cleanup_line(Ok(fallback.into()));
+        let mut lines = line.lines();
+        assert_eq!(
+            lines.next(),
+            Some(format!("Firewall cleanup: {fallback}").as_str())
+        );
+        let risk = lines.next().unwrap();
+        assert!(
+            risk.starts_with("  ") && risk.contains("gain them"),
+            "{risk}"
+        );
+        assert_eq!(lines.next(), None);
+        assert_eq!(
+            firewall_fallback_note(fallback),
+            format!(
+                "Firewall rules were handled through PowerShell on this Windows version: {fallback}"
+            )
         );
         let unreadable = "fw_unavailable build=26300: the rules read disagree with the registry";
         assert_eq!(

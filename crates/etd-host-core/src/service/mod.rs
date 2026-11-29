@@ -201,11 +201,15 @@ impl ContractService {
     }
     /// Called by the composition root once the orchestrator has ended:
     /// every Subscribe and StreamLogs stream, open or asked for later, ends
-    /// after what it already handed over. Nothing more will be published,
+    /// once its consumer has read what was already published. Nothing more comes,
     /// and a stream left open keeps its connection, and with it the
     /// listener, the ledger and the host lock, for as long as the client
     /// likes.
     pub fn end_streams(&self) {
+        // Events: the journal takes in what was published, then closes, so
+        // a subscription ends after its last event. Logs have no such end
+        // of their own.
+        self.inner.journal.close();
         self.inner.closing.send_replace(true);
     }
     fn guard<T>(&self, request: &Request<T>, method: &str) -> Result<(PeerIdentity, Role), Status> {
@@ -757,7 +761,7 @@ fn authorized_stream<T: Send + 'static>(
     authorizer: Arc<AllowListAuthorizer>,
     peer: PeerIdentity,
     presence: Option<SubscriptionPresence>,
-    mut closing: watch::Receiver<bool>,
+    closing: Option<watch::Receiver<bool>>,
 ) -> BoxStream<'static, Result<T, Status>> {
     let mut updates = authorizer.watch();
     let (tx, rx) = mpsc::channel(1);
@@ -767,6 +771,17 @@ fn authorized_stream<T: Send + 'static>(
     let pump_peer = peer.clone();
     tokio::spawn(async move {
         let _presence = presence;
+        // Set, or the service gone: the source is ended from here. Without
+        // one the source ends by itself.
+        let ended = async move {
+            match closing {
+                Some(mut closing) => {
+                    let _ = closing.wait_for(|closing| *closing).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(ended);
         let authorized = || {
             pump_auth
                 .role_of(&pump_peer)
@@ -784,9 +799,10 @@ fn authorized_stream<T: Send + 'static>(
                     continue;
                 }
                 _ = tx.closed() => break,
-                // The host stops (or its service is gone): the stream ends.
-                _ = closing.wait_for(|closing| *closing) => break,
                 item = source.next() => { let Some(item) = item else { break; }; item }
+                // The host stops: the stream ends. Checked last, so what
+                // the source has ready goes out first.
+                _ = &mut ended => break,
             };
             // A full output buffer must not postpone an authorization change.
             loop {
@@ -799,7 +815,10 @@ fn authorized_stream<T: Send + 'static>(
                     updated = updates.changed() => {
                         if updated.is_err() { revoked_by_pump.store(true, Ordering::Release); break 'pump; }
                     }
-                    _ = closing.wait_for(|closing| *closing) => break 'pump,
+                    // Not ended by the host's stop: the item in hand is
+                    // owed to a consumer that still reads. One that does
+                    // not has its connection closed by the host, which
+                    // closes `tx`.
                     permit = tx.reserve() => {
                         let Ok(permit) = permit else { break 'pump; };
                         permit.send(item);
@@ -923,7 +942,8 @@ impl HostService for ContractService {
             authorizer,
             peer,
             Some(presence),
-            self.inner.closing.subscribe(),
+            // The journal ends it, after its last event.
+            None,
         )))
     }
     async fn apply(
@@ -1100,7 +1120,7 @@ impl HostService for ContractService {
             authorizer,
             peer,
             Some(presence),
-            self.inner.closing.subscribe(),
+            Some(self.inner.closing.subscribe()),
         )))
     }
     async fn get_reclaim_report(

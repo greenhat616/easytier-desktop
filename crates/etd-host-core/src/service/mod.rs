@@ -600,6 +600,138 @@ fn redact(instance: Option<&mut DesiredInstance>) {
         spec.network_secret_set = !secret.is_empty();
     }
 }
+
+// Interim guard for the contract-only part of doc#28 (batch A). Replace
+// with profile-aware feature validation when the host and adapter support
+// these rows, including write-only secret handling.
+fn unsupported_config(request: &ApplyRequest) -> Option<Status> {
+    let empty_spec = NetworkSpec::default();
+    let spec = request.spec.as_ref().unwrap_or(&empty_spec);
+    let empty_flags = NetworkFlags::default();
+    let flags = spec.flags.as_ref().unwrap_or(&empty_flags);
+    let rows = [
+        (capability::CONFIG_SECURE_MODE, spec.secure_mode.is_some()),
+        (
+            capability::CONFIG_CREDENTIAL,
+            matches!(
+                spec.secure_mode
+                    .as_ref()
+                    .and_then(|mode| mode.key_source.as_ref()),
+                Some(secure_mode::KeySource::Credential(_))
+            ),
+        ),
+        (
+            capability::CONFIG_DHCP_IPV4_CIDR,
+            spec.dhcp_ipv4_cidr.is_some(),
+        ),
+        (capability::CONFIG_IPV6_CIDR, spec.ipv6_cidr.is_some()),
+        (
+            capability::CONFIG_MAPPED_LISTENERS,
+            !spec.mapped_listeners.is_empty(),
+        ),
+        (
+            capability::CONFIG_DEFAULT_PROTOCOL,
+            flags.default_protocol.is_some(),
+        ),
+        (
+            capability::CONFIG_STUN_SERVERS,
+            spec.stun_servers.is_some()
+                || spec.stun_servers_v6.is_some()
+                || spec.tcp_stun_servers.is_some(),
+        ),
+        (
+            capability::CONFIG_P2P_POLICY,
+            flags.p2p_only || flags.lazy_p2p || flags.need_p2p,
+        ),
+        (
+            capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+            flags.disable_tcp_hole_punching || flags.disable_sym_hole_punching,
+        ),
+        (capability::CONFIG_DISABLE_UPNP, flags.disable_upnp),
+        (
+            capability::CONFIG_DISABLE_RELAY_DATA,
+            flags.disable_relay_data,
+        ),
+        (
+            capability::CONFIG_PREFER_PEER_RELAY,
+            flags.prefer_peer_relay,
+        ),
+        (
+            capability::CONFIG_RELAY_NETWORK_WHITELIST,
+            spec.relay_network_whitelist.is_some(),
+        ),
+        (
+            capability::CONFIG_FOREIGN_RELAY_CONTROLS,
+            flags.disable_relay_kcp
+                || flags.disable_relay_quic
+                || flags.enable_relay_foreign_network_kcp
+                || flags.enable_relay_foreign_network_quic
+                || flags.foreign_relay_bps_limit.is_some(),
+        ),
+        (
+            capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
+            flags.instance_recv_bps_limit.is_some(),
+        ),
+        (
+            capability::CONFIG_MULTI_THREAD_COUNT,
+            flags.multi_thread_count.is_some(),
+        ),
+        (
+            capability::CONFIG_ENCRYPTION_ALGORITHM,
+            flags.encryption_algorithm.is_some(),
+        ),
+        (
+            capability::CONFIG_DISABLE_KCP_INPUT,
+            flags.disable_kcp_input,
+        ),
+        (
+            capability::CONFIG_DISABLE_QUIC_INPUT,
+            flags.disable_quic_input,
+        ),
+        (
+            capability::CONFIG_UDP_FEC,
+            flags.enable_udp_fec || flags.enable_udp_fec_kcp || flags.enable_udp_fec_quic,
+        ),
+        (
+            capability::CONFIG_PROXY_NETWORK_MAPPING,
+            spec.proxy_networks.is_some(),
+        ),
+        (
+            capability::CONFIG_MANUAL_ROUTES,
+            spec.manual_routes.is_some(),
+        ),
+        (
+            capability::CONFIG_PORT_WHITELIST,
+            !spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty(),
+        ),
+        (
+            capability::CONFIG_MANAGED_CREDENTIALS,
+            spec.managed_credentials.is_some(),
+        ),
+    ];
+    // Only known capability names enter the error; never reflect a caller's
+    // arbitrary marker value or any configuration value.
+    let features: Vec<String> = rows
+        .into_iter()
+        .filter(|(name, populated)| {
+            *populated
+                || request
+                    .understood_config_capabilities
+                    .iter()
+                    .any(|marker| marker.as_str() == *name)
+        })
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    if features.is_empty() && request.understood_config_capabilities.is_empty() {
+        return None;
+    }
+    Some(status(ErrorDetail {
+        code: ErrorCode::FeatureRejected as i32,
+        message: "Configuration capabilities are not supported by this host yet".into(),
+        features,
+        ..Default::default()
+    }))
+}
 fn instance_id(s: &str) -> Result<InstanceId, Status> {
     if uuid::Uuid::parse_str(s).is_err() {
         return Err(invalid("Instance id must be a UUID"));
@@ -914,6 +1046,10 @@ impl HostService for ContractService {
         request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         let body = request.get_ref();
+        if let Some(error) = unsupported_config(body) {
+            self.guard(&request, "Apply")?;
+            return Err(error);
+        }
         let header = body.header.clone();
         let mutation = Mutation::Apply(
             body.instance_id.clone(),
@@ -1179,6 +1315,74 @@ mod digest_tests {
     use super::*;
 
     #[test]
+    fn staged_config_fields_are_rejected_even_at_explicit_defaults() {
+        use capability::*;
+        fn check(spec: NetworkSpec, expected: &str) {
+            let request = ApplyRequest {
+                spec: Some(spec),
+                ..Default::default()
+            };
+            let error = unsupported_config(&request).unwrap();
+            let detail = ErrorDetail::decode(error.details()).unwrap();
+            assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+            assert_eq!(detail.features, [expected]);
+        }
+        macro_rules! spec {
+            ($($name:ident: $value:expr => $feature:ident),+ $(,)?) => {
+                $(check(NetworkSpec { $name: $value, ..Default::default() }, $feature);)+
+            };
+        }
+        macro_rules! flags {
+            ($($name:ident: $value:expr => $feature:ident),+ $(,)?) => {
+                $(check(NetworkSpec {
+                    flags: Some(NetworkFlags { $name: $value, ..Default::default() }),
+                    ..Default::default()
+                }, $feature);)+
+            };
+        }
+        spec!(
+            secure_mode: Some(SecureMode::default()) => CONFIG_SECURE_MODE,
+            dhcp_ipv4_cidr: Some(String::new()) => CONFIG_DHCP_IPV4_CIDR,
+            ipv6_cidr: Some(String::new()) => CONFIG_IPV6_CIDR,
+            mapped_listeners: vec![String::new()] => CONFIG_MAPPED_LISTENERS,
+            stun_servers: Some(StringList::default()) => CONFIG_STUN_SERVERS,
+            stun_servers_v6: Some(StringList::default()) => CONFIG_STUN_SERVERS,
+            tcp_stun_servers: Some(StringList::default()) => CONFIG_STUN_SERVERS,
+            relay_network_whitelist: Some(StringList::default()) => CONFIG_RELAY_NETWORK_WHITELIST,
+            proxy_networks: Some(ProxyNetworks::default()) => CONFIG_PROXY_NETWORK_MAPPING,
+            manual_routes: Some(StringList::default()) => CONFIG_MANUAL_ROUTES,
+            tcp_whitelist: vec![String::new()] => CONFIG_PORT_WHITELIST,
+            udp_whitelist: vec![String::new()] => CONFIG_PORT_WHITELIST,
+            managed_credentials: Some(ManagedCredentials::default()) => CONFIG_MANAGED_CREDENTIALS,
+        );
+        flags!(
+            default_protocol: Some(String::new()) => CONFIG_DEFAULT_PROTOCOL,
+            p2p_only: true => CONFIG_P2P_POLICY,
+            lazy_p2p: true => CONFIG_P2P_POLICY,
+            need_p2p: true => CONFIG_P2P_POLICY,
+            disable_tcp_hole_punching: true => CONFIG_HOLE_PUNCHING_CONTROLS,
+            disable_sym_hole_punching: true => CONFIG_HOLE_PUNCHING_CONTROLS,
+            disable_upnp: true => CONFIG_DISABLE_UPNP,
+            disable_relay_data: true => CONFIG_DISABLE_RELAY_DATA,
+            prefer_peer_relay: true => CONFIG_PREFER_PEER_RELAY,
+            disable_relay_kcp: true => CONFIG_FOREIGN_RELAY_CONTROLS,
+            disable_relay_quic: true => CONFIG_FOREIGN_RELAY_CONTROLS,
+            enable_relay_foreign_network_kcp: true => CONFIG_FOREIGN_RELAY_CONTROLS,
+            enable_relay_foreign_network_quic: true => CONFIG_FOREIGN_RELAY_CONTROLS,
+            foreign_relay_bps_limit: Some(0) => CONFIG_FOREIGN_RELAY_CONTROLS,
+            instance_recv_bps_limit: Some(0) => CONFIG_INSTANCE_RECV_BPS_LIMIT,
+            multi_thread_count: Some(0) => CONFIG_MULTI_THREAD_COUNT,
+            encryption_algorithm: Some(String::new()) => CONFIG_ENCRYPTION_ALGORITHM,
+            disable_kcp_input: true => CONFIG_DISABLE_KCP_INPUT,
+            disable_quic_input: true => CONFIG_DISABLE_QUIC_INPUT,
+            enable_udp_fec: true => CONFIG_UDP_FEC,
+            enable_udp_fec_kcp: true => CONFIG_UDP_FEC,
+            enable_udp_fec_quic: true => CONFIG_UDP_FEC,
+        );
+        assert!(unsupported_config(&ApplyRequest::default()).is_none());
+    }
+
+    #[test]
     fn apply_digest_replaces_secret_with_keyed_mac_and_preserves_presence() {
         let mut body = ApplyRequest {
             spec: Some(NetworkSpec {
@@ -1203,6 +1407,16 @@ mod digest_tests {
             Some("synthetic-test")
         );
         let original = request_digest("Apply", "20", 1, &body, &key);
+        // Legacy v2 digest for the same 1.0 wire request at 3516b37.
+        // Absent 1.1 fields and an empty marker must encode no new bytes.
+        assert_eq!(
+            original.0,
+            [
+                0x16, 0xe1, 0x2f, 0xda, 0xe8, 0x0c, 0xdb, 0x75, 0x5d, 0x6d, 0x47, 0xee, 0xab, 0xac,
+                0x61, 0xdb, 0x68, 0x2b, 0xc7, 0x5c, 0x4d, 0x37, 0xc1, 0x6f, 0x8e, 0x4e, 0xa2, 0x42,
+                0xe0, 0xec, 0xf0, 0xb3,
+            ]
+        );
         assert_ne!(
             original,
             request_digest("Apply", "20", 1, &body, &InstallKey([8; 32]))

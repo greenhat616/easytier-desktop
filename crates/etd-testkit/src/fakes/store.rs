@@ -42,6 +42,7 @@ impl CoreStore for FakeCoreStore {
                     CoreUsage::LifecycleOnly => CoreSupport::LifecycleOnly,
                     _ => CoreSupport::Rejected,
                 } as i32,
+                config_capabilities: Vec::new(),
             })
             .collect())
     }

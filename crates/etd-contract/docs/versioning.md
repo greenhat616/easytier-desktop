@@ -11,7 +11,7 @@ this crate, the root `buf.yaml`, the handshake and guard in `etd-host-core`
 | Constant | Value | Rule |
 | --- | --- | --- |
 | `VERSION_MAJOR` | `1` | Must match exactly between client and host |
-| `VERSION_MINOR` | `0` | Minor versions only add; nobody compares it |
+| `VERSION_MINOR` | `1` | Minor versions only add; nobody compares it |
 
 The Protobuf package name carries the major version (`etd.v1`). A major version is
 needed for any change that an existing peer could misread: removing, renumbering,
@@ -43,7 +43,7 @@ renegotiated.
 sequenceDiagram
     participant C as Client (etd-client)
     participant H as Host (etd-host-core)
-    C->>H: Handshake(Hello{major, minor, build, client_kind})<br/>metadata etd-contract-version: "1.0"
+    C->>H: Handshake(Hello{major, minor, build, client_kind})<br/>metadata etd-contract-version: "1.1"
     H->>H: guard: version metadata, host form, peer identity, role >= VIEWER
     H->>H: Hello.major == VERSION_MAJOR, else VERSION_MISMATCH
     H->>H: (Hello.major, Hello.minor) == metadata, else VERSION_METADATA
@@ -99,6 +99,75 @@ The capabilities offered by `etd-host` depend on its form:
 
 The handshake handler filters again: a user host never lists `tun` or
 `admin.allow_list`, and a service host never lists `lease`.
+
+### Configuration capabilities (1.1)
+
+The 1.1 schema adds the following configuration rows to `NetworkSpec` and
+`NetworkFlags`. The contract-only change declares the fields and names; the
+host does **not** advertise any of them until validation, persistence, redaction
+and adapter support are implemented. Until then it rejects any populated 1.1
+field or nonempty configuration marker on Apply with `FEATURE_REJECTED`.
+
+| Capability | Fields |
+| --- | --- |
+| `config.secure_mode` | `secure_mode` |
+| `config.credential` | `secure_mode.credential` (also requires `config.secure_mode`) |
+| `config.dhcp_ipv4_cidr` | `dhcp_ipv4_cidr` |
+| `config.ipv6_cidr` | `ipv6_cidr` |
+| `config.mapped_listeners` | `mapped_listeners` |
+| `config.default_protocol` | `flags.default_protocol` |
+| `config.stun_servers` | `stun_servers`, `stun_servers_v6`, `tcp_stun_servers` |
+| `config.p2p_policy` | `flags.p2p_only`, `lazy_p2p`, `need_p2p` |
+| `config.hole_punching_controls` | `flags.disable_tcp_hole_punching`, `disable_sym_hole_punching` |
+| `config.disable_upnp` | `flags.disable_upnp` |
+| `config.disable_relay_data` | `flags.disable_relay_data` |
+| `config.prefer_peer_relay` | `flags.prefer_peer_relay` |
+| `config.relay_network_whitelist` | `relay_network_whitelist` |
+| `config.foreign_relay_controls` | `flags.disable_relay_kcp`, `disable_relay_quic`, `enable_relay_foreign_network_kcp`, `enable_relay_foreign_network_quic`, `foreign_relay_bps_limit` |
+| `config.instance_recv_bps_limit` | `flags.instance_recv_bps_limit` |
+| `config.multi_thread_count` | `flags.multi_thread_count` |
+| `config.encryption_algorithm` | `flags.encryption_algorithm` |
+| `config.disable_kcp_input` | `flags.disable_kcp_input` |
+| `config.disable_quic_input` | `flags.disable_quic_input` |
+| `config.udp_fec` | `flags.enable_udp_fec`, `enable_udp_fec_kcp`, `enable_udp_fec_quic` |
+| `config.proxy_network_mapping` | `proxy_networks` |
+| `config.manual_routes` | `manual_routes` |
+| `config.port_whitelist` | `tcp_whitelist`, `udp_whitelist` |
+| `config.managed_credentials` | `managed_credentials` |
+
+Clients intersect `Welcome.capabilities` with the chosen core's
+`CoreEntry.config_capabilities`, which describes the exact profile and host
+platform/form. Empty or missing lists grant none of the new rows. Clients
+must not send unsupported settings. The host must independently reject
+unsupported configurations with `FEATURE_REJECTED` and stable capability
+names in `ErrorDetail.features`; invalid values use `INVALID_SPEC`.
+This also applies to stopped configurations and later starts, retries, replay
+and selection of a different core.
+
+Apply replaces a specification, so the code constructing the spec (not the
+transport library) supplies `ApplyRequest.understood_config_capabilities`:
+the rows it can actually retain or intentionally change or clear. The host
+checks both stored and incoming effective rows under the revision-checked
+mutation lock before committing. An old client sends an empty list, and must
+not replace a spec with active new rows. The marker is not authorization.
+The marker is a set (sort and deduplicate before computing the digest); a
+legacy request with no new fields and an absent marker retains its original
+digest. An identical retry returns the stored receipt before current-state
+checks; SetDesired and replay do not replace a spec and need no marker.
+
+Optional scalars and list wrappers retain presence when it changes meaning,
+for example explicit zero rate or an empty manual-route list. Both rates
+are in bytes per second; absent means unlimited, not an explicit maximum.
+`SecureMode` selects either own keys or a credential; absence disables it.
+All key material and credential secrets are write-only, including public keys.
+Within the same identity and source, absent secrets keep the stored value
+and an explicit empty string clears it; switching source discards inactive
+material. Switching to a credential requires explicitly clearing an existing
+network secret. Managed credentials are retained by ID within the same
+identity; absent list retains it, present list replaces it, empty clears it.
+Snapshots and events return presence hints only. New secret fields enter the
+canonical request digest only as domain-separated keyed MACs; output-only
+hints never restore a secret.
 
 ## Per-call version metadata
 

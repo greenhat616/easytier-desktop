@@ -98,6 +98,7 @@ field .etd.v1.ApplyRequest.desired = 4 single Enum .etd.v1.Desired
 field .etd.v1.ApplyRequest.header = 1 single Message .etd.v1.MutationHeader
 field .etd.v1.ApplyRequest.instance_id = 2 single String
 field .etd.v1.ApplyRequest.spec = 3 single Message .etd.v1.NetworkSpec
+field .etd.v1.ApplyRequest.understood_config_capabilities = 5 repeated String
 field .etd.v1.ApplyResponse.receipt = 1 single Message .etd.v1.Receipt
 field .etd.v1.Candidate.candidate_id = 1 single String
 field .etd.v1.Candidate.detail = 7 single String
@@ -114,10 +115,13 @@ field .etd.v1.Conflict.expected = 3 single String
 field .etd.v1.Conflict.found = 4 single String
 field .etd.v1.Conflict.identity = 2 single String
 field .etd.v1.Conflict.kind = 1 single String
+field .etd.v1.CoreEntry.config_capabilities = 5 repeated String
 field .etd.v1.CoreEntry.proto_revision = 2 single String
 field .etd.v1.CoreEntry.sha256 = 3 single String
 field .etd.v1.CoreEntry.support = 4 single Enum .etd.v1.CoreSupport
 field .etd.v1.CoreEntry.version = 1 single String
+field .etd.v1.CredentialJoin.secret = 1 optional String
+field .etd.v1.CredentialJoin.secret_set = 2 single Bool
 field .etd.v1.DesiredChanged.instance = 2 single Message .etd.v1.DesiredInstance
 field .etd.v1.DesiredChanged.request_id = 3 single String
 field .etd.v1.DesiredChanged.revision = 1 single Uint64
@@ -198,30 +202,66 @@ field .etd.v1.LogLine.epoch = 5 single Uint64
 field .etd.v1.LogLine.instance_id = 4 single String
 field .etd.v1.LogLine.source = 2 single Enum .etd.v1.LogSource
 field .etd.v1.LogLine.text = 3 single String
+field .etd.v1.ManagedCredential.allow_relay = 4 single Bool
+field .etd.v1.ManagedCredential.allowed_proxy_cidrs = 5 repeated String
+field .etd.v1.ManagedCredential.credential_id = 1 single String
+field .etd.v1.ManagedCredential.credential_secret = 2 optional String
+field .etd.v1.ManagedCredential.expiry_unix = 6 single Int64
+field .etd.v1.ManagedCredential.groups = 3 repeated String
+field .etd.v1.ManagedCredential.reusable = 7 optional Bool
+field .etd.v1.ManagedCredential.secret_set = 8 single Bool
+field .etd.v1.ManagedCredentials.values = 1 repeated Message .etd.v1.ManagedCredential
 field .etd.v1.MutationHeader.expected_revision = 2 single Uint64
 field .etd.v1.MutationHeader.request_id = 1 single String
 field .etd.v1.NetworkFlags.bind_device = 12 optional Bool
 field .etd.v1.NetworkFlags.compression = 13 single String
+field .etd.v1.NetworkFlags.default_protocol = 14 optional String
 field .etd.v1.NetworkFlags.disable_encryption = 2 single Bool
 field .etd.v1.NetworkFlags.disable_ipv6 = 10 single Bool
+field .etd.v1.NetworkFlags.disable_kcp_input = 32 single Bool
 field .etd.v1.NetworkFlags.disable_p2p = 5 single Bool
+field .etd.v1.NetworkFlags.disable_quic_input = 33 single Bool
+field .etd.v1.NetworkFlags.disable_relay_data = 22 single Bool
+field .etd.v1.NetworkFlags.disable_relay_kcp = 24 single Bool
+field .etd.v1.NetworkFlags.disable_relay_quic = 25 single Bool
+field .etd.v1.NetworkFlags.disable_sym_hole_punching = 20 single Bool
+field .etd.v1.NetworkFlags.disable_tcp_hole_punching = 19 single Bool
 field .etd.v1.NetworkFlags.disable_udp_hole_punching = 6 single Bool
+field .etd.v1.NetworkFlags.disable_upnp = 21 single Bool
 field .etd.v1.NetworkFlags.enable_kcp_proxy = 3 single Bool
 field .etd.v1.NetworkFlags.enable_quic_proxy = 4 single Bool
+field .etd.v1.NetworkFlags.enable_relay_foreign_network_kcp = 26 single Bool
+field .etd.v1.NetworkFlags.enable_relay_foreign_network_quic = 27 single Bool
+field .etd.v1.NetworkFlags.enable_udp_fec = 34 single Bool
+field .etd.v1.NetworkFlags.enable_udp_fec_kcp = 35 single Bool
+field .etd.v1.NetworkFlags.enable_udp_fec_quic = 36 single Bool
+field .etd.v1.NetworkFlags.encryption_algorithm = 31 optional String
+field .etd.v1.NetworkFlags.foreign_relay_bps_limit = 28 optional Uint64
+field .etd.v1.NetworkFlags.instance_recv_bps_limit = 29 optional Uint64
 field .etd.v1.NetworkFlags.latency_first = 1 single Bool
+field .etd.v1.NetworkFlags.lazy_p2p = 17 single Bool
 field .etd.v1.NetworkFlags.multi_thread = 8 optional Bool
+field .etd.v1.NetworkFlags.multi_thread_count = 30 optional Uint32
+field .etd.v1.NetworkFlags.need_p2p = 18 single Bool
+field .etd.v1.NetworkFlags.p2p_only = 16 single Bool
+field .etd.v1.NetworkFlags.prefer_peer_relay = 23 single Bool
 field .etd.v1.NetworkFlags.private_mode = 9 single Bool
 field .etd.v1.NetworkFlags.relay_all_peer_rpc = 7 single Bool
 field .etd.v1.NetworkFlags.use_smoltcp = 11 single Bool
 field .etd.v1.NetworkSpec.dhcp = 7 single Bool oneof=ipv4
+field .etd.v1.NetworkSpec.dhcp_ipv4_cidr = 24 optional String
 field .etd.v1.NetworkSpec.display_name = 1 single String
 field .etd.v1.NetworkSpec.enable_exit_node = 13 single Bool
 field .etd.v1.NetworkSpec.exit_nodes = 12 repeated String
 field .etd.v1.NetworkSpec.flags = 20 single Message .etd.v1.NetworkFlags
 field .etd.v1.NetworkSpec.hostname = 5 single String
 field .etd.v1.NetworkSpec.ipv4_cidr = 6 single String oneof=ipv4
+field .etd.v1.NetworkSpec.ipv6_cidr = 25 optional String
 field .etd.v1.NetworkSpec.listeners = 9 repeated String
 field .etd.v1.NetworkSpec.magic_dns = 18 single Bool
+field .etd.v1.NetworkSpec.managed_credentials = 38 single Message .etd.v1.ManagedCredentials
+field .etd.v1.NetworkSpec.manual_routes = 35 single Message .etd.v1.StringList
+field .etd.v1.NetworkSpec.mapped_listeners = 29 repeated String
 field .etd.v1.NetworkSpec.mtu = 14 single Uint32
 field .etd.v1.NetworkSpec.network_name = 2 single String
 field .etd.v1.NetworkSpec.network_secret = 3 optional String
@@ -231,8 +271,16 @@ field .etd.v1.NetworkSpec.no_tun = 15 single Bool
 field .etd.v1.NetworkSpec.peers = 8 repeated String
 field .etd.v1.NetworkSpec.port_forwards = 17 repeated Message .etd.v1.PortForward
 field .etd.v1.NetworkSpec.proxy_cidrs = 11 repeated String
+field .etd.v1.NetworkSpec.proxy_networks = 34 single Message .etd.v1.ProxyNetworks
 field .etd.v1.NetworkSpec.public_ipv6_provider = 19 single Bool
+field .etd.v1.NetworkSpec.relay_network_whitelist = 33 single Message .etd.v1.StringList
+field .etd.v1.NetworkSpec.secure_mode = 21 single Message .etd.v1.SecureMode
 field .etd.v1.NetworkSpec.socks5_port = 16 single Uint32
+field .etd.v1.NetworkSpec.stun_servers = 30 single Message .etd.v1.StringList
+field .etd.v1.NetworkSpec.stun_servers_v6 = 31 single Message .etd.v1.StringList
+field .etd.v1.NetworkSpec.tcp_stun_servers = 32 single Message .etd.v1.StringList
+field .etd.v1.NetworkSpec.tcp_whitelist = 36 repeated String
+field .etd.v1.NetworkSpec.udp_whitelist = 37 repeated String
 field .etd.v1.Node.cost = 9 single Uint32
 field .etd.v1.Node.hostname = 2 single String
 field .etd.v1.Node.ipv4_cidr = 3 single String
@@ -255,12 +303,19 @@ field .etd.v1.OsPrincipal.unix_gid = 4 single Uint32 oneof=id
 field .etd.v1.OsPrincipal.unix_uid = 3 single Uint32 oneof=id
 field .etd.v1.OsPrincipal.windows_group_sid = 2 single String oneof=id
 field .etd.v1.OsPrincipal.windows_user_sid = 1 single String oneof=id
+field .etd.v1.OwnKeys.private_key = 1 optional String
+field .etd.v1.OwnKeys.private_key_set = 3 single Bool
+field .etd.v1.OwnKeys.public_key = 2 optional String
+field .etd.v1.OwnKeys.public_key_set = 4 single Bool
 field .etd.v1.PeerTraffic.peer_id = 1 single Uint32
 field .etd.v1.PeerTraffic.rx_bytes = 2 single Uint64
 field .etd.v1.PeerTraffic.tx_bytes = 3 single Uint64
 field .etd.v1.PortForward.bind = 2 single String
 field .etd.v1.PortForward.destination = 3 single String
 field .etd.v1.PortForward.protocol = 1 single Enum .etd.v1.TransportProtocol
+field .etd.v1.ProxyNetwork.cidr = 1 single String
+field .etd.v1.ProxyNetwork.mapped_cidr = 2 optional String
+field .etd.v1.ProxyNetworks.values = 1 repeated Message .etd.v1.ProxyNetwork
 field .etd.v1.PurgeAllDataRequest.confirm = 2 single Bool
 field .etd.v1.PurgeAllDataRequest.header = 1 single Message .etd.v1.MutationHeader
 field .etd.v1.PurgeAllDataResponse.receipt = 1 single Message .etd.v1.Receipt
@@ -308,6 +363,8 @@ field .etd.v1.Route.path_latency_us = 7 single Uint32
 field .etd.v1.Route.peer_id = 1 single Uint32
 field .etd.v1.Route.proxy_cidrs = 4 repeated String
 field .etd.v1.RouteList.routes = 1 repeated Message .etd.v1.Route
+field .etd.v1.SecureMode.credential = 2 single Message .etd.v1.CredentialJoin oneof=key_source
+field .etd.v1.SecureMode.own_keys = 1 single Message .etd.v1.OwnKeys oneof=key_source
 field .etd.v1.SelectCoreRequest.header = 1 single Message .etd.v1.MutationHeader
 field .etd.v1.SelectCoreRequest.version = 2 single String
 field .etd.v1.SelectCoreResponse.receipt = 1 single Message .etd.v1.Receipt
@@ -321,6 +378,7 @@ field .etd.v1.SetDesiredResponse.receipt = 1 single Message .etd.v1.Receipt
 field .etd.v1.StreamLogsRequest.follow = 3 single Bool
 field .etd.v1.StreamLogsRequest.instance_id = 1 single String
 field .etd.v1.StreamLogsRequest.tail_lines = 2 single Uint32
+field .etd.v1.StringList.values = 1 repeated String
 field .etd.v1.SubscribeRequest.after = 1 single Message .etd.v1.EventCursor
 field .etd.v1.TrafficStats.peers = 5 repeated Message .etd.v1.PeerTraffic
 field .etd.v1.TrafficStats.rx_bytes = 1 single Uint64
@@ -344,6 +402,7 @@ message .etd.v1.Candidate
 message .etd.v1.CandidateDecision
 message .etd.v1.Conflict
 message .etd.v1.CoreEntry
+message .etd.v1.CredentialJoin
 message .etd.v1.DesiredChanged
 message .etd.v1.DesiredInstance
 message .etd.v1.ErrorDetail
@@ -366,6 +425,8 @@ message .etd.v1.InstanceView
 message .etd.v1.ListCoresRequest
 message .etd.v1.ListCoresResponse
 message .etd.v1.LogLine
+message .etd.v1.ManagedCredential
+message .etd.v1.ManagedCredentials
 message .etd.v1.MutationHeader
 message .etd.v1.NetworkFlags
 message .etd.v1.NetworkSpec
@@ -373,8 +434,11 @@ message .etd.v1.Node
 message .etd.v1.NodeList
 message .etd.v1.Notice
 message .etd.v1.OsPrincipal
+message .etd.v1.OwnKeys
 message .etd.v1.PeerTraffic
 message .etd.v1.PortForward
+message .etd.v1.ProxyNetwork
+message .etd.v1.ProxyNetworks
 message .etd.v1.PurgeAllDataRequest
 message .etd.v1.PurgeAllDataResponse
 message .etd.v1.QueryRequest
@@ -395,6 +459,7 @@ message .etd.v1.RetryStartRequest
 message .etd.v1.RetryStartResponse
 message .etd.v1.Route
 message .etd.v1.RouteList
+message .etd.v1.SecureMode
 message .etd.v1.SelectCoreRequest
 message .etd.v1.SelectCoreResponse
 message .etd.v1.SetAllowListRequest
@@ -403,6 +468,7 @@ message .etd.v1.SetDesiredRequest
 message .etd.v1.SetDesiredResponse
 message .etd.v1.SnapshotRequest
 message .etd.v1.StreamLogsRequest
+message .etd.v1.StringList
 message .etd.v1.SubscribeRequest
 message .etd.v1.TrafficStats
 message .etd.v1.Welcome

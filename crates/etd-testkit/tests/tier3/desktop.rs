@@ -116,6 +116,7 @@ async fn peer() -> anyhow::Result<()> {
                     ..Default::default()
                 }),
                 desired: Desired::Running as i32,
+                understood_config_capabilities: Vec::new(),
             };
             let result = client.apply(request(apply)).await?.into_inner();
             if action == "apply" {

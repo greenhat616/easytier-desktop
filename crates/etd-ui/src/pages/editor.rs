@@ -346,7 +346,9 @@ impl NetworkEditorState {
                 use_smoltcp: self.use_smoltcp,
                 bind_device: None,
                 compression: String::new(),
+                ..Default::default()
             }),
+            ..Default::default()
         };
 
         let instance_id = self

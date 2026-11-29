@@ -133,6 +133,7 @@ pub fn parse(text: &str) -> Parsed<NetworkSpec> {
         magic_dns: object.flag("magic_dns")?.unwrap_or_default(),
         public_ipv6_provider: object.flag("public_ipv6_provider")?.unwrap_or_default(),
         flags: flags.map(network_flags).transpose()?,
+        ..Default::default()
     };
     object.finish()?;
     Ok(spec)
@@ -172,6 +173,7 @@ fn network_flags(value: Value) -> Parsed<NetworkFlags> {
         multi_thread: object.flag("multi_thread")?,
         bind_device: object.flag("bind_device")?,
         compression: object.text("compression")?.unwrap_or_default(),
+        ..Default::default()
     };
     object.finish()?;
     Ok(flags)
@@ -211,6 +213,7 @@ mod tests {
             use_smoltcp: true,
             bind_device: Some(false),
             compression: "zstd".into(),
+            ..Default::default()
         };
         let expected = NetworkSpec {
             display_name: "d".into(),
@@ -236,6 +239,7 @@ mod tests {
             magic_dns: true,
             public_ipv6_provider: true,
             flags: Some(flags),
+            ..Default::default()
         };
         assert_eq!(spec, expected);
     }

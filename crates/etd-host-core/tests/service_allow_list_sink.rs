@@ -76,6 +76,7 @@ async fn unavailable_native_adapter_rejects_new_start_before_commit() {
                 instance_id: INSTANCE.into(),
                 spec: Some(NetworkSpec::default()),
                 desired: Desired::Running as i32,
+                understood_config_capabilities: Vec::new(),
             },
             Role::Admin,
         ))

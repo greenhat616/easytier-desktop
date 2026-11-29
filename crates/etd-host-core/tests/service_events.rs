@@ -218,3 +218,64 @@ async fn idle_event_and_log_streams_end_immediately_after_revocation() {
     .await
     .unwrap();
 }
+
+/// The host stops: open event and log streams end without an error, their
+/// presence is released, and a stream asked for afterwards ends at once.
+#[tokio::test]
+async fn streams_end_when_the_host_stops() {
+    use etd_host_core::api::Command;
+    use std::time::Duration;
+    let mut f = Fixture::new().await;
+    let mut events = f
+        .service
+        .subscribe(request(SubscribeRequest::default(), Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    let logs_call = tokio::spawn({
+        let service = f.service.clone();
+        async move {
+            service
+                .stream_logs(request(StreamLogsRequest::default(), Role::Viewer))
+                .await
+        }
+    });
+    loop {
+        if let Command::Logs { reply, .. } = f.port.commands.recv().await.unwrap() {
+            assert!(
+                reply
+                    .send(Ok(Box::pin(futures_util::stream::pending())))
+                    .is_ok()
+            );
+            break;
+        }
+    }
+    let mut logs = logs_call.await.unwrap().unwrap().into_inner();
+    // Nothing ends them while the host serves.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), events.next())
+            .await
+            .is_err()
+    );
+    f.service.end_streams();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        assert!(events.next().await.is_none());
+        assert!(logs.next().await.is_none());
+        loop {
+            if let Command::Clients(presence) = f.port.commands.recv().await.unwrap()
+                && presence.subscribers == 0
+            {
+                break;
+            }
+        }
+        let mut late = f
+            .service
+            .subscribe(request(SubscribeRequest::default(), Role::Viewer))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(late.next().await.is_none());
+    })
+    .await
+    .expect("the streams end once the host stops");
+}

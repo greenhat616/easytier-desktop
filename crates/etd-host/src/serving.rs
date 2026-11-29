@@ -35,8 +35,10 @@ const CAPACITY: usize = 256;
 /// still waits for it before abandoning it.
 const SHUTDOWN_BACKSTOP_MARGIN: Duration = Duration::from_secs(5);
 /// How long final replies may take to reach clients once the orchestrator
-/// has ended.
+/// has ended, and clients to let go of their connections.
 const SERVER_DRAIN: Duration = Duration::from_secs(3);
+/// How long the connections the host then closes itself may take to end.
+const CLIENT_CUT_WAIT: Duration = Duration::from_secs(1);
 /// How long aborted supervisor tasks may take to end.
 const TASK_ABORT_WAIT: Duration = Duration::from_secs(2);
 /// Past the helpers' own bound, how long their blocking task may take to be
@@ -71,11 +73,16 @@ pub(crate) struct Stopped {
 /// ends at an absolute deadline, so a stage that overruns (a task that does
 /// not end once aborted, a helper join never scheduled) eats into the next
 /// ones and never extends the whole: it all ends by [`WindDown::total`].
+/// The stages after the orchestrator count from its end when it ends
+/// early, so a host with nothing to stop does not wait out its budget.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WindDown {
     /// The orchestrator's own budget plus the backstop margin.
     pub(crate) orchestrator: Duration,
     pub(crate) server: Duration,
+    /// After the server's own time: connections still open are closed by
+    /// the host and have this long to end.
+    pub(crate) clients: Duration,
     pub(crate) supervisors: Duration,
     pub(crate) helpers: Duration,
 }
@@ -85,13 +92,14 @@ impl WindDown {
         Self {
             orchestrator: budget + SHUTDOWN_BACKSTOP_MARGIN,
             server: SERVER_DRAIN,
+            clients: CLIENT_CUT_WAIT,
             supervisors: TASK_ABORT_WAIT,
             helpers: etd_sysfx_os::HELPERS_SHUTDOWN_WORST + HELPER_JOIN_MARGIN,
         }
     }
 
     pub(crate) fn total(&self) -> Duration {
-        self.orchestrator + self.server + self.supervisors + self.helpers
+        self.orchestrator + self.server + self.clients + self.supervisors + self.helpers
     }
 }
 
@@ -112,22 +120,27 @@ async fn abort_join<T>(
 
 /// Everything after the host is asked to stop (or its orchestrator ended
 /// by itself), within `bounds.total()`: ask the orchestrator to stop
-/// (`ask`, then its end), close the server, end the supervisors and every
-/// system helper process. Returns the orchestrator's failure, if any, and
-/// whether everything is confirmed ended (quiescent).
+/// (`ask`, then its end), close the server and the connections it leaves
+/// (`cut`; `connected` counts those not yet ended), end the supervisors and
+/// every system helper process. Returns the orchestrator's failure, if any,
+/// and whether everything is confirmed ended (quiescent).
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn wind_down<O, S, A, P, PF, H, HE>(
+pub(crate) async fn wind_down<O, S, A, C, N, P, PF, H, HE>(
     bounds: WindDown,
     ask: Option<A>,
     mut orchestration: tokio::task::JoinHandle<O>,
     stop_server: oneshot::Sender<()>,
     mut server: tokio::task::JoinHandle<S>,
+    cut: C,
+    connected: N,
     supervisors: P,
     helpers: H,
 ) -> (Result<()>, bool)
 where
     O: std::fmt::Debug,
     A: std::future::Future<Output = ()>,
+    C: FnOnce(),
+    N: Fn() -> usize,
     P: FnOnce(Duration) -> PF,
     PF: std::future::Future<Output = Result<usize, usize>>,
     H: FnOnce() -> std::result::Result<(), HE> + Send + 'static,
@@ -137,8 +150,6 @@ where
     let now = tokio::time::Instant::now();
     let orchestrated_by = now + bounds.orchestrator;
     let served_by = orchestrated_by + bounds.server;
-    let supervised_by = served_by + bounds.supervisors;
-    let helped_by = supervised_by + bounds.helpers;
     let mut result: Result<()> = Ok(());
     let mut quiescent = true;
     let abandoned = |what: &str| {
@@ -186,16 +197,47 @@ where
         }
     }
     let _ = stop_server.send(());
+    // The stages left count from here if the orchestrator ended early.
+    let served_by = served_by.min(tokio::time::Instant::now() + bounds.server);
+    let cut_by = served_by + bounds.clients;
+    let supervised_by = cut_by + bounds.supervisors;
+    let helped_by = supervised_by + bounds.helpers;
     // Give the final ReleaseLease/Shutdown reply time to reach the client
-    // after the orchestrator exits. Long-lived subscriptions must not pin
-    // the listener or singleton lock indefinitely.
+    // after the orchestrator exits. The server ends once every client has
+    // let go of its connection; one that does not (a subscription never
+    // cancelled, a program that stopped reading) must not pin the listener,
+    // the ledger or the singleton lock: its connection is closed here.
     if !server.is_finished()
         && tokio::time::timeout_at(served_by, &mut server)
             .await
             .is_err()
-        && !abort_join(&mut server, supervised_by).await
     {
-        quiescent = abandoned("server");
+        tracing::warn!(
+            stage = "shutdown.clients_cut",
+            connections = connected(),
+            elapsed_ms = millis(started.elapsed()),
+            "host shutdown: clients kept their connections; closing them"
+        );
+        cut();
+        if tokio::time::timeout_at(cut_by, &mut server).await.is_err()
+            && !abort_join(&mut server, supervised_by).await
+        {
+            quiescent = abandoned("server");
+        }
+    }
+    // Each connection runs in a task of its own, which holds the service
+    // and with it the ledger: the server's end alone does not end them.
+    while connected() > 0 && tokio::time::Instant::now() < cut_by {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let open = connected();
+    if open > 0 {
+        tracing::error!(
+            stage = "shutdown.not_quiescent",
+            connections = open,
+            "host shutdown: client connections did not end in time; the lock stays held until the process exits"
+        );
+        quiescent = false;
     }
     // Nothing of this host may still act on the ledger or the system once
     // another process can take the lock: end the supervisors the
@@ -485,19 +527,26 @@ pub(crate) async fn serve_with_deps_and(
         sink,
     )
     .with_start_blocker(start_blocker);
-    let incoming = tonic_io::incoming(TrackedListener::new(listener, svc.clone(), lease));
+    let tracked = TrackedListener::new(listener, svc.clone(), lease);
+    let clients = tracked.presence.clone();
+    let incoming = tonic_io::incoming(tracked);
     let orchestrator = Orchestrator::new(deps, port);
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();
     let mut orchestration = tokio::spawn(orchestrator.run());
     let (stop_server, stop_rx) = oneshot::channel::<()>();
+    let streams = svc.clone();
     let mut server = tokio::spawn(
         tonic::transport::Server::builder()
             // Incompatible version metadata is refused before the body is
             // decoded; the handlers check it again.
             .add_service(HostServiceServer::with_interceptor(svc, VersionInterceptor))
-            .serve_with_incoming_shutdown(incoming, async {
+            .serve_with_incoming_shutdown(incoming, async move {
                 let _ = stop_rx.await;
+                // The orchestrator has ended: nothing more is published.
+                // The server ends once its clients have let go, which a
+                // subscribed one does when its streams end.
+                streams.end_streams();
             }),
     );
     // Every way out below runs the same cleanup before the lock goes.
@@ -537,10 +586,13 @@ pub(crate) async fn serve_with_deps_and(
         orchestration,
         stop_server,
         server,
+        || clients.cut(),
+        || clients.connections(),
         move |wait| async move { supervisors.abort_and_wait(wait).await },
         etd_sysfx_os::shutdown_helpers,
     )
     .await;
+    drop(clients);
     result = result.and(wound);
     if let Some(Err(e)) = outcome {
         result = result.and(Err(e));
@@ -689,9 +741,49 @@ struct Counts {
 }
 struct Presence {
     counts: Mutex<Counts>,
-    service: ContractService,
+    /// Told the connections and lease holders after every change.
+    report: Box<dyn Fn(usize, usize) + Send + Sync>,
+    /// Set once: every connection, open or accepted later, is closed.
+    cut: watch::Sender<bool>,
 }
 impl Presence {
+    fn new(report: impl Fn(usize, usize) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            counts: Mutex::new(Counts::default()),
+            report: Box::new(report),
+            cut: watch::Sender::new(false),
+        })
+    }
+
+    /// Connections accepted and not yet dropped by their tasks.
+    fn connections(&self) -> usize {
+        self.counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .connections
+    }
+
+    /// Close every connection from the host's side: its reads and writes
+    /// fail from now on, whatever the client does, so its task ends.
+    fn cut(&self) {
+        self.cut.send_replace(true);
+    }
+
+    fn track(self: &Arc<Self>, conn: BoxConn, holder: bool, pin: Option<ClientPin>) -> Tracked {
+        self.change(true, holder);
+        let mut cut = self.cut.subscribe();
+        Tracked {
+            conn,
+            presence: self.clone(),
+            holder,
+            _pin: pin,
+            cut: Box::pin(async move {
+                let _ = cut.wait_for(|cut| *cut).await;
+            }),
+            severed: false,
+        }
+    }
+
     fn change(&self, add: bool, holder: bool) {
         let mut counts = self
             .counts
@@ -706,8 +798,7 @@ impl Presence {
                 counts.holders = counts.holders.saturating_sub(1);
             }
         }
-        self.service
-            .set_connection_presence(counts.connections, counts.holders);
+        (self.report)(counts.connections, counts.holders);
     }
 }
 struct TrackedListener {
@@ -720,9 +811,8 @@ impl TrackedListener {
         Self {
             listener,
             lease,
-            presence: Arc::new(Presence {
-                counts: Mutex::new(Counts::default()),
-                service,
+            presence: Presence::new(move |connections, holders| {
+                service.set_connection_presence(connections, holders)
             }),
         }
     }
@@ -732,51 +822,137 @@ impl Listener for TrackedListener {
     async fn accept(&mut self) -> io::Result<(BoxConn, PeerIdentity)> {
         let (conn, peer) = self.listener.accept().await?;
         let (holder, pin) = self.lease.holds(&peer, SystemTime::now());
-        self.presence.change(true, holder);
-        Ok((
-            Box::new(TrackedConnection {
-                conn,
-                presence: self.presence.clone(),
-                holder,
-                _pin: pin,
-            }),
-            peer,
-        ))
+        Ok((Box::new(self.presence.track(conn, holder, pin)), peer))
     }
 }
-struct TrackedConnection {
+/// A client's connection, counted while its task holds it, that the host
+/// can close from its side ([`Presence::cut`]).
+struct Tracked {
     conn: BoxConn,
     presence: Arc<Presence>,
     holder: bool,
     _pin: Option<ClientPin>,
+    /// Ends when the connections are cut. Polled by whichever of read and
+    /// write was asked last: one task serves both sides of a connection.
+    cut: Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    severed: bool,
 }
-impl Drop for TrackedConnection {
+impl Tracked {
+    /// Whether the host closed this connection; if not, the task is woken
+    /// when it does.
+    fn severed(&mut self, cx: &mut TaskContext<'_>) -> bool {
+        if !self.severed && self.cut.as_mut().poll(cx).is_ready() {
+            self.severed = true;
+        }
+        self.severed
+    }
+}
+fn closed_by_host() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "the host is stopping and closed this connection",
+    )
+}
+impl Drop for Tracked {
     fn drop(&mut self) {
         self.presence.change(false, self.holder);
     }
 }
-impl AsyncRead for TrackedConnection {
+impl AsyncRead for Tracked {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if self.severed(cx) {
+            return Poll::Ready(Err(closed_by_host()));
+        }
         Pin::new(&mut self.conn).poll_read(cx, buf)
     }
 }
-impl AsyncWrite for TrackedConnection {
+impl AsyncWrite for Tracked {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut TaskContext<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if self.severed(cx) {
+            return Poll::Ready(Err(closed_by_host()));
+        }
         Pin::new(&mut self.conn).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        if self.severed(cx) {
+            return Poll::Ready(Err(closed_by_host()));
+        }
         Pin::new(&mut self.conn).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        // Nothing more is owed to a client the host gave up on: its pipe
+        // is closed when the connection is dropped.
+        if self.severed(cx) {
+            return Poll::Ready(Ok(()));
+        }
         Pin::new(&mut self.conn).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A client that never reads nor closes: the connection's task waits
+    /// in a read until the host cuts it, then ends and is counted out.
+    #[tokio::test]
+    async fn a_cut_ends_a_connection_whose_client_does_nothing() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let presence = Presence::new({
+            let seen = seen.clone();
+            move |connections, holders| seen.lock().unwrap().push((connections, holders))
+        });
+        let (ours, _theirs) = tokio::io::duplex(64);
+        let mut conn = presence.track(Box::new(ours), true, None);
+        assert_eq!(presence.connections(), 1);
+        let task = tokio::spawn(async move {
+            let mut byte = [0u8; 1];
+            let read = conn.read(&mut byte).await;
+            let written = conn.write(b"x").await;
+            let closed = conn.shutdown().await;
+            (read, written, closed)
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!task.is_finished(), "nothing ends it before the cut");
+        presence.cut();
+        let (read, written, closed) = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the cut wakes the waiting read")
+            .unwrap();
+        assert_eq!(read.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(
+            written.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        assert!(closed.is_ok());
+        assert_eq!(presence.connections(), 0);
+        assert_eq!(*seen.lock().unwrap(), [(1, 1), (0, 0)]);
+        // One accepted after the cut is closed from its first use.
+        let (ours, _theirs) = tokio::io::duplex(64);
+        let mut late = presence.track(Box::new(ours), false, None);
+        assert!(late.write(b"x").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_connection_works_until_the_cut() {
+        let presence = Presence::new(|_, _| ());
+        let (ours, mut theirs) = tokio::io::duplex(64);
+        let mut conn = presence.track(Box::new(ours), false, None);
+        theirs.write_all(b"ping").await.unwrap();
+        let mut got = [0u8; 4];
+        conn.read_exact(&mut got).await.unwrap();
+        conn.write_all(b"pong").await.unwrap();
+        theirs.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"pong");
     }
 }
 
@@ -870,9 +1046,86 @@ mod stop_bound_tests {
         WindDown {
             orchestrator: Duration::from_millis(300),
             server: Duration::from_millis(200),
+            clients: Duration::from_millis(200),
             supervisors: Duration::from_millis(200),
             helpers: Duration::from_millis(200),
         }
+    }
+
+    /// The orchestrator ends at once and a client keeps its connection:
+    /// the server gets its own time, not what the orchestrator left unused,
+    /// then the connection is cut and the host is quiescent.
+    #[test]
+    fn a_client_that_stays_is_cut_after_the_server_s_time() {
+        let runtime = runtime();
+        let bounds = WindDown {
+            orchestrator: Duration::from_secs(20),
+            ..short()
+        };
+        let (took, quiescent) = runtime.block_on(async {
+            let open = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+            let (cut, was_cut) = oneshot::channel::<()>();
+            let (stop_server, stopped) = oneshot::channel::<()>();
+            // Ends, as tonic's server does, once its connections have.
+            let server = tokio::spawn({
+                let open = open.clone();
+                async move {
+                    let _ = stopped.await;
+                    let _ = was_cut.await;
+                    open.store(0, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            let started = Instant::now();
+            let (_, quiescent) = wind_down(
+                bounds,
+                Some(async {}),
+                tokio::spawn(async {}),
+                stop_server,
+                server,
+                move || {
+                    let _ = cut.send(());
+                },
+                move || open.load(std::sync::atomic::Ordering::SeqCst),
+                |_| async { Ok(0) },
+                || -> std::result::Result<(), String> { Ok(()) },
+            )
+            .await;
+            (started.elapsed(), quiescent)
+        });
+        assert!(quiescent);
+        assert!(
+            took >= bounds.server && took < bounds.server + Duration::from_secs(2),
+            "took {took:?}"
+        );
+    }
+
+    /// A connection that outlives the cut holds the ledger: not quiescent,
+    /// though the server itself ended.
+    #[test]
+    fn a_connection_that_outlives_the_cut_leaves_the_host_not_quiescent() {
+        let runtime = runtime();
+        let (took, quiescent) = runtime.block_on(async {
+            let (stop_server, stopped) = oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                let _ = stopped.await;
+            });
+            let started = Instant::now();
+            let (_, quiescent) = wind_down(
+                short(),
+                Some(async {}),
+                tokio::spawn(async {}),
+                stop_server,
+                server,
+                || (),
+                || 1,
+                |_| async { Ok(0) },
+                || -> std::result::Result<(), String> { Ok(()) },
+            )
+            .await;
+            (started.elapsed(), quiescent)
+        });
+        assert!(!quiescent);
+        assert!(took < short().total(), "took {took:?}");
     }
 
     /// Every stage stalls: tasks that never reach an await once aborted, a
@@ -911,6 +1164,8 @@ mod stop_bound_tests {
                 orchestration,
                 stop_server,
                 server,
+                || (),
+                || 0,
                 |_| std::future::pending::<Result<usize, usize>>(),
                 move || -> std::result::Result<(), String> {
                     stall();
@@ -945,6 +1200,8 @@ mod stop_bound_tests {
                 orchestration,
                 stop_server,
                 server,
+                || (),
+                || 0,
                 |_| async { Ok(0) },
                 || -> std::result::Result<(), String> { Ok(()) },
             )
@@ -970,6 +1227,8 @@ mod stop_bound_tests {
                 orchestration,
                 stop_server,
                 server,
+                || (),
+                || 0,
                 |_| async { Ok(0) },
                 || -> std::result::Result<(), String> { Ok(()) },
             )
@@ -989,6 +1248,8 @@ mod stop_bound_tests {
                 tokio::spawn(async {}),
                 stop_server,
                 tokio::spawn(async {}),
+                || (),
+                || 0,
                 |_| async { Ok(0) },
                 || -> std::result::Result<(), String> { Err("still alive".into()) },
             )

@@ -78,7 +78,10 @@ user-only DACL on Windows).
 3. Start logging, wire the dependencies (below) and serve until shutdown: Ctrl-C or
    `SIGTERM`, the service manager's stop on Windows, the orchestrator ending (a user
    host whose leases ran out), or the server failing. Shutdown stops instances,
-   reclaims, then gives final replies up to 3 s before closing the listener.
+   reclaims, then ends every event and log stream and gives final replies up to 3 s,
+   counted from the moment the instances are stopped. A client that still holds its
+   connection then (a program that stopped reading) has it closed by the host, so the
+   ledger closes and the host lock is given back whatever clients do.
 
 On Windows, `run --mode service` enters the SCM dispatcher, which runs the same host.
 

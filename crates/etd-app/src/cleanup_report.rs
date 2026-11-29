@@ -89,6 +89,10 @@ struct RawResult {
     left_in_place: Vec<RawLeft>,
     #[serde(default)]
     left_omitted: u32,
+    /// Present only when firewall rules went through the PowerShell
+    /// fallback (doc#27 Phase 2); optional within version 1.
+    #[serde(default)]
+    firewall_fallback: Option<String>,
 }
 
 /// The most causes or left-in-place items kept from one document (etd-host
@@ -194,6 +198,9 @@ pub struct CleanupReport {
     /// Only the current user's ledger was judged (not `--all-users`), so
     /// "its records are all closed" can be proven.
     pub own_ledger_only: bool,
+    /// The Details line saying firewall rules went through PowerShell, if
+    /// they did (not an error; doc#27 section 8).
+    pub firewall_fallback: Option<String>,
 }
 
 /// Text shown to the user: control and bidi characters removed, whitespace
@@ -281,7 +288,52 @@ pub fn parse(
         omitted,
         left_in_place,
         own_ledger_only,
+        firewall_fallback: raw.firewall_fallback.as_deref().map(fallback_line),
     })
+}
+
+/// The Details line for a clean-up whose firewall rules went through the
+/// PowerShell fallback (the same words as the host's reclaim note).
+fn fallback_line(description: &str) -> String {
+    clean(&format!(
+        "Firewall rules were handled through PowerShell on this Windows version: {description}"
+    ))
+}
+
+/// What a firewall cause says after its reason code (and its `build=` and
+/// `rule="…"`): `fw_<reason> build=<n> rule="<name>": <details>`.
+fn firewall_details(cause: &Cause) -> Option<&str> {
+    let reason = cause.reason.as_deref()?;
+    let rest = &cause.text[cause.text.find(reason)? + reason.len()..];
+    // A rule name is quoted and may hold ": ".
+    let rest = match rest.find("rule=\"") {
+        Some(at) => {
+            let name = &rest[at + "rule=\"".len()..];
+            &name[name.find('"')? + 1..]
+        }
+        None => rest,
+    };
+    let details = rest.split_once(": ")?.1.trim();
+    (!details.is_empty()).then_some(details)
+}
+
+/// The sentence of a PowerShell fallback that failed (doc#27 section 8),
+/// naming what happened in plain words.
+fn powershell_failed(cause: &Cause) -> String {
+    let details = firewall_details(cause).unwrap_or("");
+    if details.contains("the host ended PowerShell") {
+        "The clean-up was stopped while PowerShell was removing firewall rules, so it isn't known whether all of EasyTier's firewall rules are gone. Press Clean Up to try again.".into()
+    } else if let Some((_, why)) = details.split_once(" is not started: ") {
+        format!(
+            "PowerShell wasn't used to remove firewall rules because it failed EasyTier's safety check of its files: {why}. Firewall rules weren't removed. Press Clean Up to try again."
+        )
+    } else if details.is_empty() {
+        "Removing firewall rules through PowerShell failed. Press Clean Up to try again.".into()
+    } else {
+        format!(
+            "Removing firewall rules through PowerShell failed: {details}. Press Clean Up to try again."
+        )
+    }
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -309,6 +361,10 @@ fn unverified(cause: &Cause) -> String {
         ),
         Some("fw_service_stopped") => "The Windows Defender Firewall service isn't running, so firewall rules couldn't be checked. Start that service, then press Clean Up again.".into(),
         Some("fw_check_interrupted") => "The check of Windows Firewall was interrupted before it finished, so firewall rules weren't checked. Press Clean Up to try again.".into(),
+        Some("fw_powershell_failed") => powershell_failed(cause),
+        // In the fallback a request may have been carried out before the
+        // time ran out: say what is not known (the next clean-up checks).
+        Some("fw_timeout") if firewall_details(cause).is_some_and(|d| d.contains("PowerShell")) => "PowerShell didn't finish removing firewall rules in time, so it isn't known whether all of EasyTier's firewall rules are gone. Press Clean Up to try again; the next clean-up checks again.".into(),
         Some("fw_timeout") => "Windows Firewall didn't answer in time, so firewall rules weren't checked. Press Clean Up to try again.".into(),
         Some("fw_list_incomplete") => "Windows returned some firewall rules that couldn't be read, so it isn't known whether any of EasyTier's rules remain. Press Clean Up to try again.".into(),
         Some("fw_rule_damaged") => rule("A firewall rule that looks like one of EasyTier's{rule} can't be read, so it was left in place. You can remove it in Windows Firewall settings."),
@@ -417,6 +473,7 @@ impl CleanupReport {
             lines.push(format!("… and {hidden} more reasons"));
         }
         lines.extend(self.left_in_place.details());
+        lines.extend(self.firewall_fallback.clone());
         lines
     }
 }
@@ -587,6 +644,7 @@ mod tests {
             omitted: 0,
             left_in_place: LeftInPlace::default(),
             own_ledger_only: true,
+            firewall_fallback: None,
         };
         let open = report(&[CauseClass::OpenRecord, CauseClass::Generation])
             .headline()
@@ -658,6 +716,78 @@ mod tests {
             headline.contains("5 more reasons were not recorded"),
             "{headline}"
         );
+    }
+
+    /// doc#27 Phase 2: the fallback's failures in plain words, and the
+    /// optional field saying it was used.
+    #[test]
+    fn the_powershell_fallback_is_worded_by_what_happened() {
+        let sweep = |reason: &str, details: &str| Cause {
+            class: CauseClass::SweepUnverified,
+            text: format!(
+                "sweep failed: indeterminate: Windows sweep class firewall failed: {reason} rule=\"EasyTier a: b\": {details}"
+            ),
+            component: Some("firewall".into()),
+            reason: Some(reason.into()),
+            windows_build: None,
+            subject: Some("EasyTier a: b".into()),
+        };
+        let ended = unverified(&sweep(
+            "fw_powershell_failed",
+            "the host ended PowerShell while this firewall operation ran; nothing more was asked of it",
+        ));
+        assert!(
+            ended.starts_with("The clean-up was stopped while PowerShell"),
+            "{ended}"
+        );
+        let checks = unverified(&sweep(
+            "fw_powershell_failed",
+            r"C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write",
+        ));
+        assert!(
+            checks.contains("failed EasyTier's safety check of its files: C:\\Program Files\\PowerShell\\7 is not protected"),
+            "{checks}"
+        );
+        let other = unverified(&sweep(
+            "fw_powershell_failed",
+            "the rule could not be removed: Access is denied",
+        ));
+        assert_eq!(
+            other,
+            "Removing firewall rules through PowerShell failed: the rule could not be removed: Access is denied. Press Clean Up to try again."
+        );
+        let late = unverified(&sweep(
+            "fw_timeout",
+            "the time for this firewall operation was used up; nothing more was asked of PowerShell",
+        ));
+        assert!(late.contains("isn't known whether"), "{late}");
+        // A native timeout keeps its own sentence.
+        assert!(
+            unverified(&sweep("fw_timeout", "no answer"))
+                .starts_with("Windows Firewall didn't answer")
+        );
+
+        // The field is optional: without it nothing is said; with it,
+        // Details has one line, and the document is still version 1.
+        assert_eq!(
+            parse(SMOKE.as_bytes(), NONCE, 1, true)
+                .unwrap()
+                .firewall_fallback,
+            None
+        );
+        let used = SMOKE.replacen(
+            r#""version":1,"#,
+            r#""version":1,"firewall_fallback":"PowerShell fallback (pwsh 7.6.10, C:\\P\\pwsh.exe): unreadable","#,
+            1,
+        );
+        let report = parse(used.as_bytes(), NONCE, 1, true).unwrap();
+        assert_eq!(
+            report.details().last().unwrap(),
+            r"Firewall rules were handled through PowerShell on this Windows version: PowerShell fallback (pwsh 7.6.10, C:\P\pwsh.exe): unreadable"
+        );
+        // Any other unknown field still rejects the document.
+        let odd = SMOKE.replacen(r#""version":1,"#, r#""version":1,"powershell":true,"#, 1);
+        assert!(parse(odd.as_bytes(), NONCE, 1, true).is_none());
     }
 
     /// opus msg#2353 m2: what was left in place is worded by standing.

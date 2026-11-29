@@ -62,6 +62,23 @@ judged first, read-only:
   runs with no more rights than the user who could have put it there. What that user
   can still do is make the check of their own host say something false; rules are
   still deleted only by their recorded id.
+- Only SYSTEM and Administrators can open the child process, and nothing below High
+  integrity can read or write it, so the user's other processes cannot make it print a
+  result of their own. (A host without administrator rights cannot set that on the
+  process.) This covers the process and its first thread. The threads the child starts
+  later take their access list from its token, which names the user, and stay open to
+  the user's processes: on Windows Server 2022 and 2025 the child does not start
+  (STATUS_DLL_INIT_FAILED) under any default access list that takes rights from the
+  user. A process of the same user can therefore still make the child print a result of
+  its own. That gains a wrong verdict about the user's own machine and nothing else.
+- A host that another account started does not run the check. After a UAC prompt
+  answered with another administrator's password the host is that administrator, and
+  the child would be that account in a folder the person at the desktop may write. The
+  host compares its own user with the user of the process that started it (for a UAC
+  start, the process that asked), by SID, without looking up an account name. It reads
+  that once, when it starts, and keeps it, so a user interface closed later changes
+  nothing. If the process could not be opened then, the check is never run. The result is
+  `fw_check_interrupted`. The service is exempt.
 - As a second line, the child is started from the file the host itself runs from. In the portable
   layout the image is in a folder the user can write, and the path the host was started
   with may run through a junction the user can point elsewhere; a file put in its place

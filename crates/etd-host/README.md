@@ -111,7 +111,8 @@ cargo nextest run -p etd-host
   self-check with the real FirewallAPI.dll and child process. The runner's build is
   treated as unlisted (`ETD_CI_FW`, a `ci-test-fixtures` knob): its store is accepted;
   the child has none of the host's rights (Administrators deny-only, Medium integrity)
-  and reads the same counts; a running image renamed back and forth with another file
+  and reads the same counts; the user's own token cannot open the child or its first
+  thread; a host that another account started does not run the check; a running image renamed back and forth with another file
   gives a verdict or none;
   a faulting child makes cleanup unavailable; a stalled one is undetermined; files
   planted beside the image are not loaded and the child ends with the host; while the

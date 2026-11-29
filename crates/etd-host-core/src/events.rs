@@ -23,6 +23,8 @@ pub struct EventJournal {
     state: Arc<Mutex<State>>,
     updates: watch::Receiver<u64>,
     cancel: CancellationToken,
+    /// Cancelled by [`EventJournal::close`].
+    ending: CancellationToken,
 }
 impl Drop for EventJournal {
     fn drop(&mut self) {
@@ -42,12 +44,14 @@ impl EventJournal {
         }));
         let (tx, updates) = watch::channel(0u64);
         let cancel = CancellationToken::new();
-        let (shared, stream_id, stop) = (state.clone(), id.clone(), cancel.clone());
+        let ending = CancellationToken::new();
+        let (shared, stream_id, stop, end) =
+            (state.clone(), id.clone(), cancel.clone(), ending.clone());
         tokio::spawn(async move {
-            loop {
-                let result = tokio::select! { _ = stop.cancelled() => break, value = receiver.recv() => value };
+            // `false`: the journal is closed, nothing more is taken in.
+            let take_in = |result: Result<crate::api::HostEvent, broadcast::error::RecvError>| {
                 let mut state = shared.lock().unwrap();
-                match result {
+                let open = match result {
                     Ok(e) if e.seq > state.seq => {
                         if e.seq != state.seq + 1 {
                             state.events.clear();
@@ -64,18 +68,48 @@ impl EventJournal {
                             at_unix_ms: e.at_unix_ms,
                             payload: Some(e.payload),
                         });
+                        true
                     }
-                    Ok(_) => continue,
+                    Ok(_) => return true,
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         state.events.clear();
+                        true
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         state.closed = true;
-                        tx.send_modify(|v| *v = v.wrapping_add(1));
+                        false
+                    }
+                };
+                drop(state);
+                tx.send_modify(|v| *v = v.wrapping_add(1));
+                open
+            };
+            loop {
+                let result = tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = end.cancelled() => {
+                        // Everything published before the close is still
+                        // taken in; then the journal is closed.
+                        loop {
+                            let published = match receiver.try_recv() {
+                                Ok(e) => Ok(e),
+                                Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                                    Err(broadcast::error::RecvError::Lagged(n))
+                                }
+                                Err(_) => Err(broadcast::error::RecvError::Closed),
+                            };
+                            if !take_in(published) {
+                                break;
+                            }
+                        }
                         break;
                     }
+                    value = receiver.recv() => value,
+                };
+                if !take_in(result) {
+                    break;
                 }
-                tx.send_modify(|v| *v = v.wrapping_add(1));
             }
         });
         Self {
@@ -83,7 +117,13 @@ impl EventJournal {
             state,
             updates,
             cancel,
+            ending,
         }
+    }
+    /// Nothing more will be published: what was is taken in, then every
+    /// stream, open or asked for later, ends after the events it retains.
+    pub fn close(&self) {
+        self.ending.cancel();
     }
     pub fn stream_id(&self) -> &str {
         &self.id

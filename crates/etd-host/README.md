@@ -130,5 +130,9 @@ cargo nextest run -p etd-host
   elevated CI jobs on disposable runners
   (`--profile privileged --run-ignored only --test install_roundtrip`). Never run it
   on a developer machine: it installs a machine-wide service.
+- `service_stop.rs` (Windows, same conditions; `service-stop.yml` on windows-2022 and
+  windows-2025): the installed service, without instances, stopped while a client has
+  left, is idle, reads its event subscription or never reads its connection again;
+  how long the stop takes, that the ledger closes and the lock is given back.
 
 See [docs/testing/README.md](../../docs/testing/README.md).

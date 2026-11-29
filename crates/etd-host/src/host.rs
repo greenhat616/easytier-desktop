@@ -424,6 +424,26 @@ fn firewall_cause(message: &str) -> Option<(&str, Option<&str>)> {
     Some((reason, build))
 }
 
+/// What a firewall error says after its reason code, `build=` and
+/// `rule="…"`: the first line of `<details>` in
+/// `fw_<reason> build=<n> rule="<name>": <details>`. The same matching as
+/// etd-app `cleanup_report::firewall_details` (no crate both may share; each
+/// side has its test).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_details<'a>(message: &'a str, reason: &str) -> Option<&'a str> {
+    let rest = &message[message.find(reason)? + reason.len()..];
+    // A rule name is quoted and may hold ": ".
+    let rest = match rest.find("rule=\"") {
+        Some(at) => {
+            let name = &rest[at + "rule=\"".len()..];
+            &name[name.find('"')? + 1..]
+        }
+        None => rest,
+    };
+    let details = rest.split_once(": ")?.1.lines().next()?.trim();
+    (!details.is_empty()).then_some(details)
+}
+
 /// Why a network that needs firewall rules was not started, for the user
 /// (doc#27 section 8). An error without a known cause is shown as it is.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -440,16 +460,32 @@ fn firewall_refusal(message: &str) -> String {
         Some(("fw_check_interrupted", _)) => {
             "The check of Windows Firewall was interrupted. Try again.".into()
         }
+        // In the PowerShell fallback a request may have been carried out
+        // before the time ran out: say what is not known.
+        Some(("fw_timeout", _))
+            if firewall_details(message, "fw_timeout")
+                .is_some_and(|d| d.contains("PowerShell")) =>
+        {
+            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
+             they were changed. Try again; the next attempt checks again."
+                .into()
+        }
         Some(("fw_timeout", _)) => "Windows Firewall didn't answer in time. Try again.".into(),
-        Some(("fw_powershell_failed", _)) => format!(
-            "Firewall rules couldn't be managed through PowerShell: {}",
-            message
-                .split_once(": ")
-                .map_or(message, |(_, details)| details)
-                .lines()
-                .next()
-                .unwrap_or_default()
-        ),
+        Some(("fw_powershell_failed", _)) => {
+            let details = firewall_details(message, "fw_powershell_failed").unwrap_or_default();
+            if details.contains("the host ended PowerShell") {
+                "PowerShell was stopped while it was managing firewall rules, so it isn't known \
+                 whether they were changed. Try again."
+                    .into()
+            } else if let Some((_, why)) = details.split_once(" is not started: ") {
+                format!(
+                    "PowerShell wasn't used to manage firewall rules because it failed \
+                     EasyTier's safety check of its files: {why}."
+                )
+            } else {
+                format!("Firewall rules couldn't be managed through PowerShell: {details}")
+            }
+        }
         _ => message.to_owned(),
     }
 }
@@ -1838,6 +1874,36 @@ mod firewall_text_tests {
         assert_eq!(
             firewall_refusal("fw_timeout: a firewall call exceeded 20s"),
             "Windows Firewall didn't answer in time. Try again."
+        );
+        // The PowerShell fallback: what happened, in plain words.
+        assert_eq!(
+            firewall_refusal(
+                "fw_timeout: the time for this firewall operation was used up; nothing more was asked of PowerShell"
+            ),
+            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
+             they were changed. Try again; the next attempt checks again."
+        );
+        assert_eq!(
+            firewall_refusal(
+                "fw_powershell_failed rule=\"EasyTier a: b\": the host ended PowerShell while this firewall operation ran; nothing more was asked of it"
+            ),
+            "PowerShell was stopped while it was managing firewall rules, so it isn't known \
+             whether they were changed. Try again."
+        );
+        assert_eq!(
+            firewall_refusal(
+                r"fw_powershell_failed: C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write"
+            ),
+            "PowerShell wasn't used to manage firewall rules because it failed EasyTier's safety \
+             check of its files: C:\\Program Files\\PowerShell\\7 is not protected from \
+             non-administrators: Users may write."
+        );
+        assert_eq!(
+            firewall_details(
+                "fw_rule_changed rule=\"x: y\": name differs\nmore",
+                "fw_rule_changed"
+            ),
+            Some("name differs")
         );
         // No technical detail in any of them.
         for message in [

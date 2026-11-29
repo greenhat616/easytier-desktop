@@ -221,6 +221,7 @@ async fn run_a_real_kernel(
             instance_id: instance.clone(),
             spec: Some(spec),
             desired: Desired::Running as i32,
+            understood_config_capabilities: Vec::new(),
         }))
         .await
         .unwrap()

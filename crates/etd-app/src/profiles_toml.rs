@@ -313,6 +313,21 @@ impl From<&Profile> for StoredProfile {
             magic_dns,
             public_ipv6_provider,
             flags,
+            // Contract 1.1 staging: no new configuration capability is
+            // advertised or accepted yet. The profile codec follows in step 2.
+            secure_mode: _,
+            dhcp_ipv4_cidr: _,
+            ipv6_cidr: _,
+            mapped_listeners: _,
+            stun_servers: _,
+            stun_servers_v6: _,
+            tcp_stun_servers: _,
+            relay_network_whitelist: _,
+            proxy_networks: _,
+            manual_routes: _,
+            tcp_whitelist: _,
+            udp_whitelist: _,
+            managed_credentials: _,
         } = profile.spec.clone();
         let (ipv4_cidr, dhcp) = match ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (Some(cidr), None),
@@ -390,6 +405,7 @@ impl TryFrom<StoredProfile> for Profile {
                 magic_dns: n.magic_dns,
                 public_ipv6_provider: n.public_ipv6_provider,
                 flags: n.flags.map(Into::into),
+                ..Default::default()
             },
             updated_at,
         })
@@ -422,7 +438,7 @@ impl From<StoredPortForward> for PortForward {
 }
 
 macro_rules! convert_flags {
-    ($from:ident => $to:ident) => {
+    ($from:ident => $to:ident, [$($ignored:ident),* $(,)?], [$($defaulted:ident),* $(,)?]) => {
         impl From<$from> for $to {
             fn from(flags: $from) -> Self {
                 let $from {
@@ -439,6 +455,7 @@ macro_rules! convert_flags {
                     use_smoltcp,
                     bind_device,
                     compression,
+                    $($ignored: _,)*
                 } = flags;
                 Self {
                     latency_first,
@@ -454,10 +471,29 @@ macro_rules! convert_flags {
                     use_smoltcp,
                     bind_device,
                     compression,
+                    $($defaulted: Default::default(),)*
                 }
             }
         }
     };
 }
-convert_flags!(NetworkFlags => StoredFlags);
-convert_flags!(StoredFlags => NetworkFlags);
+// The staged 1.1 rows are not yet supported by the profile codec. Keep
+// these fields explicit so a later addition still fails compilation.
+convert_flags!(NetworkFlags => StoredFlags, [
+    default_protocol, p2p_only, lazy_p2p, need_p2p,
+    disable_tcp_hole_punching, disable_sym_hole_punching, disable_upnp,
+    disable_relay_data, prefer_peer_relay, disable_relay_kcp, disable_relay_quic,
+    enable_relay_foreign_network_kcp, enable_relay_foreign_network_quic,
+    foreign_relay_bps_limit, instance_recv_bps_limit, multi_thread_count,
+    encryption_algorithm, disable_kcp_input, disable_quic_input,
+    enable_udp_fec, enable_udp_fec_kcp, enable_udp_fec_quic,
+], []);
+convert_flags!(StoredFlags => NetworkFlags, [], [
+    default_protocol, p2p_only, lazy_p2p, need_p2p,
+    disable_tcp_hole_punching, disable_sym_hole_punching, disable_upnp,
+    disable_relay_data, prefer_peer_relay, disable_relay_kcp, disable_relay_quic,
+    enable_relay_foreign_network_kcp, enable_relay_foreign_network_quic,
+    foreign_relay_bps_limit, instance_recv_bps_limit, multi_thread_count,
+    encryption_algorithm, disable_kcp_input, disable_quic_input,
+    enable_udp_fec, enable_udp_fec_kcp, enable_udp_fec_quic,
+]);

@@ -1,0 +1,127 @@
+//! Translate stable contract and application states at the presentation boundary.
+use super::t;
+use etd_app::{Failure, LaunchFailureKind, OperationKind};
+use etd_client::CallError;
+use etd_contract::{ErrorCode, v1::Notice};
+
+fn error_summary(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::VersionMismatch => t!("error.version_mismatch"),
+        ErrorCode::VersionMetadata => t!("error.version_metadata"),
+        ErrorCode::PermissionDenied => t!("error.permission_denied"),
+        ErrorCode::ElevationRequired => t!("error.elevation_required"),
+        ErrorCode::RevisionConflict => t!("error.revision_conflict"),
+        ErrorCode::RequestIdReused => t!("error.request_id_reused"),
+        ErrorCode::UnknownInstance => t!("error.unknown_instance"),
+        ErrorCode::InvalidSpec => t!("error.invalid_spec"),
+        ErrorCode::FeatureRejected => t!("error.feature_rejected"),
+        ErrorCode::UnmodelledEffects => t!("error.unmodelled_effects"),
+        ErrorCode::SingleWriterTaken => t!("error.single_writer_taken"),
+        ErrorCode::CoreUnavailable => t!("error.core_unavailable"),
+        ErrorCode::LedgerUnavailable => t!("error.ledger_unavailable"),
+        ErrorCode::InstanceBusy => t!("error.instance_busy"),
+        ErrorCode::HostNotServing => t!("error.host_not_serving"),
+        ErrorCode::ManagementUnavailable => t!("error.management_unavailable"),
+        ErrorCode::UnknownCandidate => t!("error.unknown_candidate"),
+        _ => t!("error.unknown"),
+    }
+}
+fn notice_summary(code: &str) -> &'static str {
+    match code {
+        "selfcheck.quarantined" => t!("notice.selfcheck_quarantined"),
+        "selfcheck.incomplete" => t!("notice.selfcheck_incomplete"),
+        "selfcheck.complete" => t!("notice.selfcheck_complete"),
+        "reclaim.note" => t!("notice.reclaim_note"),
+        "start.failed" => t!("notice.start_failed"),
+        "start.refused" => t!("notice.start_refused"),
+        "start.superseded" => t!("notice.start_superseded"),
+        "start.deferred" => t!("notice.start_deferred"),
+        "start.preexisting" => t!("notice.start_preexisting"),
+        "start.timeout" => t!("notice.start_timeout"),
+        "fence.failed" => t!("notice.fence_failed"),
+        "fence.unverifiable" => t!("notice.fence_unverifiable"),
+        "fence.lost" => t!("notice.fence_lost"),
+        "program_rule.absent" => t!("notice.program_rule_absent"),
+        "program_rule.unsettled" => t!("notice.program_rule_unsettled"),
+        "program_rule.conflict" => t!("notice.program_rule_conflict"),
+        "management.foreign_listener" => t!("notice.management_foreign_listener"),
+        "core.listener_failed" => t!("notice.core_listener_failed"),
+        "process.cleanup_uncertain" => t!("notice.process_cleanup_uncertain"),
+        "instance.gave_up" => t!("notice.instance_gave_up"),
+        "reclaim.orphan" => t!("notice.reclaim_orphan"),
+        _ => t!("notice.unknown"),
+    }
+}
+pub(crate) fn operation(kind: OperationKind) -> &'static str {
+    match kind {
+        OperationKind::Apply => t!("operation.apply"),
+        OperationKind::Start => t!("operation.start"),
+        OperationKind::Stop => t!("operation.stop"),
+        OperationKind::Remove => t!("operation.remove"),
+        OperationKind::RetryStart => t!("operation.retry_start"),
+        OperationKind::RetryReclaim => t!("operation.retry_reclaim"),
+        OperationKind::ResolveCandidates => t!("operation.resolve_candidates"),
+    }
+}
+pub(crate) fn launch_failure(kind: LaunchFailureKind) -> &'static str {
+    match kind {
+        LaunchFailureKind::NotInstalled => t!("launch.not_installed"),
+        LaunchFailureKind::ElevationDenied => t!("launch.elevation_denied"),
+        LaunchFailureKind::Unsupported => t!("launch.unsupported"),
+        LaunchFailureKind::Spawn => t!("launch.spawn"),
+        LaunchFailureKind::Timeout => t!("launch.timeout"),
+        LaunchFailureKind::Other => t!("launch.other"),
+    }
+}
+fn feature(name: &str) -> &str {
+    match name {
+        "no_tun" => t!("editor.no_tun"),
+        "magic_dns" | "windows.magic_dns" => t!("editor.enable_magic_dns"),
+        "peers" => t!("editor.peers"),
+        "listeners" => t!("editor.listeners"),
+        "proxy_cidrs" => t!("editor.proxy_cidrs"),
+        "exit_nodes" => t!("editor.exit_nodes"),
+        "enable_exit_node" => t!("editor.act_as_exit_node"),
+        "socks5_port" => t!("editor.socks5_port"),
+        "port_forwards" => t!("network.port_forwards"),
+        "public_ipv6_provider" => t!("network.public_ipv6_provider"),
+        _ => name,
+    }
+}
+
+pub(crate) fn failure(failure: &Failure) -> String {
+    let summary = error_summary(failure.code().unwrap_or(ErrorCode::Unspecified));
+    let details = if let CallError::Rejected(detail) = &failure.0 {
+        if detail.features.is_empty() {
+            detail.message.clone()
+        } else {
+            let features = detail
+                .features
+                .iter()
+                .map(|name| feature(name))
+                .collect::<Vec<_>>()
+                .join(t!("host.list_separator"));
+            t!(
+                "error.feature_details",
+                features = features,
+                reason = detail.message
+            )
+        }
+    } else {
+        failure.0.to_string()
+    };
+    t!("error.with_details", summary = summary, details = details)
+}
+
+pub(crate) fn notice(notice: &Notice) -> String {
+    let details = t!(
+        "network.coded_detail",
+        code = notice.code,
+        message = notice.message
+    );
+    t!(
+        "error.with_details",
+        summary = notice_summary(&notice.code),
+        details = details
+    )
+}

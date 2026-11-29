@@ -19,8 +19,10 @@ directories = { workspace = true }
 gpui-kit = { workspace = true, features = ["component", "assets", "x11", "gpui-fast"] }
 image = { workspace = true, features = ["png"] }
 jiff = { workspace = true, features = ["std"] }
+rust-i18n = { workspace = true }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true }
+sys-locale = { workspace = true }
 tempfile = { workspace = true }
 muda = { workspace = true }
 tracing = { workspace = true, features = ["std"] }

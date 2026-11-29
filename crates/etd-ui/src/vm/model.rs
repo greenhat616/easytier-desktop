@@ -1,6 +1,8 @@
 //! Reactive GPUI UI model wrapping [`etd_app::StateStore`] plus view-only
 //! selection/navigation state. Never holds a network secret.
 
+use crate::i18n::t;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use etd_app::{HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind, StateStore};
@@ -215,18 +217,18 @@ impl UiModel {
     /// Human-readable label for an [`InstanceCondition`].
     pub fn condition_label(condition: InstanceCondition) -> &'static str {
         match condition {
-            InstanceCondition::Unknown => "Unknown",
-            InstanceCondition::Stopped => "Stopped",
-            InstanceCondition::Starting => "Starting",
-            InstanceCondition::RunningBasic => "Running (Basic)",
-            InstanceCondition::Running => "Running",
-            InstanceCondition::Stopping => "Stopping",
-            InstanceCondition::Reclaiming => "Reclaiming",
-            InstanceCondition::Backoff => "Backoff",
-            InstanceCondition::GaveUp => "GAVE_UP",
-            InstanceCondition::Quarantined => "Quarantined",
-            InstanceCondition::CutUnconfirmed => "Cut, unconfirmed",
-            InstanceCondition::Waiting => "WAITING",
+            InstanceCondition::Unknown => t!("state.unknown"),
+            InstanceCondition::Stopped => t!("state.stopped"),
+            InstanceCondition::Starting => t!("state.starting"),
+            InstanceCondition::RunningBasic => t!("state.running_basic"),
+            InstanceCondition::Running => t!("state.running"),
+            InstanceCondition::Stopping => t!("state.stopping"),
+            InstanceCondition::Reclaiming => t!("state.reclaiming"),
+            InstanceCondition::Backoff => t!("state.backoff"),
+            InstanceCondition::GaveUp => t!("state.gave_up"),
+            InstanceCondition::Quarantined => t!("reclaim.quarantined"),
+            InstanceCondition::CutUnconfirmed => t!("state.cut_unconfirmed"),
+            InstanceCondition::Waiting => t!("state.waiting"),
         }
     }
 }

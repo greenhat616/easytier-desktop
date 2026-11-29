@@ -1,14 +1,15 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+use crate::i18n::t;
+
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use etd_app::{
     AppBridge, AppRuntime, ExitDeadlines, ExitGate, ExitSteps, TrayBackend, UserCommand,
     window_tray::{
-        APP_TITLE, ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_menu,
-        tray_summary,
+        ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_menu, tray_summary,
     },
 };
 use etd_contract::{HostMode, InstanceId, v1::LeaseRelease};
@@ -20,7 +21,7 @@ use gpui_kit::{
 use crate::{
     composition::ServiceInstaller,
     model::{DetailTab, InstallStatus, Section, UiModel},
-    views::MainView,
+    shell::MainView,
 };
 
 /// Upper bound for the exit gate when the operating system ends the session.
@@ -120,7 +121,10 @@ impl UiController {
 
         let (window_tray, initial_action) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
-        let availability = tray_driver.install(&tray_menu("Open EasyTier Desktop", "Exit"));
+        let availability = tray_driver.install(&tray_menu(
+            t!("shell.open_easytier_desktop"),
+            t!("host.exit"),
+        ));
         let tray_available = matches!(availability, WindowInput::TrayAvailability(true));
 
         model.update(cx, |m, cx| {
@@ -199,7 +203,10 @@ impl UiController {
         let model = cx.new(|_| UiModel::new(is_elevated, preview));
         let (mut window_tray, _first) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
-        let availability = tray_driver.install(&tray_menu("Open EasyTier Desktop", "Exit"));
+        let availability = tray_driver.install(&tray_menu(
+            t!("shell.open_easytier_desktop"),
+            t!("host.exit"),
+        ));
         let tray_available = matches!(availability, WindowInput::TrayAvailability(true));
         let _ = window_tray.handle(availability);
         model.update(cx, |m, cx| {
@@ -433,7 +440,7 @@ impl UiController {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some(APP_TITLE.into()),
+                title: Some(t!("shell.title").into()),
                 ..Default::default()
             }),
             focus: true,

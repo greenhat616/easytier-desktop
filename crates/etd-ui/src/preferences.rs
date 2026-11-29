@@ -1,5 +1,7 @@
 //! Local UI-only preferences. The persisted schema contains no host or
 //! network data; it lives beside, not inside, the profile library.
+use crate::i18n::t;
+
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -27,9 +29,9 @@ impl ThemePreference {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::FollowSystem => "Follow system",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::FollowSystem => t!("theme.follow_system"),
+            Self::Light => t!("theme.light"),
+            Self::Dark => t!("theme.dark"),
         }
     }
 }

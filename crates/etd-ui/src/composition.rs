@@ -1,6 +1,8 @@
 //! Composition root helpers: real gRPC client factory (`GrpcHostClient` + `LocalConnector`),
 //! elevation-aware `LocalHostLauncher`, `TomlProfileStore`, and service installation command.
 
+use crate::i18n::t;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -116,7 +118,7 @@ pub fn default_profile_store() -> io::Result<Arc<dyn ProfileStore>> {
     let path = TomlProfileStore::default_path().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
-            "could not determine user configuration directory for profiles.toml",
+            t!("install.profile_directory_missing"),
         )
     })?;
     Ok(Arc::new(TomlProfileStore::new(path)))
@@ -195,12 +197,7 @@ impl PlatformServiceInstaller {
             .host_binary
             .clone()
             .filter(|path| path.exists())
-            .ok_or_else(|| {
-                format!(
-                    "could not locate {} next to the UI executable",
-                    host_binary_name()
-                )
-            })?;
+            .ok_or_else(|| t!("install.binary_missing", binary = host_binary_name()))?;
         let mut args = vec!["install".to_owned()];
         if let Some(user) = &self.allow_user {
             args.push("--allow-user".to_owned());
@@ -242,7 +239,9 @@ fn current_user_allow_arg() -> io::Result<String> {
     match etd_ipc::platform::current_user()? {
         OsUserId::WindowsSid(sid) => Ok(sid),
         OsUserId::UnixUid(uid) => Ok(uid.to_string()),
-        _ => Err(io::Error::other("unsupported OS user identifier")),
+        _ => Err(io::Error::other(t!(
+            "install.unsupported_os_user_identifier"
+        ))),
     }
 }
 
@@ -253,16 +252,22 @@ fn run_direct(binary: &Path, args: &[String]) -> Result<(), String> {
     let mut command = Command::new(binary);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-    let output = command
-        .args(args)
-        .output()
-        .map_err(|error| format!("failed to launch {}: {error}", binary.display()))?;
+    let output = command.args(args).output().map_err(|error| {
+        t!(
+            "install.failed_to_launch_error",
+            binary = binary.display(),
+            error = error
+        )
+    })?;
     if output.status.success() {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if stderr.is_empty() {
-        Err(format!("service install exited with {}", output.status))
+        Err(t!(
+            "install.service_install_exited_with",
+            status = output.status
+        ))
     } else {
         Err(stderr)
     }
@@ -287,16 +292,13 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     let output = command
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
-        .map_err(|error| format!("failed to invoke UAC elevation prompt: {error}"))?;
+        .map_err(|error| t!("install.uac_failed", error = error))?;
     if output.status.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
-            Err(format!(
-                "elevated service install failed ({})",
-                output.status
-            ))
+            Err(t!("install.install_failed", status = output.status))
         } else {
             Err(stderr)
         }
@@ -309,10 +311,11 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     let mut cmd = Command::new("pkexec");
     cmd.arg(binary).args(args);
     let output = cmd.output().map_err(|error| {
-        format!(
-            "failed to invoke pkexec ({error}); run manually: sudo \"{}\" {}",
-            binary.display(),
-            args.join(" ")
+        t!(
+            "install.pkexec_failed",
+            error = error,
+            binary = binary.display(),
+            args = args.join(" ")
         )
     })?;
     if output.status.success() {
@@ -320,7 +323,7 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
-            Err(format!("pkexec install failed ({})", output.status))
+            Err(t!("install.pkexec_exit", status = output.status))
         } else {
             Err(stderr)
         }
@@ -341,13 +344,13 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     let output = Command::new("osascript")
         .args(["-e", &script])
         .output()
-        .map_err(|error| format!("failed to invoke administrator prompt: {error}"))?;
+        .map_err(|error| t!("install.authorization_failed", error = error))?;
     if output.status.success() {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
-            Err(format!("administrator install failed ({})", output.status))
+            Err(t!("install.admin_install_failed", status = output.status))
         } else {
             Err(stderr)
         }
@@ -356,9 +359,9 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
-    Err(format!(
-        "automatic elevation is unavailable on this platform; run manually: \"{}\" {}",
-        binary.display(),
-        args.join(" ")
+    Err(t!(
+        "install.manual_install",
+        binary = binary.display(),
+        args = args.join(" ")
     ))
 }

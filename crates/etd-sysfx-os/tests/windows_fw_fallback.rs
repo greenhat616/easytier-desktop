@@ -609,6 +609,86 @@ fn deletion_is_by_id_and_checked() {
     }
 }
 
+/// Names outside ASCII (opus m2, msg#2404): a rule whose name, group and
+/// program path have Chinese text and a character outside the basic plane,
+/// as on a Chinese Windows with such a user folder. Each shell returns the
+/// row exactly as the native path reads it, and deletes it by id after the
+/// same credential checks.
+#[test]
+#[ignore = "elevated disposable Windows CI runner only"]
+fn names_outside_ascii_survive_both_shells() {
+    for shell in SHELLS {
+        let tag = tag();
+        let id = format!("etd-fw2-{tag}-u");
+        let program = format!("C:\\etd-fw2-{tag}\\用户 名\\核心\u{1F600}\\core.exe");
+        let name = format!("EasyTier {program} (Inbound)");
+        let group = "etd-fw2 组\u{1F600}";
+        let description = "易于组网 \u{1F600} é";
+        let _cleanup = Cleanup(vec![format!(
+            "Remove-NetFirewallRule -Name '{id}' -ErrorAction SilentlyContinue"
+        )]);
+        ps(&format!(
+            "New-NetFirewallRule -Name '{id}' -DisplayName '{name}' -Group '{group}' -Description '{description}' -Direction Inbound -Program '{program}' -Action Allow | Out-Null"
+        ));
+        let native = run(json!({"op": "firewall"})).unwrap();
+        let native = by(&native, "id");
+        let n = native[id.as_str()];
+        // The fixture is what was meant, read natively.
+        assert_eq!(
+            (
+                text(n, "name"),
+                text(n, "group"),
+                text(n, "program"),
+                text(n, "description")
+            ),
+            (
+                name.clone(),
+                group.to_owned(),
+                program.clone(),
+                description.to_owned()
+            )
+        );
+        let rows = run(json!({"op": "firewall", "shell": shell})).unwrap();
+        let rows = by(&rows, "id");
+        let r = rows[id.as_str()];
+        for key in ["name", "group", "program", "direction", "description"] {
+            assert_eq!(
+                serde_json::to_vec(&n[key]).unwrap(),
+                serde_json::to_vec(&r[key]).unwrap(),
+                "{shell} {key}: {} vs {}",
+                n[key],
+                r[key]
+            );
+        }
+        let named = run(json!({"op": "firewall", "shell": shell, "name": name})).unwrap();
+        assert_eq!(named.len(), 1, "{shell}: found by its name");
+        let request = |program: &str, shell: Option<&str>| {
+            let mut request = json!({"op": "delete_firewall", "id": id, "name": name, "group": group, "program": program, "direction": "Inbound"});
+            if let Some(shell) = shell {
+                request["shell"] = json!(shell);
+            }
+            request
+        };
+        // One character of the path differs: refused, as natively.
+        let other = program.replace('核', "孩");
+        let native = reason(&run(request(&other, None)));
+        let fallback = reason(&run(request(&other, Some(shell))));
+        println!("{shell}: another program path: native {native}, fallback {fallback}");
+        assert_eq!(fallback, "fw_rule_changed");
+        assert_eq!(native, fallback);
+        let removed = run(request(&program, Some(shell))).unwrap();
+        assert_eq!(removed, [json!("removed")], "{shell}");
+        let left: usize = ps(&format!(
+            "@(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object Name -eq '{id}').Count"
+        ))
+        .parse()
+        .unwrap();
+        assert_eq!(left, 0, "{shell}");
+        println!("{shell}: {name} read as the native row and removed by id");
+        let _ = run(json!({"shell": shell, "op": "quiesce"}));
+    }
+}
+
 /// T-20: the shell ends by itself when idle, and a settle (host shutdown,
 /// or a host lock about to be released) ends a request in flight within the
 /// host's budget.
@@ -628,6 +708,20 @@ fn an_idle_shell_ends_and_a_settle_ends_a_request() {
         let ended = gone_within(pid, Duration::from_secs(10));
         println!("{shell}: idle shell {pid} gone after {ended:?}");
         assert!(ended.is_some(), "{shell}: the idle shell stayed");
+
+        // A request that goes on is ended when its operation's time is up
+        // (15 s), and the caller hears that, not its own giving up.
+        let started = Instant::now();
+        let late = run(json!({"shell": shell, "op": "hold", "seconds": 40}));
+        let took = started.elapsed();
+        let held = one(json!({"shell": shell, "op": "pid"})).as_u64().unwrap();
+        println!("{shell}: a request that goes on: {late:?} after {took:?}");
+        assert_eq!(reason(&late), "fw_timeout");
+        assert!(
+            took > Duration::from_secs(14) && took < Duration::from_secs(18),
+            "{took:?}"
+        );
+        assert!(gone_within(held, Duration::from_secs(1)).is_some());
 
         let holder = std::thread::spawn(move || {
             let started = Instant::now();

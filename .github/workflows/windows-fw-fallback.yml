@@ -14,6 +14,7 @@ on:
       - 'crates/etd-sysfx-os/src/windows/native/fw/**'
       - 'crates/etd-sysfx-os/tests/windows_fw_fallback.rs'
       - 'crates/etd-host/tests/fw_selfcheck.rs'
+      - 'crates/etd-host/tests/fw_fallback_service.rs'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
       - '.github/scripts/fw2-*'
@@ -62,9 +63,17 @@ jobs:
         run: |
           cargo nextest list --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback
           cargo xtask fetch-cores --target host --bundle target/debug/cores
-          cargo nextest list --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck
+          cargo nextest list --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck --test fw_fallback_service
       - name: The fallback against real shells and the real store
         run: cargo nextest run --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback -E 'not (test(known_folders_the_user_redirected) | test(rows_under_plants) | test(host_helper))' --no-fail-fast --success-output immediate
+      # The service installed from the test build (its etd-host has the
+      # `ETD_CI_FW` knobs), with the release kernel beside the image as
+      # `etd-host install` wants it.
+      - name: The installed service reclaims a rule through the fallback
+        if: ${{ !cancelled() }}
+        env:
+          ETD_HOST_CI_INSTALL: '1'
+        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_fallback_service --no-fail-fast --success-output immediate
       - name: Fetch Process Monitor
         id: procmon
         if: ${{ !cancelled() }}

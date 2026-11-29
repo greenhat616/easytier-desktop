@@ -628,9 +628,30 @@ impl Job {
         Ok(())
     }
     /// End every process of the job now.
-    pub(super) fn terminate(&self) {
+    pub(super) fn terminate(&self) -> io::Result<()> {
         // SAFETY: an open job handle.
-        let _ = unsafe { ::windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+        unsafe { ::windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1) }?;
+        Ok(())
+    }
+    /// How many processes of the job are still running.
+    pub(super) fn active(&self) -> io::Result<u32> {
+        use ::windows::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: an open job handle; the buffer is the structure of this
+        // information class, of the stated size.
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.0),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+        }?;
+        Ok(info.ActiveProcesses)
     }
 }
 impl Drop for Job {

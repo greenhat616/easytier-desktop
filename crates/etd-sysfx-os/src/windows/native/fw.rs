@@ -361,6 +361,27 @@ impl From<Api> for Backend {
     }
 }
 
+/// A backend for one operation, and when that operation must be over. Only
+/// the fallback uses the time: each of its steps is given what is left of
+/// it, and none starts afterwards.
+struct Timed {
+    backend: Backend,
+    until: Instant,
+}
+impl From<Backend> for Timed {
+    fn from(backend: Backend) -> Self {
+        Self {
+            backend,
+            until: Instant::now() + ps::OPERATION,
+        }
+    }
+}
+impl From<Api> for Timed {
+    fn from(api: Api) -> Self {
+        Backend::from(api).into()
+    }
+}
+
 /// `Some(true)`: a listed build. `Some(false)`: the self-check decides.
 /// `None`: never (not Windows 10/11, or a 32-bit build whose layout is
 /// unchecked).
@@ -478,25 +499,31 @@ impl Rules for Store {
 struct Cmdlets<'a> {
     shell: &'a ps::Shell,
     stored: &'a dyn Stored,
+    /// What the operation this view is for may still ask of the shell.
+    budget: ps::Budget,
 }
 impl Rules for Cmdlets<'_> {
     fn seen(&self, recorded: &[&str]) -> Result<Vec<Seen>, ListError> {
-        ps::seen(self.shell, recorded, self.stored)
+        ps::seen(self.shell, recorded, self.stored, self.budget)
     }
     fn delete(&self, c: &Credential) -> Result<(), WinError> {
-        ps::delete(self.shell, c)
+        ps::delete(self.shell, c, self.budget)
     }
 }
 
-/// The store through `backend`; `write`: for a deletion.
+/// The store through `timed`; `write`: for a deletion.
 fn open<'a>(
-    backend: &'a Backend,
+    timed: &'a Timed,
     write: bool,
     stored: &'a dyn Stored,
 ) -> Result<Box<dyn Rules + 'a>, WinError> {
-    Ok(match backend {
+    Ok(match &timed.backend {
         Backend::Native(api) => Box::new(Store::open(*api, write).map_err(call_failed)?),
-        Backend::Shell(shell) => Box::new(Cmdlets { shell, stored }),
+        Backend::Shell(shell) => Box::new(Cmdlets {
+            shell,
+            stored,
+            budget: ps::Budget::until(timed.until),
+        }),
     })
 }
 
@@ -992,8 +1019,16 @@ impl Worker {
                 if until.is_zero() {
                     drain = None;
                     drop(busy);
-                    ps::stop();
+                    let stopped = ps::stop();
                     busy = lock(&self.busy);
+                    if let Err(e) = stopped {
+                        // A PowerShell that may still run may still change
+                        // a rule: as a call in flight.
+                        busy.closed = true;
+                        drop(busy);
+                        lock(&self.queue).take();
+                        return Err(e);
+                    }
                     continue;
                 }
                 left = left.min(until);
@@ -1200,20 +1235,31 @@ fn loaded(asked: Instant) -> Result<(Backend, Acceptance), WinError> {
 }
 
 /// Run `work` on the firewall thread, waiting at most [`CALL_BOUND`], and
-/// the self-check's limit more while the build is not decided yet. Through
-/// the fallback a caller waits one request's deadline more: a request that
-/// reaches it is ended there, and says so.
+/// the self-check's limit more while the build is not decided yet.
+///
+/// Through the fallback the whole operation has [`ps::OPERATION`] from the
+/// moment it was asked for (from the decision, if this call decides the
+/// build), whatever it consists of and however long it was queued: no step
+/// of it starts after that, and one that reaches it is ended. The caller waits [`ps::SETTLE`] longer, so it hears the
+/// operation's own answer and never gives up on one that goes on.
 fn call<R: Send + 'static>(
-    work: impl FnOnce(Backend) -> Result<R, WinError> + Send + 'static,
+    work: impl FnOnce(Timed) -> Result<R, WinError> + Send + 'static,
 ) -> Result<R, WinError> {
+    let through_shell = ps::OPERATION + ps::SETTLE;
     let bound = match &*lock(&DECIDED) {
-        Some(Ok((Backend::Shell(_), _))) => CALL_BOUND + ps::DEADLINE,
+        Some(Ok((Backend::Shell(_), _))) => through_shell,
         Some(_) => CALL_BOUND,
-        None => CALL_BOUND + check::LIMIT,
+        None => check::LIMIT + CALL_BOUND.max(through_shell),
     };
     let asked = Instant::now();
+    let latest = asked + bound - ps::SETTLE;
     worker().run(bound, move || {
-        loaded(asked).and_then(|(backend, _)| work(backend))
+        loaded(asked).and_then(|(backend, _)| {
+            // A host's first call decides the build first; the operation's
+            // time then runs from the decision.
+            let until = latest.min(Instant::now() + ps::OPERATION);
+            work(Timed { backend, until })
+        })
     })
 }
 
@@ -1222,22 +1268,22 @@ fn call<R: Send + 'static>(
 /// the host then keeps its lock until the process ends.
 pub(crate) fn shutdown() -> Result<(), WinError> {
     let settled = worker().settle(SHUTDOWN_WAIT, true);
-    // The idle PowerShell of the fallback, if there is one.
-    ps::stop();
-    settled
+    // The idle PowerShell of the fallback, if there is one. One that cannot
+    // be confirmed gone counts as a call in flight.
+    settled.and(ps::stop())
 }
 
 /// Before a host lock is released (rule 4, doc#17): drop queued calls and
 /// wait up to [`SHUTDOWN_WAIT`] for the call in flight, so no firewall
 /// mutation started under the lock outlives it. Admission stays open on
-/// success. `Err`: still in flight; the lock must be kept until the process
-/// ends. Starts nothing in a process that never used the firewall.
+/// success. `Err`: still in flight, or a PowerShell of the fallback could
+/// not be confirmed ended; the lock must be kept until the process ends.
+/// Starts nothing in a process that never used the firewall.
 pub(crate) fn quiesce() -> Result<(), WinError> {
     let settled = WORKER
         .get()
         .map_or(Ok(()), |w| w.settle(SHUTDOWN_WAIT, false));
-    ps::stop();
-    settled
+    settled.and(ps::stop())
 }
 
 // ---- Operations ----
@@ -1276,7 +1322,7 @@ pub(super) fn rows(name: Option<String>, recorded: Option<String>) -> Result<Vec
 }
 
 fn rows_with(
-    backend: impl Into<Backend>,
+    backend: impl Into<Timed>,
     name: Option<&str>,
     recorded: Option<&str>,
     stored: &dyn Stored,
@@ -1334,7 +1380,7 @@ pub(super) fn delete(c: Credential) -> Result<&'static str, WinError> {
 }
 
 fn delete_with(
-    backend: impl Into<Backend>,
+    backend: impl Into<Timed>,
     c: &Credential,
     stored: &dyn Stored,
 ) -> Result<&'static str, WinError> {
@@ -1488,8 +1534,12 @@ pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
         }
         _ => Work::Other(request.clone()),
     };
-    worker().run(CALL_BOUND + ps::DEADLINE, move || {
-        let backend = Backend::Shell(shell.clone());
+    let until = Instant::now() + ps::OPERATION;
+    worker().run(ps::OPERATION + ps::SETTLE, move || {
+        let backend = Timed {
+            backend: Backend::Shell(shell.clone()),
+            until,
+        };
         match work {
             Work::Rows(name, recorded) => rows_with(
                 backend,
@@ -1500,7 +1550,7 @@ pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
             Work::Delete(credential) => {
                 delete_with(backend, &credential, &Hklm::open()?).map(|done| vec![json!(done)])
             }
-            Work::Other(request) => ps::ci_request(&shell, &request),
+            Work::Other(request) => ps::ci_request(&shell, &request, ps::Budget::until(until)),
         }
     })
 }

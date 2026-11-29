@@ -42,10 +42,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long one request may take, from handing it to the shell to its whole
-/// answer. The first one includes starting the shell and loading the
-/// firewall module.
-pub(super) const DEADLINE: Duration = Duration::from_secs(60);
+/// How long one whole operation through the fallback may take, from the
+/// moment its caller asked: a listing, or a deletion with the listings
+/// before and after it, including starting the shell and loading the
+/// firewall module. One budget for all of it: a step that would start after
+/// it is not started, and one that reaches it is ended there.
+pub(super) const OPERATION: Duration = Duration::from_secs(15);
+/// What ending a shell and confirming it gone may take on top; the caller
+/// waits this much longer than the operation has, and so always hears the
+/// operation's own answer. Together with the self-check's limit this stays
+/// under the 30 s a client waits for the host.
+pub(super) const SETTLE: Duration = Duration::from_secs(3);
 /// An idle shell is ended after this long.
 const IDLE: Duration = Duration::from_secs(3);
 /// At host shutdown and before a host lock is released, a request in flight
@@ -333,11 +340,10 @@ enum Level {
     /// The executable and the directory it is in: any right to change them,
     /// their security or their entries.
     Own,
-    /// A directory further up: only what lets somebody take an entry on
-    /// the path away or change the directory's security. Adding to it is
-    /// left out: Windows lets every user add folders at a drive's root and
-    /// files and folders to ProgramData (above the session host's profile),
-    /// and a new entry beside the ones on the path replaces none of them.
+    /// A directory further up: everything but adding an entry. Windows
+    /// lets every user add folders at a drive's root, and a new entry
+    /// beside the ones on the path replaces none of them: that takes the
+    /// right to delete an entry, which refuses here as everywhere.
     Above,
 }
 
@@ -354,9 +360,8 @@ const WRITE_RIGHTS: u32 = 0x0002
     | 0x0008_0000
     | 0x1000_0000
     | 0x4000_0000;
-/// FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_WRITE_EA,
-/// FILE_WRITE_ATTRIBUTES.
-const ADDING: u32 = 0x0002 | 0x0004 | 0x0010 | 0x0100;
+/// FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY.
+const ADDING: u32 = 0x0002 | 0x0004;
 
 /// Whether an allow entry with `mask` lets its principal change the object.
 fn writes(mask: u32, level: Level) -> bool {
@@ -523,9 +528,10 @@ fn chain(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// Whether the file at `exe` may be started as this host: `Err` says why
-/// not. Used for the shell, and with `file: false` for a directory handed
-/// to it.
+/// Whether the file at `path` may be started as this host: `Err` says why
+/// not. With `file: false`, whether the directory at `path` may be given to
+/// a shell: one it loads from ([`trusted`]) or writes temporary files to
+/// ([`temp`]).
 fn vet_path(path: &Path, file: bool) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt;
     let chain = chain(path)?;
@@ -577,11 +583,104 @@ pub(super) fn vet(exe: &Path) -> Result<(), String> {
     vet_path(exe, true)
 }
 
+/// `dir` passes [`vet_path`], and so does everything in it, to any depth:
+/// no link, and nothing a non-administrator may change.
+fn vet_tree(dir: &Path) -> Result<(), String> {
+    vet_path(dir, false)?;
+    vet_entries(dir, true)
+}
+
+/// The entries of `dir`, which has been vetted itself; `deep`: those of its
+/// directories too.
+fn vet_entries(dir: &Path, deep: bool) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    let cannot =
+        |path: &Path, e: &dyn std::fmt::Display| format!("{} cannot be read: {e}", path.display());
+    for entry in std::fs::read_dir(dir).map_err(|e| cannot(dir, &e))? {
+        let path = entry.map_err(|e| cannot(dir, &e))?.path();
+        let metadata = std::fs::symlink_metadata(&path).map_err(|e| cannot(&path, &e))?;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err(format!("{} is a link", path.display()));
+        }
+        match unprotected(&path, Level::Own) {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                return Err(format!(
+                    "{} is not protected from non-administrators: {why}",
+                    path.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the security of {} cannot be read: {}",
+                    path.display(),
+                    e.message
+                ));
+            }
+        }
+        if deep && metadata.is_dir() {
+            vet_entries(&path, true)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a shell is made of, checked again each time one is started: the
+/// executable as in [`vet`], and everything it loads that this host names or
+/// that lies beside it. For pwsh that is its whole installation (runtime,
+/// modules and its machine-wide `powershell.config.json`); for Windows
+/// PowerShell the entries of its folder. For both, every module of the
+/// in-box module folder in System32, which is on the module path of both
+/// and has the firewall module. A failure starts nothing.
+///
+/// Whoever cannot change any of it now cannot change it between this check
+/// and the start either, which is what makes checking first enough.
+///
+/// Not checked: what Windows itself protects and this host trusts like
+/// System32 (the .NET Framework, the system's own DLLs, HKLM), and the
+/// profile of the SYSTEM account.
+fn trusted(shell: &Shell, system32: &Path) -> Result<(), String> {
+    vet(&shell.exe)?;
+    match shell.kind {
+        Kind::Pwsh => vet_tree(shell.home())?,
+        Kind::WindowsPowerShell => vet_entries(shell.home(), false)?,
+    }
+    vet_tree(&system32.join(r"WindowsPowerShell\v1.0\Modules"))
+}
+
+/// Where a shell keeps its temporary files: `SystemTemp`, which Windows
+/// keeps for the SYSTEM account, or else the temporary folder of that
+/// account's profile; either only if nobody but an administrator may change
+/// it. Never `Windows\Temp`, where every user may create files.
+fn temp(system32: &Path) -> Result<PathBuf, String> {
+    let root = system32
+        .parent()
+        .ok_or_else(|| "the system directory has no parent".to_owned())?;
+    let mut refused = Vec::new();
+    for dir in [
+        root.join("SystemTemp"),
+        system32.join(r"config\systemprofile\AppData\Local\Temp"),
+    ] {
+        match vet_path(&dir, false) {
+            Ok(()) => return Ok(dir),
+            Err(why) => refused.push(why),
+        }
+    }
+    Err(format!(
+        "there is no protected folder for temporary files: {}",
+        refused.join("; ")
+    ))
+}
+
 // ---- The environment (section 4.3) ----
 
 /// The whole environment of the shell: nothing of the host's own is passed
 /// on, and no variable says where a profile is.
-fn environment(shell: &Shell, system32: &Path) -> Result<Vec<(String, OsString)>, String> {
+fn environment(
+    shell: &Shell,
+    system32: &Path,
+    temp: &Path,
+) -> Result<Vec<(String, OsString)>, String> {
     let root = system32
         .parent()
         .ok_or_else(|| "the system directory has no parent".to_owned())?;
@@ -609,8 +708,8 @@ fn environment(shell: &Shell, system32: &Path) -> Result<Vec<(String, OsString)>
             join(&modules.iter().map(PathBuf::as_path).collect::<Vec<_>>())?,
         ),
         ("SystemRoot".into(), root.as_os_str().to_owned()),
-        ("TEMP".into(), root.join("Temp").into_os_string()),
-        ("TMP".into(), root.join("Temp").into_os_string()),
+        ("TEMP".into(), temp.as_os_str().to_owned()),
+        ("TMP".into(), temp.as_os_str().to_owned()),
         ("windir".into(), root.as_os_str().to_owned()),
     ];
     // CreateProcessW wants the block sorted without regard to case.
@@ -849,7 +948,16 @@ fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
     };
     use ::windows::core::{PCWSTR, PWSTR};
     let system32 = system32().map_err(failed)?;
-    let variables = environment(shell, &system32).map_err(failed)?;
+    // Chosen once, verified at every start: nothing is started on what was
+    // true earlier.
+    trusted(shell, &system32).map_err(|why| {
+        failed(format_args!(
+            "{} is not started: {why}",
+            shell.exe.display()
+        ))
+    })?;
+    let temp = temp(&system32).map_err(failed)?;
+    let variables = environment(shell, &system32, &temp).map_err(failed)?;
     let io = |e: io::Error| failed(format_args!("PowerShell could not be started: {e}"));
 
     let (input_read, input_write) = io::pipe().map_err(io)?;
@@ -1052,10 +1160,7 @@ impl Process {
                     fault(
                         reason::TIMEOUT,
                         None,
-                        format_args!(
-                            "PowerShell did not answer within {} s and was ended; the outcome is indeterminate",
-                            deadline.as_secs()
-                        ),
+                        "PowerShell did not answer in the time this firewall operation had and was ended; the outcome is indeterminate",
                     ),
                     true,
                 ));
@@ -1090,7 +1195,7 @@ impl Process {
         self.requests = None;
         let exit = {
             self.child.end();
-            self.child.wait(Instant::now() + Duration::from_secs(5))
+            self.child.wait(Instant::now() + Duration::from_secs(2))
         };
         // The collector ends with the shell; give it a moment to finish.
         std::thread::sleep(Duration::from_millis(50));
@@ -1121,12 +1226,33 @@ struct State {
     idle: Option<Process>,
     job: Option<Arc<Job>>,
     reaper: bool,
+    /// How often [`stop`] ran.
+    stops: u64,
 }
 static STATE: Mutex<State> = Mutex::new(State {
     idle: None,
     job: None,
     reaper: false,
+    stops: 0,
 });
+
+/// What one operation may still ask of a shell: until when, and only while
+/// no [`stop`] has run since the operation began. An operation the host
+/// ended, or whose time is up, starts no shell and sends no request.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Budget {
+    until: Instant,
+    stops: u64,
+}
+impl Budget {
+    /// For an operation beginning now that must be over by `until`.
+    pub(super) fn until(until: Instant) -> Self {
+        Self {
+            until,
+            stops: state().stops,
+        }
+    }
+}
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1171,29 +1297,38 @@ fn start_reaper(shared: &mut State) {
         .is_ok();
 }
 
-/// The idle shell if it is `shell`'s, or a new one.
-fn checkout(shell: &Shell) -> Result<Process, WinError> {
-    let job = {
-        let mut state = state();
-        // The idle shell of another kind or with other options (CI only)
-        // is ended by this drop.
-        if let Some(mut process) = state.idle.take()
-            && process.shell == *shell
-        {
-            process.reused = true;
-            return Ok(process);
-        }
-        if state.job.is_none() {
-            state.job = Some(Arc::new(Job::new().map_err(|e| {
+/// The idle shell if it is `shell`'s, or a new one; neither after a
+/// [`stop`] since the operation of `budget` began. A new one is started
+/// under the state's lock, so a `stop` ends either all shells or none of a
+/// start it overlaps.
+fn checkout(shell: &Shell, budget: Budget) -> Result<Process, WinError> {
+    let mut state = state();
+    if state.stops != budget.stops {
+        return Err(failed(
+            "the host ended PowerShell while this firewall operation ran; nothing more was asked of it",
+        ));
+    }
+    // The idle shell of another kind or with other options (CI only) is
+    // ended by this drop.
+    if let Some(mut process) = state.idle.take()
+        && process.shell == *shell
+    {
+        process.reused = true;
+        return Ok(process);
+    }
+    let job = match &state.job {
+        Some(job) => job.clone(),
+        None => {
+            let job = Arc::new(Job::new().map_err(|e| {
                 failed(format_args!(
                     "the job for PowerShell could not be made: {e}"
                 ))
-            })?));
+            })?);
+            state.job = Some(job.clone());
+            job
         }
-        start_reaper(&mut state);
-        state.job.clone()
     };
-    let job = job.ok_or_else(|| failed("the job for PowerShell is missing"))?;
+    start_reaper(&mut state);
     start(shell, &job)
 }
 
@@ -1218,14 +1353,29 @@ pub(super) enum Refusal {
     Failed(WinError),
 }
 
-/// One request to `shell`, started if there is none. A request that never
-/// reached a reused shell (it had ended while idle) is given once to a new
-/// one; nothing else is repeated.
-pub(super) fn request(shell: &Shell, request: &Value) -> Result<Vec<Value>, Refusal> {
+/// One request to `shell`, started if there is none, within `budget`: to
+/// be answered by the end of the operation it belongs to, after which
+/// nothing is asked of a shell any more, and not at all once the host has
+/// ended its shells. A request that never reached a reused
+/// shell (it had ended while idle) is given once to a new one, within the
+/// same time; nothing else is repeated.
+pub(super) fn request(
+    shell: &Shell,
+    request: &Value,
+    budget: Budget,
+) -> Result<Vec<Value>, Refusal> {
     let mut retried = false;
     loop {
-        let mut process = checkout(shell).map_err(Refusal::Failed)?;
-        match process.call(request, DEADLINE) {
+        let left = budget.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Refusal::Failed(fault(
+                reason::TIMEOUT,
+                None,
+                "the time for this firewall operation was used up; nothing more was asked of PowerShell",
+            )));
+        }
+        let mut process = checkout(shell, budget).map_err(Refusal::Failed)?;
+        match process.call(request, left) {
             Ok(rows) => {
                 checkin(process);
                 return Ok(rows);
@@ -1253,17 +1403,39 @@ pub(super) fn request(shell: &Shell, request: &Value) -> Result<Vec<Value>, Refu
 }
 
 /// End every shell of this host now: the idle one, and one in the middle of
-/// a request (whose caller then hears that it ended). The next request
-/// starts a new one in a new job.
-pub(super) fn stop() {
+/// a request (whose caller then hears that it ended). An operation that was
+/// under way asks nothing more of a shell; the next operation starts a new
+/// one in a new job. `Ok`: the job is known to have no process left. `Err`:
+/// that could not be confirmed; a host must then not pass on a lock it
+/// holds.
+pub(super) fn stop() -> Result<(), WinError> {
     let (idle, job) = {
         let mut state = state();
+        state.stops += 1;
         (state.idle.take(), state.job.take())
     };
-    if let Some(job) = job {
-        job.terminate();
-    }
+    let Some(job) = job else {
+        return Ok(());
+    };
+    let unconfirmed = |why: &dyn std::fmt::Display| {
+        failed(format_args!(
+            "PowerShell could not be confirmed ended: {why}"
+        ))
+    };
+    let ended = job.terminate();
     drop(idle);
+    ended.map_err(|e| unconfirmed(&e))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match job.active() {
+            Ok(0) => return Ok(()),
+            Ok(n) if Instant::now() >= deadline => {
+                return Err(unconfirmed(&format_args!("{n} of its processes still run")));
+            }
+            Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err(unconfirmed(&e)),
+        }
+    }
 }
 
 // ---- The two operations (section 4.4) ----
@@ -1322,6 +1494,7 @@ pub(super) fn seen(
     shell: &Shell,
     recorded: &[&str],
     stored: &dyn Stored,
+    budget: Budget,
 ) -> Result<Vec<Seen>, ListError> {
     let scoped: HashSet<String> = stored
         .all()
@@ -1336,7 +1509,11 @@ pub(super) fn seen(
         })
         .map(|(id, _)| id.to_lowercase())
         .collect();
-    let rows = match request(shell, &json!({"op": "rules", "id": recorded.first()})) {
+    let rows = match request(
+        shell,
+        &json!({"op": "rules", "id": recorded.first()}),
+        budget,
+    ) {
         Ok(rows) => rows,
         Err(Refusal::Script(message)) => {
             return Err(ListError::Fault(failed(format_args!(
@@ -1350,7 +1527,7 @@ pub(super) fn seen(
 }
 
 /// Delete the rule of `c`, which the script checks once more.
-pub(super) fn delete(shell: &Shell, c: &Credential) -> Result<(), WinError> {
+pub(super) fn delete(shell: &Shell, c: &Credential, budget: Budget) -> Result<(), WinError> {
     let (program, direction) = match &c.program {
         Some((program, direction)) => (Some(program.as_str()), Some(direction.as_str())),
         None => (None, None),
@@ -1359,7 +1536,7 @@ pub(super) fn delete(shell: &Shell, c: &Credential) -> Result<(), WinError> {
         "op": "delete", "id": c.id, "name": c.name, "group": c.group,
         "program": program, "direction": direction,
     });
-    match request(shell, &request_) {
+    match request(shell, &request_, budget) {
         Ok(_) => Ok(()),
         Err(Refusal::Script(message)) => {
             let first = message.lines().next().unwrap_or("").trim();
@@ -1382,8 +1559,12 @@ pub(super) fn delete(shell: &Shell, c: &Credential) -> Result<(), WinError> {
 
 /// CI only: a request of the fixtures' own (`diagnostics`, `hold`).
 #[cfg(feature = "ci-test-fixtures")]
-pub(super) fn ci_request(shell: &Shell, request_: &Value) -> Result<Vec<Value>, WinError> {
-    request(shell, request_).map_err(|refusal| match refusal {
+pub(super) fn ci_request(
+    shell: &Shell,
+    request_: &Value,
+    budget: Budget,
+) -> Result<Vec<Value>, WinError> {
+    request(shell, request_, budget).map_err(|refusal| match refusal {
         Refusal::Script(message) => failed(message),
         Refusal::Failed(e) => e,
     })
@@ -1453,10 +1634,13 @@ mod tests {
         // "Create folders", as every user has it at a drive's root.
         assert!(writes(0x0004, Level::Own));
         assert!(!writes(0x0004, Level::Above));
-        // What Users have on ProgramData: create files and folders, write
-        // attributes.
-        assert!(writes(0x0116, Level::Own));
-        assert!(!writes(0x0116, Level::Above));
+        // Create files and folders: adding, and nothing else.
+        assert!(writes(0x0006, Level::Own));
+        assert!(!writes(0x0006, Level::Above));
+        // What Users have on ProgramData: those, and write attributes and
+        // extended attributes, which are not adding.
+        assert!(writes(0x0116, Level::Above));
+        assert!(writes(0x0010, Level::Above) && writes(0x0100, Level::Above));
         // Taking an entry away or changing the security never is.
         for right in [0x40, 0x1_0000, 0x4_0000, 0x8_0000, 0x1000_0000, 0x4000_0000] {
             assert!(writes(right, Level::Above), "{right:#x}");
@@ -1506,7 +1690,8 @@ mod tests {
             Kind::WindowsPowerShell,
             r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         );
-        let variables = environment(&old, system32).unwrap();
+        let temp = Path::new(r"C:\Windows\SystemTemp");
+        let variables = environment(&old, system32, temp).unwrap();
         let mut names: Vec<&str> = variables.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
@@ -1534,10 +1719,11 @@ mod tests {
             value(&variables, "Path").unwrap(),
             r"C:\Windows\System32;C:\Windows\System32\WindowsPowerShell\v1.0"
         );
-        assert_eq!(value(&variables, "TEMP").unwrap(), r"C:\Windows\Temp");
+        assert_eq!(value(&variables, "TEMP").unwrap(), r"C:\Windows\SystemTemp");
+        assert_eq!(value(&variables, "TMP").unwrap(), r"C:\Windows\SystemTemp");
 
         let new = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
-        let variables = environment(&new, system32).unwrap();
+        let variables = environment(&new, system32, temp).unwrap();
         assert_eq!(
             value(&variables, "PSModulePath").unwrap(),
             r"C:\Program Files\PowerShell\7\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
@@ -1584,6 +1770,43 @@ mod tests {
             cfg!(feature = "ci-test-fixtures")
         );
         assert!(!script.lines().any(|line| line.starts_with('#')));
+    }
+
+    /// Past the end of its operation nothing is asked of a shell, and none
+    /// is started.
+    #[test]
+    fn nothing_is_asked_after_the_operation_s_time() {
+        let shell = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let over = Budget::until(Instant::now());
+        let Err(Refusal::Failed(e)) = request(&shell, &json!({"op": "delete"}), over) else {
+            panic!("a request was made")
+        };
+        assert!(e.message.starts_with("fw_timeout"), "{}", e.message);
+        assert!(state().job.is_none() && state().idle.is_none());
+    }
+
+    /// An operation under way when the host ends its shells asks nothing
+    /// more, and starts none; the next operation may.
+    #[test]
+    fn nothing_is_asked_once_the_host_ended_its_shells() {
+        let shell = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let budget = Budget::until(Instant::now() + Duration::from_secs(60));
+        // Nothing runs: there is nothing to end, and that is known.
+        stop().unwrap();
+        let Err(Refusal::Failed(e)) = request(&shell, &json!({"op": "delete"}), budget) else {
+            panic!("a request was made")
+        };
+        assert!(
+            e.message.starts_with("fw_powershell_failed") && e.message.contains("the host ended"),
+            "{}",
+            e.message
+        );
+        assert!(state().job.is_none() && state().idle.is_none());
+        assert_eq!(
+            Budget::until(Instant::now()).stops,
+            budget.stops + 1,
+            "the next operation begins after the stop"
+        );
     }
 
     #[test]

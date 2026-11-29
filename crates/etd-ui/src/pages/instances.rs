@@ -4,7 +4,7 @@
 //! All controls are constructed via small `#[inline(never)]` helpers returning
 //! [`AnyElement`] to keep Windows debug stack frames minimal.
 
-use crate::i18n::t;
+use crate::i18n::{Diagnostic, t};
 
 use etd_app::{InstanceCondition, InstanceEntry, Profile, StateStore, UserCommand};
 use etd_contract::{
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    kit::ui::{BtnStyle, action_button},
+    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section, UiModel},
     shell::MainView,
 };
@@ -298,36 +298,30 @@ fn render_instance_card(
 
 #[inline(never)]
 fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> Option<AnyElement> {
-    let warning = cx.theme().warning;
     let danger = cx.theme().danger;
-    let muted = cx.theme().muted_foreground;
     let id = &entry.id;
-
     match entry.condition() {
         InstanceCondition::Waiting => {
             let detail = entry
                 .notice
                 .as_ref()
-                .filter(|notice| !notice.code.is_empty() || !notice.message.is_empty())
+                .filter(|notice| !notice.message.is_empty())
                 .map(crate::i18n::host::notice)
                 .unwrap_or_else(|| {
-                    entry
-                        .status
-                        .as_ref()
-                        .map(|status| status.message.as_str())
-                        .filter(|text| !text.is_empty())
-                        .unwrap_or_else(|| t!("network.start_deferred"))
-                        .to_owned()
+                    Diagnostic::new(
+                        t!("network.start_deferred"),
+                        entry.status.as_ref().map_or("", |s| s.message.as_str()),
+                    )
                 });
             Some(
-                div()
-                    .id(SharedString::from(format!("waiting-detail-{}", id.0)))
-                    .test_support()
-                    .aria_label(SharedString::from(detail.clone()))
-                    .text_xs()
-                    .text_color(warning)
-                    .child(detail)
-                    .into_any_element(),
+                FluentInfoBar::new(
+                    SharedString::from(format!("waiting-detail-{}", id.0)),
+                    InfoSeverity::Warning,
+                    detail.summary,
+                )
+                .details(detail.details)
+                .status()
+                .render(cx),
             )
         }
         InstanceCondition::GaveUp => {
@@ -356,11 +350,14 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
             .as_ref()
             .filter(|s| !s.message.is_empty())
             .map(|s| {
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(s.message.clone())
-                    .into_any_element()
+                FluentInfoBar::new(
+                    SharedString::from(format!("status-detail-{}", id.0)),
+                    InfoSeverity::Informational,
+                    t!("network.status_updated"),
+                )
+                .details(Some(s.message.clone()))
+                .status()
+                .render(cx)
             }),
     }
 }
@@ -709,11 +706,18 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
     }
 
     if let Some(notice) = &entry.notice {
-        rows.push(kv_row(
-            t!("network.latest_notice"),
-            &crate::i18n::host::notice(notice),
-            cx,
-        ));
+        let diagnostic = crate::i18n::host::notice(notice);
+        rows.push(
+            FluentInfoBar::new(
+                "overview-notice",
+                InfoSeverity::Informational,
+                diagnostic.summary,
+            )
+            .title(t!("network.latest_notice"))
+            .details(diagnostic.details)
+            .status()
+            .render(cx),
+        );
     }
 
     div()
@@ -775,7 +779,7 @@ fn query_error_for(
     store: &StateStore,
     id: &etd_contract::InstanceId,
     kind: QueryKind,
-) -> Option<String> {
+) -> Option<Diagnostic> {
     store
         .watched
         .as_ref()
@@ -814,10 +818,13 @@ fn render_nodes_page(
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Nodes) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(t!("network.nodes_query_error_err", err = err)),
+            FluentInfoBar::new(
+                "nodes-query-error",
+                InfoSeverity::Error,
+                t!("network.nodes_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 
@@ -898,10 +905,13 @@ fn render_routes_page(
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Routes) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(t!("network.routes_query_error_err", err = err)),
+            FluentInfoBar::new(
+                "routes-query-error",
+                InfoSeverity::Error,
+                t!("network.routes_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 
@@ -984,10 +994,13 @@ fn render_traffic_page(
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Traffic) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(t!("network.traffic_query_error_err", err = err)),
+            FluentInfoBar::new(
+                "traffic-query-error",
+                InfoSeverity::Error,
+                t!("network.traffic_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 

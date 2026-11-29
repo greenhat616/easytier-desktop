@@ -20,6 +20,7 @@ use etd_ui::{NativeTrayBackend, PlatformServiceInstaller, UiController, build_lo
 use gpui_kit::QuitMode;
 
 fn main() {
+    etd_ui::i18n::init(None);
     logging::init();
 
     let (services, is_elevated) =
@@ -41,7 +42,6 @@ fn main() {
 
     app.run(move |cx| {
         gpui_kit::init(cx);
-        etd_ui::i18n::init(None);
         etd_ui::theme::init(cx);
         let tray = NativeTrayBackend::new();
         let wake = tray.wake_receiver();

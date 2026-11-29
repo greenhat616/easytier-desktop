@@ -193,7 +193,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         no_host,
         is_elevated,
         install_status,
-        install_preview,
         upgrade_required,
         unverified_host,
         keep_window_notice,
@@ -237,7 +236,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             store.link == HostLink::NoHost,
             model.is_elevated,
             model.install_status.clone(),
-            model.install_command_preview.clone(),
             upgrade_required,
             store.unverified_host.clone(),
             model.keep_window_notice,
@@ -256,7 +254,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         items.push(render_elevated_refused_banner(cx));
     } else if not_installed {
         items.push(render_not_installed_banner(
-            &install_preview,
             matches!(install_status, Some(InstallStatus::InProgress)),
             is_elevated,
             cx,
@@ -268,12 +265,19 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     }
 
     if let Some(InstallStatus::Failed(err)) = install_status {
-        items.push(render_simple_alert(
-            "banner-install-failed",
-            t!("host.install_failed", err = err),
-            InfoSeverity::Error,
-            cx,
-        ));
+        let retry = action_button(
+            "btn-retry-install",
+            t!("host.retry"),
+            BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
+            cx.listener(|this, _, _, cx| this.controller.request_service_install(cx)),
+        );
+        items.push(
+            FluentInfoBar::new("banner-install-failed", InfoSeverity::Error, err.summary)
+                .title(t!("host.install_failed"))
+                .details(err.details)
+                .actions([retry])
+                .render(cx),
+        );
     }
     if let Some((host_major, host_minor)) = upgrade_required {
         items.push(render_simple_alert(
@@ -283,6 +287,7 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
                 host_major = host_major,
                 host_minor = host_minor
             ),
+            None,
             InfoSeverity::Error,
             cx,
         ));
@@ -290,7 +295,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if let Some(reason) = unverified_host {
         items.push(render_simple_alert(
             "banner-unverified-host",
-            t!("host.unverified_endpoint", reason = reason),
+            t!("host.unverified_endpoint").into(),
+            Some(reason),
             InfoSeverity::Error,
             cx,
         ));
@@ -301,7 +307,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if let Some(err) = profile_error {
         items.push(render_simple_alert(
             "banner-profile-error",
-            t!("host.profile_error", err = err),
+            t!("host.profile_error").into(),
+            Some(err),
             InfoSeverity::Warning,
             cx,
         ));
@@ -402,12 +409,11 @@ fn render_elevated_refused_banner(cx: &mut Context<MainView>) -> AnyElement {
 
 #[inline(never)]
 fn render_not_installed_banner(
-    preview: &str,
     installing: bool,
     is_elevated: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let msg = t!("host.install_preview", preview = preview);
+    let msg = t!("host.install_offer");
     let mut btns = vec![action_button(
         "btn-install-service",
         if installing {
@@ -439,11 +445,7 @@ fn render_not_installed_banner(
 
 #[inline(never)]
 fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainView>) -> AnyElement {
-    let msg = t!(
-        "host.failure_detail",
-        kind = crate::i18n::host::launch_failure(failure.kind),
-        reason = failure.message
-    );
+    let msg = crate::i18n::host::launch_failure(failure.kind);
     let btn = action_button(
         "btn-retry-autoconnect",
         t!("host.retry_auto_connect"),
@@ -454,6 +456,7 @@ fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainVie
     );
     FluentInfoBar::new("banner-launch-failed", InfoSeverity::Error, msg)
         .title(t!("host.host_launch_failed"))
+        .details(Some(failure.message.clone()))
         .actions([btn])
         .render(cx)
 }
@@ -526,10 +529,12 @@ fn render_keep_window_banner(cx: &mut Context<MainView>) -> AnyElement {
 fn render_simple_alert(
     id: &'static str,
     msg: String,
+    details: Option<String>,
     severity: InfoSeverity,
     cx: &App,
 ) -> AnyElement {
     FluentInfoBar::new(id, severity, msg)
+        .details(details)
         .title(if severity == InfoSeverity::Error {
             t!("host.problem")
         } else {
@@ -557,24 +562,25 @@ fn render_operations_bar(ops: &[Operation], cx: &mut Context<MainView>) -> AnyEl
 fn render_operation_row(op: &Operation, cx: &mut Context<MainView>) -> Option<AnyElement> {
     let req_id = op.request_id.clone();
     let req_id_dismiss = op.request_id.clone();
-    let (label, can_retry) = match &op.status {
-        OperationStatus::Unconfirmed(failure) => (
-            t!(
-                "host.operation_unconfirmed",
-                kind = crate::i18n::host::operation(op.kind),
-                reason = crate::i18n::host::failure(failure)
-            ),
-            true,
-        ),
-        OperationStatus::Failed(failure) => (
-            t!(
-                "host.operation_failed",
-                kind = crate::i18n::host::operation(op.kind),
-                reason = crate::i18n::host::failure(failure)
-            ),
-            false,
-        ),
+    let (failure, can_retry) = match &op.status {
+        OperationStatus::Unconfirmed(failure) => (failure, true),
+        OperationStatus::Failed(failure) => (failure, false),
         _ => return None,
+    };
+    let diagnostic = crate::i18n::host::failure(failure);
+    let kind = crate::i18n::host::operation(op.kind);
+    let label = if can_retry {
+        t!(
+            "host.operation_unconfirmed",
+            kind = kind,
+            reason = diagnostic.summary
+        )
+    } else {
+        t!(
+            "host.operation_failed",
+            kind = kind,
+            reason = diagnostic.summary
+        )
     };
     let mut btns = Vec::new();
     if can_retry {
@@ -610,6 +616,7 @@ fn render_operation_row(op: &Operation, cx: &mut Context<MainView>) -> Option<An
             },
             label,
         )
+        .details(diagnostic.details)
         .actions(btns)
         .close(close)
         .render(cx),

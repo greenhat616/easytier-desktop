@@ -132,13 +132,14 @@ impl FakeInstaller {
 }
 
 impl ServiceInstaller for FakeInstaller {
-    fn command_preview(&self) -> String {
-        "etd-host install --allow-user S-1-5-21-test".into()
-    }
-
-    fn install(&self) -> Result<(), String> {
+    fn install(&self) -> Result<(), etd_ui::i18n::Diagnostic> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.result.clone()
+        self.result
+            .clone()
+            .map_err(|reason| etd_ui::i18n::Diagnostic {
+                summary: "Installation failed".into(),
+                details: Some(reason),
+            })
     }
 }
 
@@ -444,20 +445,41 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
     ] {
         store.instances.insert(entry.id.clone(), entry);
     }
-    harness.push_store(store, cx);
+    harness.push_store(store.clone(), cx);
     let _ = harness.drain_commands();
 
     cx.update_window(harness.window, |_, window, cx| {
         // WAITING, GAVE_UP, and CutUnconfirmed states are all distinctly rendered.
-        assert_eq!(window.find("state-waiting-wait").label(), Some("WAITING"));
+        assert_eq!(
+            window.find("state-waiting-wait").label(),
+            Some("Waiting to start")
+        );
+        let mut waiting = window.within("waiting-detail-wait");
+        assert!(waiting.find_all("infobar-details-text").is_empty());
+        waiting.click("infobar-details-toggle", cx);
+        window.render_frame(cx);
         assert!(
             window
-                .find("waiting-detail-wait")
+                .within("waiting-detail-wait")
+                .find("infobar-details-text")
                 .label()
                 .unwrap()
                 .contains("Magic DNS")
         );
-        assert_eq!(window.find("state-gave-up-gave").label(), Some("GAVE_UP"));
+        window
+            .within("waiting-detail-wait")
+            .click("infobar-details-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("waiting-detail-wait")
+                .find_all("infobar-details-text")
+                .is_empty()
+        );
+        assert_eq!(
+            window.find("state-gave-up-gave").label(),
+            Some("Stopped retrying")
+        );
         assert_eq!(
             window.find("state-cut-unconfirmed-cut").label(),
             Some("Cut, unconfirmed")
@@ -482,6 +504,23 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
         instance: InstanceId("run".into()),
         desired: Desired::Stopped,
     }));
+    let waiting = store.instances.get_mut(&InstanceId("wait".into())).unwrap();
+    waiting.notice.as_mut().unwrap().message.clear();
+    waiting.status.as_mut().unwrap().message = "original status reason".into();
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        let mut waiting = window.within("waiting-detail-wait");
+        waiting.click("infobar-details-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within("waiting-detail-wait")
+                .find("infobar-details-text")
+                .label(),
+            Some("original status reason")
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

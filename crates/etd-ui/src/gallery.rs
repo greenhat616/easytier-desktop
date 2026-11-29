@@ -770,9 +770,26 @@ impl Render for Gallery {
                                         t!("gallery.pseudo_locale"),
                                         self.pseudo,
                                         false,
-                                        cx.listener(|this, on: &bool, _, cx| {
+                                        cx.listener(|this, on: &bool, window, cx| {
                                             this.pseudo = *on;
                                             crate::i18n::pseudo::set(*on);
+                                            for (input, hint) in this.inputs.iter().zip([
+                                                t!("gallery.type_here"),
+                                                t!("gallery.filled"),
+                                                t!("gallery.demo_only"),
+                                            ]) {
+                                                input.update(cx, |input, cx| {
+                                                    input.set_placeholder(hint, window, cx)
+                                                });
+                                            }
+                                            // Only the disabled sample is ours to replace. Preserve editable user input.
+                                            this.inputs[1].update(cx, |input, cx| {
+                                                input.set_value(
+                                                    t!("gallery.example_value"),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
                                             cx.notify();
                                         }),
                                     ))
@@ -849,6 +866,27 @@ mod tests {
                     line.width <= available + px(1.),
                     "{label}: {:?} in {available:?}",
                     line.width
+                );
+            }
+            for (id, sample) in [
+                ("gallery-input", t!("gallery.type_here")),
+                ("gallery-disabled-input", t!("gallery.example_value")),
+            ] {
+                let field = window.find(id);
+                let text = if id == "gallery-input" {
+                    field.placeholder()
+                } else {
+                    field.value()
+                };
+                assert_eq!(text, Some(sample));
+                let run = window.text_style().to_run(sample.len());
+                let width = window
+                    .text_system()
+                    .shape_line(sample.into(), px(14.), &[run], None)
+                    .width;
+                assert!(
+                    width + px(24.) <= field.bounds().size.width,
+                    "{id}: {sample}"
                 );
             }
             window.click("gallery-pseudo", cx);

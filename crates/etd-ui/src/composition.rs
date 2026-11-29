@@ -1,7 +1,7 @@
 //! Composition root helpers: real gRPC client factory (`GrpcHostClient` + `LocalConnector`),
 //! elevation-aware `LocalHostLauncher`, `TomlProfileStore`, and service installation command.
 
-use crate::i18n::t;
+use crate::i18n::{Diagnostic, t};
 
 use std::{
     io,
@@ -152,12 +152,9 @@ pub fn build_local_services() -> io::Result<(AppServices, bool)> {
 /// Injectable service installer invoked when the user accepts the UI's offer to
 /// install the system service (`NotInstalled` or elevated user-host refusal).
 pub trait ServiceInstaller: Send + Sync {
-    /// Human-readable command shown in the UI for transparency / manual fallback.
-    fn command_preview(&self) -> String;
-
     /// Runs `etd-host install --allow-user <current-user>` (blocking; called on a
     /// background executor off the GPUI UI thread).
-    fn install(&self) -> Result<(), String>;
+    fn install(&self) -> Result<(), Diagnostic>;
 }
 
 /// Real platform service installer that runs the sibling `etd-host install`.
@@ -192,12 +189,17 @@ impl PlatformServiceInstaller {
         }
     }
 
-    fn resolved_args(&self) -> Result<(PathBuf, Vec<String>), String> {
+    fn resolved_args(&self) -> Result<(PathBuf, Vec<String>), Diagnostic> {
         let binary = self
             .host_binary
             .clone()
             .filter(|path| path.exists())
-            .ok_or_else(|| t!("install.binary_missing", binary = host_binary_name()))?;
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    t!("install.binary_missing", binary = host_binary_name()),
+                    "",
+                )
+            })?;
         let mut args = vec!["install".to_owned()];
         if let Some(user) = &self.allow_user {
             args.push("--allow-user".to_owned());
@@ -208,25 +210,7 @@ impl PlatformServiceInstaller {
 }
 
 impl ServiceInstaller for PlatformServiceInstaller {
-    fn command_preview(&self) -> String {
-        let bin = self
-            .host_binary
-            .as_deref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| host_binary_name().to_owned());
-        let allow = self
-            .allow_user
-            .as_deref()
-            .map(|u| format!(" --allow-user {u}"))
-            .unwrap_or_default();
-        if cfg!(windows) {
-            format!("\"{bin}\" install{allow}")
-        } else {
-            format!("sudo \"{bin}\" install{allow}")
-        }
-    }
-
-    fn install(&self) -> Result<(), String> {
+    fn install(&self) -> Result<(), Diagnostic> {
         let (binary, args) = self.resolved_args()?;
         if self.elevated {
             return run_direct(&binary, &args);
@@ -248,33 +232,34 @@ fn current_user_allow_arg() -> io::Result<String> {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn run_direct(binary: &Path, args: &[String]) -> Result<(), String> {
+fn run_direct(binary: &Path, args: &[String]) -> Result<(), Diagnostic> {
     let mut command = Command::new(binary);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     let output = command.args(args).output().map_err(|error| {
-        t!(
-            "install.failed_to_launch_error",
-            binary = binary.display(),
-            error = error
+        Diagnostic::new(
+            t!("install.failed_to_launch_error", binary = binary.display()),
+            error.to_string(),
         )
     })?;
+    install_result(output)
+}
+
+fn install_result(output: std::process::Output) -> Result<(), Diagnostic> {
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    if stderr.is_empty() {
-        Err(t!(
+    Err(Diagnostic::new(
+        t!(
             "install.service_install_exited_with",
             status = output.status
-        ))
-    } else {
-        Err(stderr)
-    }
+        ),
+        String::from_utf8_lossy(&output.stderr).trim(),
+    ))
 }
 
 #[cfg(windows)]
-fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
+fn run_elevated(binary: &Path, args: &[String]) -> Result<(), Diagnostic> {
     fn ps_quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "''"))
     }
@@ -292,46 +277,23 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     let output = command
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
-        .map_err(|error| t!("install.uac_failed", error = error))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if stderr.is_empty() {
-            Err(t!("install.install_failed", status = output.status))
-        } else {
-            Err(stderr)
-        }
-    }
+        .map_err(|error| Diagnostic::new(t!("install.uac_failed"), error.to_string()))?;
+    install_result(output)
 }
 
 #[cfg(target_os = "linux")]
-fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
+fn run_elevated(binary: &Path, args: &[String]) -> Result<(), Diagnostic> {
     // no-window: Linux only
     let mut cmd = Command::new("pkexec");
     cmd.arg(binary).args(args);
-    let output = cmd.output().map_err(|error| {
-        t!(
-            "install.pkexec_failed",
-            error = error,
-            binary = binary.display(),
-            args = args.join(" ")
-        )
-    })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if stderr.is_empty() {
-            Err(t!("install.pkexec_exit", status = output.status))
-        } else {
-            Err(stderr)
-        }
-    }
+    let output = cmd
+        .output()
+        .map_err(|error| Diagnostic::new(t!("install.pkexec_failed"), error.to_string()))?;
+    install_result(output)
 }
 
 #[cfg(target_os = "macos")]
-fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
+fn run_elevated(binary: &Path, args: &[String]) -> Result<(), Diagnostic> {
     fn sh_quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
@@ -344,24 +306,11 @@ fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
     let output = Command::new("osascript")
         .args(["-e", &script])
         .output()
-        .map_err(|error| t!("install.authorization_failed", error = error))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        if stderr.is_empty() {
-            Err(t!("install.admin_install_failed", status = output.status))
-        } else {
-            Err(stderr)
-        }
-    }
+        .map_err(|error| Diagnostic::new(t!("install.authorization_failed"), error.to_string()))?;
+    install_result(output)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn run_elevated(binary: &Path, args: &[String]) -> Result<(), String> {
-    Err(t!(
-        "install.manual_install",
-        binary = binary.display(),
-        args = args.join(" ")
-    ))
+fn run_elevated(_binary: &Path, _args: &[String]) -> Result<(), Diagnostic> {
+    Err(Diagnostic::new(t!("install.manual_install"), ""))
 }

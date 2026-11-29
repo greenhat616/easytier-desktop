@@ -116,8 +116,7 @@ impl UiController {
         exit_hook: ExitHook,
         cx: &mut App,
     ) -> Result<Self> {
-        let preview = installer.command_preview();
-        let model = cx.new(|_| UiModel::new(is_elevated, preview));
+        let model = cx.new(|_| UiModel::new(is_elevated));
 
         let (window_tray, initial_action) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
@@ -199,8 +198,7 @@ impl UiController {
         exit_hook: ExitHook,
         cx: &mut App,
     ) -> Self {
-        let preview = installer.command_preview();
-        let model = cx.new(|_| UiModel::new(is_elevated, preview));
+        let model = cx.new(|_| UiModel::new(is_elevated));
         let (mut window_tray, _first) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
         let availability = tray_driver.install(&tray_menu(

@@ -1,5 +1,5 @@
 //! Translate stable contract and application states at the presentation boundary.
-use super::t;
+use super::{Diagnostic, t};
 use etd_app::{Failure, LaunchFailureKind, OperationKind};
 use etd_client::CallError;
 use etd_contract::{ErrorCode, v1::Notice};
@@ -23,7 +23,7 @@ fn error_summary(code: ErrorCode) -> &'static str {
         ErrorCode::HostNotServing => t!("error.host_not_serving"),
         ErrorCode::ManagementUnavailable => t!("error.management_unavailable"),
         ErrorCode::UnknownCandidate => t!("error.unknown_candidate"),
-        _ => t!("error.unknown"),
+        ErrorCode::Unspecified => t!("error.unknown"),
     }
 }
 fn notice_summary(code: &str) -> &'static str {
@@ -89,39 +89,61 @@ fn feature(name: &str) -> &str {
     }
 }
 
-pub(crate) fn failure(failure: &Failure) -> String {
-    let summary = error_summary(failure.code().unwrap_or(ErrorCode::Unspecified));
-    let details = if let CallError::Rejected(detail) = &failure.0 {
-        if detail.features.is_empty() {
-            detail.message.clone()
-        } else {
-            let features = detail
-                .features
-                .iter()
-                .map(|name| feature(name))
-                .collect::<Vec<_>>()
-                .join(t!("host.list_separator"));
-            t!(
-                "error.feature_details",
-                features = features,
-                reason = detail.message
-            )
+pub(crate) fn failure(failure: &Failure) -> Diagnostic {
+    let error = &failure.0;
+    let summary = match error {
+        CallError::Rejected(detail) => {
+            let details = if detail.features.is_empty() {
+                detail.message.clone()
+            } else {
+                let features = detail
+                    .features
+                    .iter()
+                    .map(|name| feature(name))
+                    .collect::<Vec<_>>()
+                    .join(t!("host.list_separator"));
+                t!(
+                    "error.feature_details",
+                    features = features,
+                    reason = detail.message
+                )
+            };
+            return Diagnostic::new(error_summary(detail.code()), details);
         }
-    } else {
-        failure.0.to_string()
+        // Both the app bridge and client currently report local deadlines as Unavailable.
+        CallError::Unavailable(reason)
+            if reason == "the host did not answer in time" || reason.ends_with(" timed out") =>
+        {
+            t!("error.timeout")
+        }
+        CallError::Unavailable(_) => t!("error.unreachable"),
+        CallError::HostNotVerified(_) => t!("host.unverified_endpoint"),
+        CallError::Unsupported(_) => t!("error.feature_rejected"),
+        CallError::PermissionDenied { .. } => t!("error.permission_denied"),
+        CallError::VersionMismatch { .. } => t!("error.version_mismatch"),
+        CallError::ElevationRequired => t!("error.elevation_required"),
+        CallError::Conflict { .. } => t!("error.revision_conflict"),
+        CallError::RequestIdReused => t!("error.request_id_reused"),
+        CallError::Cancelled => t!("error.cancelled"),
+        // etd-client retains the gRPC code as the prefix of unstructured transport errors.
+        CallError::Transport(reason) if reason.starts_with("DeadlineExceeded:") => {
+            t!("error.timeout")
+        }
+        CallError::Transport(_) => t!("error.transport"),
+        _ => t!("error.unknown"),
     };
-    t!("error.with_details", summary = summary, details = details)
+    Diagnostic::new(summary, error.to_string())
 }
 
-pub(crate) fn notice(notice: &Notice) -> String {
-    let details = t!(
-        "network.coded_detail",
-        code = notice.code,
-        message = notice.message
-    );
-    t!(
-        "error.with_details",
-        summary = notice_summary(&notice.code),
-        details = details
-    )
+pub(crate) fn notice(notice: &Notice) -> Diagnostic {
+    let details = if notice.code.is_empty() {
+        notice.message.clone()
+    } else {
+        t!(
+            "network.coded_detail",
+            code = notice.code,
+            message = notice.message
+        )
+    };
+    Diagnostic::new(notice_summary(&notice.code), details)
 }

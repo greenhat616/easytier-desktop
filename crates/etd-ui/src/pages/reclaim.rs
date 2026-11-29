@@ -23,7 +23,7 @@ use gpui_kit::{
     div,
 };
 
-use crate::kit::ui::{BtnStyle, action_button};
+use crate::kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button};
 use crate::shell::MainView;
 
 #[inline(never)]
@@ -155,8 +155,6 @@ fn render_reclaim_instances(
 fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainView>) -> AnyElement {
     let border = crate::theme::card_stroke(cx);
     let card = crate::theme::card_fill(cx);
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
 
     let status_label = match item.status() {
         ReclaimStatus::Clean => t!("reclaim.clean"),
@@ -212,20 +210,30 @@ fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainVie
         );
 
     if !item.reason.is_empty() {
-        card = card.child(div().text_xs().text_color(muted).child(item.reason.clone()));
+        card = card.child(
+            FluentInfoBar::new(
+                "reclaim-instance-reason",
+                InfoSeverity::Informational,
+                t!("reclaim.instance_note"),
+            )
+            .details(Some(item.reason.clone()))
+            .status()
+            .render(cx),
+        );
     }
-    for residue in &item.residues {
-        card = card.child(div().text_xs().text_color(fg).child(t!(
+    for (index, residue) in item.residues.iter().enumerate() {
+        let summary = t!(
             "reclaim.residue",
             kind = residue.kind,
             identity = residue.identity,
-            failures = residue.failures,
-            error = if residue.last_error.is_empty() {
-                t!("reclaim.none")
-            } else {
-                &residue.last_error
-            }
-        )));
+            failures = residue.failures
+        );
+        card = card.child(
+            FluentInfoBar::new(("reclaim-residue", index), InfoSeverity::Warning, summary)
+                .details(Some(residue.last_error.clone()))
+                .status()
+                .render(cx),
+        );
     }
     card.into_any_element()
 }
@@ -288,7 +296,6 @@ fn render_candidate_row(
 ) -> AnyElement {
     let border = crate::theme::card_stroke(cx);
     let card = crate::theme::card_fill(cx);
-    let muted = cx.theme().muted_foreground;
 
     let cid = candidate.candidate_id.clone();
     let cid_del = cid.clone();
@@ -303,8 +310,7 @@ fn render_candidate_row(
         "reclaim.candidate_summary",
         kind = candidate.kind,
         identity = candidate.identity,
-        origin = origin,
-        reason = candidate.detail
+        origin = origin
     );
 
     let del_btn = action_button(
@@ -372,13 +378,21 @@ fn render_candidate_row(
                     code = candidate.kind,
                     message = candidate.identity
                 )))
-                .child(div().text_xs().text_color(muted).child(t!(
-                    "reclaim.candidate_origin",
-                    origin = origin,
-                    instance = candidate.instance_id,
-                    epoch = candidate.epoch,
-                    reason = candidate.detail
-                ))),
+                .child(
+                    FluentInfoBar::new(
+                        "candidate-origin",
+                        InfoSeverity::Informational,
+                        t!(
+                            "reclaim.candidate_origin",
+                            origin = origin,
+                            instance = candidate.instance_id,
+                            epoch = candidate.epoch
+                        ),
+                    )
+                    .details(Some(candidate.detail.clone()))
+                    .status()
+                    .render(cx),
+                ),
         )
         .child(
             div()
@@ -522,15 +536,19 @@ fn render_submit_bar(
 
 #[inline(never)]
 fn render_notes_section(notes: &[Notice], cx: &Context<MainView>) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
     let rows: Vec<AnyElement> = notes
         .iter()
-        .map(|note| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(crate::i18n::host::notice(note))
-                .into_any_element()
+        .enumerate()
+        .map(|(index, note)| {
+            let diagnostic = crate::i18n::host::notice(note);
+            FluentInfoBar::new(
+                ("reclaim-note", index),
+                InfoSeverity::Informational,
+                diagnostic.summary,
+            )
+            .details(diagnostic.details)
+            .status()
+            .render(cx)
         })
         .collect();
     div()

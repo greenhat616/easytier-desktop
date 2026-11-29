@@ -55,7 +55,7 @@ impl DetailTab {
 pub enum InstallStatus {
     InProgress,
     Succeeded,
-    Failed(String),
+    Failed(crate::i18n::Diagnostic),
 }
 
 /// Shared UI state owned as a GPUI [`gpui_kit::Entity`].
@@ -74,11 +74,10 @@ pub struct UiModel {
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
-    pub install_command_preview: String,
 }
 
 impl UiModel {
-    pub fn new(is_elevated: bool, install_command_preview: String) -> Self {
+    pub fn new(is_elevated: bool) -> Self {
         Self {
             store: StateStore::default(),
             is_elevated,
@@ -89,7 +88,6 @@ impl UiModel {
             detail_tab: DetailTab::Overview,
             candidate_decisions: BTreeMap::new(),
             install_status: None,
-            install_command_preview,
         }
     }
 

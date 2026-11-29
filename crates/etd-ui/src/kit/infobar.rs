@@ -1,5 +1,6 @@
 //! Fluent inline status and error messages.
 
+use super::ui::{BtnStyle, action_button};
 use crate::i18n::t;
 use gpui_kit::{
     AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -8,6 +9,7 @@ use gpui_kit::{
     component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _},
     div, px, rgb,
 };
+use gpui_kit::{RenderOnce, Window, component::button::ButtonVariant};
 
 /// Semantic InfoBar presentation, with neutral text on an opaque composited
 /// tint. The badge's icon matches severity without relying on color alone.
@@ -49,6 +51,7 @@ pub struct FluentInfoBar {
     role: Role,
     actions: Vec<AnyElement>,
     close: Option<AnyElement>,
+    details: Option<String>,
 }
 
 impl FluentInfoBar {
@@ -65,10 +68,15 @@ impl FluentInfoBar {
             role: Role::Alert,
             actions: Vec::new(),
             close: None,
+            details: None,
         }
     }
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+    pub fn details(mut self, details: Option<String>) -> Self {
+        self.details = details.filter(|text| !text.trim().is_empty());
         self
     }
     pub fn status(mut self) -> Self {
@@ -167,6 +175,21 @@ impl FluentInfoBar {
                 .child(body)
                 .children(actions)
         };
+        let content = if let Some(text) = self.details {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(content)
+                .child(Details {
+                    bar_id: self.id.clone(),
+                    text,
+                })
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
         let close_inset = if self.close.is_some() {
             px(6.)
         } else {
@@ -195,5 +218,44 @@ impl FluentInfoBar {
             .child(content)
             .children(self.close)
             .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct Details {
+    bar_id: ElementId,
+    text: String,
+}
+
+impl RenderOnce for Details {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let expanded = window.use_keyed_state((self.bar_id, "expanded"), cx, |_, _| false);
+        let open = *expanded.read(cx);
+        let toggle = action_button(
+            "infobar-details-toggle",
+            if open {
+                t!("control.hide_details")
+            } else {
+                t!("control.show_details")
+            },
+            BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
+            move |_, window, cx| {
+                expanded.update(cx, |open, _| *open = !*open);
+                window.refresh();
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(toggle)
+            .children(open.then(|| {
+                div()
+                    .id("infobar-details-text")
+                    .test_support()
+                    .aria_label(self.text.clone())
+                    .text_sm()
+                    .child(self.text)
+            }))
     }
 }

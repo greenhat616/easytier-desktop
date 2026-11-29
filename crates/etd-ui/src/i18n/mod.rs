@@ -9,6 +9,23 @@ pub mod pseudo;
 const EN: &str = "en";
 const ZH_CN: &str = "zh-CN";
 
+/// A localized explanation with optional original diagnostic text for disclosure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub summary: String,
+    pub details: Option<String>,
+}
+
+impl Diagnostic {
+    pub(crate) fn new(summary: impl Into<String>, details: impl Into<String>) -> Self {
+        let details = details.into();
+        Self {
+            summary: summary.into(),
+            details: (!details.trim().is_empty()).then_some(details),
+        }
+    }
+}
+
 /// Select the desktop language. An explicit gallery choice takes precedence
 /// over the OS locale. Traditional Chinese falls back to the English catalog.
 pub fn init(preferred: Option<&str>) {
@@ -19,10 +36,15 @@ pub fn init(preferred: Option<&str>) {
 fn language(tag: Option<&str>) -> &'static str {
     let normalized = tag
         .unwrap_or_default()
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
         .replace('_', "-")
         .to_ascii_lowercase();
     let mut subtags = normalized.split('-');
-    if subtags.next() == Some("zh") && matches!(subtags.next(), Some("hans" | "cn" | "sg" | "my")) {
+    if subtags.next() == Some("zh")
+        && matches!(subtags.next(), None | Some("hans" | "cn" | "sg" | "my"))
+    {
         ZH_CN
     } else {
         EN

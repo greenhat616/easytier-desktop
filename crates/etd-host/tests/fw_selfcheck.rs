@@ -2,7 +2,8 @@
 //! FirewallAPI.dll and the real child process, on disposable Windows CI
 //! runners only (doc#27 section 9, T-1, T-4, T-5, T-7, T-10; opus B2, msg#2357, B3,
 //! msg#2365, m1 and m2, msg#2369). Every test starts host processes and reads the firewall store,
-//! read-only; nothing is changed.
+//! read-only; nothing is changed, except by the package-rule test, which
+//! creates and removes firewall rules of its own.
 //!
 //! The runner images are listed builds, so `ETD_CI_FW=unlisted` (a
 //! `ci-test-fixtures` knob) makes the host check them as if they were not.
@@ -526,4 +527,114 @@ fn a_starter_that_has_ended_is_still_known() {
     // The host still has the file open for a moment; the folder goes with
     // the test either way.
     std::thread::sleep(Duration::from_secs(2));
+}
+
+const POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+/// Fixture set-up, not the code under test.
+fn ps(script: &str) -> String {
+    let output = Command::new(POWERSHELL)
+        .no_window()
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{script}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+struct Rules(&'static str);
+impl Drop for Rules {
+    fn drop(&mut self) {
+        let _ = Command::new(POWERSHELL)
+            .no_window()
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "Remove-NetFirewallRule -Group '{}' -ErrorAction SilentlyContinue",
+                    self.0
+                ),
+            ])
+            .output();
+    }
+}
+
+/// Makes `count` rules in `group`, `scope` being further arguments of
+/// New-NetFirewallRule, then rewrites the registry text of each so that
+/// its direction, name and application disagree with the rule the firewall
+/// service holds: what a rule that does not read as stored looks like.
+fn disagreeing_rules(group: &str, count: usize, scope: &str) {
+    const STORE: &str = r"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+    ps(&format!(
+        "$ErrorActionPreference = 'Stop'; 1..{count} | ForEach-Object {{ \
+           $id = '{group}-' + $_; \
+           New-NetFirewallRule -Name $id -DisplayName ('{group} ' + ('x' * 200) + $_) -Group '{group}' \
+             -Direction Inbound -Program ('C:\\{group}\\' + $_ + '.exe') -Action Allow {scope} | Out-Null; \
+           $text = (Get-ItemProperty -LiteralPath '{STORE}' -Name $id).$id; \
+           $text = $text -replace '\\|Dir=In\\|', '|Dir=Out|' -replace '\\|Name=[^|]*\\|', '|Name=other|' -replace '\\|App=[^|]*\\|', '|App=C:\\other.exe|'; \
+           Set-ItemProperty -LiteralPath '{STORE}' -Name $id -Value $text }}"
+    ));
+}
+
+/// The MSIX trigger (msg#2391): rules of a package or of a user, which
+/// anybody can have added and which need not read like the others, never
+/// move the verdict. Sixty of them disagree with the registry here and the
+/// evidence stays what it was. The same sixty without a package or a user
+/// are evidence, and the verdict is "unreadable": the control, and the way
+/// into the PowerShell fallback as doctor shows it (T-21).
+#[test]
+#[ignore = "disposable Windows CI runner: creates firewall rules"]
+fn package_and_user_rules_never_move_the_verdict() {
+    let image = Image::new();
+    let (before, _) = image.line("unlisted");
+    println!("before: {before}");
+    assert!(
+        before.starts_with("Firewall cleanup: supported (self-checked: T="),
+        "{before}"
+    );
+    let user = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
+    {
+        let _rules = Rules("etd-fw2-scoped");
+        disagreeing_rules("etd-fw2-scoped", 30, "-Package 'S-1-15-2-1-2-3-4-5-6-7'");
+        ps(&format!(
+            "$ErrorActionPreference = 'Stop'; 31..60 | ForEach-Object {{ $id = 'etd-fw2-scoped-' + $_; \
+               New-NetFirewallRule -Name $id -DisplayName ('etd-fw2-scoped ' + $_) -Group 'etd-fw2-scoped' \
+                 -Direction Inbound -Action Allow -Owner '{user}' | Out-Null }}"
+        ));
+        let (line, _) = image.line("unlisted");
+        println!("with 60 package and user rules, 30 of them disagreeing: {line}");
+        assert!(
+            line.starts_with("Firewall cleanup: supported (self-checked: T="),
+            "{line}"
+        );
+        // Status, usable, readable, comparable, agreeing: as before.
+        assert_eq!(counts(&line)[1..], counts(&before)[1..], "{line}");
+    }
+    let _rules = Rules("etd-fw2-plain");
+    disagreeing_rules("etd-fw2-plain", 60, "");
+    let output = image.doctor("unlisted").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let line = firewall_line(&stdout);
+    println!("with 60 disagreeing rules of nobody's:\n{stdout}");
+    assert!(line.contains("cannot be read reliably"), "{line}");
+    assert!(
+        line.starts_with("Firewall cleanup: PowerShell fallback (")
+            || line.starts_with("Firewall cleanup: not available: fw_unavailable build="),
+        "{line}"
+    );
+    if line.starts_with("Firewall cleanup: PowerShell fallback (") {
+        let risk = stdout
+            .lines()
+            .skip_while(|l| !l.starts_with("Firewall cleanup: "))
+            .nth(1)
+            .unwrap_or_default();
+        assert!(risk.contains("through PowerShell"), "{stdout}");
+    } else {
+        assert!(line.contains("PowerShell is not used instead: "), "{line}");
+    }
 }

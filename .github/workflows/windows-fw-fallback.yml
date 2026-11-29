@@ -1,0 +1,133 @@
+# doc#27 Phase 2 (topic#51 msg#2390, msg#2391): the PowerShell fallback of
+# the firewall operations against real shells and the real store, for pwsh 7
+# and Windows PowerShell on each Windows Server image; then what each shell
+# reads, writes and loads with the user's known folders redirected (T-11)
+# and under HKCU COM plants (T-16, T-17, T-18), from Process Monitor.
+name: Windows firewall fallback
+on:
+  push:
+    branches: [main, wbs/ES4-fw2]
+    paths:
+      - 'crates/etd-sysfx-os/src/windows/native/fw.rs'
+      - 'crates/etd-sysfx-os/src/windows/native/fw/**'
+      - 'crates/etd-sysfx-os/tests/windows_fw_fallback.rs'
+      - 'crates/etd-host/tests/fw_selfcheck.rs'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/scripts/fw2-*'
+      - '.github/scripts/es2n-plant.ps1'
+      - '.github/workflows/windows-fw-fallback.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  fallback:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PM_OUT: C:\pm\out
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Windows build and shells
+        shell: pwsh
+        run: |
+          Write-Host "build $([Environment]::OSVersion.Version)"
+          (Get-Item "$env:SystemRoot\System32\FirewallAPI.dll").VersionInfo.FileVersion | Write-Host
+          Get-ChildItem "$env:ProgramFiles\PowerShell" | ForEach-Object { "$($_.FullName): $((Get-Item "$($_.FullName)\pwsh.exe").VersionInfo.ProductVersion)" } | Write-Host
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+          Get-ExecutionPolicy -List | Out-String | Write-Host
+          New-Item -ItemType Directory -Path C:\pm, $env:PM_OUT -Force | Out-Null
+      - name: Build the tests
+        run: |
+          cargo nextest list --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback
+          cargo xtask fetch-cores --target host --bundle target/debug/cores
+          cargo nextest list --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck
+      - name: The fallback against real shells and the real store
+        run: cargo nextest run --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback -E 'not (test(known_folders_the_user_redirected) | test(rows_under_plants) | test(host_helper))' --no-fail-fast --success-output immediate
+      - name: Package and user rules never move the verdict
+        if: ${{ !cancelled() }}
+        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck -E 'test(package_and_user_rules_never_move_the_verdict)' --success-output immediate
+      - name: Fetch Process Monitor
+        id: procmon
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest https://download.sysinternals.com/files/ProcessMonitor.zip -OutFile C:\pm\pm.zip
+          Expand-Archive C:\pm\pm.zip -DestinationPath C:\pm
+          $sig = Get-AuthenticodeSignature C:\pm\Procmon64.exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "Procmon signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+      - name: Known folders the user redirected (T-11), captured
+        if: ${{ !cancelled() && steps.procmon.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          Start-Process C:\pm\Procmon64.exe -ArgumentList '/AcceptEula','/Quiet','/Minimized','/BackingFile','C:\pm\t11.pml'
+          Start-Sleep -Seconds 10
+          cargo nextest run --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback -E 'test(known_folders_the_user_redirected)' --success-output immediate
+          $code = $LASTEXITCODE
+          & .github/scripts/fw2-capture.ps1 -Name t11 -Roots C:\etd-fw-canary -Out $env:PM_OUT
+          if ($code -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
+      - name: HKCU COM plants at a real DLL (T-16, T-17, T-18), captured
+        if: ${{ !cancelled() && steps.procmon.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $planted = 'C:\etd-es2n-planted'
+          $unsigned = Get-ChildItem "$env:USERPROFILE\.rustup\toolchains\*\bin\*.dll", "$env:USERPROFILE\.cargo\bin\*.dll", "$env:ProgramFiles\Git\mingw64\bin\*.dll" -ErrorAction SilentlyContinue |
+            Where-Object { (Get-AuthenticodeSignature $_.FullName).Status -eq 'NotSigned' } | Sort-Object Length | Select-Object -First 1
+          if (-not $unsigned) { throw 'no unsigned DLL on this runner' }
+          $microsoft = Get-ChildItem "$env:ProgramFiles\PowerShell\7\hostfxr.dll", "$env:ProgramFiles\PowerShell\7\pwrshplugin.dll" |
+            Where-Object { $s = Get-AuthenticodeSignature $_.FullName; $s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation' } | Select-Object -First 1
+          if (-not $microsoft) { throw 'no Microsoft-signed DLL outside Windows on this runner' }
+          $code = 0
+          foreach ($round in @{ name = 'unsigned'; dll = $unsigned.FullName; report = $false }, @{ name = 'microsoft'; dll = $microsoft.FullName; report = $true }) {
+            Write-Host "== plants at $($round.dll) ($((Get-AuthenticodeSignature $round.dll).Status))"
+            & .github/scripts/es2n-plant.ps1 -Remove
+            try {
+              & .github/scripts/es2n-plant.ps1 -Com -Junk
+              Remove-Item $planted -Recurse -Force -ErrorAction SilentlyContinue
+              New-Item -ItemType Directory -Path $planted -Force | Out-Null
+              Get-ChildItem 'HKCU:\Software\Classes\CLSID' | ForEach-Object {
+                $server = (Get-ItemProperty "$($_.PSPath)\InprocServer32" -ErrorAction SilentlyContinue).'(default)'
+                if ($server -and $server.StartsWith($planted, [StringComparison]::OrdinalIgnoreCase)) { Copy-Item $round.dll $server -Force }
+              }
+              Start-Process C:\pm\Procmon64.exe -ArgumentList '/AcceptEula','/Quiet','/Minimized','/BackingFile',"C:\pm\$($round.name).pml"
+              Start-Sleep -Seconds 10
+              $env:ETD_FW_PLANT_ROUND = $round.name
+              $ErrorActionPreference = 'Continue'
+              cargo nextest run --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_fw_fallback -E 'test(rows_under_plants)' --success-output immediate
+              if ($LASTEXITCODE -ne 0) { $code = 1 }
+            } finally {
+              $ErrorActionPreference = 'Continue'
+              & .github/scripts/es2n-plant.ps1 -Remove
+              & .github/scripts/fw2-capture.ps1 -Name $round.name -Roots $planted -ReportOnly:$round.report -Out $env:PM_OUT
+              if ($LASTEXITCODE -ne 0) { $code = 1 }
+              Remove-Item $planted -Recurse -Force -ErrorAction SilentlyContinue
+              $ErrorActionPreference = 'Stop'
+            }
+          }
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-fw-fallback-${{ matrix.os }}
+          path: C:\pm\out

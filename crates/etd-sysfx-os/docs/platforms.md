@@ -65,9 +65,12 @@ judged first, read-only:
 - Only SYSTEM and Administrators can open the child process, and nothing below High
   integrity can read or write it, so the user's other processes cannot make it print a
   result of their own. (A host without administrator rights cannot set that on the
-  process.) The same goes for the threads the child starts later: the default access
-  list of its token names SYSTEM and Administrators only, and leaves the owner, who is
-  the user, with reading the descriptor and no right to rewrite it.
+  process.) This covers the process and its first thread. The threads the child starts
+  later take their access list from its token, which names the user, and stay open to
+  the user's processes: on Windows Server 2022 and 2025 the child does not start
+  (STATUS_DLL_INIT_FAILED) under any default access list that takes rights from the
+  user. A process of the same user can therefore still make the child print a result of
+  its own. That gains a wrong verdict about the user's own machine and nothing else.
 - A host that another account started does not run the check. After a UAC prompt
   answered with another administrator's password the host is that administrator, and
   the child would be that account in a folder the person at the desktop may write. The

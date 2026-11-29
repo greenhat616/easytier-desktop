@@ -437,18 +437,18 @@ fn a_renamed_running_image_gives_a_verdict_or_none() {
     println!("{verdicts} verdicts, {none} without");
 }
 
-/// m2 (opus, msg#2369 and msg#2377): the user's other processes cannot
-/// open the child or any of its threads. `pause` keeps the child still once
-/// FirewallAPI.dll is loaded. With `openchild` the host then opens the
-/// process and every thread as itself (which must work), and on a thread
-/// with the user's own Medium token tries the process for writing and every
-/// thread for setting its context and for rewriting its access list (which
-/// must all fail); it gives no verdict otherwise. The child still answers.
+/// m2 (opus, msg#2369): the user's other processes cannot open the child
+/// or its first thread. With `openchild` the host opens both as itself
+/// (which must work), and on a thread with the user's own Medium token
+/// tries the process for writing and the thread for setting its context
+/// and for rewriting its access list (which must all fail); it gives no
+/// verdict otherwise. The child still answers. The threads the child
+/// starts later are not covered (see `Guard` in `fw/check.rs`).
 #[test]
 #[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
 fn the_user_s_own_token_cannot_open_the_child() {
     let image = Image::new();
-    let (line, _) = image.line("unlisted,openchild,pause,token");
+    let (line, _) = image.line("unlisted,openchild,token");
     println!("{line}");
     assert!(
         line.starts_with("Firewall cleanup: supported (self-checked: T="),
@@ -479,18 +479,4 @@ fn a_host_of_another_account_does_not_run_the_check() {
     let (parent, own) = users.split_once(", running as ").expect(&said);
     assert!(parent.starts_with("S-1-5-"), "{said}");
     assert_eq!(parent, own, "{said}");
-}
-
-/// EXPERIMENT (one CI round): the candidates for the child token's default
-/// access list. Prints what each gives; asserts nothing.
-#[test]
-#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
-fn experiment_default_access_lists() {
-    let image = Image::new();
-    for n in 5..=8 {
-        let (plain, _) = image.line(&format!("unlisted,token,dacl{n}"));
-        println!("dacl{n} starts: {plain}");
-        let (line, _) = image.line(&format!("unlisted,openchild,pause,token,dacl{n}"));
-        println!("dacl{n} opened: {line}");
-    }
 }

@@ -59,8 +59,7 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 /// image and starting the child; with `token` the child says nothing unless
 /// it runs without the host's rights; `otheruser` has another account
 /// start the host and `parent` only says who did; `openchild` checks who
-/// can open the child and its threads, and `pause` keeps the child still
-/// for that once FirewallAPI.dll is loaded. Never in a product build.
+/// can open the child and its first thread. Never in a product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -255,10 +254,6 @@ fn report() -> Report {
         }
         Err(LoadError::Other(e)) => return Report::new(Kind::CouldNotCheck, e.message, ""),
     };
-    if ci("pause") {
-        // FirewallAPI.dll is loaded; the host looks at this process now.
-        std::thread::sleep(Duration::from_secs(4));
-    }
     let report = read(api, &dll);
     if heap_damaged() {
         return Report::new(
@@ -404,6 +399,18 @@ fn same_user() -> Result<(), String> {
 /// the user at Medium integrity, and by default every process of that user
 /// could open it and make it print a result of their own.
 ///
+/// This covers the process and its first thread, not the threads the child
+/// starts later (opus m2', msg#2377). Those take their access list from the
+/// child's token, which names the user, and the user's processes can open
+/// them. Closing that list was tried on Windows Server 2022 and 2025 in
+/// seven forms (no entry for the user; read-only entries; the user denied
+/// only the rights to set a thread's context and rewrite its access list):
+/// with every form that takes any right from the user, the child ends in
+/// STATUS_DLL_INIT_FAILED before it runs. So a process of the same user
+/// can still make the child print a result of its own, by way of such a
+/// thread. What that gains is a wrong verdict about the user's own machine;
+/// rules are deleted by recorded id only.
+///
 /// The owner and the access list are given when the process is created, so
 /// there is no moment it is open. The label is not: with it in the
 /// creation call, Windows Server 2022 and 2025 refuse to create the process
@@ -492,25 +499,18 @@ impl Guard {
     }
 }
 
-/// A CI fixture for [`Guard`] and the child's token: two seconds into the
-/// child's life (with `pause` it has loaded FirewallAPI.dll and waits),
-/// this host can open the child and each of its threads, and a thread of
-/// this host with the user's own kind of token (Medium integrity,
-/// Administrators deny-only) can open neither the process for writing nor
-/// any thread, to set its context or to rewrite its access list.
+/// A CI fixture for [`Guard`]: this host can open its child and the
+/// child's first thread, and a thread of this host with the user's own kind
+/// of token (Medium integrity, Administrators deny-only) can open neither:
+/// not the process for writing, not the thread to set its context or to
+/// rewrite its access list.
 #[cfg(feature = "ci-test-fixtures")]
-fn guard_holds(child: HANDLE) -> io::Result<()> {
+fn guard_holds(child: HANDLE, first_thread: u32) -> io::Result<()> {
     use ::windows::Win32::{
         Security::RevertToSelf,
-        System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
-            },
-            Threading::{
-                GetProcessId, OpenProcess, OpenThread, PROCESS_VM_WRITE, SetThreadToken,
-                THREAD_ACCESS_RIGHTS, THREAD_SET_CONTEXT,
-            },
+        System::Threading::{
+            GetProcessId, OpenProcess, OpenThread, PROCESS_VM_WRITE, SetThreadToken,
+            THREAD_ACCESS_RIGHTS, THREAD_SET_CONTEXT,
         },
     };
     /// WRITE_DAC.
@@ -523,49 +523,15 @@ fn guard_holds(child: HANDLE) -> io::Result<()> {
     };
     // SAFETY: each opens an object by id; the handle is closed at once.
     let process = |pid: u32| closed(unsafe { OpenProcess(PROCESS_VM_WRITE, false, pid) });
-    let thread = |access: THREAD_ACCESS_RIGHTS, id: u32| {
+    let thread = |access: THREAD_ACCESS_RIGHTS| {
         // SAFETY: as above.
-        closed(unsafe { OpenThread(access, false, id) })
+        closed(unsafe { OpenThread(access, false, first_thread) })
     };
-    std::thread::sleep(Duration::from_secs(2));
+    let fail = |what: String| Err(io::Error::other(format!("ci: {what}")));
     // SAFETY: an open process handle.
     let pid = unsafe { GetProcessId(child) };
-    let mut threads = Vec::new();
-    {
-        // SAFETY: a snapshot of all threads, closed below.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }?;
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: `entry` is sized for the calls.
-        let mut next = unsafe { Thread32First(snapshot, &mut entry) };
-        while next.is_ok() {
-            if entry.th32OwnerProcessID == pid {
-                threads.push(entry.th32ThreadID);
-            }
-            // SAFETY: as above.
-            next = unsafe { Thread32Next(snapshot, &mut entry) };
-        }
-        // SAFETY: opened above, closed once.
-        let _ = unsafe { CloseHandle(snapshot) };
-    }
-    let fail = |what: String| Err(io::Error::other(format!("ci: {what}")));
-    if threads.len() < 2 {
-        return fail(format!(
-            "the child has {} threads, not several",
-            threads.len()
-        ));
-    }
-    if let Err(e) = process(pid) {
+    if let Err(e) = process(pid).and_then(|()| thread(THREAD_SET_CONTEXT)) {
         return fail(format!("the host cannot open its child: {e}"));
-    }
-    for &id in &threads {
-        if let Err(e) = thread(THREAD_SET_CONTEXT, id) {
-            return fail(format!(
-                "the host cannot open thread {id} of its child: {e}"
-            ));
-        }
     }
     let token = crate::windows::token::restricted_impersonation()
         .map_err(|e| io::Error::other(e.message))?;
@@ -573,15 +539,13 @@ fn guard_holds(child: HANDLE) -> io::Result<()> {
     unsafe { SetThreadToken(None, Some(token.0)) }?;
     let mut opened = Vec::new();
     if process(pid).is_ok() {
-        opened.push("the process for writing".to_owned());
+        opened.push("the process for writing");
     }
-    for &id in &threads {
-        if thread(THREAD_SET_CONTEXT, id).is_ok() {
-            opened.push(format!("thread {id} to set its context"));
-        }
-        if thread(REWRITE, id).is_ok() {
-            opened.push(format!("thread {id} to rewrite its access list"));
-        }
+    if thread(THREAD_SET_CONTEXT).is_ok() {
+        opened.push("the first thread to set its context");
+    }
+    if thread(REWRITE).is_ok() {
+        opened.push("the first thread to rewrite its access list");
     }
     // SAFETY: ends this thread's impersonation.
     if unsafe { RevertToSelf() }.is_err() {
@@ -591,11 +555,7 @@ fn guard_holds(child: HANDLE) -> io::Result<()> {
     if opened.is_empty() {
         Ok(())
     } else {
-        fail(format!(
-            "the user's own token opened, of {} threads: {}",
-            threads.len(),
-            opened.join(", ")
-        ))
+        fail(format!("the user's own token opened {}", opened.join(", ")))
     }
 }
 
@@ -761,8 +721,7 @@ fn spawn(image: Held) -> io::Result<Raw> {
     let windows =
         crate::windows::driver_refs::windows_dir().map_err(|e| io::Error::other(e.message))?;
     let token =
-        crate::windows::token::closed_copy((1..=8).find(|n| ci(&format!("dacl{n}"))).unwrap_or(0))
-            .map_err(|e| io::Error::other(e.message))?;
+        crate::windows::token::restricted_copy().map_err(|e| io::Error::other(e.message))?;
     let guard = Guard::new()?;
     let attributes = guard.as_ref().map(Guard::attributes);
     let attributes = attributes.as_ref().map(std::ptr::from_ref);
@@ -862,11 +821,15 @@ fn spawn(image: Held) -> io::Result<Raw> {
     if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
         return Err(io::Error::last_os_error());
     }
-    drop(thread);
     #[cfg(feature = "ci-test-fixtures")]
     if ci("openchild") {
-        guard_holds(child.handle())?;
+        // SAFETY: an open thread handle.
+        let first = unsafe {
+            ::windows::Win32::System::Threading::GetThreadId(HANDLE(thread.as_raw_handle()))
+        };
+        guard_holds(child.handle(), first)?;
     }
+    drop(thread);
     let (done, read) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("etd-fw-check".into())

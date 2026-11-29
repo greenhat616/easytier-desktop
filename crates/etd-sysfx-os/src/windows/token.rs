@@ -232,34 +232,6 @@ impl WellKnown {
 /// and default DACL name Administrators, which are deny-only here, so the
 /// child could not open the objects it creates while it starts.
 pub(super) fn restricted_copy() -> Result<Handle, WinError> {
-    restricted(|user| format!("D:(A;;GA;;;{user})(A;;GA;;;SY)"))
-}
-
-/// [`restricted_copy`] for the firewall self-check child (opus m2',
-/// msg#2377): what that child creates, its later threads above all, is for
-/// SYSTEM and Administrators only, and the owner (the user: Administrators
-/// is deny-only in this token and cannot own) is left with reading the
-/// descriptor instead of the right to rewrite it. Otherwise any process of
-/// the user could open a thread of the child and make it print a result of
-/// its own. The child reaches what it creates through the handles it gets
-/// back, which carry every access whatever the descriptor says.
-pub(super) fn closed_copy(variant: u8) -> Result<Handle, WinError> {
-    // EXPERIMENT (one CI round): which default access list lets the child
-    // start and keeps the user's token out of its threads.
-    restricted(|user| match variant {
-        1 => "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)".into(),
-        2 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;{user})(A;;RC;;;OW)"),
-        3 => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;{user})(A;;RC;;;OW)"),
-        4 => format!("D:(D;;0xC03B3;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)(A;;GA;;;BA)(A;;RC;;;OW)"),
-        5 => format!("D:(A;;GA;;;{user})(A;;GA;;;SY)(A;;RC;;;OW)"),
-        6 => format!("D:(D;;0xC03B3;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)"),
-        7 => "D:(A;;GA;;;SY)(A;;GA;;;BA)".into(),
-        8 => format!("D:(D;;0xC0010;;;{user})(A;;GA;;;{user})(A;;GA;;;SY)(A;;RC;;;OW)"),
-        _ => format!("D:(A;;GA;;;{user})(A;;GA;;;SY)"),
-    })
-}
-
-fn restricted(default_dacl: impl Fn(&str) -> String) -> Result<Handle, WinError> {
     let own =
         own_token(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT)?;
     let user = TokenUserBuffer::read(&own)?;
@@ -309,7 +281,7 @@ fn restricted(default_dacl: impl Fn(&str) -> String) -> Result<Handle, WinError>
         )
         .map_err(WinError::windows)?;
     }
-    let sddl = default_dacl(&sid_string(user.sid())?);
+    let sddl = format!("D:(A;;GA;;;{})(A;;GA;;;SY)", sid_string(user.sid())?);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: the descriptor is allocated by the conversion and freed below;
     // the DACL pointer points into it and is used only before the free.

@@ -16,9 +16,12 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `StateStore`, `HostLink`, `InstanceCondition`, `Operation`, `AppServices` (`state.rs`) | The whole read model of the UI and its injected services. |
 | `AppRuntime`, `AppBridge`, `UserCommand`, `BridgeConfig` (`bridge.rs`) | Background runtime and the UI's two channel ends. |
 | `ExitGate`, `ExitSteps`, `ExitDeadlines`, `ExitReport` (`exit_gate.rs`) | The single exit path. |
-| `window_tray::{WindowTray, TrayDriver}` | Window/tray state machine and tray driver. |
+| `window_tray::{WindowTray, TrayDriver, tray_counts}` | Window/tray state machine, tray driver and unlocalized tray counts. |
 | `launcher_user::LocalHostLauncher` | Real launcher: installed service or spawned user host. |
 | `profiles_toml::TomlProfileStore` | Real profile store (TOML file). |
+| `ui_prefs::{UiPreferences, UiPreferencesStore}` | Secret-free UI preferences, atomic JSON replacement. |
+| `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
+| `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 
 `lib.rs`, `Cargo.toml` and the three frozen modules belong to the `freeze-v1` interface
 set: change them only through an approved change request (see
@@ -45,6 +48,9 @@ set: change them only through an approved change request (see
 | `window_tray` | Window/tray state table, tray summary and menu, `TrayDriver`. |
 | `launcher_user` | `LocalHostLauncher`, service and user-host configuration, spawner. |
 | `profiles_toml` | Versioned TOML profile library with atomic replace and migration. |
+| `ui_prefs` | UI mode, selected simple instance, language, theme, switches and recent room names. |
+| `simple` | Merge displayed fields without changing hidden professional settings; online preset for new rooms only; official and EasytierGame invitation formats. |
+| `notify` | Peer-id based node list changes, excluding self and ignoring unavailable samples. |
 
 ### gpui <-> tokio bridge
 
@@ -115,6 +121,19 @@ place. Network secrets are not persisted by the UI: the stored layout has no sec
 field, `SecretFreeSpec` and `scrub_secret` remove it before anything is kept, the
 reducer drops any secret a snapshot carries, and `Secret`'s `Debug` output is masked.
 A secret only travels to the host inside an Apply, as `SecretInput::Set`.
+
+`UiPreferencesStore` owns the separate `ui-preferences.json` file, including the
+existing theme preference. It atomically replaces the file and loads a missing
+file or an older theme-only file using defaults. Recent rooms store only names,
+not passwords or invitations. A malformed file is never overwritten.
+
+`SimpleView::merge` takes the latest host snapshot and the write-only password
+input; an empty input keeps the host's existing secret. `create_spec` applies the
+gaming preset only when creating an instance. Invitation values are temporary,
+not part of the preferences or profile schemas. The official `comp_cfg` codec
+uses zlib and unpadded Base64URL of field-number JSON; the EasytierGame decoder
+uses standard Base64 of URI-encoded JSON. Both import only room, password and
+server fields, and reject oversized payloads.
 
 ## Testing
 

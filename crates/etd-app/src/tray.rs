@@ -17,6 +17,7 @@ pub enum TrayError {
 #[non_exhaustive]
 pub enum TrayIndicator {
     Idle,
+    Connecting,
     Connected,
     Attention,
     Error,

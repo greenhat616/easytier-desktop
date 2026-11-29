@@ -633,20 +633,16 @@ fn names_outside_ascii_survive_both_shells() {
         let native = run(json!({"op": "firewall"})).unwrap();
         let native = by(&native, "id");
         let n = native[id.as_str()];
-        // The fixture is what was meant, read natively.
+        // The fixture is what was meant, read natively. A row's
+        // description is the rule's whole text in the registry.
         assert_eq!(
-            (
-                text(n, "name"),
-                text(n, "group"),
-                text(n, "program"),
-                text(n, "description")
-            ),
-            (
-                name.clone(),
-                group.to_owned(),
-                program.clone(),
-                description.to_owned()
-            )
+            (text(n, "name"), text(n, "group"), text(n, "program")),
+            (name.clone(), group.to_owned(), program.clone())
+        );
+        assert!(
+            text(n, "description").contains(&format!("|Desc={description}|")),
+            "{}",
+            n["description"]
         );
         let rows = run(json!({"op": "firewall", "shell": shell})).unwrap();
         let rows = by(&rows, "id");

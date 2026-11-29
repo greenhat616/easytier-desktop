@@ -27,7 +27,7 @@ use etd_sysfx_os::service::{
     SERVICE_NAME, ServiceManager,
 };
 use etd_testkit::{
-    conformance::ledger::{changes, plan, put},
+    conformance::ledger::{changes, plan_at, put},
     no_window::NoWindow,
 };
 use std::{
@@ -134,8 +134,8 @@ impl Drop for Rules {
 }
 
 /// With the service stopped: a firewall rule of ours and, in the service's
-/// ledger, the open generation of a stopped instance that recorded it as
-/// applied, as a crash leaves it. Returns the rule's id.
+/// ledger, the open generation of an instance, stopped since, that recorded
+/// it as applied, as a crash leaves it. Returns the rule's id.
 async fn plant(layout: &HostLayout, instance: &str) -> String {
     let id = uuid::Uuid::new_v4().to_string();
     let name = format!("ETD fw2 service {id}");
@@ -149,7 +149,8 @@ async fn plant(layout: &HostLayout, instance: &str) -> String {
     .await
     .unwrap();
     let (revision, _) = ledger.desired().await.unwrap();
-    let mut generation = plan(instance, 1, &[]);
+    // A generation plan names the revision its configuration is put at.
+    let mut generation = plan_at(instance, 1, &[], revision + 1);
     generation.effects.push(EffectIntent {
         scope: EffectScope::Instance {
             instance: etd_contract::InstanceId::from(instance),
@@ -169,8 +170,21 @@ async fn plant(layout: &HostLayout, instance: &str) -> String {
             changes(
                 instance,
                 1,
-                vec![put(instance, Desired::Stopped, &[])],
+                vec![put(instance, Desired::Running, &[])],
                 vec![generation],
+            ),
+        )
+        .await
+        .unwrap();
+    // Stopped since: the service reclaims the generation and starts nothing.
+    ledger
+        .commit(
+            revision + 1,
+            changes(
+                &format!("{instance}-stopped"),
+                2,
+                vec![put(instance, Desired::Stopped, &[])],
+                vec![],
             ),
         )
         .await
@@ -351,7 +365,6 @@ async fn the_installed_service_reclaims_a_rule_through_powershell() {
     // happens.
     let outcome = tokio::spawn({
         let layout = layout.clone();
-        let image = image.clone();
         async move {
             serving(&layout).await;
             println!("installed and serving: {:?}", service());
@@ -426,7 +439,11 @@ async fn the_installed_service_reclaims_a_rule_through_powershell() {
             let second = plant(&layout, "fw2-service-b").await;
             let output = as_system(
                 "unlisted,unreadable,nopwsh",
-                &format!("\"{}\" reclaim --mode service", image.display()),
+                // Not the canonical form: cmd.exe takes no long-path prefix.
+                &format!(
+                    "\"{}\" reclaim --mode service",
+                    layout.executable.display()
+                ),
             );
             println!("reclaim as LocalSystem:\n{output}");
             assert!(output.contains("exit 0"), "{output}");

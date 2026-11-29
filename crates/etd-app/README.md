@@ -122,18 +122,23 @@ field, `SecretFreeSpec` and `scrub_secret` remove it before anything is kept, th
 reducer drops any secret a snapshot carries, and `Secret`'s `Debug` output is masked.
 A secret only travels to the host inside an Apply, as `SecretInput::Set`.
 
-`UiPreferencesStore` owns the separate `ui-preferences.json` file, including the
-existing theme preference. It atomically replaces the file and loads a missing
-file or an older theme-only file using defaults. Recent rooms store only names,
-not passwords or invitations. A malformed file is never overwritten.
+`UiPreferencesStore` owns the separate, versioned `ui-preferences.json` file,
+including the existing theme preference. It atomically replaces the file and
+loads a missing file or an older theme-only file using defaults. Recent rooms
+store only the ten most recent names, not passwords or invitations. A malformed
+file or one with an unsupported version or unknown fields is never overwritten.
 
 `SimpleView::merge` takes the latest host snapshot and the write-only password
-input; an empty input keeps the host's existing secret. `create_spec` applies the
-gaming preset only when creating an instance. Invitation values are temporary,
+input; an empty input keeps the host's existing secret. A room rename updates
+both network and display names, but other edits preserve a custom display name.
+`create_spec` applies the gaming preset only when creating an instance. Invitation
+values are temporary,
 not part of the preferences or profile schemas. The official `comp_cfg` codec
 uses zlib and unpadded Base64URL of field-number JSON; the EasytierGame decoder
 uses standard Base64 of URI-encoded JSON. Both import only room, password and
-server fields, and reject oversized payloads.
+server fields, and reject oversized payloads, unsupported endpoints, userinfo,
+and room names longer than 256 Unicode characters or containing control or bidi
+formatting characters.
 
 ## Testing
 

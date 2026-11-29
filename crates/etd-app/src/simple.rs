@@ -63,8 +63,10 @@ impl SimpleView {
         password: Option<Secret>,
     ) -> (NetworkSpec, SecretInput) {
         let mut spec = existing.clone();
-        spec.network_name.clone_from(&self.room_name);
-        spec.display_name.clone_from(&self.room_name);
+        if spec.network_name != self.room_name {
+            spec.network_name.clone_from(&self.room_name);
+            spec.display_name.clone_from(&self.room_name);
+        }
         spec.hostname.clone_from(&self.hostname);
         spec.peers.clone_from(&self.servers);
         spec.network_secret = None;
@@ -137,7 +139,58 @@ pub enum ShareError {
 // A decoded invitation is small; cap both the pasted input and expanded data.
 const MAX_PAYLOAD: usize = 64 * 1024;
 const MAX_INPUT: usize = MAX_PAYLOAD * 4;
+const MAX_ROOM_NAME_CHARS: usize = 256;
 const SHARE_URL: &str = "https://easytier.cn/comp_cfg";
+
+// The adapter supports these IP and peer-discovery schemes (plan/spec.rs).
+// The upstream connectors may use scheme-specific default ports. Invitations
+// additionally forbid userinfo and require a syntactically valid authority.
+const PEER_SCHEMES: &[&str] = &[
+    "tcp", "udp", "wg", "quic", "ws", "wss", "faketcp", "http", "https", "txt", "srv",
+];
+
+fn has_control_or_bidi(text: &str) -> bool {
+    text.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+fn validate_room_name(name: &str) -> Result<(), ShareError> {
+    if name.trim().is_empty()
+        || name.chars().count() > MAX_ROOM_NAME_CHARS
+        || has_control_or_bidi(name)
+    {
+        return Err(ShareError::Invalid);
+    }
+    Ok(())
+}
+
+fn validate_servers(servers: &[String]) -> Result<(), ShareError> {
+    for uri in servers {
+        let (_, rest) = uri.split_once("://").ok_or(ShareError::Invalid)?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if authority.is_empty()
+            || authority.contains('@')
+            || uri.contains('\\')
+            || uri.chars().any(char::is_whitespace)
+            || has_control_or_bidi(uri)
+        {
+            return Err(ShareError::Invalid);
+        }
+        let url = url::Url::parse(uri).map_err(|_| ShareError::Invalid)?;
+        if !PEER_SCHEMES.contains(&url.scheme())
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(ShareError::Invalid);
+        }
+        // Validate the host even for non-special URL schemes, whose opaque
+        // host parser otherwise accepts characters illegal in a DNS/IP host.
+        let host = url.host_str().ok_or(ShareError::Invalid)?;
+        url::Host::parse(host).map_err(|_| ShareError::Invalid)?;
+    }
+    Ok(())
+}
 
 // Upstream EasyTier c97f36b: api_manage.proto's NetworkConfig field IDs,
 // encoded by easytier-ohrs/.../config/services/share_link_service.rs.
@@ -170,9 +223,8 @@ struct OfficialPeer {
 /// without it, ask the user to re-enter it; never read one from preferences or
 /// the host (whose snapshots do not return secrets).
 pub fn encode_share_link(share: &RoomShare) -> Result<String, ShareError> {
-    if share.room_name.trim().is_empty() {
-        return Err(ShareError::Invalid);
-    }
+    validate_room_name(&share.room_name)?;
+    validate_servers(&share.servers)?;
     let payload = serde_json::to_vec(&OfficialRoom {
         room: share.room_name.clone(),
         password: share.password.expose().into(),
@@ -208,9 +260,8 @@ pub fn decode_share(input: &str) -> Result<RoomShare, ShareError> {
     } else {
         decode_game(input)?
     };
-    if share.room_name.trim().is_empty() {
-        return Err(ShareError::Invalid);
-    }
+    validate_room_name(&share.room_name)?;
+    validate_servers(&share.servers)?;
     Ok(share)
 }
 
@@ -253,10 +304,7 @@ fn decode_official(input: &str) -> Result<RoomShare, ShareError> {
         Some(2) => Vec::new(),
         Some(0) => {
             if peers.is_empty() {
-                room.public_server
-                    .filter(|s| !s.is_empty())
-                    .into_iter()
-                    .collect()
+                vec![room.public_server.ok_or(ShareError::Invalid)?]
             } else {
                 peers
             }
@@ -335,11 +383,13 @@ fn decode_game(input: &str) -> Result<RoomShare, ShareError> {
     }
     let GameDocument { config } =
         serde_json::from_slice(&decoded).map_err(|_| ShareError::Invalid)?;
-    let mut addresses = match config.server_url {
+    let addresses = match config.server_url {
         GameServers::List(values) => values,
         GameServers::Legacy(value) => value.split(',').map(str::trim).map(str::to_owned).collect(),
     };
-    addresses.retain(|address| !address.trim().is_empty());
+    if addresses.iter().any(|address| address.trim().is_empty()) {
+        return Err(ShareError::Invalid);
+    }
     let mut servers = Vec::new();
     let mut total = 0;
     for protocol in &config.protocol {
@@ -645,7 +695,12 @@ mod tests {
             let (merged, secret) = view.merge(snapshot_spec, None);
             prop_assert_eq!(&secret, &SecretInput::Keep);
             prop_assert_eq!(&SimpleView::from_spec(&merged), &view);
-            prop_assert_eq!(&merged.display_name, &edits.network_name);
+            let expected_display_name = if old.network_name == edits.network_name {
+                &old.display_name
+            } else {
+                &edits.network_name
+            };
+            prop_assert_eq!(&merged.display_name, expected_display_name);
             if old.flags.is_none() && !view.latency_first && !view.disable_p2p && !view.private_mode {
                 prop_assert!(merged.flags.is_none());
             }
@@ -702,6 +757,26 @@ mod tests {
         let (spec, input) = view.merge(&spec, Some(password.clone()));
         assert_eq!(input, SecretInput::Set(password));
         assert!(spec.network_secret.is_none());
+    }
+
+    #[test]
+    fn custom_display_name_survives_until_the_room_is_renamed() {
+        let old = NetworkSpec {
+            network_name: "room".into(),
+            display_name: "my custom label".into(),
+            ..Default::default()
+        };
+        let mut view = SimpleView::from_spec(&old);
+        view.hostname = "computer".into();
+        let (merged, _) = view.merge(&old, None);
+        assert_eq!(merged.display_name, old.display_name);
+        view.room_name = "new room".into();
+        let (renamed, _) = view.merge(&old, None);
+        assert_eq!(renamed.display_name, view.room_name);
+        assert_eq!(renamed.network_name, view.room_name);
+        let (created, _) = view.create_spec(None);
+        assert_eq!(created.display_name, view.room_name);
+        assert_eq!(created.network_name, view.room_name);
     }
 
     #[test]
@@ -769,6 +844,116 @@ mod tests {
     }
 
     #[test]
+    fn invitations_validate_peer_authorities_and_supported_schemes() {
+        let share = RoomShare {
+            room_name: "room".into(),
+            password: Secret::new(""),
+            servers: [
+                "tcp://relay.example:11010",
+                "udp://[::1]:11010",
+                "wg://relay.example",
+                "quic://relay.example:11012",
+                "ws://relay.example/socket",
+                "wss://relay.example/socket",
+                "faketcp://relay.example:11010",
+                "http://relay.example/nodes",
+                "https://relay.example/nodes",
+                "txt://relay.example",
+                "srv://_easytier._tcp.relay.example",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        };
+        assert_eq!(
+            decode_share(&encode_share_link(&share).unwrap()).unwrap(),
+            share
+        );
+
+        // Check the export boundary and the real official import boundary for
+        // the same invalid URIs, without using our exporter to create fixtures.
+        for uri in [
+            "",
+            "relay.example:11010",
+            "file://relay.example",
+            "tcp://",
+            "tcp:///path",
+            "tcp://relay.example:bad",
+            "tcp://relay.example:65536",
+            "tcp://[::1",
+            "tcp://user@relay.example:11010",
+            "tcp://@relay.example:11010",
+            "tcp://user:@relay.example:11010",
+            "tcp://user%40relay.example:11010",
+            "tcp://relay.example:11010\n",
+            "https://relay.example\\path",
+        ] {
+            let invalid = RoomShare {
+                servers: vec![uri.into()],
+                ..share.clone()
+            };
+            assert_eq!(encode_share_link(&invalid), Err(ShareError::Invalid));
+            let fields = serde_json::json!({"6":"room","8":1,"10":[uri]});
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            serde_json::to_writer(&mut encoder, &fields).unwrap();
+            let link = format!(
+                "{SHARE_URL}?cfg={}",
+                URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
+            );
+            assert_eq!(decode_share(&link), Err(ShareError::Invalid));
+        }
+
+        // Game codes construct URIs from protocol and address, then use the
+        // same validation before returning any invitation data to the UI.
+        for (protocol, address) in [
+            ("tcp", "user@relay.example:11010"),
+            ("file", "relay.example"),
+            ("tcp", ""),
+        ] {
+            let payload = serde_json::json!({"config":{"networkName":"room","protocol":[protocol],"serverUrl":[address]}});
+            let raw = serde_json::to_vec(&payload).unwrap();
+            let code =
+                STANDARD.encode(url::form_urlencoded::byte_serialize(&raw).collect::<String>());
+            assert_eq!(decode_share(&code), Err(ShareError::Invalid));
+        }
+    }
+
+    #[test]
+    fn invitation_room_names_are_bounded_and_safe_to_display() {
+        let share = RoomShare {
+            room_name: "联机".repeat(MAX_ROOM_NAME_CHARS / 2),
+            password: Secret::new(""),
+            servers: Vec::new(),
+        };
+        assert_eq!(
+            decode_share(&encode_share_link(&share).unwrap()).unwrap(),
+            share
+        );
+        for name in [
+            "".into(),
+            "   ".into(),
+            "room\nother".into(),
+            "room\u{202e}name".into(),
+            "room\u{2067}name".into(),
+            "房".repeat(MAX_ROOM_NAME_CHARS + 1),
+        ] {
+            let invalid = RoomShare {
+                room_name: name.clone(),
+                ..share.clone()
+            };
+            assert_eq!(encode_share_link(&invalid), Err(ShareError::Invalid));
+            let fields = serde_json::json!({"6":name,"8":1});
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            serde_json::to_writer(&mut encoder, &fields).unwrap();
+            let link = format!(
+                "{SHARE_URL}?cfg={}",
+                URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
+            );
+            assert_eq!(decode_share(&link), Err(ShareError::Invalid));
+        }
+    }
+
+    #[test]
     fn official_server_modes_and_legacy_game_servers() {
         // Metadata controlling server selection is interpreted, not copied
         // into the destination spec; structured peers are authoritative.
@@ -792,6 +977,21 @@ mod tests {
                 URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
             );
             assert_eq!(decode_share(&link).unwrap().servers, expected);
+        }
+
+        // Explicit public-server mode must have a usable endpoint, not
+        // silently become a standalone room when the server is missing.
+        for fields in [
+            serde_json::json!({"6":"room","8":0}),
+            serde_json::json!({"6":"room","8":0,"9":""}),
+        ] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            serde_json::to_writer(&mut encoder, &fields).unwrap();
+            let link = format!(
+                "{SHARE_URL}?cfg={}",
+                URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
+            );
+            assert_eq!(decode_share(&link), Err(ShareError::Invalid));
         }
 
         let game_payload = br#"%7B%22config%22%3A%7B%22networkName%22%3A%22%E8%81%94%E6%9C%BA%22%2C%22serverUrl%22%3A%22one%3A11010%2Ctwo%3A11010%22%2C%22protocol%22%3A%5B%22tcp%22%5D%7D%7D"#;

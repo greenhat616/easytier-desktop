@@ -27,6 +27,12 @@ pub fn firewall_cleanup_supported() -> Result<String, crate::OsError> {
         message: e.message,
     })
 }
+/// Note which account started this process. The host calls it first thing,
+/// while the process that started it is still there: an unlisted build's
+/// firewall self-check is not run by a host that another account started.
+pub fn note_host_starter() {
+    native::note_starter();
+}
 /// `etd-host fw-selfcheck`, the child of the self-check: read the firewall
 /// store read-only and print one result line.
 pub fn firewall_selfcheck_child() {

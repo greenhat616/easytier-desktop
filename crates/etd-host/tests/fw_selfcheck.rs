@@ -480,3 +480,50 @@ fn a_host_of_another_account_does_not_run_the_check() {
     assert!(parent.starts_with("S-1-5-"), "{said}");
     assert_eq!(parent, own, "{said}");
 }
+
+/// m1 (msg#2380): who started the host is read once, when it starts. Here
+/// the host is started by a command processor that ends at once, and the
+/// check comes four seconds later (`checkdelay`): it runs all the same.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts that read the firewall store"]
+fn a_starter_that_has_ended_is_still_known() {
+    let image = Image::new();
+    let out = image.dir.path().join("doctor.txt");
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    let mut starter = Command::new(cmd);
+    starter
+        .no_window()
+        .args(["/c", "start", "", "/b"])
+        .arg(image.path())
+        .arg("doctor")
+        .env("ETD_CI_FW", "unlisted,checkdelay")
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(Stdio::null());
+    let started = Instant::now();
+    assert!(starter.status().unwrap().success());
+    let ended = started.elapsed();
+    assert!(
+        ended < Duration::from_secs(3),
+        "the starter waited for the host: {ended:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let line = loop {
+        let text = fs::read_to_string(&out).unwrap_or_default();
+        if let Some(line) = text.lines().find(|l| l.starts_with("Firewall cleanup: ")) {
+            break line.to_owned();
+        }
+        assert!(Instant::now() < deadline, "no firewall line in: {text}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    println!("{line} (the starter ended after {ended:?})");
+    assert!(
+        line.starts_with("Firewall cleanup: supported (self-checked: T="),
+        "{line}"
+    );
+    // The host still has the file open for a moment; the folder goes with
+    // the test either way.
+    std::thread::sleep(Duration::from_secs(2));
+}

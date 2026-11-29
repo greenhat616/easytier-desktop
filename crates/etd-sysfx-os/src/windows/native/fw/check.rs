@@ -24,6 +24,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -365,8 +366,25 @@ fn user_allowed(form: HostToken, own: &str, parent: &str) -> bool {
     form == HostToken::System || parent == own
 }
 
+/// The user of the process that started this host, read once (msg#2380):
+/// at host start, while that process is surely there, and kept for the life
+/// of the host, so that a user interface closed since does not stop later
+/// checks. A failure is kept too: the starter is then unknown for good.
+static STARTER: OnceLock<Result<String, String>> = OnceLock::new();
+
+fn starter() -> &'static Result<String, String> {
+    STARTER.get_or_init(|| crate::windows::token::parent_user().map_err(|e| e.message))
+}
+
+/// Called first thing by the host.
+pub(in crate::windows) fn note_starter() {
+    if let Err(why) = starter() {
+        tracing::debug!(stage = "firewall.starter", error = %why, "the process that started this host is not identified; an unlisted build's firewall self-check will not run");
+    }
+}
+
 fn same_user() -> Result<(), String> {
-    use crate::windows::token::{host_token, host_user, parent_user};
+    use crate::windows::token::{host_token, host_user};
     let read = |e: WinError| format!("the user of this host could not be read: {}", e.message);
     let form = host_token().map_err(read)?;
     if form == HostToken::System {
@@ -374,10 +392,9 @@ fn same_user() -> Result<(), String> {
     }
     let own = host_user().map_err(read)?;
     // A parent this token may not open is another account's too.
-    let mut parent = parent_user().map_err(|e| {
+    let mut parent = starter().clone().map_err(|why| {
         format!(
-            "the check is not run when the process that started this host cannot be identified: {}",
-            e.message
+            "the check is not run when the process that started this host cannot be identified: {why}"
         )
     })?;
     if ci("parent") {

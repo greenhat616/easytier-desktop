@@ -146,6 +146,10 @@ fn main() -> ExitCode {
         eprintln!("etd-host: cannot restrict the DLL search path: {error}");
         return ExitCode::FAILURE;
     }
+    // Next, while the process that started this one is still there: which
+    // account it runs as (the firewall self-check asks later).
+    #[cfg(windows)]
+    etd_sysfx_os::windows::note_host_starter();
     match execute(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

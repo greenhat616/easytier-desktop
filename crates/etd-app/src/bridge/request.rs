@@ -82,6 +82,43 @@ impl Intent {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SecretFreeSpec, simple::SimpleView};
+    use etd_contract::{NetworkSpec, v1::StringList};
+
+    #[test]
+    fn simple_apply_preserves_staged_fields_without_claiming_capabilities() {
+        let view = SimpleView::new_room("room".into(), "computer".into());
+        let existing = NetworkSpec {
+            // A present empty list is distinct from an absent list in 1.1.
+            stun_servers: Some(StringList { values: Vec::new() }),
+            ..Default::default()
+        };
+        let (created, create_secret) = view.create_spec(None);
+        let (merged, edit_secret) = view.merge(&existing, None);
+        let drafts = [
+            ApplyDraft::create(created.clone(), create_secret),
+            ApplyDraft {
+                instance_id: InstanceId("existing".into()),
+                spec: SecretFreeSpec::new(merged.clone()),
+                secret: edit_secret,
+                desired: Desired::Running,
+            },
+        ];
+        for (draft, expected) in drafts.into_iter().zip([created, merged]) {
+            let Request::Apply(request) =
+                Intent::Apply(Box::new(draft)).into_request(&RequestId("request".into()), 1)
+            else {
+                panic!("expected Apply");
+            };
+            assert!(request.understood_config_capabilities.is_empty());
+            assert_eq!(request.spec, Some(expected));
+        }
+    }
+}
+
 /// A request as sent. An Apply holds the secret, so this type has no
 /// `Debug` and lives only as long as the request may be resent.
 #[derive(Clone)]

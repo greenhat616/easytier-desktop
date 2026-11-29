@@ -53,9 +53,10 @@ impl SimpleView {
         }
     }
 
-    /// Merge into the latest full host spec. Only visible fields change; an
-    /// empty password means keep the host's secret. The returned spec itself
-    /// contains no secret; pass the separate input to `ApplyDraft`.
+    /// Merge into the latest full, redacted host snapshot spec. Only visible
+    /// fields change; an empty password means keep the host's secret. The
+    /// snapshot has presence hints, not write-only key material or credentials.
+    /// Pass the returned spec and separate password input to `ApplyDraft`.
     pub fn merge(
         &self,
         existing: &NetworkSpec,
@@ -361,7 +362,12 @@ fn decode_game(input: &str) -> Result<RoomShare, ShareError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etd_contract::v1::PortForward;
+    use crate::{ApplyDraft, SecretFreeSpec, StateStore, reducer::apply_snapshot};
+    use etd_contract::v1::{
+        CredentialJoin, InstanceView, ManagedCredential, ManagedCredentials, OwnKeys, PortForward,
+        ProxyNetwork, ProxyNetworks, SecureMode, StringList, secure_mode::KeySource,
+    };
+    use etd_contract::{Desired, DesiredInstance, HostSnapshot, InstanceId};
     use flate2::read::ZlibDecoder;
     use proptest::prelude::*;
 
@@ -369,28 +375,144 @@ mod tests {
         prop::collection::vec(any::<String>(), 0..4)
     }
 
+    fn string_list() -> impl Strategy<Value = Option<StringList>> {
+        prop::option::of(strings().prop_map(|values| StringList { values }))
+    }
+
+    // Generate full snapshot metadata, never plaintext write-only material.
+    fn secure_mode() -> impl Strategy<Value = Option<SecureMode>> {
+        let keys = any::<(bool, bool)>().prop_map(|(private_key_set, public_key_set)| {
+            KeySource::OwnKeys(OwnKeys {
+                private_key: None,
+                public_key: None,
+                private_key_set,
+                public_key_set,
+            })
+        });
+        let credential = any::<bool>().prop_map(|secret_set| {
+            KeySource::Credential(CredentialJoin {
+                secret: None,
+                secret_set,
+            })
+        });
+        prop::option::of(
+            prop::option::of(prop_oneof![keys, credential])
+                .prop_map(|key_source| SecureMode { key_source }),
+        )
+    }
+
+    fn managed_credentials() -> impl Strategy<Value = Option<ManagedCredentials>> {
+        let credential = (
+            any::<String>(),
+            strings(),
+            any::<bool>(),
+            strings(),
+            any::<i64>(),
+            any::<Option<bool>>(),
+            any::<bool>(),
+        )
+            .prop_map(
+                |(
+                    credential_id,
+                    groups,
+                    allow_relay,
+                    allowed_proxy_cidrs,
+                    expiry_unix,
+                    reusable,
+                    secret_set,
+                )| {
+                    ManagedCredential {
+                        credential_id,
+                        credential_secret: None,
+                        groups,
+                        allow_relay,
+                        allowed_proxy_cidrs,
+                        expiry_unix,
+                        reusable,
+                        secret_set,
+                    }
+                },
+            );
+        prop::option::of(
+            prop::collection::vec(credential, 0..4)
+                .prop_map(|values| ManagedCredentials { values }),
+        )
+    }
+
+    fn proxy_networks() -> impl Strategy<Value = Option<ProxyNetworks>> {
+        let network = (any::<String>(), any::<Option<String>>())
+            .prop_map(|(cidr, mapped_cidr)| ProxyNetwork { cidr, mapped_cidr });
+        prop::option::of(
+            prop::collection::vec(network, 0..4).prop_map(|values| ProxyNetworks { values }),
+        )
+    }
+
     fn flags() -> impl Strategy<Value = NetworkFlags> {
         (
-            any::<[bool; 10]>(),
-            any::<Option<bool>>(),
-            any::<Option<bool>>(),
-            any::<String>(),
+            (
+                any::<[bool; 10]>(),
+                any::<Option<bool>>(),
+                any::<Option<bool>>(),
+                any::<String>(),
+            ),
+            (
+                any::<[bool; 17]>(),
+                any::<Option<String>>(),
+                any::<Option<u64>>(),
+                any::<Option<u64>>(),
+                any::<Option<u32>>(),
+                any::<Option<String>>(),
+            ),
         )
-            .prop_map(|(b, multi_thread, bind_device, compression)| NetworkFlags {
-                latency_first: b[0],
-                disable_encryption: b[1],
-                enable_kcp_proxy: b[2],
-                enable_quic_proxy: b[3],
-                disable_p2p: b[4],
-                disable_udp_hole_punching: b[5],
-                relay_all_peer_rpc: b[6],
-                multi_thread,
-                private_mode: b[7],
-                disable_ipv6: b[8],
-                use_smoltcp: b[9],
-                bind_device,
-                compression,
-            })
+            .prop_map(
+                |(
+                    (b, multi_thread, bind_device, compression),
+                    (
+                        v11,
+                        default_protocol,
+                        foreign_relay_bps_limit,
+                        instance_recv_bps_limit,
+                        multi_thread_count,
+                        encryption_algorithm,
+                    ),
+                )| NetworkFlags {
+                    latency_first: b[0],
+                    disable_encryption: b[1],
+                    enable_kcp_proxy: b[2],
+                    enable_quic_proxy: b[3],
+                    disable_p2p: b[4],
+                    disable_udp_hole_punching: b[5],
+                    relay_all_peer_rpc: b[6],
+                    multi_thread,
+                    private_mode: b[7],
+                    disable_ipv6: b[8],
+                    use_smoltcp: b[9],
+                    bind_device,
+                    compression,
+                    default_protocol,
+                    p2p_only: v11[0],
+                    lazy_p2p: v11[1],
+                    need_p2p: v11[2],
+                    disable_tcp_hole_punching: v11[3],
+                    disable_sym_hole_punching: v11[4],
+                    disable_upnp: v11[5],
+                    disable_relay_data: v11[6],
+                    prefer_peer_relay: v11[7],
+                    disable_relay_kcp: v11[8],
+                    disable_relay_quic: v11[9],
+                    enable_relay_foreign_network_kcp: v11[10],
+                    enable_relay_foreign_network_quic: v11[11],
+                    foreign_relay_bps_limit,
+                    instance_recv_bps_limit,
+                    multi_thread_count,
+                    encryption_algorithm,
+                    disable_kcp_input: v11[12],
+                    disable_quic_input: v11[13],
+                    enable_udp_fec: v11[14],
+                    enable_udp_fec_kcp: v11[15],
+                    enable_udp_fec_quic: v11[16],
+                },
+            )
     }
 
     fn spec() -> impl Strategy<Value = NetworkSpec> {
@@ -417,12 +539,46 @@ mod tests {
                 prop::collection::vec((any::<i32>(), any::<String>(), any::<String>()), 0..4),
                 prop::option::of(flags()),
             ),
+            (
+                secure_mode(),
+                any::<Option<String>>(),
+                any::<Option<String>>(),
+                strings(),
+                string_list(),
+                string_list(),
+                string_list(),
+            ),
+            (
+                string_list(),
+                proxy_networks(),
+                string_list(),
+                strings(),
+                strings(),
+                managed_credentials(),
+            ),
         )
             .prop_map(
                 |(
                     (display_name, network_name, hostname, b),
                     (ipv4, peers, listeners, proxy_cidrs, exit_nodes),
                     (mtu, socks5_port, forwards, flags),
+                    (
+                        secure_mode,
+                        dhcp_ipv4_cidr,
+                        ipv6_cidr,
+                        mapped_listeners,
+                        stun_servers,
+                        stun_servers_v6,
+                        tcp_stun_servers,
+                    ),
+                    (
+                        relay_network_whitelist,
+                        proxy_networks,
+                        manual_routes,
+                        tcp_whitelist,
+                        udp_whitelist,
+                        managed_credentials,
+                    ),
                 )| NetworkSpec {
                     display_name,
                     network_name,
@@ -450,6 +606,19 @@ mod tests {
                     magic_dns: b[4],
                     public_ipv6_provider: b[5],
                     flags,
+                    secure_mode,
+                    dhcp_ipv4_cidr,
+                    ipv6_cidr,
+                    mapped_listeners,
+                    stun_servers,
+                    stun_servers_v6,
+                    tcp_stun_servers,
+                    relay_network_whitelist,
+                    proxy_networks,
+                    manual_routes,
+                    tcp_whitelist,
+                    udp_whitelist,
+                    managed_credentials,
                 },
             )
     }
@@ -457,14 +626,41 @@ mod tests {
     proptest! {
         #[test]
         fn merging_keeps_every_hidden_field(old in spec(), edits in spec()) {
+            let id = InstanceId("existing".into());
+            let mut store = StateStore::default();
+            apply_snapshot(&mut store, HostSnapshot {
+                instances: vec![InstanceView {
+                    desired: Some(DesiredInstance {
+                        instance_id: id.0.clone(),
+                        spec: Some(old.clone()),
+                        desired: Desired::Running as i32,
+                    }),
+                    status: None,
+                }],
+                ..Default::default()
+            });
+            let snapshot_spec = store.instances[&id].desired.as_ref().unwrap().spec.as_ref().unwrap();
+            prop_assert_eq!(snapshot_spec, &old);
             let view = SimpleView::from_spec(&edits);
-            let (merged, secret) = view.merge(&old, None);
-            prop_assert_eq!(secret, SecretInput::Keep);
+            let (merged, secret) = view.merge(snapshot_spec, None);
+            prop_assert_eq!(&secret, &SecretInput::Keep);
             prop_assert_eq!(&SimpleView::from_spec(&merged), &view);
             prop_assert_eq!(&merged.display_name, &edits.network_name);
             if old.flags.is_none() && !view.latency_first && !view.disable_p2p && !view.private_mode {
                 prop_assert!(merged.flags.is_none());
             }
+
+            // The bridge's Apply wrapper strips the output-only legacy password
+            // hint, but otherwise must retain the complete merged message.
+            let draft = ApplyDraft {
+                instance_id: id,
+                spec: SecretFreeSpec::new(merged.clone()),
+                secret,
+                desired: Desired::Running,
+            };
+            let mut expected = merged.clone();
+            expected.network_secret_set = false;
+            prop_assert_eq!(draft.spec.get(), &expected);
 
             // Restore only displayed fields. The entire remaining message must
             // compare equal, including flags' optional values and presence.

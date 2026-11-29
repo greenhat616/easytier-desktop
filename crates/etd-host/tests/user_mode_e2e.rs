@@ -294,6 +294,7 @@ async fn apply_ready_stop_and_reclaim_over_real_transport() {
                 ..Default::default()
             }),
             desired: Desired::Running as i32,
+            understood_config_capabilities: Vec::new(),
         }))
         .await
         .unwrap()

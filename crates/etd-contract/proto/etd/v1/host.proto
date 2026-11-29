@@ -224,6 +224,92 @@ message NetworkFlags {
   optional bool bind_device = 12;
   // Kernel compression algorithm name; empty = kernel default.
   string compression = 13;
+  // Absent = tcp.
+  optional string default_protocol = 14;
+  bool p2p_only = 16;
+  bool lazy_p2p = 17;
+  bool need_p2p = 18;
+  bool disable_tcp_hole_punching = 19;
+  bool disable_sym_hole_punching = 20;
+  bool disable_upnp = 21;
+  bool disable_relay_data = 22;
+  bool prefer_peer_relay = 23;
+  bool disable_relay_kcp = 24;
+  bool disable_relay_quic = 25;
+  bool enable_relay_foreign_network_kcp = 26;
+  bool enable_relay_foreign_network_quic = 27;
+  // Bytes per second. Absent = unlimited; zero is a limit.
+  optional uint64 foreign_relay_bps_limit = 28;
+  optional uint64 instance_recv_bps_limit = 29;
+  // Absent = 2.
+  optional uint32 multi_thread_count = 30;
+  // Absent = aes-gcm.
+  optional string encryption_algorithm = 31;
+  bool disable_kcp_input = 32;
+  bool disable_quic_input = 33;
+  bool enable_udp_fec = 34;
+  bool enable_udp_fec_kcp = 35;
+  bool enable_udp_fec_quic = 36;
+}
+
+// Message presence distinguishes an absent list from an explicitly empty one.
+message StringList {
+  repeated string values = 1;
+}
+
+// All key material is write-only, including the public key.
+// Absent keeps the stored material within the same identity and key source;
+// an empty string clears it.
+message OwnKeys {
+  optional string private_key = 1;
+  optional string public_key = 2;
+  // Output only.
+  bool private_key_set = 3;
+  bool public_key_set = 4;
+}
+
+message CredentialJoin {
+  // Write-only, with the same keep/clear semantics as OwnKeys.
+  optional string secret = 1;
+  // Output only.
+  bool secret_set = 2;
+}
+
+// An absent SecureMode disables the mode; a present one selects one source.
+// Switching source discards the previous source's stored key material.
+message SecureMode {
+  oneof key_source {
+    OwnKeys own_keys = 1;
+    CredentialJoin credential = 2;
+  }
+}
+
+message ProxyNetwork {
+  string cidr = 1;
+  optional string mapped_cidr = 2;
+}
+
+message ProxyNetworks {
+  repeated ProxyNetwork values = 1;
+}
+
+message ManagedCredential {
+  string credential_id = 1;
+  // Write-only. Absent keeps the stored secret for the same identity and ID.
+  // An empty string clears it.
+  optional string credential_secret = 2;
+  repeated string groups = 3;
+  bool allow_relay = 4;
+  repeated string allowed_proxy_cidrs = 5;
+  int64 expiry_unix = 6;
+  // Absent = true.
+  optional bool reusable = 7;
+  // Output only.
+  bool secret_set = 8;
+}
+
+message ManagedCredentials {
+  repeated ManagedCredential values = 1;
 }
 
 // Typed network parameters. The host generates the kernel configuration from
@@ -268,6 +354,25 @@ message NetworkSpec {
   // side effects are modelled.
   bool public_ipv6_provider = 19;
   NetworkFlags flags = 20;
+  SecureMode secure_mode = 21;
+  // DHCP seed network; requires dhcp = true.
+  optional string dhcp_ipv4_cidr = 24;
+  optional string ipv6_cidr = 25;
+  repeated string mapped_listeners = 29;
+  // Absent inherits the profile's defaults; present empty disables the list.
+  StringList stun_servers = 30;
+  StringList stun_servers_v6 = 31;
+  StringList tcp_stun_servers = 32;
+  // Absent = wildcard; present empty = no matches.
+  StringList relay_network_whitelist = 33;
+  // Absent uses proxy_cidrs. Do not send both forms.
+  ProxyNetworks proxy_networks = 34;
+  // Absent = automatic routes; present empty = manual with no routes.
+  StringList manual_routes = 35;
+  repeated string tcp_whitelist = 36;
+  repeated string udp_whitelist = 37;
+  // Absent retains the stored list; present replaces it, empty clears it.
+  ManagedCredentials managed_credentials = 38;
 }
 
 message DesiredInstance {
@@ -460,6 +565,10 @@ message ApplyRequest {
   // UNSPECIFIED keeps the current desired state; a new instance starts as
   // STOPPED unless set here.
   Desired desired = 4;
+  // Configuration rows understood by the spec constructor, including rows
+  // it intentionally clears. The host rejects a replacement that would
+  // lose existing or requested rows not in this set.
+  repeated string understood_config_capabilities = 5;
 }
 
 message ApplyResponse {
@@ -787,6 +896,9 @@ message CoreEntry {
   // Lower-case hex SHA-256 of the binary, from the store manifest.
   string sha256 = 3;
   CoreSupport support = 4;
+  // Configuration capabilities verified for this exact kernel profile,
+  // platform and host form. Intersect with Welcome.capabilities.
+  repeated string config_capabilities = 5;
 }
 
 message ListCoresRequest {}

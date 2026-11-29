@@ -510,6 +510,7 @@ fn mutation(id: &str, request_id: &str, desired: Desired, revision: u64) -> Appl
             ..Default::default()
         }),
         desired: desired as i32,
+        understood_config_capabilities: Vec::new(),
     }
 }
 async fn apply(client: &mut Client, id: &str, request_id: &str, desired: Desired) -> Receipt {

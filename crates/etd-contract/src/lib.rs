@@ -22,7 +22,7 @@ pub use v1::{
 /// Contract major version; must match exactly between client and host.
 pub const VERSION_MAJOR: u32 = 1;
 /// Contract minor version; minor versions only add.
-pub const VERSION_MINOR: u32 = 0;
+pub const VERSION_MINOR: u32 = 1;
 /// gRPC metadata key every call carries, value `"<major>.<minor>"`.
 pub const VERSION_METADATA_KEY: &str = "etd-contract-version";
 /// Fully qualified gRPC service name.
@@ -72,4 +72,32 @@ pub mod capability {
     pub const ADMIN_PURGE: &str = "admin.purge";
     /// TUN instances are possible (privileged host forms).
     pub const TUN: &str = "tun";
+    /// Secure mode with a supported key source.
+    pub const CONFIG_SECURE_MODE: &str = "config.secure_mode";
+    /// Join with a credential instead of a network secret.
+    pub const CONFIG_CREDENTIAL: &str = "config.credential";
+    pub const CONFIG_DHCP_IPV4_CIDR: &str = "config.dhcp_ipv4_cidr";
+    pub const CONFIG_IPV6_CIDR: &str = "config.ipv6_cidr";
+    pub const CONFIG_MAPPED_LISTENERS: &str = "config.mapped_listeners";
+    pub const CONFIG_DEFAULT_PROTOCOL: &str = "config.default_protocol";
+    /// IPv4, IPv6 and TCP STUN lists.
+    pub const CONFIG_STUN_SERVERS: &str = "config.stun_servers";
+    pub const CONFIG_P2P_POLICY: &str = "config.p2p_policy";
+    pub const CONFIG_HOLE_PUNCHING_CONTROLS: &str = "config.hole_punching_controls";
+    pub const CONFIG_DISABLE_UPNP: &str = "config.disable_upnp";
+    pub const CONFIG_DISABLE_RELAY_DATA: &str = "config.disable_relay_data";
+    pub const CONFIG_PREFER_PEER_RELAY: &str = "config.prefer_peer_relay";
+    pub const CONFIG_RELAY_NETWORK_WHITELIST: &str = "config.relay_network_whitelist";
+    /// All four KCP/QUIC relay flags and the foreign relay rate limit.
+    pub const CONFIG_FOREIGN_RELAY_CONTROLS: &str = "config.foreign_relay_controls";
+    pub const CONFIG_INSTANCE_RECV_BPS_LIMIT: &str = "config.instance_recv_bps_limit";
+    pub const CONFIG_MULTI_THREAD_COUNT: &str = "config.multi_thread_count";
+    pub const CONFIG_ENCRYPTION_ALGORITHM: &str = "config.encryption_algorithm";
+    pub const CONFIG_DISABLE_KCP_INPUT: &str = "config.disable_kcp_input";
+    pub const CONFIG_DISABLE_QUIC_INPUT: &str = "config.disable_quic_input";
+    pub const CONFIG_UDP_FEC: &str = "config.udp_fec";
+    pub const CONFIG_PROXY_NETWORK_MAPPING: &str = "config.proxy_network_mapping";
+    pub const CONFIG_MANUAL_ROUTES: &str = "config.manual_routes";
+    pub const CONFIG_PORT_WHITELIST: &str = "config.port_whitelist";
+    pub const CONFIG_MANAGED_CREDENTIALS: &str = "config.managed_credentials";
 }

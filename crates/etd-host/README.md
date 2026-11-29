@@ -107,6 +107,12 @@ cargo nextest run -p etd-host
 - `cli.rs`: `--help` and `doctor` work unprivileged; unknown commands and `--purge`
   without `--all` are rejected; the elevated session mode parses without any path
   option, `--all-users` only with it, and on Unix it is refused as Windows-only.
+- `fw_fallback_service.rs` (Windows, the fallback workflow's runners only): the service
+  installed from the test build, told through its own environment that the Windows
+  build cannot be read (`ETD_CI_FW`, a `ci-test-fixtures` knob), removes a firewall
+  rule of ours that a crashed generation left, through pwsh as LocalSystem; the shell
+  is gone once idle and nothing is left when the service stops; `etd-host reclaim`
+  as LocalSystem then removes another through Windows PowerShell and says so.
 - `fw_selfcheck.rs` (Windows, CI runners only, ignored elsewhere): the firewall
   self-check with the real FirewallAPI.dll and child process. The runner's build is
   treated as unlisted (`ETD_CI_FW`, a `ci-test-fixtures` knob): its store is accepted;

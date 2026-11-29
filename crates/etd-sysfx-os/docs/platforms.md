@@ -153,12 +153,23 @@ build known today needs it.
   environment. Nothing is searched: no `PATH`, no app alias, no Store copy, no per-user
   copy. The file, its folder and every folder above must be plain (no link or junction),
   owned by SYSTEM, Administrators or TrustedInstaller, and not changeable by anybody
-  else; folders above the executable's own may only allow others to add entries. The
-  path must resolve to itself. A candidate that fails is skipped with its reason.
+  else; folders above the executable's own may allow others to add a file or a folder
+  (every user may at a drive's root), nothing more. The path must resolve to itself. A
+  candidate that fails is skipped with its reason.
+- *Checked again at every start.* The same checks run each time a shell is started, and
+  then also cover what it is made of: for pwsh every file and folder of its installation
+  (runtime, modules, its machine-wide `powershell.config.json`), for Windows PowerShell
+  the entries of its folder, for both every module of the in-box module folder in
+  System32, the only other folder on the module path. If anything there is a link or
+  could be changed by a non-administrator, nothing is started. What Windows itself
+  protects (the .NET Framework, System32, HKLM, the SYSTEM account's profile) is trusted
+  as System32 is.
 - *How it is started.* Without a window, with `-NoLogo -NoProfile -NonInteractive
   -OutputFormat Text -ExecutionPolicy <policy> -EncodedCommand` and one constant script;
   in a job that ends it with the host; with only its three pipes inherited; with an
   environment built from nothing (system paths, module path of the in-box modules only,
+  temporary files in `Windows\SystemTemp` or else the SYSTEM profile's own folder and
+  never in `Windows\Temp`, where every user may create files,
   telemetry and update check off, profilers off); with process mitigations: no extension
   points, no remote or low-integrity images, System32 preferred. Windows PowerShell runs
   with `AllSigned` and loads Microsoft-signed images only. pwsh 7 cannot run that way:
@@ -173,8 +184,15 @@ build known today needs it.
   package or a user. A deletion names the recorded id, and the script checks name,
   group, program and direction again in the same step before it removes the rule.
 - *Lifetime.* One shell serves the requests of one operation and ends three seconds
-  after the last one. A request has 60 s. A host that is shutting down or handing its
-  lock on gives a request in flight two seconds, then ends the shell.
+  after the last one. A whole operation (a listing, or a deletion with the listings
+  before and after it) has 15 s from the moment it was asked for: no step starts after
+  that, and one that reaches it is ended and answered `fw_timeout`, outcome unknown. The
+  caller waits 3 s longer, which with the self-check stays under the 30 s a client
+  waits for the host. A host that is shutting down or handing its lock on gives a
+  request in flight two seconds, then ends the job the shells run in and waits until no
+  process of it is left; if that cannot be confirmed it keeps its lock, as for a native
+  call still in flight. An operation that was under way then asks nothing more of a
+  shell and starts none.
 
 *The risk, in plain words (doc#27 section 5.3).* PowerShell runs with the rights of the
 host: here, as SYSTEM. What it reads then belongs to the machine: its own files, the
@@ -377,7 +395,7 @@ a developer machine.
 
 | Platform | Test files | Workflow |
 | --- | --- | --- |
-| Windows | `windows_reclaim.rs`: volatile boot marker, network profile and signature cleanup, registry + NRPT + Magic DNS recovery, firewall reclaim and same-name conflict, real wintun after a kill (`ETD_O1_CORE`, the bundled v2.7.1 release kernel from `cargo xtask fetch-cores`). `windows_fence.rs`: WFP fence as LocalSystem (scheduled task) with a second local account as the denied client, and the elevated session fence as the runner's administrator (non-persistent filters, restricted Medium copy refused while the listener is up). `windows_fw_fallback.rs` (feature `ci-test-fixtures`, `.github/workflows/windows-fw-fallback.yml`): the PowerShell fallback with pwsh 7 and Windows PowerShell on Server 2022 and 2025: rows equal to the native rows, deletion by id with the credential checks, the fixed paths, idle end and shutdown, the system service (as LocalSystem) after a verdict and after a crash, no shell under a user's token, and under Process Monitor what each shell does there with the user's known folders redirected and under HKCU COM plants. `windows_session_inputs.rs` (feature `ci-test-fixtures`): a planted personal module, a poisoned module analysis cache and HKCU .NET profiler settings (event 1022 for a worker-like control, none for the workers) do not reach the workers of an elevated host that is not SYSTEM, whose environment holds only the explicit variables | `.github/workflows/o1-windows.yml` (also clippy and unprivileged lib tests) |
+| Windows | `windows_reclaim.rs`: volatile boot marker, network profile and signature cleanup, registry + NRPT + Magic DNS recovery, firewall reclaim and same-name conflict, real wintun after a kill (`ETD_O1_CORE`, the bundled v2.7.1 release kernel from `cargo xtask fetch-cores`). `windows_fence.rs`: WFP fence as LocalSystem (scheduled task) with a second local account as the denied client, and the elevated session fence as the runner's administrator (non-persistent filters, restricted Medium copy refused while the listener is up). `windows_fw_fallback.rs` (feature `ci-test-fixtures`, `.github/workflows/windows-fw-fallback.yml`): the PowerShell fallback with pwsh 7 and Windows PowerShell on Server 2022 and 2025: rows equal to the native rows, deletion by id with the credential checks, names and paths outside ASCII, the fixed paths, idle end, the time one operation has and shutdown, the system service (as LocalSystem) after a verdict and after a crash, no shell under a user's token, and under Process Monitor what each shell does there with the user's known folders redirected and under HKCU COM plants. `windows_session_inputs.rs` (feature `ci-test-fixtures`): a planted personal module, a poisoned module analysis cache and HKCU .NET profiler settings (event 1022 for a worker-like control, none for the workers) do not reach the workers of an elevated host that is not SYSTEM, whose environment holds only the explicit variables | `.github/workflows/o1-windows.yml` (also clippy and unprivileged lib tests) |
 | Linux | `linux_reclaim.rs`: real link, route and resolve1, plus runs without resolved and without a system bus. `linux_fence.rs`: fence survives host death, second account, kernel-store image check | `.github/workflows/o2-linux.yml`; it also parses Debian 12 and Fedora 44 `nft` output with the lib's ignored fixture tests and checks the pinned kernel's TUN capability as root, with `CAP_NET_ADMIN`, and without |
 | macOS | `macos_reclaim.rs` (utun ownership, verify-only reclaim, unnamed utun records), `macos_fence.rs` (PF fence, host death, second account), `macos_resolver.rs` (rejected Magic DNS keeps foreign resolvers), lib test `missing_image_preserves_foreign_identity` | `.github/workflows/o3-macos.yml` (also the `etd-host` install roundtrip) |
 | all | `service/**` through `etd-host`'s `install_roundtrip` | `.github/workflows/ci.yml` job `privileged-install`; job `check` runs the unprivileged tests on all three systems |

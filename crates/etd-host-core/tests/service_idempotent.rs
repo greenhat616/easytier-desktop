@@ -1,6 +1,6 @@
 mod common;
 use common::*;
-use etd_contract::v1::*;
+use etd_contract::{VERSION_METADATA_KEY, v1::*};
 use etd_host_core::stub::host_service_server::HostService;
 use etd_sysfx::Ledger;
 use std::sync::atomic::Ordering;
@@ -19,11 +19,17 @@ async fn durable_retry_and_old_revision() {
             ..Default::default()
         }),
         desired: Desired::Stopped as i32,
+        understood_config_capabilities: Vec::new(),
     };
-    // Treat the initial reply as lost. Retry must not replan or commit again.
+    // A 1.0 client submits the legacy shape. Treat its reply as lost;
+    // retrying with 1.1 metadata must not replan or commit again.
+    let mut legacy_request = request(body.clone(), Role::Control);
+    legacy_request
+        .metadata_mut()
+        .insert(VERSION_METADATA_KEY, "1.0".parse().unwrap());
     let first = f
         .service
-        .apply(request(body.clone(), Role::Control))
+        .apply(legacy_request)
         .await
         .unwrap()
         .into_inner()
@@ -165,6 +171,7 @@ async fn absent_secret_keeps_stored_value_clear_is_explicit() {
             ..Default::default()
         }),
         desired: Desired::Stopped as i32,
+        understood_config_capabilities: Vec::new(),
     };
     f.service
         .apply(request(body.clone(), Role::Control))
@@ -311,6 +318,7 @@ async fn request_digest_binds_caller_revision_method_and_presence() {
             ..Default::default()
         }),
         desired: Desired::Stopped as i32,
+        understood_config_capabilities: Vec::new(),
     };
     f.service
         .apply(request(body.clone(), Role::Control))
@@ -388,6 +396,7 @@ async fn generation_is_committed_atomically_with_request_and_config_revision() {
             ..Default::default()
         }),
         desired: Desired::Running as i32,
+        understood_config_capabilities: Vec::new(),
     };
     let receipt = f
         .service
@@ -447,6 +456,7 @@ async fn receipt_is_visible_only_to_original_caller_or_admin() {
         instance_id: INSTANCE.into(),
         spec: Some(NetworkSpec::default()),
         desired: Desired::Stopped as i32,
+        understood_config_capabilities: Vec::new(),
     };
     let receipt = f
         .service
@@ -493,6 +503,7 @@ async fn apply_with_secret_uses_h1_canonical_generation_spec() {
             ..Default::default()
         }),
         desired: Desired::Running as i32,
+        understood_config_capabilities: Vec::new(),
     };
     let receipt = f
         .service
@@ -535,6 +546,7 @@ async fn stopped_apply_then_set_desired_starts_from_exact_stored_spec() {
             ..Default::default()
         }),
         desired: Desired::Stopped as i32,
+        understood_config_capabilities: Vec::new(),
     };
     f.service.apply(request(body, Role::Control)).await.unwrap();
     let persisted = f.ledger.desired().await.unwrap().1.remove(0).spec.unwrap();

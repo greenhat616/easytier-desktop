@@ -246,6 +246,7 @@ impl Ctl {
             instance_id: instance_id.clone(),
             spec: Some(spec),
             desired: desired as i32,
+            understood_config_capabilities: Vec::new(),
         };
         let receipt = self
             .mutate(&header, &instance_id, Some(&flag), || {

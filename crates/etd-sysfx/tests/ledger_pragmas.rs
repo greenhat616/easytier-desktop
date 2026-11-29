@@ -46,6 +46,7 @@ async fn pragmas_and_reopen() {
             ..Default::default()
         }),
         ipv4: Some(v1::network_spec::Ipv4::Dhcp(true)),
+        ..Default::default()
     };
     let mut change = put("a", Desired::Running, &["X"]);
     if let Change::PutInstance { instance, .. } = &mut change {

@@ -303,6 +303,7 @@ impl CoreStore for ManifestCoreStore {
                 proto_revision: entry.proto_revision,
                 sha256: entry.sha256,
                 support: support as i32,
+                config_capabilities: Vec::new(),
             });
         }
         Ok(cores)

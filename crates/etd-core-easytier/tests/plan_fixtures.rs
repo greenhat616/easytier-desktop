@@ -164,6 +164,7 @@ pub fn full() -> NetworkSpec {
             use_smoltcp: true,
             bind_device: Some(true),
             compression: "zstd".into(),
+            ..Default::default()
         }),
         ..Default::default()
     }

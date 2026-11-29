@@ -1054,6 +1054,7 @@ impl SidebarItem for FluentNavItem {
             let label = div()
                 .id("nav-label")
                 .test_support()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(14.))

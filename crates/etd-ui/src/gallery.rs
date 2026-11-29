@@ -135,7 +135,7 @@ impl Gallery {
 }
 
 #[inline(never)]
-fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
+fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -> AnyElement {
     let toggle = action_button(
         "gallery-collapse",
         if view.collapsed {
@@ -163,12 +163,24 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
                 .text_size(px(14.))
                 .child(t!("gallery.fluent_gallery"))
         }));
-    let nav = |page: Page,
-               id: &'static str,
-               label: &'static str,
-               icon: &'static str,
-               filled: &'static str,
-               cx: &mut Context<Gallery>| {
+    // The icon, gap and sidebar/button insets take 72 px. Measure all
+    // translated labels before choosing the expanded width so changing
+    // pages never shifts the content, including in the pseudo-locale.
+    let mut sidebar_width = px(220.);
+    let mut nav_style = window.text_style();
+    nav_style.font_family = cx.theme().font_family.clone();
+    nav_style.font_weight = gpui_kit::FontWeight::SEMIBOLD;
+    let mut nav = |page: Page,
+                   id: &'static str,
+                   label: &'static str,
+                   icon: &'static str,
+                   filled: &'static str,
+                   cx: &mut Context<Gallery>| {
+        let run = nav_style.to_run(label.len());
+        let line = window
+            .text_system()
+            .shape_line(label.into(), px(14.), &[run], None);
+        sidebar_width = sidebar_width.max(line.width.ceil() + px(72.));
         FluentNavItem::new(
             id,
             label,
@@ -302,7 +314,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         cx,
     );
     let mut sidebar = Sidebar::new("gallery-sidebar")
-        .w(px(220.))
+        .w(sidebar_width)
         .h_full()
         .bg(theme::chrome_fill(cx, cx.theme().sidebar))
         .border_0()
@@ -667,7 +679,7 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = gallery_sidebar(self, cx);
+        let sidebar = gallery_sidebar(self, window, cx);
         let (title, body): (&str, Vec<AnyElement>) = match self.page {
             Page::Controls => (
                 t!("gallery.component_gallery"),
@@ -826,7 +838,9 @@ mod tests {
                     "{id}: {label}"
                 );
                 let available = window.within(id).find("nav-label").bounds().size.width;
-                let run = window.text_style().to_run(label.len());
+                let mut style = window.text_style();
+                style.font_family = cx.theme().font_family.clone();
+                let run = style.to_run(label.len());
                 let line =
                     window
                         .text_system()
@@ -1861,7 +1875,7 @@ mod tests {
         use gpui_kit::{
             HeadlessAppContext,
             platform::{current_headless_renderer, current_platform},
-            test::{TestAppContextExt as _, TestEventExt as _},
+            test::TestEventExt as _,
         };
         use std::{path::PathBuf, sync::Arc, time::Duration};
         let output = PathBuf::from(

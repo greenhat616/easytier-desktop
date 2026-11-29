@@ -1499,6 +1499,18 @@ pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
         }
         "fallback" => return Ok(vec![json!(fallback_active())]),
         "quiesce" => return quiesce().map(|()| Vec::new()),
+        // The shells ended, without the wait for the call in flight; how
+        // long that took, in milliseconds.
+        "stop" => {
+            let started = Instant::now();
+            return ps::stop().map(|()| vec![json!(started.elapsed().as_millis() as u64)]);
+        }
+        "slow_start" => {
+            ps::ci_slow_start(Duration::from_millis(
+                request["ms"].as_u64().unwrap_or_default(),
+            ));
+            return Ok(Vec::new());
+        }
         "choose" => {
             let form = crate::windows::token::host_token()?;
             return ps::choose(form, request["crashed"] == true)

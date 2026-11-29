@@ -186,13 +186,17 @@ build known today needs it.
 - *Lifetime.* One shell serves the requests of one operation and ends three seconds
   after the last one. A whole operation (a listing, or a deletion with the listings
   before and after it) has 15 s from the moment it was asked for: no step starts after
-  that, and one that reaches it is ended and answered `fw_timeout`, outcome unknown. The
+  that, and one that reaches it is ended and answered `fw_timeout`, outcome unknown.
+  Checking and starting the shell count against the same 15 s. That is about three times
+  the slowest first request measured (5.2 s); a machine slower than that fails with
+  `fw_timeout` before anything is deleted, and the next reclaim tries again. The
   caller waits 3 s longer, which with the self-check stays under the 30 s a client
   waits for the host. A host that is shutting down or handing its lock on gives a
   request in flight two seconds, then ends the job the shells run in and waits until no
   process of it is left; if that cannot be confirmed it keeps its lock, as for a native
-  call still in flight. An operation that was under way then asks nothing more of a
-  shell and starts none.
+  call still in flight. Ending the shells never waits for one that is being started:
+  that one is created suspended and is ended before it runs. An operation that was
+  under way then asks nothing more of a shell and starts none.
 
 *The risk, in plain words (doc#27 section 5.3).* PowerShell runs with the rights of the
 host: here, as SYSTEM. What it reads then belongs to the machine: its own files, the

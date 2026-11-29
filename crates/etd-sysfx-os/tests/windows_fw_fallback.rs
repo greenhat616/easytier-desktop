@@ -743,6 +743,90 @@ fn an_idle_shell_ends_and_a_settle_ends_a_request() {
     }
 }
 
+/// The time an operation has is not lengthened by starting a shell (sol,
+/// msg#2416): a start that outlasts it creates no process and sends
+/// nothing; one that leaves a little leaves the request only that.
+#[test]
+#[ignore = "elevated disposable Windows CI runner only"]
+fn a_slow_start_takes_from_the_operation_s_time() {
+    for shell in SHELLS {
+        let before = one(json!({"shell": shell, "op": "pid"}));
+        // Longer than the 15 s an operation has.
+        run(json!({"shell": shell, "op": "slow_start", "ms": 16_000})).unwrap();
+        let started = Instant::now();
+        let late = run(json!({"shell": shell, "op": "firewall"}));
+        let took = started.elapsed();
+        println!("{shell}: a start of 16 s: {late:?} after {took:?}");
+        assert_eq!(reason(&late), "fw_timeout");
+        assert!(
+            late.as_ref()
+                .is_err_and(|e| e.contains("nothing more was asked")),
+            "{late:?}"
+        );
+        assert!(took < Duration::from_secs(18), "{took:?}");
+        assert_eq!(
+            one(json!({"shell": shell, "op": "pid"})),
+            before,
+            "{shell}: no process was created"
+        );
+
+        // 12 s of start leave a request of 40 s about 3 s, not 15.
+        run(json!({"shell": shell, "op": "slow_start", "ms": 12_000})).unwrap();
+        let started = Instant::now();
+        let late = run(json!({"shell": shell, "op": "hold", "seconds": 40}));
+        let took = started.elapsed();
+        let pid = one(json!({"shell": shell, "op": "pid"})).as_u64().unwrap();
+        println!("{shell}: a start of 12 s, then a request that goes on: {late:?} after {took:?}");
+        assert_eq!(reason(&late), "fw_timeout");
+        assert!(
+            took > Duration::from_secs(14) && took < Duration::from_secs(18),
+            "{took:?}"
+        );
+        assert!(gone_within(pid, Duration::from_secs(2)).is_some());
+        run(json!({"shell": shell, "op": "slow_start", "ms": 0})).unwrap();
+        run(json!({"shell": shell, "op": "quiesce"})).unwrap();
+    }
+}
+
+/// Ending the shells does not wait for a start under way, and the shell of
+/// that start never runs (sol, msg#2416).
+#[test]
+#[ignore = "elevated disposable Windows CI runner only"]
+fn a_stop_during_a_start_does_not_wait_and_nothing_runs() {
+    for shell in SHELLS {
+        run(json!({"shell": shell, "op": "slow_start", "ms": 6_000})).unwrap();
+        let starter = std::thread::spawn(move || {
+            let started = Instant::now();
+            (
+                run(json!({"shell": shell, "op": "diagnostics"})),
+                started.elapsed(),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let stop = one(json!({"shell": shell, "op": "stop"})).as_u64().unwrap();
+        let (answer, took) = starter.join().unwrap();
+        let pid = one(json!({"shell": shell, "op": "pid"})).as_u64().unwrap();
+        println!(
+            "{shell}: stop during a start took {stop} ms; the start: {answer:?} after {took:?}; its process {pid} alive: {}",
+            alive(pid)
+        );
+        assert!(stop < 500, "{shell}: the stop waited {stop} ms");
+        assert!(
+            answer
+                .as_ref()
+                .is_err_and(|e| e.contains("fw_powershell_failed") && e.contains("the host ended")),
+            "{answer:?}"
+        );
+        assert!(!alive(pid), "{shell}: the refused shell {pid} runs");
+        // Nothing is left unconfirmed, and the next operation starts anew.
+        run(json!({"shell": shell, "op": "slow_start", "ms": 0})).unwrap();
+        run(json!({"shell": shell, "op": "quiesce"})).unwrap();
+        let d = one(json!({"shell": shell, "op": "diagnostics"}));
+        assert!(d["pid"].as_u64().unwrap() != pid);
+        run(json!({"shell": shell, "op": "quiesce"})).unwrap();
+    }
+}
+
 /// Not a test of its own: the host of `a_killed_host_leaves_no_shell`.
 #[test]
 #[ignore = "started by a_killed_host_leaves_no_shell"]

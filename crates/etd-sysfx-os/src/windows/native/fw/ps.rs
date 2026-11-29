@@ -584,19 +584,27 @@ pub(super) fn vet(exe: &Path) -> Result<(), String> {
 }
 
 /// `dir` passes [`vet_path`], and so does everything in it, to any depth:
-/// no link, and nothing a non-administrator may change.
-fn vet_tree(dir: &Path) -> Result<(), String> {
+/// no link, and nothing a non-administrator may change. Given up at
+/// `until`.
+fn vet_tree(dir: &Path, until: Instant) -> Result<(), String> {
     vet_path(dir, false)?;
-    vet_entries(dir, true)
+    vet_entries(dir, true, until)
 }
 
+/// What a check that ran out of time says; [`start`] then answers with the
+/// operation's timeout instead.
+const OUT_OF_TIME: &str = "the time for this firewall operation was used up while checking";
+
 /// The entries of `dir`, which has been vetted itself; `deep`: those of its
-/// directories too.
-fn vet_entries(dir: &Path, deep: bool) -> Result<(), String> {
+/// directories too. Given up at `until`.
+fn vet_entries(dir: &Path, deep: bool, until: Instant) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt;
     let cannot =
         |path: &Path, e: &dyn std::fmt::Display| format!("{} cannot be read: {e}", path.display());
     for entry in std::fs::read_dir(dir).map_err(|e| cannot(dir, &e))? {
+        if Instant::now() >= until {
+            return Err(format!("{OUT_OF_TIME} {}", dir.display()));
+        }
         let path = entry.map_err(|e| cannot(dir, &e))?.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(|e| cannot(&path, &e))?;
         if metadata.file_attributes() & REPARSE_POINT != 0 {
@@ -619,7 +627,7 @@ fn vet_entries(dir: &Path, deep: bool) -> Result<(), String> {
             }
         }
         if deep && metadata.is_dir() {
-            vet_entries(&path, true)?;
+            vet_entries(&path, true, until)?;
         }
     }
     Ok(())
@@ -639,13 +647,13 @@ fn vet_entries(dir: &Path, deep: bool) -> Result<(), String> {
 /// Not checked: what Windows itself protects and this host trusts like
 /// System32 (the .NET Framework, the system's own DLLs, HKLM), and the
 /// profile of the SYSTEM account.
-fn trusted(shell: &Shell, system32: &Path) -> Result<(), String> {
+fn trusted(shell: &Shell, system32: &Path, until: Instant) -> Result<(), String> {
     vet(&shell.exe)?;
     match shell.kind {
-        Kind::Pwsh => vet_tree(shell.home())?,
-        Kind::WindowsPowerShell => vet_entries(shell.home(), false)?,
+        Kind::Pwsh => vet_tree(shell.home(), until)?,
+        Kind::WindowsPowerShell => vet_entries(shell.home(), false, until)?,
     }
-    vet_tree(&system32.join(r"WindowsPowerShell\v1.0\Modules"))
+    vet_tree(&system32.join(r"WindowsPowerShell\v1.0\Modules"), until)
 }
 
 /// Where a shell keeps its temporary files: `SystemTemp`, which Windows
@@ -939,8 +947,45 @@ fn failed(what: impl std::fmt::Display) -> WinError {
     fault(reason::POWERSHELL_FAILED, None, what)
 }
 
-/// Start `shell` with the script, in `job`.
-fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
+/// The answer of an operation whose time is up before anything was asked.
+fn used_up() -> WinError {
+    fault(
+        reason::TIMEOUT,
+        None,
+        "the time for this firewall operation was used up; nothing more was asked of PowerShell",
+    )
+}
+
+/// What an operation the host ended is told.
+fn ended_by_host() -> WinError {
+    failed(
+        "the host ended PowerShell while this firewall operation ran; nothing more was asked of it",
+    )
+}
+
+/// Set when a shell that must not run could not be confirmed ended; no
+/// [`stop`] succeeds afterwards.
+static UNCONFIRMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// CI only: how long a start takes before it creates the process.
+#[cfg(feature = "ci-test-fixtures")]
+static SLOW_START_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// CI only: make every later start take `time` longer.
+#[cfg(feature = "ci-test-fixtures")]
+pub(super) fn ci_slow_start(time: Duration) {
+    SLOW_START_MS.store(
+        time.as_millis() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Start `shell` with the script, in `job`, for the operation of `budget`.
+/// The checks before it take from the operation's time and end with it.
+/// The process is created suspended and put in the job; it runs only if,
+/// after that, the operation still has time and no [`stop`] has run since
+/// it began. Otherwise it is ended before it executed anything.
+fn start(shell: &Shell, job: &Arc<Job>, budget: Budget) -> Result<Process, WinError> {
     use ::windows::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
         EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
@@ -950,12 +995,22 @@ fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
     let system32 = system32().map_err(failed)?;
     // Chosen once, verified at every start: nothing is started on what was
     // true earlier.
-    trusted(shell, &system32).map_err(|why| {
+    trusted(shell, &system32, budget.until).map_err(|why| {
+        if why.starts_with(OUT_OF_TIME) {
+            return used_up();
+        }
         failed(format_args!(
             "{} is not started: {why}",
             shell.exe.display()
         ))
     })?;
+    #[cfg(feature = "ci-test-fixtures")]
+    std::thread::sleep(Duration::from_millis(
+        SLOW_START_MS.load(std::sync::atomic::Ordering::Relaxed),
+    ));
+    if Instant::now() >= budget.until {
+        return Err(used_up());
+    }
     let temp = temp(&system32).map_err(failed)?;
     let variables = environment(shell, &system32, &temp).map_err(failed)?;
     let io = |e: io::Error| failed(format_args!("PowerShell could not be started: {e}"));
@@ -1034,13 +1089,40 @@ fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
             "PowerShell could not be placed in the host's job: {e}"
         ))
     })?;
-    // SAFETY: the suspended main thread of the child.
-    if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
-        return Err(io(io::Error::last_os_error()));
-    }
-    drop(thread);
     #[cfg(feature = "ci-test-fixtures")]
     LAST_PID.store(info.dwProcessId, std::sync::atomic::Ordering::Relaxed);
+    // It is in the job now, so a stop from here on ends it with the job.
+    // One that ran before, or time used up meanwhile: it never runs.
+    let refused = if state().stops != budget.stops {
+        Some(ended_by_host())
+    } else if Instant::now() >= budget.until {
+        Some(used_up())
+    } else {
+        None
+    };
+    if let Some(refused) = refused {
+        child.end();
+        if child
+            .wait(Instant::now() + Duration::from_secs(2))
+            .is_none()
+        {
+            UNCONFIRMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        return Err(refused);
+    }
+    // SAFETY: the suspended main thread of the child.
+    if unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) } == u32::MAX {
+        let error = io(io::Error::last_os_error());
+        child.end();
+        if child
+            .wait(Instant::now() + Duration::from_secs(2))
+            .is_none()
+        {
+            UNCONFIRMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        return Err(error);
+    }
+    drop(thread);
 
     let (events_tx, events) = mpsc::channel();
     let (requests, requests_rx) = mpsc::channel::<String>();
@@ -1121,7 +1203,9 @@ fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
 }
 
 impl Process {
-    fn call(&mut self, request: &Value, deadline: Duration) -> Result<Vec<Value>, Failure> {
+    /// `until`: when the answer must be there. The caller has checked that
+    /// it is not reached yet, right before.
+    fn call(&mut self, request: &Value, until: Instant) -> Result<Vec<Value>, Failure> {
         let broken = |error, delivered| Failure {
             error,
             healthy: false,
@@ -1138,7 +1222,10 @@ impl Process {
         if !sent {
             return Err(broken(failed("PowerShell's input is closed"), false));
         }
-        let line = match self.events.recv_timeout(deadline) {
+        let line = match self
+            .events
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
             Ok(Event::Line(line)) => line,
             Ok(Event::WriteFailed(e)) => {
                 return Err(broken(
@@ -1298,38 +1385,39 @@ fn start_reaper(shared: &mut State) {
 }
 
 /// The idle shell if it is `shell`'s, or a new one; neither after a
-/// [`stop`] since the operation of `budget` began. A new one is started
-/// under the state's lock, so a `stop` ends either all shells or none of a
-/// start it overlaps.
+/// [`stop`] since the operation of `budget` began. The state's lock is held
+/// only to look: a start, with its checks, runs outside it, so a `stop`
+/// never waits for one ([`start`] says how the two meet).
 fn checkout(shell: &Shell, budget: Budget) -> Result<Process, WinError> {
-    let mut state = state();
-    if state.stops != budget.stops {
-        return Err(failed(
-            "the host ended PowerShell while this firewall operation ran; nothing more was asked of it",
-        ));
-    }
-    // The idle shell of another kind or with other options (CI only) is
-    // ended by this drop.
-    if let Some(mut process) = state.idle.take()
-        && process.shell == *shell
-    {
-        process.reused = true;
-        return Ok(process);
-    }
-    let job = match &state.job {
-        Some(job) => job.clone(),
-        None => {
-            let job = Arc::new(Job::new().map_err(|e| {
-                failed(format_args!(
-                    "the job for PowerShell could not be made: {e}"
-                ))
-            })?);
-            state.job = Some(job.clone());
-            job
+    let job = {
+        let mut state = state();
+        if state.stops != budget.stops {
+            return Err(ended_by_host());
         }
+        // The idle shell of another kind or with other options (CI only)
+        // is ended by this drop.
+        if let Some(mut process) = state.idle.take()
+            && process.shell == *shell
+        {
+            process.reused = true;
+            return Ok(process);
+        }
+        let job = match &state.job {
+            Some(job) => job.clone(),
+            None => {
+                let job = Arc::new(Job::new().map_err(|e| {
+                    failed(format_args!(
+                        "the job for PowerShell could not be made: {e}"
+                    ))
+                })?);
+                state.job = Some(job.clone());
+                job
+            }
+        };
+        start_reaper(&mut state);
+        job
     };
-    start_reaper(&mut state);
-    start(shell, &job)
+    start(shell, &job, budget)
 }
 
 /// Keep `process` for the next request, unless [`stop`] ended its job
@@ -1366,16 +1454,17 @@ pub(super) fn request(
 ) -> Result<Vec<Value>, Refusal> {
     let mut retried = false;
     loop {
-        let left = budget.until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Refusal::Failed(fault(
-                reason::TIMEOUT,
-                None,
-                "the time for this firewall operation was used up; nothing more was asked of PowerShell",
-            )));
+        if Instant::now() >= budget.until {
+            return Err(Refusal::Failed(used_up()));
         }
         let mut process = checkout(shell, budget).map_err(Refusal::Failed)?;
-        match process.call(request, left) {
+        // Checking and starting a shell took from the same time: the
+        // request goes out only if some is left, and has only that.
+        if Instant::now() >= budget.until {
+            checkin(process);
+            return Err(Refusal::Failed(used_up()));
+        }
+        match process.call(request, budget.until) {
             Ok(rows) => {
                 checkin(process);
                 return Ok(rows);
@@ -1408,19 +1497,27 @@ pub(super) fn request(
 /// one in a new job. `Ok`: the job is known to have no process left. `Err`:
 /// that could not be confirmed; a host must then not pass on a lock it
 /// holds.
+///
+/// It waits for no start: the state's lock is never held across one. A
+/// shell being started meanwhile is not in this count if it joins the job
+/// later; it is then ended by its own start before it runs, and the call
+/// that started it is still in flight for the host until that is done.
 pub(super) fn stop() -> Result<(), WinError> {
     let (idle, job) = {
         let mut state = state();
         state.stops += 1;
         (state.idle.take(), state.job.take())
     };
-    let Some(job) = job else {
-        return Ok(());
-    };
     let unconfirmed = |why: &dyn std::fmt::Display| {
         failed(format_args!(
             "PowerShell could not be confirmed ended: {why}"
         ))
+    };
+    if UNCONFIRMED.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(unconfirmed(&"a shell that was refused did not end"));
+    }
+    let Some(job) = job else {
+        return Ok(());
     };
     let ended = job.terminate();
     drop(idle);

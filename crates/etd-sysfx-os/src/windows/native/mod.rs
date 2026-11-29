@@ -14,9 +14,7 @@ mod scm;
 pub(super) use fw::{
     FALLBACK_PREFIX, SHUTDOWN_WAIT,
     check::{child as firewall_selfcheck_child, note_starter},
-    fallback_active as firewall_fallback_active,
-    ps::set_profile as set_firewall_shell_profile,
-    quiesce, shutdown,
+    fallback_active as firewall_fallback_active, quiesce, shutdown,
 };
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row

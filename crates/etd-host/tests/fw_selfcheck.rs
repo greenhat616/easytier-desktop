@@ -546,47 +546,33 @@ fn ps(script: &str) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+const STORE: &str =
+    r"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+
+/// Removes the rules of a group, and what is left of them in the registry.
 struct Rules(&'static str);
 impl Drop for Rules {
     fn drop(&mut self) {
+        let script = format!(
+            "Remove-NetFirewallRule -Group '{0}' -ErrorAction SilentlyContinue; \
+             (Get-Item -LiteralPath '{STORE}').Property | Where-Object {{ $_ -like '{0}-*' }} | \
+               ForEach-Object {{ Remove-ItemProperty -LiteralPath '{STORE}' -Name $_ -ErrorAction SilentlyContinue }}",
+            self.0
+        );
         let _ = Command::new(POWERSHELL)
             .no_window()
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                &format!(
-                    "Remove-NetFirewallRule -Group '{}' -ErrorAction SilentlyContinue",
-                    self.0
-                ),
-            ])
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output();
     }
 }
 
-/// Makes `count` rules in `group`, `scope` being further arguments of
-/// New-NetFirewallRule, then rewrites the registry text of each so that
-/// its direction, name and application disagree with the rule the firewall
-/// service holds: what a rule that does not read as stored looks like.
-fn disagreeing_rules(group: &str, count: usize, scope: &str) {
-    const STORE: &str = r"HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
-    ps(&format!(
-        "$ErrorActionPreference = 'Stop'; 1..{count} | ForEach-Object {{ \
-           $id = '{group}-' + $_; \
-           New-NetFirewallRule -Name $id -DisplayName ('{group} ' + ('x' * 200) + $_) -Group '{group}' \
-             -Direction Inbound -Program ('C:\\{group}\\' + $_ + '.exe') -Action Allow {scope} | Out-Null; \
-           $text = (Get-ItemProperty -LiteralPath '{STORE}' -Name $id).$id; \
-           $text = $text -replace '\\|Dir=In\\|', '|Dir=Out|' -replace '\\|Name=[^|]*\\|', '|Name=other|' -replace '\\|App=[^|]*\\|', '|App=C:\\other.exe|'; \
-           Set-ItemProperty -LiteralPath '{STORE}' -Name $id -Value $text }}"
-    ));
-}
-
 /// The MSIX trigger (msg#2391): rules of a package or of a user, which
 /// anybody can have added and which need not read like the others, never
-/// move the verdict. Sixty of them disagree with the registry here and the
-/// evidence stays what it was. The same sixty without a package or a user
-/// are evidence, and the verdict is "unreadable": the control, and the way
-/// into the PowerShell fallback as doctor shows it (T-21).
+/// move the verdict. Sixty are made here with long and odd names; then the
+/// registry text of forty is replaced by text no rule has (an unknown
+/// direction, a name of 5000 characters, a version from the future, fields
+/// without values), still naming the package or the user. The evidence
+/// stays what it was each time.
 #[test]
 #[ignore = "disposable Windows CI runner: creates firewall rules"]
 fn package_and_user_rules_never_move_the_verdict() {
@@ -598,43 +584,154 @@ fn package_and_user_rules_never_move_the_verdict() {
         "{before}"
     );
     let user = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value");
-    {
-        let _rules = Rules("etd-fw2-scoped");
-        disagreeing_rules("etd-fw2-scoped", 30, "-Package 'S-1-15-2-1-2-3-4-5-6-7'");
-        ps(&format!(
-            "$ErrorActionPreference = 'Stop'; 31..60 | ForEach-Object {{ $id = 'etd-fw2-scoped-' + $_; \
-               New-NetFirewallRule -Name $id -DisplayName ('etd-fw2-scoped ' + $_) -Group 'etd-fw2-scoped' \
-                 -Direction Inbound -Action Allow -Owner '{user}' | Out-Null }}"
-        ));
-        let (line, _) = image.line("unlisted");
-        println!("with 60 package and user rules, 30 of them disagreeing: {line}");
-        assert!(
-            line.starts_with("Firewall cleanup: supported (self-checked: T="),
-            "{line}"
-        );
-        // Status, usable, readable, comparable, agreeing: as before.
-        assert_eq!(counts(&line)[1..], counts(&before)[1..], "{line}");
-    }
-    let _rules = Rules("etd-fw2-plain");
-    disagreeing_rules("etd-fw2-plain", 60, "");
-    let output = image.doctor("unlisted").output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let line = firewall_line(&stdout);
-    println!("with 60 disagreeing rules of nobody's:\n{stdout}");
-    assert!(line.contains("cannot be read reliably"), "{line}");
+    let _rules = Rules("etd-fw2-scoped");
+    ps(&format!(
+        "$ErrorActionPreference = 'Stop'; \
+         1..30 | ForEach-Object {{ New-NetFirewallRule -Name ('etd-fw2-scoped-' + $_) \
+           -DisplayName ('EasyTier ' + [char]0x202E + ('x' * 200) + ' \"q'' ' + $_) -Group 'etd-fw2-scoped' \
+           -Direction Inbound -Program ('C:\\etd-fw2\\' + $_ + '.exe') -Action Allow \
+           -Package 'S-1-15-2-1-2-3-4-5-6-7' | Out-Null }}; \
+         31..60 | ForEach-Object {{ New-NetFirewallRule -Name ('etd-fw2-scoped-' + $_) \
+           -DisplayName ('EasyTier C:\\x\\core.exe (Inbound) ' + $_) -Group 'etd-fw2-scoped' \
+           -Direction Outbound -Action Allow -Owner '{user}' | Out-Null }}"
+    ));
+    let (line, _) = image.line("unlisted");
+    println!("with 60 rules of a package and of a user: {line}");
     assert!(
-        line.starts_with("Firewall cleanup: PowerShell fallback (")
-            || line.starts_with("Firewall cleanup: not available: fw_unavailable build="),
+        line.starts_with("Firewall cleanup: supported (self-checked: T="),
         "{line}"
     );
-    if line.starts_with("Firewall cleanup: PowerShell fallback (") {
-        let risk = stdout
+    // Status, usable, readable, comparable, agreeing: as before.
+    assert_eq!(counts(&line)[1..], counts(&before)[1..], "{line}");
+
+    let seen = ps(&format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $p = 'AppPkgId=S-1-15-2-1-2-3-4-5-6-7'; $u = 'LUOwn={user}'; \
+         $texts = {{ param($scope) \
+           \"v2.30|Action=Allow|Active=TRUE|Dir=Sideways|$scope|Name=x|\", \
+           (\"v2.30|$scope|Name=\" + ('x' * 5000)), \
+           \"v9.99|Action=Allow|Active=TRUE|Dir=In|$scope|Name=x|Bogus=1|\", \
+           \"$scope|||||\" }}; \
+         $n = 0; foreach ($i in (1..20) + (31..50)) {{ \
+           $scope = if ($i -le 30) {{ $p }} else {{ $u }}; \
+           Set-ItemProperty -LiteralPath '{STORE}' -Name ('etd-fw2-scoped-' + $i) -Value (& $texts $scope)[$n++ % 4] }}; \
+         Start-Sleep -Seconds 3; \
+         try {{ $r = @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object Name -like 'etd-fw2-scoped-*'); \
+           'the cmdlets see ' + $r.Count + ' of them; statuses: ' + (($r | Group-Object PrimaryStatus | ForEach-Object {{ $_.Name + '=' + $_.Count }}) -join ' ') }} \
+         catch {{ 'the cmdlets fail: ' + $_.Exception.Message }}"
+    ));
+    println!("after 40 registry texts were replaced: {seen}");
+    let (line, _) = image.line("unlisted");
+    println!("with those: {line}");
+    assert!(
+        line.starts_with("Firewall cleanup: supported (self-checked: T="),
+        "{line}"
+    );
+    assert_eq!(counts(&line)[1..], counts(&before)[1..], "{line}");
+}
+
+/// Run the image's doctor as LocalSystem through a one-off scheduled task,
+/// with `knobs`; its output.
+fn doctor_as_system(image: &Image, knobs: &str) -> String {
+    let dir = tempfile::Builder::new()
+        .prefix("etd-fw2-doctor-")
+        .tempdir_in(r"C:\Windows\Temp")
+        .unwrap();
+    let log = dir.path().join("out.txt");
+    let script = dir.path().join("run.cmd");
+    fs::write(
+        &script,
+        format!(
+            "@set ETD_CI_FW={knobs}\r\n@\"{}\" doctor > \"{}\" 2>&1\r\n@exit /b %errorlevel%\r\n",
+            image.path().display(),
+            log.display()
+        ),
+    )
+    .unwrap();
+    let schtasks = |args: &[&str]| {
+        let out = Command::new(r"C:\Windows\System32\schtasks.exe")
+            .no_window()
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned()
+                + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    const TASK: &str = "etd-fw2-ci-doctor";
+    let tr = format!("\"{}\"", script.display());
+    let (created, detail) = schtasks(&[
+        "/create", "/f", "/tn", TASK, "/ru", "SYSTEM", "/rl", "HIGHEST", "/sc", "once", "/st",
+        "00:00", "/tr", &tr,
+    ]);
+    assert!(created, "{detail}");
+    let (ran, detail) = schtasks(&["/run", "/tn", TASK]);
+    assert!(ran, "{detail}");
+    let until = Instant::now() + Duration::from_secs(180);
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let (_, listing) = schtasks(&["/query", "/tn", TASK, "/fo", "list", "/v"]);
+        let field = |name: &str| {
+            listing
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(|v| v.trim().to_owned())
+        };
+        let status = field("Status:").unwrap_or_default();
+        let result = field("Last Result:").and_then(|v| v.parse::<i64>().ok());
+        match result {
+            // 267009: running; 267011: not yet run.
+            Some(code) if status != "Running" && code != 267009 && code != 267011 => break,
+            _ => assert!(
+                Instant::now() < until,
+                "the SYSTEM task did not finish: {listing}"
+            ),
+        }
+    }
+    let _ = schtasks(&["/delete", "/f", "/tn", TASK]);
+    fs::read_to_string(&log).unwrap_or_default()
+}
+
+/// T-21 and what the user reads (msg#2391): on a build whose layout the
+/// child reports unreadable (`unreadable` stands in for that verdict),
+/// doctor of the system service names the fallback, its shell and the
+/// reason, with what that means on the next line; doctor of a host under a
+/// user's token says cleanup is not available and why PowerShell is not
+/// used.
+#[test]
+#[ignore = "disposable Windows CI runner: starts hosts, one as LocalSystem"]
+fn doctor_names_the_powershell_fallback() {
+    let image = Image::new();
+    for (knobs, shell) in [
+        ("unlisted,unreadable", "pwsh 7."),
+        ("unlisted,unreadable,nopwsh", "Windows PowerShell, "),
+    ] {
+        let stdout = doctor_as_system(&image, knobs);
+        println!("as LocalSystem, {knobs}:\n{stdout}");
+        let line = firewall_line(&stdout);
+        assert!(
+            line.starts_with(&format!("Firewall cleanup: PowerShell fallback ({shell}"))
+                && line.contains("cannot be read reliably"),
+            "{line}"
+        );
+        let next = stdout
             .lines()
             .skip_while(|l| !l.starts_with("Firewall cleanup: "))
             .nth(1)
             .unwrap_or_default();
-        assert!(risk.contains("through PowerShell"), "{stdout}");
-    } else {
-        assert!(line.contains("PowerShell is not used instead: "), "{line}");
+        assert!(
+            next.contains("through PowerShell") && next.contains("runs as SYSTEM"),
+            "{stdout}"
+        );
     }
+    let (line, _) = image.line("unlisted,unreadable");
+    println!("under the runner's token: {line}");
+    assert!(
+        line.starts_with("Firewall cleanup: not available: fw_unavailable build=")
+            && line.contains("PowerShell is not used instead: ")
+            && line.contains("is used by the system service only"),
+        "{line}"
+    );
 }

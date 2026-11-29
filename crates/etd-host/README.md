@@ -114,9 +114,9 @@ cargo nextest run -p etd-host
   and reads the same counts; the user's own token cannot open the child or its first
   thread; a host that another account started does not run the check; a running image renamed back and forth with another file
   gives a verdict or none;
-  rules of a package or a user that disagree with the registry do not move the verdict,
-  and the same rules of nobody's make it "unreadable" (doctor then names the PowerShell
-  fallback, or says why PowerShell is not used);
+  rules of a package or a user, also with registry text no rule has, do not move the
+  verdict; with the verdict "unreadable" (a knob) doctor as LocalSystem names the
+  PowerShell fallback and under the runner's token says why PowerShell is not used;
   a faulting child makes cleanup unavailable; a stalled one is undetermined; files
   planted beside the image are not loaded and the child ends with the host; while the
   child is being started the image cannot be renamed, deleted or rewritten, nor its

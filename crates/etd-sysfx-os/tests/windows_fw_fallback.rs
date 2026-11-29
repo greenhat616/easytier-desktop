@@ -133,38 +133,44 @@ fn junction(link: &Path, target: &Path) {
 /// T-15: the shell is found by two machine-wide paths. A copy where users
 /// may write, a path through a junction and a per-user copy are refused,
 /// and fakes on the search path or in the working directory are never
-/// started.
+/// started. Under a user's token no shell is chosen at all.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn the_shell_is_found_by_fixed_paths_only() {
     let token = one(json!({"shell": "any", "op": "token"}));
     println!("token: {token}");
-    let chosen = text(
-        &json!({"x": one(json!({"shell": "any", "op": "choose"}))}),
-        "x",
-    );
-    println!("chosen: {chosen}");
+    assert_eq!(token["form"], "Elevated");
+    let chosen = run(json!({"shell": "any", "op": "choose"})).unwrap_err();
+    println!("chosen under a user's token: {chosen}");
     assert!(
-        chosen.starts_with("pwsh 7.") && chosen.contains(r"\PowerShell\7\pwsh.exe"),
+        chosen.contains(r"\PowerShell\7\pwsh.exe is used by the system service only")
+            && chosen.contains(r"\powershell.exe is used by the system service only"),
         "{chosen}"
     );
 
+    let vet = |path: &Path| run(json!({"shell": "any", "op": "vet", "path": path}));
+    // A folder made at the drive's root: every user may change it.
     let root = Tree(PathBuf::from(format!(r"C:\etd-fw-vet-{}", tag())));
     fs::create_dir(&root.0).unwrap();
-    // A folder made at the drive's root: every user may add to it.
     let copy = root.0.join("powershell.exe");
     fs::copy(POWERSHELL, &copy).unwrap();
-    let link = root.0.join("linked");
-    junction(
-        &link,
-        Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0"),
-    );
-    let vet = |path: &Path| run(json!({"shell": "any", "op": "vet", "path": path}));
     let refused = vet(&copy).unwrap_err();
     println!("a copy in a folder users may write: {refused}");
     assert!(
         refused.contains("not protected from non-administrators"),
         "{refused}"
+    );
+    // A junction in a folder only administrators can change, to the real
+    // folder of Windows PowerShell.
+    let protected = Tree(PathBuf::from(format!(
+        r"C:\Program Files\etd-fw-vet-{}",
+        tag()
+    )));
+    fs::create_dir(&protected.0).unwrap();
+    let link = protected.0.join("linked");
+    junction(
+        &link,
+        Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0"),
     );
     let refused = vet(&link.join("powershell.exe")).unwrap_err();
     println!("through a junction: {refused}");
@@ -204,7 +210,7 @@ fn the_shell_is_found_by_fixed_paths_only() {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs = planted.clone();
     dirs.extend(std::env::split_paths(&path));
-    // SAFETY: no other thread of this test reads the environment yet.
+    // SAFETY: no other thread of this test reads the environment now.
     unsafe { std::env::set_var("PATH", std::env::join_paths(dirs).unwrap()) };
     std::env::set_current_dir(fakes.path()).unwrap();
     for shell in SHELLS {
@@ -214,7 +220,7 @@ fn the_shell_is_found_by_fixed_paths_only() {
         let expected = if shell == "pwsh" {
             r"\PowerShell\7\pwsh.exe"
         } else {
-            r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+            r"\WindowsPowerShell\v1.0\powershell.exe"
         };
         assert!(image.ends_with(expected), "{image}");
         assert!(!planted.iter().any(|dir| Path::new(&image).starts_with(dir)));
@@ -223,18 +229,6 @@ fn the_shell_is_found_by_fixed_paths_only() {
     for fake in remove {
         let _ = fs::remove_file(fake);
     }
-
-    // No candidate at all.
-    knobs("nopwsh,nopowershell");
-    let none = run(json!({"shell": "any", "op": "choose"})).unwrap_err();
-    println!("no candidate: {none}");
-    assert!(none.contains("PowerShell was not found"), "{none}");
-    knobs("nopwsh");
-    let second = text(
-        &json!({"x": one(json!({"shell": "any", "op": "choose"}))}),
-        "x",
-    );
-    assert!(second.starts_with("Windows PowerShell, "), "{second}");
 }
 
 fn diagnostics(shell: &str, options: &Value, module: Option<&Path>) -> Result<Value, String> {
@@ -284,10 +278,16 @@ fn summary(d: &Value) -> String {
     )
 }
 
-/// T-12, T-17 (first part) and T-18: what each shell runs with as the
-/// product starts it, and what each option is worth. With the user's own
-/// execution policy settings saying Bypass, the effective policy is still
-/// the argument's, and an unsigned script module is refused.
+/// T-12 and T-17 (first part): what each shell runs with as the product
+/// starts it, and what each option is worth, first as the runner is and
+/// then with the user's own execution policy settings saying Bypass (the
+/// registry value Windows PowerShell reads, and pwsh's configuration file
+/// in Documents with a policy section).
+///
+/// Windows PowerShell: the argument's policy stays in force and an unsigned
+/// script module is refused. pwsh: the user's file outranks the argument,
+/// which is one of the reasons it is not started under a user's token; it
+/// does not run under AllSigned at all.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn what_each_shell_runs_with() {
@@ -295,77 +295,96 @@ fn what_each_shell_runs_with() {
     let dir = tempfile::tempdir().unwrap();
     let module = dir.path().join("etdunsigned.psm1");
     fs::write(&module, "function Get-EtdUnsigned { 'ran' }\n").unwrap();
-
-    // The user's own settings say Bypass: the registry value Windows
-    // PowerShell reads, and pwsh's configuration file in Documents, with
-    // its policy section too.
     let documents = ps("[Environment]::GetFolderPath('MyDocuments')");
     let config_dir = Path::new(&documents).join("PowerShell");
     let config = config_dir.join("powershell.config.json");
-    let had_config = config.exists();
+    assert!(!config.exists(), "the runner has a pwsh configuration file");
     let _restore = Cleanup(vec![
         r"Remove-ItemProperty 'HKCU:\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell' -Name ExecutionPolicy -ErrorAction SilentlyContinue".into(),
-        if had_config {
-            String::new()
-        } else {
-            format!("Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue", config.display())
-        },
+        format!(
+            "Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
+            config.display()
+        ),
     ]);
     let mut failures = Vec::new();
-    for (label, bypass) in [
-        ("as the runner is", false),
-        ("with the user's settings saying Bypass", true),
-    ] {
+    for bypass in [false, true] {
+        let label = if bypass {
+            "with the user's settings saying Bypass"
+        } else {
+            "as the runner is"
+        };
         if bypass {
             ps(
                 r"New-Item 'HKCU:\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell' -Force | Out-Null; Set-ItemProperty 'HKCU:\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell' -Name ExecutionPolicy -Value Bypass",
             );
-            if !had_config {
-                fs::create_dir_all(&config_dir).unwrap();
-                fs::write(
-                    &config,
-                    r#"{"Microsoft.PowerShell:ExecutionPolicy":"Bypass","PowerShellPolicies":{"ScriptExecution":{"EnableScripts":true,"ExecutionPolicy":"Bypass"}}}"#,
-                )
-                .unwrap();
-            }
+            fs::create_dir_all(&config_dir).unwrap();
+            fs::write(
+                &config,
+                r#"{"Microsoft.PowerShell:ExecutionPolicy":"Bypass","PowerShellPolicies":{"ScriptExecution":{"EnableScripts":true,"ExecutionPolicy":"Bypass"}}}"#,
+            )
+            .unwrap();
         }
         for shell in SHELLS {
-            for options in [
-                json!({}),
-                json!({"policy": "RemoteSigned"}),
-                json!({"microsoft_only": false}),
-                json!({"microsoft_only": false, "policy": "RemoteSigned"}),
+            for (policy, microsoft_only) in [
+                ("AllSigned", true),
+                ("AllSigned", false),
+                ("RemoteSigned", true),
+                ("RemoteSigned", false),
             ] {
-                let product = options == json!({});
-                match diagnostics(shell, &options, Some(&module)) {
-                    Ok(d) => {
-                        println!("[{label}] {shell} {options}: {}", summary(&d));
-                        if product {
-                            if d["policy"] != "AllSigned" {
-                                failures.push(format!(
-                                    "[{label}] {shell}: effective policy {}",
-                                    d["policy"]
-                                ));
-                            }
-                            if d["module"] == "imported" {
-                                failures.push(format!(
-                                    "[{label}] {shell}: the unsigned module was imported"
-                                ));
-                            }
-                            if d["language"] != "FullLanguage" || d["autoload"] != "None" {
-                                failures.push(format!(
-                                    "[{label}] {shell}: {} {}",
-                                    d["language"], d["autoload"]
-                                ));
-                            }
-                        }
-                    }
+                let product = if shell == "pwsh" {
+                    (policy, microsoft_only) == ("RemoteSigned", false)
+                } else {
+                    (policy, microsoft_only) == ("AllSigned", true)
+                };
+                // The product's start is asked for with no options at all.
+                let options = if product {
+                    json!({})
+                } else {
+                    json!({"policy": policy, "microsoft_only": microsoft_only})
+                };
+                let mark = if product { " (the product's)" } else { "" };
+                let answer = diagnostics(shell, &options, Some(&module));
+                match &answer {
+                    Ok(d) => println!(
+                        "[{label}] {shell} {policy} microsoft_only={microsoft_only}{mark}: {}",
+                        summary(d)
+                    ),
+                    Err(e) => println!(
+                        "[{label}] {shell} {policy} microsoft_only={microsoft_only}{mark}: FAILED: {e}"
+                    ),
+                }
+                if !product {
+                    continue;
+                }
+                let d = match answer {
+                    Ok(d) => d,
                     Err(e) => {
-                        println!("[{label}] {shell} {options}: FAILED: {e}");
-                        if product {
-                            failures.push(format!("[{label}] {shell}: {e}"));
-                        }
+                        failures.push(format!("[{label}] {shell}: {e}"));
+                        continue;
                     }
+                };
+                if d["language"] != "FullLanguage" || d["autoload"] != "None" {
+                    failures.push(format!(
+                        "[{label}] {shell}: {} {}",
+                        d["language"], d["autoload"]
+                    ));
+                }
+                let expected = match (shell, bypass) {
+                    ("pwsh", false) => "RemoteSigned",
+                    // The finding of T-12: the user's file wins.
+                    ("pwsh", true) => "Bypass",
+                    _ => "AllSigned",
+                };
+                if d["policy"] != expected {
+                    failures.push(format!(
+                        "[{label}] {shell}: effective policy {}, expected {expected}",
+                        d["policy"]
+                    ));
+                }
+                if shell == "powershell" && d["module"] == "imported" {
+                    failures.push(format!(
+                        "[{label}] {shell}: the unsigned module was imported"
+                    ));
                 }
             }
         }
@@ -717,37 +736,29 @@ fn a_crash_starts_no_powershell_outside_the_service() {
     assert_eq!(one(json!({"shell": "any", "op": "pid"})), json!(0));
 }
 
-fn through_the_fallback(expected: &str) {
-    let rows = run(json!({"op": "firewall"})).unwrap();
-    let active = one(json!({"shell": "any", "op": "fallback"}));
-    println!("{} rows; {active}", rows.len());
-    assert!(!rows.is_empty());
-    assert!(
-        text(&json!({"x": active}), "x").starts_with(expected),
-        "{active}"
-    );
-    assert_ne!(one(json!({"shell": "any", "op": "pid"})), json!(0));
-}
-
-/// T-21, at the adapters: a build whose layout the child reports unreadable
-/// is served through pwsh, the product's way, with no request naming a
-/// shell.
+/// T-21 under a user's token: a build whose layout the child reports
+/// unreadable has no firewall cleanup, because neither shell is started
+/// there, and the error says so.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
-fn an_unreadable_layout_is_served_through_pwsh() {
+fn an_unreadable_layout_starts_no_powershell_under_a_user_s_token() {
     knobs("unlisted,unreadable");
-    through_the_fallback("PowerShell fallback (pwsh 7.");
+    let token = one(json!({"shell": "any", "op": "token"}));
+    assert_eq!(token["form"], "Elevated", "{token}");
+    let answer = run(json!({"op": "firewall"}));
+    println!("{answer:?}");
+    assert_eq!(reason(&answer), "fw_unavailable");
+    let message = answer.unwrap_err();
+    assert!(
+        message.contains("cannot be read reliably")
+            && message.contains("is used by the system service only"),
+        "{message}"
+    );
+    assert_eq!(one(json!({"shell": "any", "op": "pid"})), json!(0));
+    assert_eq!(one(json!({"shell": "any", "op": "fallback"})), Value::Null);
 }
 
-/// The same without a PowerShell 7 on the machine.
-#[test]
-#[ignore = "elevated disposable Windows CI runner only"]
-fn without_pwsh_it_is_windows_powershell() {
-    knobs("unlisted,unreadable,nopwsh");
-    through_the_fallback("PowerShell fallback (Windows PowerShell, ");
-}
-
-/// And with no shell at all cleanup is unavailable, and says why.
+/// And with no shell on the machine it says that.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn without_any_shell_cleanup_is_unavailable() {
@@ -762,9 +773,16 @@ fn without_any_shell_cleanup_is_unavailable() {
     );
 }
 
-/// Run this test binary's `name` as LocalSystem through a one-off scheduled
-/// task; its output.
-fn as_system(name: &str) -> String {
+/// Whether this process is the copy of the test that runs as LocalSystem.
+/// If it is not, that copy is run through a one-off scheduled task, its
+/// output is printed and its result is this test's.
+fn in_the_service(name: &str) -> bool {
+    if std::env::var("ETD_FW_AS_SYSTEM").is_ok() {
+        let token = one(json!({"shell": "any", "op": "token"}));
+        println!("token: {token}");
+        assert_eq!(token["form"], "System");
+        return true;
+    }
     let dir = tempfile::Builder::new()
         .prefix("etd-fw2-system-")
         .tempdir_in(r"C:\Windows\Temp")
@@ -819,40 +837,91 @@ fn as_system(name: &str) -> String {
         }
     }
     let _ = schtasks(&["/delete", "/f", "/tn", TASK]);
-    fs::read_to_string(&log).unwrap_or_default()
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    println!("{output}");
+    assert!(
+        output.contains(&format!("test {name} ... ok")),
+        "the run as LocalSystem failed"
+    );
+    false
 }
 
-/// Section 4.1 and T-21 in the service form: as LocalSystem a crash of the
-/// child leads to the fallback, and each shell lists the rules there.
+/// The product's way, with no request naming a shell: the rows come through
+/// the shell `expected` names.
+fn through_the_fallback(expected: &str) {
+    let rows = run(json!({"op": "firewall"})).unwrap();
+    let active = one(json!({"shell": "any", "op": "fallback"}));
+    println!("{} rows; {active}", rows.len());
+    assert!(!rows.is_empty());
+    assert!(
+        active.as_str().is_some_and(|a| a.starts_with(expected)),
+        "{active}"
+    );
+    assert_ne!(one(json!({"shell": "any", "op": "pid"})), json!(0));
+}
+
+/// T-21 in the system service: a build whose layout the child reports
+/// unreadable is served through pwsh.
+#[test]
+#[ignore = "elevated disposable Windows CI runner only"]
+fn the_system_service_serves_an_unreadable_layout_through_pwsh() {
+    if !in_the_service("the_system_service_serves_an_unreadable_layout_through_pwsh") {
+        return;
+    }
+    knobs("unlisted,unreadable");
+    through_the_fallback("PowerShell fallback (pwsh 7.");
+}
+
+/// The same without a PowerShell 7 on the machine.
+#[test]
+#[ignore = "elevated disposable Windows CI runner only"]
+fn the_system_service_uses_windows_powershell_without_pwsh() {
+    if !in_the_service("the_system_service_uses_windows_powershell_without_pwsh") {
+        return;
+    }
+    knobs("unlisted,unreadable,nopwsh");
+    through_the_fallback("PowerShell fallback (Windows PowerShell, ");
+}
+
+/// Section 4.1 in the system service: a crash of the child leads to the
+/// fallback too. Then each shell lists and deletes there, with nothing of a
+/// user's profile in its environment.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn the_system_service_falls_back_after_a_crash() {
-    if std::env::var("ETD_FW_AS_SYSTEM").is_err() {
-        let output = as_system("the_system_service_falls_back_after_a_crash");
-        println!("{output}");
-        assert!(
-            output.contains("system form: ok"),
-            "the run as LocalSystem failed"
-        );
+    if !in_the_service("the_system_service_falls_back_after_a_crash") {
         return;
     }
     knobs("unlisted,crashed");
-    let token = one(json!({"shell": "any", "op": "token"}));
-    println!("token: {token}");
-    assert_eq!(token["form"], "System");
     through_the_fallback("PowerShell fallback (pwsh 7.");
     for shell in SHELLS {
+        let tag = tag();
+        let id = format!("etd-fw2-{tag}-system");
+        let program = format!(r"C:\etd-fw2-{tag}\core.exe");
+        let name = format!("EasyTier {program} (Inbound)");
+        let _cleanup = Cleanup(vec![format!(
+            "Remove-NetFirewallRule -Name '{id}' -ErrorAction SilentlyContinue"
+        )]);
+        ps(&format!(
+            "New-NetFirewallRule -Name '{id}' -DisplayName '{name}' -Group 'etd-fw2' -Direction Inbound -Program '{program}' -Action Allow | Out-Null"
+        ));
         let rows = run(json!({"op": "firewall", "shell": shell})).unwrap();
+        assert!(rows.iter().any(|r| r["id"] == id.as_str()), "{shell}");
+        let removed = run(json!({
+            "op": "delete_firewall", "shell": shell, "id": id, "name": name,
+            "group": "etd-fw2", "program": program, "direction": "Inbound",
+        }))
+        .unwrap();
+        assert_eq!(removed, [json!("removed")], "{shell}");
         let d = diagnostics(shell, &json!({}), None).unwrap();
         println!(
-            "{shell} as LocalSystem: {} rows; {}",
+            "{shell} as LocalSystem: {} rows, one removed; {}",
             rows.len(),
             summary(&d)
         );
         let environment = d["environment"].to_string().to_uppercase();
         assert!(!environment.contains("USERPROFILE="), "{environment}");
     }
-    println!("system form: ok");
 }
 
 /// Where the workflow's Process Monitor judge finds its notes, if it runs.
@@ -868,11 +937,12 @@ fn last_pid() -> u64 {
         .unwrap_or(0)
 }
 
-/// T-16 and T-17 (second part): run by the workflow under HKCU COM plants
-/// that point at a DLL (`ETD_FW_PLANT_ROUND` names whose), with Process
-/// Monitor, which judges what each shell loaded. Each shell is started as
-/// the product starts it and without the signature policy; here each
-/// answers or fails closed.
+/// T-16, T-17 (second part) and T-18: run by the workflow under HKCU COM
+/// plants that point at a DLL (`ETD_FW_PLANT_ROUND` names whose), with
+/// Process Monitor, which lists what each shell loaded. Each shell is
+/// started under the runner's elevated token (where the product starts
+/// none) with its product options and without the signature policy; here
+/// each answers or fails closed.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn rows_under_plants() {
@@ -881,6 +951,7 @@ fn rows_under_plants() {
     for shell in SHELLS {
         for (variant, options) in [
             ("product", json!({})),
+            ("microsoft-only", json!({"microsoft_only": true})),
             ("unmitigated", json!({"microsoft_only": false})),
         ] {
             let answer = run(json!({"op": "firewall", "shell": shell, "options": options}));
@@ -893,6 +964,7 @@ fn rows_under_plants() {
                 "{}\t{shell}\t{variant}\t{}\t{answer}",
                 last_pid(),
                 variant == "product"
+                    && one(json!({"shell": shell, "op": "session_form"})) == json!(true)
             ));
             let _ = run(json!({"shell": shell, "op": "quiesce"}));
         }
@@ -1041,12 +1113,13 @@ fn plant(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
 /// T-10/T-11: with the user's Documents, AppData and Local AppData pointed
 /// at folders of the user's choosing (one through a junction), full of
 /// things a shell might pick up, and settings in HKCU's .NET Framework key:
-/// what each shell creates or changes there. Reads are judged from the
-/// Process Monitor capture the workflow takes around this test.
+/// what each shell creates or changes there under the runner's elevated
+/// token. What it reads is listed from the Process Monitor capture the
+/// workflow takes around this test.
 ///
 /// The rule (doc#27 section 5.2): a shell that writes or loads anything
 /// there as the product starts it is not started under a user's elevated
-/// token.
+/// token. This fails if the product would start one that does.
 #[test]
 #[ignore = "elevated disposable Windows CI runner only"]
 fn known_folders_the_user_redirected() {
@@ -1073,24 +1146,6 @@ fn known_folders_the_user_redirected() {
     ] {
         restore.set(NET_FRAMEWORK, name, ty, &data);
     }
-    // A profile directory as the session host has one: under ProgramData,
-    // for administrators only.
-    let profile_root = Tree(PathBuf::from(format!(r"C:\ProgramData\etd-fw2-{}", tag())));
-    let profile = profile_root.0.join("profile");
-    fs::create_dir_all(&profile).unwrap();
-    let acl = tool("icacls.exe")
-        .arg(&profile_root.0)
-        .args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F",
-            "*S-1-5-32-544:(OI)(CI)F",
-            "/T",
-        ])
-        .output()
-        .unwrap();
-    assert!(acl.status.success(), "{acl:?}");
-    run(json!({"shell": "any", "op": "profile", "path": profile})).unwrap();
     let mut pids = Vec::new();
     let mut report = Vec::new();
     let mut failures = Vec::new();
@@ -1099,11 +1154,7 @@ fn known_folders_the_user_redirected() {
         report.push(format!(
             "{shell}: started under a user's elevated token by the product: {session}"
         ));
-        for (variant, options, judged) in [
-            ("probe", json!({}), false),
-            ("product", json!({}), true),
-            ("profiled", json!({"no_startup_profile": false}), false),
-        ] {
+        for variant in ["probe", "product"] {
             let root = base.0.join(format!("{shell}-{variant}"));
             let (documents, roaming, local) = plant(&root);
             for (name, dir) in [
@@ -1121,24 +1172,24 @@ fn known_folders_the_user_redirected() {
             let before = snapshot(&root);
             let answer = if variant == "probe" {
                 // Where the folders are for the shell: the redirection took.
-                diagnostics(shell, &options, None).map(|d| {
+                diagnostics(shell, &json!({}), None).map(|d| {
                     format!(
                         "documents={} appdata={} local={} policy={}",
                         d["documents"], d["appdata"], d["local"], d["policy"]
                     )
                 })
             } else {
-                run(json!({"op": "firewall", "shell": shell, "options": options}))
+                run(json!({"op": "firewall", "shell": shell}))
                     .map(|rows| format!("{} rows", rows.len()))
             };
+            let judged = variant == "product" && session;
             pids.push(format!(
-                "{}\t{shell}\t{variant}\t{}\t{}",
+                "{}\t{shell}\t{variant}\t{judged}\t{}",
                 last_pid(),
-                judged && session,
                 root.display()
             ));
             let _ = run(json!({"shell": shell, "op": "quiesce"}));
-            // The start-up profile is written a while after start.
+            // What is written at the end of a shell is there by now.
             std::thread::sleep(Duration::from_secs(2));
             let after = snapshot(&root);
             let changed: Vec<String> = after
@@ -1149,7 +1200,7 @@ fn known_folders_the_user_redirected() {
             report.push(format!(
                 "{shell} {variant}: {answer:?}; created or changed: {changed:#?}"
             ));
-            if judged && session {
+            if judged {
                 if answer.is_err() {
                     failures.push(format!("{shell}: {answer:?}"));
                 }
@@ -1163,11 +1214,6 @@ fn known_folders_the_user_redirected() {
     }
     drop(restore);
     let report = report.join("\n");
-    let left: Vec<String> = snapshot(&profile)
-        .into_iter()
-        .map(|(path, stamp)| format!("{} ({stamp})", path.display()))
-        .collect();
-    let report = format!("{report}\nleft in the profile directory: {left:#?}");
     println!("{report}");
     if let Some(out) = pm_out() {
         fs::write(out.join("t11-writes.txt"), &report).unwrap();

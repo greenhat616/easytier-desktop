@@ -1439,10 +1439,6 @@ pub(super) fn ci_fallback(request: &Value) -> Result<Vec<Value>, WinError> {
                 .map(|()| Vec::new())
                 .map_err(WinError::invalid);
         }
-        "profile" => {
-            ps::set_profile(text("path").map(Into::into));
-            return Ok(Vec::new());
-        }
         "pid" => return Ok(vec![json!(ps::last_pid())]),
         "token" => {
             use crate::windows::token;

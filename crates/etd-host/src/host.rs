@@ -1430,14 +1430,14 @@ fn firewall_fallback_note(fallback: &str) -> String {
     format!("Firewall rules were handled through PowerShell on this Windows version: {fallback}")
 }
 
-/// The risk of the PowerShell fallback, for whoever reads doctor (doc#27
-/// section 5.3, human ruling msg#2390; the full text is in
-/// etd-sysfx-os/docs/platforms.md).
+/// What the PowerShell fallback means, for whoever reads doctor (doc#27
+/// section 5.3, human ruling msg#2390; the full text, and why the elevated
+/// session host does not use it, is in etd-sysfx-os/docs/platforms.md).
 #[cfg_attr(not(windows), allow(dead_code))]
 const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows \
-     version. PowerShell then runs with this host's rights. When the host is not the system \
-     service, it also reads and writes places that belong to your user account, so a program \
-     already running as you without administrator rights could use it to gain them.";
+     version, in the system service only. PowerShell then runs as SYSTEM: whoever can change \
+     PowerShell's own files or the machine-wide settings it reads, which takes an \
+     administrator, decides what it does.";
 
 pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -> Result<()> {
     ensure!(
@@ -1889,7 +1889,7 @@ mod doctor_tests {
         );
         let risk = lines.next().unwrap();
         assert!(
-            risk.starts_with("  ") && risk.contains("gain them"),
+            risk.starts_with("  ") && risk.contains("runs as SYSTEM"),
             "{risk}"
         );
         assert_eq!(lines.next(), None);

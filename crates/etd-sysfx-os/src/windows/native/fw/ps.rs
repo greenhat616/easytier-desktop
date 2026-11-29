@@ -21,9 +21,11 @@
 //! ours, usable or absent is decided by the host with the rules of the
 //! native path, and the registry is read by the host itself (section 4.4).
 //!
-//! What remains (section 5.2, written up in docs/platforms.md): in the
-//! session form the shell runs with the user's elevated token, and it reads
-//! and writes locations that user's other programs can change.
+//! Where it is used ([`Kind::session_form`], written up in
+//! docs/platforms.md): in the system service only. Under a user's elevated
+//! token both shells read and write locations that user's other programs
+//! choose, which the rule of section 5.2 does not allow; the CI workflow
+//! `windows-fw-fallback.yml` measures that on every run.
 use super::check::{Child, Job, wide};
 use super::verdict::{Field, Seen};
 use super::{Credential, ListError, MAX_TEXT, Stored, StoredValue, WinError, fault, reason};
@@ -36,7 +38,7 @@ use std::{
     io::{self, Read, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Component, Path, PathBuf, Prefix},
-    sync::{Arc, Mutex, PoisonError, RwLock, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 
@@ -78,9 +80,27 @@ impl Kind {
     /// session form). The rule of doc#27 section 5.2: a shell that writes or
     /// loads anything under known folders the user has redirected, with no
     /// tested switch that stops it, is not.
+    ///
+    /// Measured on Windows Server 2022 and 2025 (`windows_fw_fallback.rs`,
+    /// `known_folders_the_user_redirected` and `what_each_shell_runs_with`),
+    /// with Documents, AppData and Local AppData redirected in HKCU:
+    ///
+    /// - pwsh 7.6 reads `Documents\PowerShell\powershell.config.json`. An
+    ///   execution policy there outranks the `-ExecutionPolicy` argument,
+    ///   and a transcription policy there makes it write a transcript into
+    ///   a directory the file names. It creates
+    ///   `Local AppData\Microsoft\PowerShell`. No argument turns either off.
+    /// - Windows PowerShell 5.1 creates
+    ///   `Local AppData\Microsoft\Windows\PowerShell` (through a junction
+    ///   too) and opens `StartupProfileData-NonInteractive` there; signature
+    ///   checks create a `LocalLow` directory beside it. The runtime's
+    ///   `MultiCoreJitMinNumCpus` setting does not stop that.
+    ///
+    /// Neither process environment nor arguments change where Windows says
+    /// those folders are. So neither shell is used in the session form.
     const fn session_form(self) -> bool {
         match self {
-            Self::Pwsh | Self::WindowsPowerShell => true,
+            Self::Pwsh | Self::WindowsPowerShell => false,
         }
     }
     #[cfg(feature = "ci-test-fixtures")]
@@ -102,17 +122,29 @@ pub struct Options {
     pub microsoft_only: bool,
     /// The `-ExecutionPolicy` argument (T-12).
     pub policy: String,
-    /// Switch the runtime's start-up profile (multi-core JIT) off in the
-    /// environment (T-11).
-    pub no_startup_profile: bool,
 }
 impl Options {
+    /// As measured on Windows Server 2022 and 2025
+    /// (`what_each_shell_runs_with`):
+    ///
+    /// - Windows PowerShell runs with `AllSigned` (the modules it imports
+    ///   are signed by Windows, and it refuses an unsigned one whatever the
+    ///   user's own policy says) and loads Microsoft-signed images only.
+    /// - pwsh 7 cannot: under `AllSigned` it does not import its own
+    ///   modules without a prompt (their publisher is not among the trusted
+    ///   ones), and with the signature policy it does not start on Windows
+    ///   Server 2022. It runs with `RemoteSigned`, which lets local files
+    ///   run. What it imports is named by absolute paths that [`vet`]
+    ///   covers or that are in System32.
     pub(super) fn of(kind: Kind) -> Self {
         match kind {
-            Kind::Pwsh | Kind::WindowsPowerShell => Self {
+            Kind::Pwsh => Self {
+                microsoft_only: false,
+                policy: "RemoteSigned".into(),
+            },
+            Kind::WindowsPowerShell => Self {
                 microsoft_only: true,
                 policy: "AllSigned".into(),
-                no_startup_profile: true,
             },
         }
     }
@@ -271,7 +303,7 @@ pub(super) fn choose(form: HostToken, crashed: bool) -> Result<Shell, String> {
         };
         if form != HostToken::System && !kind.session_form() {
             refused.push(format!(
-                "{} is not used outside the system service",
+                "{} is used by the system service only (under a user's token it reads and writes folders the user chooses)",
                 exe.display()
             ));
             continue;
@@ -547,42 +579,9 @@ pub(super) fn vet(exe: &Path) -> Result<(), String> {
 
 // ---- The environment (section 4.3) ----
 
-/// The protected, empty directory an elevated host that is not SYSTEM gives
-/// the shell as its profile: `<session root>\profile`, set by the session
-/// host before it serves.
-static PROFILE: RwLock<Option<PathBuf>> = RwLock::new(None);
-
-pub(in crate::windows) fn set_profile(profile: Option<PathBuf>) {
-    *PROFILE.write().unwrap_or_else(PoisonError::into_inner) = profile;
-}
-
-/// The variables that say where the profile is, pointing at `profile`.
-fn profile_variables(profile: &Path) -> Result<Vec<(String, OsString)>, String> {
-    let chain = chain(profile)?;
-    let drive = chain[0].to_string_lossy().trim_end_matches('\\').to_owned();
-    let rest = profile
-        .strip_prefix(&chain[0])
-        .map_err(|_| "it is not an absolute path".to_owned())?;
-    let mut home = OsString::from("\\");
-    home.push(rest.as_os_str());
-    let full = profile.as_os_str().to_owned();
-    Ok(vec![
-        ("APPDATA".into(), full.clone()),
-        ("HOMEDRIVE".into(), drive.into()),
-        ("HOMEPATH".into(), home),
-        ("LOCALAPPDATA".into(), full.clone()),
-        ("USERPROFILE".into(), full),
-    ])
-}
-
 /// The whole environment of the shell: nothing of the host's own is passed
-/// on. `profile`: the directory the profile variables point at, already
-/// verified.
-fn environment(
-    shell: &Shell,
-    system32: &Path,
-    profile: Option<&Path>,
-) -> Result<Vec<(String, OsString)>, String> {
+/// on, and no variable says where a profile is.
+fn environment(shell: &Shell, system32: &Path) -> Result<Vec<(String, OsString)>, String> {
     let root = system32
         .parent()
         .ok_or_else(|| "the system directory has no parent".to_owned())?;
@@ -614,48 +613,9 @@ fn environment(
         ("TMP".into(), root.join("Temp").into_os_string()),
         ("windir".into(), root.as_os_str().to_owned()),
     ];
-    if shell.options.no_startup_profile {
-        // Both shells record a start-up profile for the JIT under the
-        // user's local application data, wherever HKCU says that is. The
-        // runtime does that only on a machine with at least this many
-        // processors (a hexadecimal number): never.
-        for name in [
-            "COMPlus_MultiCoreJitMinNumCpus",
-            "DOTNET_MultiCoreJitMinNumCpus",
-        ] {
-            variables.push((name.into(), "7FFFFFFF".into()));
-        }
-    }
-    if let Some(profile) = profile {
-        variables.extend(profile_variables(profile)?);
-    }
     // CreateProcessW wants the block sorted without regard to case.
     variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
     Ok(variables)
-}
-
-/// The profile directory for the shell of a host of `form`, verified: only
-/// an elevated host that is not SYSTEM has one. A directory that is set and
-/// missing is no profile (an administrator's command over the service
-/// layout, which has no session tree); one that exists must be protected,
-/// or the shell is not started.
-fn profile_for(form: HostToken) -> Result<Option<PathBuf>, String> {
-    if form != HostToken::Elevated {
-        return Ok(None);
-    }
-    let Some(profile) = PROFILE
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-    else {
-        return Ok(None);
-    };
-    match std::fs::symlink_metadata(&profile) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        _ => vet_path(&profile, false)
-            .map(|()| Some(profile.clone()))
-            .map_err(|why| format!("the profile directory {}: {why}", profile.display())),
-    }
 }
 
 fn block(variables: &[(String, OsString)]) -> Vec<u16> {
@@ -719,7 +679,7 @@ fn encoded(script: &str) -> String {
 /// (a file name cannot).
 fn command_line(shell: &Shell) -> String {
     format!(
-        "\"{}\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy {} -EncodedCommand {}",
+        "\"{}\" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy {} -EncodedCommand {}",
         shell.exe.display(),
         shell.options.policy,
         encoded(&script())
@@ -888,10 +848,8 @@ fn start(shell: &Shell, job: &Arc<Job>) -> Result<Process, WinError> {
         STARTUPINFOEXW,
     };
     use ::windows::core::{PCWSTR, PWSTR};
-    let form = crate::windows::token::host_token()?;
     let system32 = system32().map_err(failed)?;
-    let profile = profile_for(form).map_err(failed)?;
-    let variables = environment(shell, &system32, profile.as_deref()).map_err(failed)?;
+    let variables = environment(shell, &system32).map_err(failed)?;
     let io = |e: io::Error| failed(format_args!("PowerShell could not be started: {e}"));
 
     let (input_read, input_write) = io::pipe().map_err(io)?;
@@ -1140,7 +1098,12 @@ impl Process {
             String::from_utf8_lossy(&self.errors.lock().unwrap_or_else(PoisonError::into_inner))
                 .trim()
                 .to_owned();
-        let first = text.lines().next().unwrap_or("").trim();
+        // Not the marker of a serialized error stream.
+        let first = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("#< CLIXML"))
+            .unwrap_or("");
         match (exit, first) {
             (None, _) => failed(format_args!(
                 "{}; and PowerShell could not be confirmed ended",
@@ -1428,7 +1391,7 @@ pub(super) fn ci_request(shell: &Shell, request_: &Value) -> Result<Vec<Value>, 
 
 /// CI only: the candidate of `kind`, vetted like any, whatever the order,
 /// with the product's options unless `spec` names others
-/// (`microsoft_only`, `policy`, `no_startup_profile`).
+/// (`microsoft_only`, `policy`).
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci_shell(kind: Kind, spec: &Value) -> Result<Shell, String> {
     let mut options = Options::of(kind);
@@ -1437,9 +1400,6 @@ pub(super) fn ci_shell(kind: Kind, spec: &Value) -> Result<Shell, String> {
     }
     if let Some(policy) = spec["policy"].as_str() {
         options.policy = policy.to_owned();
-    }
-    if let Some(on) = spec["no_startup_profile"].as_bool() {
-        options.no_startup_profile = on;
     }
     for candidate in candidates().into_iter().flatten() {
         let (found, exe) = candidate;
@@ -1546,17 +1506,15 @@ mod tests {
             Kind::WindowsPowerShell,
             r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         );
-        let variables = environment(&old, system32, None).unwrap();
+        let variables = environment(&old, system32).unwrap();
         let mut names: Vec<&str> = variables.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         assert_eq!(
             names,
             [
-                "COMPlus_MultiCoreJitMinNumCpus",
                 "CORECLR_ENABLE_PROFILING",
                 "COR_ENABLE_PROFILING",
                 "ComSpec",
-                "DOTNET_MultiCoreJitMinNumCpus",
                 "POWERSHELL_TELEMETRY_OPTOUT",
                 "POWERSHELL_UPDATECHECK",
                 "PSModuleAnalysisCachePath",
@@ -1579,20 +1537,15 @@ mod tests {
         assert_eq!(value(&variables, "TEMP").unwrap(), r"C:\Windows\Temp");
 
         let new = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
-        let profile = Path::new(r"C:\ProgramData\EasyTierDesk\sessions\S-1-5-21-1\profile");
-        let variables = environment(&new, system32, Some(profile)).unwrap();
+        let variables = environment(&new, system32).unwrap();
         assert_eq!(
             value(&variables, "PSModulePath").unwrap(),
             r"C:\Program Files\PowerShell\7\Modules;C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
         );
-        for name in ["APPDATA", "LOCALAPPDATA", "USERPROFILE"] {
-            assert_eq!(value(&variables, name).unwrap(), profile.as_os_str());
+        // Nothing says where a profile is.
+        for name in ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOMEPATH"] {
+            assert!(value(&variables, name).is_none(), "{name}");
         }
-        assert_eq!(value(&variables, "HOMEDRIVE").unwrap(), "C:");
-        assert_eq!(
-            value(&variables, "HOMEPATH").unwrap(),
-            r"\ProgramData\EasyTierDesk\sessions\S-1-5-21-1\profile"
-        );
         let sorted: Vec<String> = variables
             .iter()
             .map(|(n, _)| n.to_ascii_uppercase())
@@ -1609,14 +1562,18 @@ mod tests {
 
     #[test]
     fn the_command_line_is_fixed_and_fits() {
-        let mut new = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
+        let new = shell(Kind::Pwsh, r"C:\Program Files\PowerShell\7\pwsh.exe");
         let line = command_line(&new);
         assert!(line.starts_with(
-            "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy AllSigned -EncodedCommand "
+            "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -ExecutionPolicy RemoteSigned -EncodedCommand "
         ));
-        new.options.no_startup_profile = false;
-        let variables = environment(&new, Path::new(r"C:\Windows\System32"), None).unwrap();
-        assert!(value(&variables, "DOTNET_MultiCoreJitMinNumCpus").is_none());
+        let old = shell(
+            Kind::WindowsPowerShell,
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        );
+        assert!(command_line(&old).contains(" -ExecutionPolicy AllSigned -EncodedCommand "));
+        assert!(Options::of(Kind::WindowsPowerShell).microsoft_only);
+        assert!(!Options::of(Kind::Pwsh).microsoft_only);
         // CreateProcessW takes 32767 characters; a long path fits too.
         assert!(line.len() + 260 < 32767, "{}", line.len());
         let script = script();

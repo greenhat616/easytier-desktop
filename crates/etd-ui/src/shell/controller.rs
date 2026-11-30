@@ -4,11 +4,17 @@
 mod notify;
 mod pro;
 mod rooms;
+mod settings;
 mod simple;
 use crate::i18n::t;
 use etd_app::ui_prefs::UiMode;
 
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use etd_app::launcher_session::{HostChoice, HostChoiceFile, UiElevation};
@@ -80,6 +86,8 @@ pub struct UiController {
     pub model: Entity<UiModel>,
     bridge: AppBridge,
     installer: Arc<dyn ServiceInstaller>,
+    desktop_platform: Rc<RefCell<Arc<dyn super::platform::DesktopPlatform>>>,
+    startup_reconnect: Rc<Cell<settings::StartupReconnect>>,
     cleaner: Rc<RefCell<Option<Arc<dyn SessionCleaner>>>>,
     choice_file: Rc<RefCell<Option<HostChoiceFile>>>,
     runtime: Rc<RefCell<Option<AppRuntime>>>,
@@ -137,6 +145,9 @@ impl UiController {
             ui.simple_instance = prefs.simple_instance.map(|id| InstanceId(id.to_string()));
             ui.pick_on_entry = ui.simple_instance.is_none();
             ui.disconnect_on_exit = prefs.disconnect_on_exit;
+            ui.launch_at_login = prefs.launch_at_login;
+            ui.reconnect_on_start = prefs.reconnect_at_boot;
+            ui.member_notifications = prefs.member_notifications;
             ui.service_installed =
                 crate::composition::installed_service_binary().is_some_and(|p| p.is_file());
         }
@@ -159,6 +170,8 @@ impl UiController {
             model,
             bridge: bridge.clone(),
             installer,
+            desktop_platform: Rc::new(RefCell::new(Arc::new(super::platform::UnavailableDesktop))),
+            startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
             runtime: Rc::new(RefCell::new(runtime)),
@@ -220,6 +233,7 @@ impl UiController {
             controller.connect_if_idle(cx);
         }
         controller.sync_simple(cx);
+        controller.begin_startup_reconnect(cx);
 
         Ok(controller)
     }
@@ -252,6 +266,8 @@ impl UiController {
             model,
             bridge,
             installer,
+            desktop_platform: Rc::new(RefCell::new(Arc::new(super::platform::UnavailableDesktop))),
+            startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
             runtime: Rc::new(RefCell::new(runtime)),
@@ -291,6 +307,7 @@ impl UiController {
 
         self.sync_simple(cx);
         self.observe_rooms(cx);
+        self.maybe_startup_reconnect(cx);
         if let Some(summary) =
             maybe_summary.filter(|_| self.model.read(cx).mode != Some(UiMode::Simple))
         {
@@ -338,6 +355,7 @@ impl UiController {
             m.host_choice = choice;
             cx.notify();
         });
+        self.maybe_startup_reconnect(cx);
         self
     }
 
@@ -387,11 +405,15 @@ impl UiController {
         if matches!(
             self.model.read(cx).install_status,
             Some(InstallStatus::InProgress)
+        ) || matches!(
+            self.model.read(cx).uninstall_status,
+            Some(InstallStatus::InProgress)
         ) {
             return;
         }
         self.model.update(cx, |m, cx| {
             m.install_status = Some(InstallStatus::InProgress);
+            m.uninstall_status = None;
             cx.notify();
         });
 

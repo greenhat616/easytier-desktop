@@ -36,6 +36,17 @@ pub enum InstallStatus {
     Failed(crate::i18n::Diagnostic),
 }
 
+/// S4 subpages, with an explicit reverse navigation to the root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Root,
+    Name,
+    Servers,
+    Service,
+    Cleanup,
+}
+
 /// Typed result of the session cleanup, localized when displayed.
 #[derive(Debug, Clone)]
 pub enum CleanupStatus {
@@ -56,6 +67,8 @@ pub struct UiModel {
     pub onboarding_mode: etd_app::ui_prefs::UiMode,
     pub choosing_privilege: bool,
     pub simple_settings: bool,
+    pub settings_page: SettingsPage,
+    pub(crate) settings_returning: bool,
     /// Verified connected room names, newest first.
     pub recent_rooms: Vec<String>,
     pub first_connect_tip: bool,
@@ -68,6 +81,13 @@ pub struct UiModel {
     pub service_installed: bool,
     pub language: etd_app::ui_prefs::LanguagePreference,
     pub disconnect_on_exit: bool,
+    pub launch_at_login: bool,
+    pub reconnect_on_start: bool,
+    pub member_notifications: bool,
+    pub settings_platform_busy: bool,
+    pub settings_platform_error: Option<crate::i18n::Diagnostic>,
+    pub uninstall_status: Option<InstallStatus>,
+    pub confirm_service_uninstall: bool,
     pub is_elevated: bool,
     pub tray_available: bool,
     pub keep_window_notice: bool,
@@ -95,6 +115,8 @@ impl UiModel {
             onboarding_mode: etd_app::ui_prefs::UiMode::Simple,
             choosing_privilege: false,
             simple_settings: false,
+            settings_page: SettingsPage::Root,
+            settings_returning: false,
             recent_rooms: Vec::new(),
             first_connect_tip: false,
             simple_instance: None,
@@ -103,6 +125,13 @@ impl UiModel {
             service_installed: false,
             language: Default::default(),
             disconnect_on_exit: false,
+            launch_at_login: false,
+            reconnect_on_start: false,
+            member_notifications: false,
+            settings_platform_busy: false,
+            settings_platform_error: None,
+            uninstall_status: None,
+            confirm_service_uninstall: false,
             is_elevated,
             tray_available: false,
             keep_window_notice: false,

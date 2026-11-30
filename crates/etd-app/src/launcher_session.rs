@@ -444,4 +444,12 @@ impl HostChoiceFile {
         }
         std::fs::write(&self.path, choice.as_str())
     }
+
+    /// Forget only this UI's saved host form, e.g. following service removal.
+    pub fn clear(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
 }

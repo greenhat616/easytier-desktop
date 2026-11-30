@@ -746,6 +746,7 @@ pub fn fluent_switch(
         checked,
         disabled,
         content_first: false,
+        show_label: true,
         on_change: Box::new(on_change),
     }
     .into_any_element()
@@ -768,6 +769,29 @@ pub fn settings_switch(
         checked,
         disabled,
         content_first: true,
+        show_label: true,
+        on_change: Box::new(on_change),
+    }
+    .into_any_element()
+}
+
+/// A compact SettingsCard already displays the setting title and description.
+/// Keep that title as the switch's accessible name without drawing it twice.
+#[inline(never)]
+pub fn settings_card_switch(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    checked: bool,
+    disabled: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    FluentSwitch {
+        id: id.into(),
+        label: title.into(),
+        checked,
+        disabled,
+        content_first: true,
+        show_label: false,
         on_change: Box::new(on_change),
     }
     .into_any_element()
@@ -783,6 +807,7 @@ struct FluentSwitch {
     disabled: bool,
     /// Content before the switch, as in a SettingsCard.
     content_first: bool,
+    show_label: bool,
     on_change: SwitchHandler,
 }
 
@@ -919,15 +944,15 @@ impl RenderOnce for FluentSwitch {
                     .child(track)
                     .children(focus_visual(focus.is_focused(window), window, cx)),
             )
-            .child(
+            .children(self.show_label.then(|| {
                 div()
                     .text_color(if disabled {
                         cx.theme().muted_foreground
                     } else {
                         cx.theme().foreground
                     })
-                    .child(label),
-            )
+                    .child(label)
+            }))
     }
 }
 

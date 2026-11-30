@@ -271,6 +271,7 @@ impl UiController {
         force_fresh: bool,
         cx: &mut App,
     ) {
+        self.cancel_startup_reconnect();
         let model = self.model.read(cx);
         let Some(host) = model.simple_host() else {
             return;
@@ -591,6 +592,85 @@ mod tests {
             None
         }
         fn remove(&mut self) {}
+    }
+
+    #[gpui_kit::test]
+    fn manual_join_cancels_startup_and_service_removal_clears_room_ownership(
+        cx: &mut TestAppContext,
+    ) {
+        use super::super::settings::StartupReconnect;
+        use etd_app::launcher_session::{HostChoice, UiElevation};
+        struct RemovedService;
+        impl crate::composition::ServiceInstaller for RemovedService {
+            fn install(&self) -> Result<(), crate::i18n::Diagnostic> {
+                panic!("unexpected installation")
+            }
+            fn uninstall(&self) -> Result<(), crate::i18n::Diagnostic> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = UiPreferencesStore::new(dir.path().join("prefs.json"));
+        let old = etd_app::new_instance_id();
+        let old_uuid = old.as_str().parse().unwrap();
+        file.save(&UiPreferences {
+            simple_instance: Some(old_uuid),
+            simple_owned_instance: Some(old_uuid),
+            reconnect_at_boot: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let ctrl = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            theme::load_preferences(Some(file.clone()), cx);
+            let (commands, received) = async_channel::unbounded();
+            let (_, states) = async_channel::bounded(1);
+            let ctrl = UiController::new_for_window(
+                etd_app::AppBridge { commands, states },
+                None,
+                Box::new(TestTray),
+                std::sync::Arc::new(RemovedService),
+                false,
+                std::rc::Rc::new(|_| {}),
+                cx,
+            );
+            ctrl.model.update(cx, |model, _| {
+                model.mode = Some(UiMode::Simple);
+                model.service_installed = true;
+                model.host_choice = Some(HostChoice::Service);
+                model.ui_elevation = Some(UiElevation::Limited);
+                model.simple_instance = Some(old);
+                model.reconnect_on_start = true;
+            });
+            ctrl.begin_startup_reconnect(cx);
+            assert!(ctrl.startup_reconnect.get() == StartupReconnect::Waiting);
+            ctrl.join_room(
+                SimpleView::new_room("manual".into(), "computer".into()),
+                None,
+                false,
+                cx,
+            );
+            assert!(ctrl.startup_reconnect.get() == StartupReconnect::Done);
+            assert!(
+                std::iter::from_fn(|| received.try_recv().ok())
+                    .any(|cmd| matches!(cmd, UserCommand::ConnectSimple { .. }))
+            );
+            ctrl.confirm_service_removal(true, cx);
+            ctrl.request_service_uninstall(cx);
+            ctrl
+        });
+        cx.run_until_parked();
+        let saved = file.load().unwrap();
+        assert_eq!(saved.simple_instance, None);
+        assert_eq!(saved.simple_owned_instance, None);
+        assert!(!saved.reconnect_at_boot);
+        cx.update(|cx| {
+            let m = ctrl.model.read(cx);
+            assert!(!m.service_installed);
+            assert_eq!(m.simple_instance, None);
+            assert_eq!(m.host_choice, Some(HostChoice::ElevatedSession));
+        });
     }
 
     #[gpui_kit::test]

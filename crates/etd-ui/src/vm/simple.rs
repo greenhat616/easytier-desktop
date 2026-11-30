@@ -13,6 +13,19 @@ pub(crate) fn other_member_ipv4(node: &etd_contract::v1::Node) -> Option<std::ne
 
 impl UiModel {
     pub(crate) fn simple_host(&self) -> Option<HostMode> {
+        // A successful removal is authoritative for service availability.
+        // The last service handshake may still be displayed while its
+        // transport notices the service has stopped.
+        if !self.service_installed
+            && matches!(
+                self.uninstall_status,
+                Some(super::model::InstallStatus::Succeeded)
+            )
+        {
+            return (self.host_choice
+                == Some(etd_app::launcher_session::HostChoice::ElevatedSession))
+            .then_some(HostMode::ElevatedSession);
+        }
         etd_app::simple::vm::simple_host_mode(&self.store, self.service_installed, self.host_choice)
     }
 

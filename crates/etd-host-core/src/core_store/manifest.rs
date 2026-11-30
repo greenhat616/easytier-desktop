@@ -6,7 +6,7 @@ use etd_contract::{
     HostMode,
     v1::{CoreEntry, CoreSupport},
 };
-use etd_core_api::{CoreDescriptor, CoreDriver};
+use etd_core_api::{CoreDescriptor, CoreDriver, Privilege};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -298,12 +298,26 @@ impl CoreStore for ManifestCoreStore {
         let mut cores = Vec::new();
         for entry in manifest.cores {
             let support = self.support(&entry).await;
+            let config_capabilities = if support == CoreSupport::Profiled {
+                let privilege = if self.mode == HostMode::User {
+                    Privilege::User
+                } else {
+                    Privilege::System
+                };
+                self.driver
+                    .config_capabilities(&entry.descriptor(), privilege)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             cores.push(CoreEntry {
                 version: entry.version,
                 proto_revision: entry.proto_revision,
                 sha256: entry.sha256,
                 support: support as i32,
-                config_capabilities: Vec::new(),
+                config_capabilities,
             });
         }
         Ok(cores)

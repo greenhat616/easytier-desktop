@@ -147,6 +147,179 @@ fn dhcp_with_listeners() {
 }
 
 #[test]
+fn extended_rows_parse_back_with_exact_presence_and_u64_limits() {
+    use etd_contract::v1::StringList;
+    let mut spec = dhcp();
+    spec.dhcp_ipv4_cidr = Some("10.144.144.0/24".into());
+    spec.stun_servers = Some(StringList::default());
+    spec.stun_servers_v6 = Some(StringList::default());
+    spec.tcp_stun_servers = Some(StringList::default());
+    spec.relay_network_whitelist = Some(StringList::default());
+    let flags = spec.flags.get_or_insert_with(Default::default);
+    flags.foreign_relay_bps_limit = Some(u64::MAX - 1);
+    flags.instance_recv_bps_limit = Some(0);
+    flags.multi_thread_count = Some(3);
+    let mut ctx = ctx(spec);
+    let launch = plan(&ctx, Platform::Windows);
+    let loaded = TomlConfigLoader::new_from_str(&toml_of(&launch)).unwrap();
+    assert!(loaded.get_dhcp_config().enabled());
+    assert_eq!(loaded.get_stun_servers(), Some(vec![]));
+    assert_eq!(loaded.get_stun_servers_v6(), Some(vec![]));
+    assert_eq!(loaded.get_tcp_stun_servers(), Some(vec![]));
+    let flags = loaded.get_flags();
+    assert_eq!(flags.foreign_relay_bps_limit, u64::MAX - 1);
+    assert_eq!(flags.instance_recv_bps_limit, 0);
+    assert_eq!(flags.multi_thread_count, 3);
+    assert_eq!(flags.relay_network_whitelist, "");
+    assert_eq!(
+        loaded
+            .get_dhcp_config()
+            .cidr()
+            .map(|cidr| cidr.to_string())
+            .as_deref(),
+        Some("10.144.144.0/24")
+    );
+
+    let spec = &mut ctx.inputs.spec;
+    spec.stun_servers = Some(StringList {
+        values: vec!["stun.example.invalid:3478".into()],
+    });
+    spec.stun_servers_v6 = Some(StringList {
+        values: vec!["[2001:db8::1]:3478".into()],
+    });
+    spec.tcp_stun_servers = Some(StringList {
+        values: vec!["tcp.example.invalid:3478".into()],
+    });
+    spec.relay_network_whitelist = Some(StringList {
+        values: vec!["room*".into(), "work".into()],
+    });
+    let flags = spec.flags.as_mut().unwrap();
+    flags.lazy_p2p = true;
+    flags.need_p2p = true;
+    flags.prefer_peer_relay = true;
+    flags.disable_relay_kcp = true;
+    flags.disable_relay_quic = true;
+    flags.enable_relay_foreign_network_kcp = true;
+    flags.enable_relay_foreign_network_quic = true;
+    let loaded = TomlConfigLoader::new_from_str(&toml_of(&plan(&ctx, Platform::Windows))).unwrap();
+    assert_eq!(
+        loaded.get_stun_servers(),
+        Some(vec!["stun.example.invalid:3478".into()])
+    );
+    assert_eq!(
+        loaded.get_stun_servers_v6(),
+        Some(vec!["[2001:db8::1]:3478".into()])
+    );
+    assert_eq!(
+        loaded.get_tcp_stun_servers(),
+        Some(vec!["tcp.example.invalid:3478".into()])
+    );
+    let flags = loaded.get_flags();
+    assert_eq!(flags.relay_network_whitelist, "room* work");
+    assert!(flags.lazy_p2p && flags.need_p2p && flags.prefer_peer_relay);
+    assert!(
+        flags.disable_relay_kcp
+            && flags.disable_relay_quic
+            && flags.enable_relay_foreign_network_kcp
+            && flags.enable_relay_foreign_network_quic
+    );
+}
+
+#[test]
+fn proxy_network_mapping_and_extended_flags_round_trip() {
+    use etd_contract::v1::{ProxyNetwork, ProxyNetworks};
+    let mut spec = basic();
+    spec.proxy_networks = Some(ProxyNetworks {
+        values: vec![ProxyNetwork {
+            cidr: "10.1.0.0/24".into(),
+            mapped_cidr: Some("10.2.0.0/24".into()),
+        }],
+    });
+    let flags = spec.flags.get_or_insert_with(Default::default);
+    flags.default_protocol = Some("udp".into());
+    flags.encryption_algorithm = Some("chacha20-poly1305".into());
+    flags.p2p_only = true;
+    flags.disable_relay_data = true;
+    flags.disable_kcp_input = true;
+    flags.disable_quic_input = true;
+    flags.enable_udp_fec = true;
+    flags.enable_udp_fec_kcp = true;
+    flags.enable_udp_fec_quic = true;
+    let launch = plan(&ctx(spec), Platform::Linux);
+    let loaded = TomlConfigLoader::new_from_str(&toml_of(&launch)).unwrap();
+    let proxies = loaded.get_proxy_cidrs();
+    assert_eq!(proxies.len(), 1);
+    assert_eq!(proxies[0].cidr.to_string(), "10.1.0.0/24");
+    assert_eq!(
+        proxies[0]
+            .mapped_cidr
+            .map(|cidr| cidr.to_string())
+            .as_deref(),
+        Some("10.2.0.0/24")
+    );
+    let flags = loaded.get_flags();
+    assert_eq!(flags.default_protocol, "udp");
+    assert_eq!(flags.encryption_algorithm, "chacha20");
+    assert!(
+        flags.p2p_only
+            && flags.disable_relay_data
+            && flags.disable_kcp_input
+            && flags.disable_quic_input
+            && flags.enable_udp_fec
+            && flags.enable_udp_fec_kcp
+            && flags.enable_udp_fec_quic
+    );
+}
+
+#[test]
+fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
+    use easytier_core::config::normalize_secure_mode_config;
+    use easytier_proto::common::SecureModeConfig;
+    use etd_contract::v1::{CredentialJoin, SecureMode, secure_mode::KeySource};
+    let keys = normalize_secure_mode_config(SecureModeConfig {
+        enabled: true,
+        local_private_key: None,
+        local_public_key: None,
+    })
+    .unwrap();
+    let mut spec = basic();
+    spec.network_secret = Some(String::new());
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::Credential(CredentialJoin {
+            secret: keys.local_private_key.clone(),
+            secret_set: false,
+        })),
+    });
+    // Pure renderer coverage for a locked row: the production planner must
+    // still reject it until the host-side publication proof is complete.
+    let ctx = ctx(spec);
+    assert!(matches!(
+        plan_for(&ctx, Platform::Windows),
+        Err(etd_core_api::CoreError::FeatureRejected { .. })
+    ));
+    let settings = etd_core_easytier::plan::spec::Settings::from_spec(&ctx.inputs.spec).unwrap();
+    let text = etd_core_easytier::plan::spec::render_toml(
+        &settings,
+        &ctx.instance,
+        Platform::Windows,
+        &ctx.inputs.interface_name,
+    )
+    .unwrap();
+    let loaded =
+        TomlConfigLoader::new_from_str(&text).expect("upstream accepts credential-mode TOML");
+    assert!(
+        loaded
+            .get_network_identity()
+            .network_secret
+            .is_none_or(|value| value.is_empty())
+    );
+    let secure = loaded.get_secure_mode().unwrap();
+    // Do not print either side of a failed comparison.
+    assert!(secure.local_private_key == keys.local_private_key);
+    assert!(secure.local_public_key == keys.local_public_key);
+}
+
+#[test]
 fn full_spec() {
     let plan = snapshot("full_linux", full(), Platform::Linux);
     let loaded = TomlConfigLoader::new_from_str(&toml_of(&plan)).unwrap();

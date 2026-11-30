@@ -314,7 +314,7 @@ pub(crate) async fn plan_generation(
         .deps
         .core
         .plan_launch(&lctx)
-        .map_err(PlanFailure::Core)?;
+        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
     let effects = generation_effects(ctx, &lctx, &launch)?;
     Ok(PlannedGeneration {
         generation: GenerationPlan {
@@ -353,7 +353,7 @@ pub(crate) async fn replay(
         .deps
         .core
         .plan_launch(&lctx)
-        .map_err(PlanFailure::Core)?;
+        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
     let expected = generation_effects(ctx, &lctx, &launch)?;
     if !same_effects(&expected, stored) {
         return Err(PlanFailure::Replay(
@@ -366,6 +366,40 @@ pub(crate) async fn replay(
         ));
     }
     Ok(launch)
+}
+
+fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
+    let mut secrets = super::logs::Secrets::default();
+    secrets.remember(spec);
+    let stable_feature = |value: String| {
+        if !secrets.key_material
+            || etd_contract::configured_capabilities(spec).contains(&value.as_str())
+        {
+            value
+        } else {
+            "kernel.configuration".into()
+        }
+    };
+    PlanFailure::Core(match error {
+        CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
+        CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
+            feature: stable_feature(feature),
+            reason: secrets.redact(&reason),
+        },
+        CoreError::UnmodelledEffects { features } => CoreError::UnmodelledEffects {
+            features: features.into_iter().map(stable_feature).collect(),
+        },
+        CoreError::GuardUnavailable(guard) => CoreError::GuardUnavailable(guard),
+        CoreError::NoProfile { version } => CoreError::NoProfile {
+            version: if secrets.key_material {
+                "unavailable".into()
+            } else {
+                version
+            },
+        },
+        _ if secrets.key_material => CoreError::Unsupported("kernel planning failed".into()),
+        other => other,
+    })
 }
 
 fn same_effects(expected: &[EffectIntent], stored: &StoredGeneration) -> bool {
@@ -387,26 +421,301 @@ fn same_effects(expected: &[EffectIntent], stored: &StoredGeneration) -> bool {
 
 /// Spec equality as the kernel sees it: the UI label never reaches it.
 pub(crate) fn same_kernel_spec(a: &NetworkSpec, b: &NetworkSpec) -> bool {
-    let strip = |s: &NetworkSpec| NetworkSpec {
-        display_name: String::new(),
-        network_secret_set: false,
-        ..s.clone()
+    let strip = |s: &NetworkSpec| {
+        let mut spec = s.clone();
+        spec.display_name.clear();
+        etd_contract::clear_secret_hints(&mut spec);
+        spec
     };
     strip(a) == strip(b)
 }
 
-/// Apply semantics of the secret: absent keeps the stored one, `""` clears.
-pub(crate) fn merge_secret(mut new: NetworkSpec, stored: Option<&NetworkSpec>) -> NetworkSpec {
+/// Apply semantics: absent secrets retain only the same source and identity;
+/// an explicitly empty secret clears it. This is idempotent for H1 planning.
+pub(crate) fn merge_secret(
+    mut new: NetworkSpec,
+    stored: Option<&NetworkSpec>,
+) -> Result<NetworkSpec, CoreError> {
+    use etd_contract::v1::secure_mode::KeySource;
+    let new_mode = new
+        .secure_mode
+        .as_ref()
+        .and_then(|mode| mode.key_source.as_ref());
+    let old_mode = stored
+        .and_then(|spec| spec.secure_mode.as_ref())
+        .and_then(|mode| mode.key_source.as_ref());
+    let same_identity = stored.is_some_and(|spec| {
+        let old_secret = spec
+            .network_secret
+            .as_deref()
+            .filter(|value| !value.is_empty());
+        let effective_secret = new
+            .network_secret
+            .as_deref()
+            .or(spec.network_secret.as_deref())
+            .filter(|value| !value.is_empty());
+        spec.network_name == new.network_name && old_secret == effective_secret
+    });
+    let same_source = matches!(
+        (new_mode, old_mode),
+        (Some(KeySource::OwnKeys(_)), Some(KeySource::OwnKeys(_)))
+            | (
+                Some(KeySource::Credential(_)),
+                Some(KeySource::Credential(_))
+            )
+            | (None, None)
+    );
+    let same = same_identity && same_source;
+    let extended = !etd_contract::configured_capabilities(&new).is_empty()
+        || stored.is_some_and(|spec| !etd_contract::configured_capabilities(spec).is_empty());
+    let invalid = |field: &str| {
+        CoreError::InvalidSpec(format!("{field}: explicitly replace or clear the secret"))
+    };
     if new.network_secret.is_none() {
+        if extended
+            && !same_identity
+            && stored
+                .is_some_and(|spec| spec.network_secret.as_ref().is_some_and(|s| !s.is_empty()))
+        {
+            return Err(invalid("network_secret"));
+        }
         new.network_secret = stored.and_then(|s| s.network_secret.clone());
     }
-    new.network_secret_set = false;
-    new
+    if let Some(mode) = new.secure_mode.as_mut() {
+        match (mode.key_source.as_mut(), old_mode.filter(|_| same)) {
+            (Some(KeySource::OwnKeys(keys)), Some(KeySource::OwnKeys(old))) => {
+                let retain_private = keys.private_key.is_none();
+                if retain_private {
+                    keys.private_key = old.private_key.clone();
+                    if keys.public_key.is_none() {
+                        keys.public_key = old.public_key.clone();
+                    }
+                }
+            }
+            (Some(KeySource::Credential(join)), Some(KeySource::Credential(old)))
+                if join.secret.is_none() =>
+            {
+                join.secret = old.secret.clone();
+            }
+            _ => {}
+        }
+    }
+    let old_list = stored.and_then(|spec| spec.managed_credentials.as_ref());
+    if let Some(list) = new.managed_credentials.as_mut() {
+        if same {
+            for entry in &mut list.values {
+                if entry.credential_secret.is_none() {
+                    entry.credential_secret = old_list
+                        .and_then(|list| {
+                            list.values
+                                .iter()
+                                .find(|old| old.credential_id == entry.credential_id)
+                        })
+                        .and_then(|old| old.credential_secret.clone());
+                }
+            }
+        }
+    } else if same {
+        new.managed_credentials = old_list.cloned();
+    } else if old_list.is_some_and(|list| !list.values.is_empty()) {
+        return Err(invalid("managed_credentials"));
+    }
+    if extended && new.network_secret.as_deref().is_some_and(is_placeholder) {
+        return Err(invalid("network_secret"));
+    }
+    if etd_contract::configuration_secrets(&new)
+        .into_iter()
+        .any(is_placeholder)
+    {
+        return Err(invalid("configuration key"));
+    }
+    if let Some(stored) = stored {
+        merge_uri_userinfo(&mut new.peers, &stored.peers, "peers")?;
+        merge_uri_userinfo(&mut new.listeners, &stored.listeners, "listeners")?;
+        merge_uri_userinfo(
+            &mut new.mapped_listeners,
+            &stored.mapped_listeners,
+            "mapped_listeners",
+        )?;
+    }
+    etd_contract::clear_secret_hints(&mut new);
+    Ok(new)
+}
+
+/// An unchanged redacted endpoint is a keep operation. Explicit userinfo or
+/// any other URI change is a replacement; credentials never follow a changed
+/// endpoint or move between lists. Ambiguous stored identities fail closed.
+fn merge_uri_userinfo(
+    incoming: &mut [String],
+    stored: &[String],
+    field: &str,
+) -> Result<(), CoreError> {
+    let mut by_redacted = std::collections::BTreeMap::<String, Option<&String>>::new();
+    for old in stored {
+        by_redacted
+            .entry(etd_contract::without_uri_userinfo(old))
+            .and_modify(|match_| {
+                if match_.is_some_and(|first| first != old) {
+                    *match_ = None;
+                }
+            })
+            .or_insert(Some(old));
+    }
+    for uri in incoming {
+        if uri.is_empty() || etd_contract::without_uri_userinfo(uri) != *uri {
+            continue;
+        }
+        match by_redacted.get(uri.as_str()) {
+            Some(Some(old)) => uri.clone_from(old),
+            Some(None) => {
+                return Err(CoreError::InvalidSpec(format!(
+                    "{field}: multiple stored URIs match the redacted endpoint; explicitly replace the URI"
+                )));
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_placeholder(value: &str) -> bool {
+    matches!(value, "***" | "<redacted>" | "[redacted]")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uri_userinfo_keeps_only_an_unambiguous_unchanged_endpoint() {
+        let a = format!("https://{}@example.invalid/path", uuid::Uuid::new_v4());
+        let b = format!("https://{}@example.invalid/path", uuid::Uuid::new_v4());
+        let clean = "https://example.invalid/path".to_owned();
+        let mut incoming = vec![clean.clone()];
+        assert!(merge_uri_userinfo(&mut incoming, &[a.clone(), b.clone()], "peers").is_err());
+        assert_eq!(incoming, [clean]);
+        let mut explicit = vec![b.clone()];
+        merge_uri_userinfo(&mut explicit, &[a], "peers").unwrap();
+        assert!(explicit == [b]);
+    }
+
+    #[test]
+    fn key_bearing_plan_errors_never_keep_opaque_diagnostics() {
+        use base64::{
+            Engine as _,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        };
+        use etd_contract::v1::{
+            CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+            secure_mode::KeySource,
+        };
+        let raw = std::array::from_fn(|i| (i + 19) as u8);
+        let key = STANDARD.encode(raw);
+        let public = URL_SAFE_NO_PAD.encode(
+            x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(raw)).to_bytes(),
+        );
+        let inputs = [
+            NetworkSpec {
+                secure_mode: Some(SecureMode {
+                    key_source: Some(KeySource::OwnKeys(OwnKeys {
+                        private_key: Some(key.clone()),
+                        ..Default::default()
+                    })),
+                }),
+                ..Default::default()
+            },
+            NetworkSpec {
+                secure_mode: Some(SecureMode {
+                    key_source: Some(KeySource::Credential(CredentialJoin {
+                        secret: Some(key.clone()),
+                        secret_set: false,
+                    })),
+                }),
+                ..Default::default()
+            },
+            NetworkSpec {
+                managed_credentials: Some(ManagedCredentials {
+                    values: vec![ManagedCredential {
+                        credential_secret: Some(key.clone()),
+                        ..Default::default()
+                    }],
+                }),
+                ..Default::default()
+            },
+        ];
+        // An opaque representation intentionally unlike the remembered key.
+        let opaque = format!(
+            "{public}\n{}",
+            key.chars()
+                .map(|c| format!("\\u{:04x}", u32::from(c)))
+                .collect::<String>()
+        );
+        for spec in inputs {
+            let failure = core_plan_error(CoreError::InvalidSpec(opaque.clone()), &spec);
+            let detail = failure.detail(&InstanceId("instance".into()));
+            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+            assert!(!detail.message.contains(&opaque));
+            let failure = core_plan_error(
+                CoreError::FeatureRejected {
+                    feature: opaque.clone(),
+                    reason: opaque.clone(),
+                },
+                &spec,
+            );
+            let detail = failure.detail(&InstanceId("instance".into()));
+            assert_eq!(detail.features, ["kernel.configuration"]);
+            assert!(!detail.message.contains(&opaque));
+        }
+    }
+
+    #[test]
+    fn retaining_keys_requires_the_same_identity_and_source() {
+        use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
+        let make = |private_key, public_key| {
+            Some(SecureMode {
+                key_source: Some(KeySource::OwnKeys(OwnKeys {
+                    private_key,
+                    public_key,
+                    ..Default::default()
+                })),
+            })
+        };
+        let old = NetworkSpec {
+            network_name: "example".into(),
+            secure_mode: make(
+                Some(uuid::Uuid::new_v4().to_string()),
+                Some(uuid::Uuid::new_v4().to_string()),
+            ),
+            ..Default::default()
+        };
+        let incoming = NetworkSpec {
+            secure_mode: make(None, None),
+            ..old.clone()
+        };
+        assert_eq!(
+            merge_secret(incoming.clone(), Some(&old))
+                .unwrap()
+                .secure_mode,
+            old.secure_mode
+        );
+        let changed = NetworkSpec {
+            network_name: "other".into(),
+            ..incoming.clone()
+        };
+        assert_eq!(
+            merge_secret(changed, Some(&old)).unwrap().secure_mode,
+            make(None, None)
+        );
+        let replaced = NetworkSpec {
+            secure_mode: make(Some(uuid::Uuid::new_v4().to_string()), None),
+            ..incoming
+        };
+        let merged = merge_secret(replaced, Some(&old)).unwrap();
+        let Some(KeySource::OwnKeys(keys)) = merged.secure_mode.unwrap().key_source else {
+            panic!("wrong source")
+        };
+        assert!(keys.public_key.is_none());
+    }
 
     #[test]
     fn a_selected_kernel_missing_from_the_store_asks_for_another() {

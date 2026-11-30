@@ -6,13 +6,14 @@
 //! the next save. Error messages never quote file content for the same
 //! reason.
 //!
-//! Layouts: version 1 is current. A file without a `version` key is the
+//! Layouts: version 2 adds extended configuration rows; legacy-only libraries
+//! still use version 1. A file without a `version` key is the
 //! pre-versioning layout (version 0); it is migrated in memory on load and
 //! rewritten by the next save. A file from a newer version, or one that does
 //! not parse, is never overwritten.
 use crate::{Profile, ProfileError, ProfileStore};
-use etd_contract::v1::{NetworkFlags, PortForward, network_spec::Ipv4};
-use etd_contract::{InstanceId, NetworkSpec};
+use etd_contract::v1::{self, NetworkFlags, PortForward, network_spec::Ipv4};
+use etd_contract::{InstanceId, NetworkSpec, configured_capabilities};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -21,11 +22,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PROFILE_SCHEMA_VERSION: u32 = 1;
+pub const PROFILE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct TomlProfileStore {
     path: PathBuf,
+}
+
+/// Result of explicitly exporting a profile library. A snapshot may already
+/// be redacted, so the notice applies even if no userinfo reached the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileExportReport {
+    pub uri_userinfo_removed: bool,
+    pub notice: &'static str,
 }
 
 impl TomlProfileStore {
@@ -54,6 +63,43 @@ impl TomlProfileStore {
             Err(error) => Err(io_error("read", &error)),
         }
     }
+    /// Writes the portable, secret-free profile file and reports the loss of
+    /// URI userinfo. The normal profile-store save shares this writer without
+    /// changing the frozen trait.
+    pub fn export(&self, profiles: &[Profile]) -> Result<ProfileExportReport, ProfileError> {
+        // Refuses to replace a file this build cannot read completely.
+        self.read()?;
+        check_unique(profiles)?;
+        let document = Document {
+            version: if profiles
+                .iter()
+                .any(|p| !configured_capabilities(&p.spec).is_empty())
+            {
+                PROFILE_SCHEMA_VERSION
+            } else {
+                1
+            },
+            profile: profiles
+                .iter()
+                .map(StoredProfile::try_from)
+                .collect::<Result<_, _>>()?,
+        };
+        let text = toml::to_string_pretty(&document)
+            .map_err(|error| ProfileError::Io(format!("cannot encode profiles: {error}")))?;
+        write_atomically(&self.path, text.as_bytes()).map_err(|error| io_error("write", &error))?;
+        let uri_userinfo_removed = profiles.iter().any(|profile| {
+            let spec = &profile.spec;
+            spec.peers
+                .iter()
+                .chain(&spec.listeners)
+                .chain(&spec.mapped_listeners)
+                .any(|uri| etd_contract::without_uri_userinfo(uri) != *uri)
+        });
+        Ok(ProfileExportReport {
+            uri_userinfo_removed,
+            notice: "URI credentials are not included in exported profiles; importing a profile cannot recreate them.",
+        })
+    }
 }
 
 impl ProfileStore for TomlProfileStore {
@@ -62,16 +108,7 @@ impl ProfileStore for TomlProfileStore {
     }
 
     fn save(&self, profiles: &[Profile]) -> Result<(), ProfileError> {
-        // Refuses to replace a file this build cannot read completely.
-        self.read()?;
-        check_unique(profiles)?;
-        let document = Document {
-            version: PROFILE_SCHEMA_VERSION,
-            profile: profiles.iter().map(StoredProfile::from).collect(),
-        };
-        let text = toml::to_string_pretty(&document)
-            .map_err(|error| ProfileError::Io(format!("cannot encode profiles: {error}")))?;
-        write_atomically(&self.path, text.as_bytes()).map_err(|error| io_error("write", &error))
+        self.export(profiles).map(|_| ())
     }
 }
 
@@ -137,7 +174,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| ProfileError::Corrupt("`version` is not a version number".into()))?,
     };
-    let profiles = match version {
+    let mut profiles = match version {
         0 => {
             let document: DocumentV0 =
                 toml::from_str(text).map_err(|error| corrupt(text, &error))?;
@@ -147,7 +184,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
                 .map(Profile::from)
                 .collect::<Vec<_>>()
         }
-        PROFILE_SCHEMA_VERSION => {
+        1 | PROFILE_SCHEMA_VERSION => {
             let document: Document = toml::from_str(text).map_err(|error| corrupt(text, &error))?;
             document
                 .profile
@@ -162,6 +199,19 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
             });
         }
     };
+    for profile in &mut profiles {
+        etd_contract::redact_config_secrets(&mut profile.spec);
+        etd_contract::clear_secret_hints(&mut profile.spec);
+    }
+    if version == 1
+        && profiles
+            .iter()
+            .any(|p| !configured_capabilities(&p.spec).is_empty())
+    {
+        return Err(ProfileError::Corrupt(
+            "extended configuration requires profile version 2".into(),
+        ));
+    }
     check_unique(&profiles)?;
     Ok(profiles)
 }
@@ -253,11 +303,37 @@ struct StoredNetwork {
     socks5_port: u32,
     magic_dns: bool,
     public_ipv6_provider: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secure_mode: Option<StoredSecureMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dhcp_ipv4_cidr: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ipv6_cidr: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mapped_listeners: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stun_servers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stun_servers_v6: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tcp_stun_servers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay_network_whitelist: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manual_routes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tcp_whitelist: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    udp_whitelist: Vec<String>,
     // Tables go last: TOML needs plain values first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     port_forwards: Vec<StoredPortForward>,
     #[serde(skip_serializing_if = "Option::is_none")]
     flags: Option<StoredFlags>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy_networks: Option<Vec<StoredProxyNetwork>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    managed_credentials: Option<Vec<StoredManagedCredential>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -286,13 +362,61 @@ struct StoredFlags {
     #[serde(skip_serializing_if = "Option::is_none")]
     bind_device: Option<bool>,
     compression: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_protocol: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    p2p_only: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    lazy_p2p: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    need_p2p: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_tcp_hole_punching: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_sym_hole_punching: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_upnp: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_relay_data: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    prefer_peer_relay: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_relay_kcp: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_relay_quic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_relay_foreign_network_kcp: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_relay_foreign_network_quic: bool,
+    #[serde(skip_serializing_if = "Option::is_none", with = "optional_rate")]
+    foreign_relay_bps_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", with = "optional_rate")]
+    instance_recv_bps_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multi_thread_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encryption_algorithm: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_kcp_input: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    disable_quic_input: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_udp_fec: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_udp_fec_kcp: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    enable_udp_fec_quic: bool,
 }
 
 // The conversions below name every contract field, without `..`, so that a
 // field added to the contract cannot be silently dropped from profiles.
 
-impl From<&Profile> for StoredProfile {
-    fn from(profile: &Profile) -> Self {
+impl TryFrom<&Profile> for StoredProfile {
+    type Error = ProfileError;
+    fn try_from(profile: &Profile) -> Result<Self, Self::Error> {
+        let mut spec = profile.spec.clone();
+        etd_contract::redact_config_secrets(&mut spec);
+        etd_contract::clear_secret_hints(&mut spec);
         let NetworkSpec {
             display_name,
             network_name,
@@ -313,28 +437,26 @@ impl From<&Profile> for StoredProfile {
             magic_dns,
             public_ipv6_provider,
             flags,
-            // Contract 1.1 staging: no new configuration capability is
-            // advertised or accepted yet. The profile codec follows in step 2.
-            secure_mode: _,
-            dhcp_ipv4_cidr: _,
-            ipv6_cidr: _,
-            mapped_listeners: _,
-            stun_servers: _,
-            stun_servers_v6: _,
-            tcp_stun_servers: _,
-            relay_network_whitelist: _,
-            proxy_networks: _,
-            manual_routes: _,
-            tcp_whitelist: _,
-            udp_whitelist: _,
-            managed_credentials: _,
-        } = profile.spec.clone();
+            secure_mode,
+            dhcp_ipv4_cidr,
+            ipv6_cidr,
+            mapped_listeners,
+            stun_servers,
+            stun_servers_v6,
+            tcp_stun_servers,
+            relay_network_whitelist,
+            proxy_networks,
+            manual_routes,
+            tcp_whitelist,
+            udp_whitelist,
+            managed_credentials,
+        } = spec;
         let (ipv4_cidr, dhcp) = match ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (Some(cidr), None),
             Some(Ipv4::Dhcp(dhcp)) => (None, Some(dhcp)),
             None => (None, None),
         };
-        Self {
+        Ok(Self {
             instance_id: profile.instance_id.0.clone(),
             updated_at: profile.updated_at.to_string(),
             network: StoredNetwork {
@@ -356,8 +478,28 @@ impl From<&Profile> for StoredProfile {
                 public_ipv6_provider,
                 port_forwards: port_forwards.into_iter().map(Into::into).collect(),
                 flags: flags.map(Into::into),
+                secure_mode: secure_mode.map(StoredSecureMode::try_from).transpose()?,
+                dhcp_ipv4_cidr,
+                ipv6_cidr,
+                mapped_listeners,
+                stun_servers: stun_servers.map(|v1::StringList { values }| values),
+                stun_servers_v6: stun_servers_v6.map(|v1::StringList { values }| values),
+                tcp_stun_servers: tcp_stun_servers.map(|v1::StringList { values }| values),
+                relay_network_whitelist: relay_network_whitelist
+                    .map(|v1::StringList { values }| values),
+                proxy_networks: proxy_networks.map(|v1::ProxyNetworks { values }| {
+                    values.into_iter().map(Into::into).collect()
+                }),
+                manual_routes: manual_routes.map(|v1::StringList { values }| values),
+                tcp_whitelist,
+                udp_whitelist,
+                managed_credentials: managed_credentials.map(
+                    |v1::ManagedCredentials { values }| {
+                        values.into_iter().map(Into::into).collect()
+                    },
+                ),
             },
-        }
+        })
     }
 }
 
@@ -405,7 +547,25 @@ impl TryFrom<StoredProfile> for Profile {
                 magic_dns: n.magic_dns,
                 public_ipv6_provider: n.public_ipv6_provider,
                 flags: n.flags.map(Into::into),
-                ..Default::default()
+                secure_mode: n.secure_mode.map(Into::into),
+                dhcp_ipv4_cidr: n.dhcp_ipv4_cidr,
+                ipv6_cidr: n.ipv6_cidr,
+                mapped_listeners: n.mapped_listeners,
+                stun_servers: n.stun_servers.map(|values| v1::StringList { values }),
+                stun_servers_v6: n.stun_servers_v6.map(|values| v1::StringList { values }),
+                tcp_stun_servers: n.tcp_stun_servers.map(|values| v1::StringList { values }),
+                relay_network_whitelist: n
+                    .relay_network_whitelist
+                    .map(|values| v1::StringList { values }),
+                proxy_networks: n.proxy_networks.map(|values| v1::ProxyNetworks {
+                    values: values.into_iter().map(Into::into).collect(),
+                }),
+                manual_routes: n.manual_routes.map(|values| v1::StringList { values }),
+                tcp_whitelist: n.tcp_whitelist,
+                udp_whitelist: n.udp_whitelist,
+                managed_credentials: n.managed_credentials.map(|values| v1::ManagedCredentials {
+                    values: values.into_iter().map(Into::into).collect(),
+                }),
             },
             updated_at,
         })
@@ -438,7 +598,7 @@ impl From<StoredPortForward> for PortForward {
 }
 
 macro_rules! convert_flags {
-    ($from:ident => $to:ident, [$($ignored:ident),* $(,)?], [$($defaulted:ident),* $(,)?]) => {
+    ($from:ident => $to:ident) => {
         impl From<$from> for $to {
             fn from(flags: $from) -> Self {
                 let $from {
@@ -455,7 +615,28 @@ macro_rules! convert_flags {
                     use_smoltcp,
                     bind_device,
                     compression,
-                    $($ignored: _,)*
+                    default_protocol,
+                    p2p_only,
+                    lazy_p2p,
+                    need_p2p,
+                    disable_tcp_hole_punching,
+                    disable_sym_hole_punching,
+                    disable_upnp,
+                    disable_relay_data,
+                    prefer_peer_relay,
+                    disable_relay_kcp,
+                    disable_relay_quic,
+                    enable_relay_foreign_network_kcp,
+                    enable_relay_foreign_network_quic,
+                    foreign_relay_bps_limit,
+                    instance_recv_bps_limit,
+                    multi_thread_count,
+                    encryption_algorithm,
+                    disable_kcp_input,
+                    disable_quic_input,
+                    enable_udp_fec,
+                    enable_udp_fec_kcp,
+                    enable_udp_fec_quic,
                 } = flags;
                 Self {
                     latency_first,
@@ -471,29 +652,166 @@ macro_rules! convert_flags {
                     use_smoltcp,
                     bind_device,
                     compression,
-                    $($defaulted: Default::default(),)*
+                    default_protocol,
+                    p2p_only,
+                    lazy_p2p,
+                    need_p2p,
+                    disable_tcp_hole_punching,
+                    disable_sym_hole_punching,
+                    disable_upnp,
+                    disable_relay_data,
+                    prefer_peer_relay,
+                    disable_relay_kcp,
+                    disable_relay_quic,
+                    enable_relay_foreign_network_kcp,
+                    enable_relay_foreign_network_quic,
+                    foreign_relay_bps_limit,
+                    instance_recv_bps_limit,
+                    multi_thread_count,
+                    encryption_algorithm,
+                    disable_kcp_input,
+                    disable_quic_input,
+                    enable_udp_fec,
+                    enable_udp_fec_kcp,
+                    enable_udp_fec_quic,
                 }
             }
         }
     };
 }
-// The staged 1.1 rows are not yet supported by the profile codec. Keep
-// these fields explicit so a later addition still fails compilation.
-convert_flags!(NetworkFlags => StoredFlags, [
-    default_protocol, p2p_only, lazy_p2p, need_p2p,
-    disable_tcp_hole_punching, disable_sym_hole_punching, disable_upnp,
-    disable_relay_data, prefer_peer_relay, disable_relay_kcp, disable_relay_quic,
-    enable_relay_foreign_network_kcp, enable_relay_foreign_network_quic,
-    foreign_relay_bps_limit, instance_recv_bps_limit, multi_thread_count,
-    encryption_algorithm, disable_kcp_input, disable_quic_input,
-    enable_udp_fec, enable_udp_fec_kcp, enable_udp_fec_quic,
-], []);
-convert_flags!(StoredFlags => NetworkFlags, [], [
-    default_protocol, p2p_only, lazy_p2p, need_p2p,
-    disable_tcp_hole_punching, disable_sym_hole_punching, disable_upnp,
-    disable_relay_data, prefer_peer_relay, disable_relay_kcp, disable_relay_quic,
-    enable_relay_foreign_network_kcp, enable_relay_foreign_network_quic,
-    foreign_relay_bps_limit, instance_recv_bps_limit, multi_thread_count,
-    encryption_algorithm, disable_kcp_input, disable_quic_input,
-    enable_udp_fec, enable_udp_fec_kcp, enable_udp_fec_quic,
-]);
+convert_flags!(NetworkFlags => StoredFlags);
+convert_flags!(StoredFlags => NetworkFlags);
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+// TOML integers are signed; use decimal text for full u64 precision.
+mod optional_rate {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub(super) fn serialize<S: Serializer>(
+        value: &Option<u64>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(value) => serializer.serialize_str(&value.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<u64>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|value| value.parse::<u64>().map_err(serde::de::Error::custom))
+            .transpose()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredSecureMode {
+    OwnKeys,
+    Credential,
+}
+impl TryFrom<v1::SecureMode> for StoredSecureMode {
+    type Error = ProfileError;
+    fn try_from(mode: v1::SecureMode) -> Result<Self, Self::Error> {
+        // The source is stored, never key material or presence hints.
+        match mode.key_source {
+            Some(v1::secure_mode::KeySource::OwnKeys(_)) => Ok(Self::OwnKeys),
+            Some(v1::secure_mode::KeySource::Credential(_)) => Ok(Self::Credential),
+            None => Err(ProfileError::Corrupt(
+                "secure mode has no key source".into(),
+            )),
+        }
+    }
+}
+impl From<StoredSecureMode> for v1::SecureMode {
+    fn from(mode: StoredSecureMode) -> Self {
+        Self {
+            key_source: Some(match mode {
+                StoredSecureMode::OwnKeys => {
+                    v1::secure_mode::KeySource::OwnKeys(v1::OwnKeys::default())
+                }
+                StoredSecureMode::Credential => {
+                    v1::secure_mode::KeySource::Credential(v1::CredentialJoin::default())
+                }
+            }),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredProxyNetwork {
+    cidr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mapped_cidr: Option<String>,
+}
+impl From<v1::ProxyNetwork> for StoredProxyNetwork {
+    fn from(value: v1::ProxyNetwork) -> Self {
+        let v1::ProxyNetwork { cidr, mapped_cidr } = value;
+        Self { cidr, mapped_cidr }
+    }
+}
+impl From<StoredProxyNetwork> for v1::ProxyNetwork {
+    fn from(value: StoredProxyNetwork) -> Self {
+        let StoredProxyNetwork { cidr, mapped_cidr } = value;
+        Self { cidr, mapped_cidr }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredManagedCredential {
+    credential_id: String,
+    groups: Vec<String>,
+    allow_relay: bool,
+    allowed_proxy_cidrs: Vec<String>,
+    expiry_unix: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reusable: Option<bool>,
+}
+impl From<v1::ManagedCredential> for StoredManagedCredential {
+    fn from(value: v1::ManagedCredential) -> Self {
+        // Persist metadata only, never secret values or presence hints.
+        let v1::ManagedCredential {
+            credential_id,
+            credential_secret: _,
+            secret_set: _,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+        } = value;
+        Self {
+            credential_id,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+        }
+    }
+}
+impl From<StoredManagedCredential> for v1::ManagedCredential {
+    fn from(value: StoredManagedCredential) -> Self {
+        let StoredManagedCredential {
+            credential_id,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+        } = value;
+        Self {
+            credential_id,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+            credential_secret: None,
+            secret_set: false,
+        }
+    }
+}

@@ -32,6 +32,7 @@ pub const MAGIC_DNS_CLAIM: &str = "magic-dns";
 struct State {
     descriptor: CoreDescriptor,
     profile: Option<AdapterProfile>,
+    config_capabilities: Vec<&'static str>,
     interface_kind: EffectKind,
     minimum_uptime: Duration,
     plan_error: Option<CoreError>,
@@ -41,6 +42,7 @@ struct State {
     attach_calls: u32,
     polls: u32,
     queries: u32,
+    query_reply: Option<Result<QueryResponse, CoreError>>,
     events: VecDeque<CoreEvent>,
     next_cursor: u64,
     plans: HashMap<PathBuf, LaunchPlan>,
@@ -71,6 +73,7 @@ impl FakeCoreDriver {
                     id: "9.9.9-fake".into(),
                     deny_all_verified: true,
                 }),
+                config_capabilities: Vec::new(),
                 interface_kind: EffectKind::LinuxTun,
                 minimum_uptime: Duration::ZERO,
                 plan_error: None,
@@ -80,6 +83,7 @@ impl FakeCoreDriver {
                 attach_calls: 0,
                 polls: 0,
                 queries: 0,
+                query_reply: None,
                 events: VecDeque::new(),
                 next_cursor: 1,
                 plans: HashMap::new(),
@@ -102,6 +106,10 @@ impl FakeCoreDriver {
 
     pub fn profile_of(&self) -> Option<AdapterProfile> {
         self.st().profile.clone()
+    }
+
+    pub fn set_config_capabilities(&self, rows: &[&'static str]) {
+        self.st().config_capabilities = rows.to_vec();
     }
 
     pub fn set_deny_all_verified(&self, verified: bool) {
@@ -151,6 +159,10 @@ impl FakeCoreDriver {
         self.st().queries
     }
 
+    pub fn set_query_reply(&self, reply: Result<QueryResponse, CoreError>) {
+        self.st().query_reply = Some(reply);
+    }
+
     /// Queue a kernel event for the next poll.
     pub fn push_event(&self, kind: etd_core_api::CoreEventKind) {
         let mut st = self.st();
@@ -196,12 +208,33 @@ impl CoreDriver for FakeCoreDriver {
             .flatten()
     }
 
+    fn config_capabilities(
+        &self,
+        core: &CoreDescriptor,
+        _privilege: etd_core_api::Privilege,
+    ) -> Vec<&'static str> {
+        let st = self.st();
+        if core == &st.descriptor && st.profile.is_some() {
+            st.config_capabilities.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         let mut st = self.st();
         if let Some(e) = &st.plan_error {
             return Err(e.clone());
         }
         let inputs = &ctx.inputs;
+        for row in etd_contract::configured_capabilities(&inputs.spec) {
+            if st.profile.is_none() || !st.config_capabilities.contains(&row) {
+                return Err(CoreError::FeatureRejected {
+                    feature: row.into(),
+                    reason: "fake profile does not support this row".into(),
+                });
+            }
+        }
         if !guard_ok(inputs.guard, st.profile.as_ref()) {
             return Err(CoreError::GuardUnavailable(inputs.guard));
         }
@@ -302,8 +335,11 @@ impl CoreSession for FakeCoreSession {
     }
 
     async fn query(&self, _kind: QueryKind) -> Result<QueryResponse, CoreError> {
-        self.driver.st().queries += 1;
-        Ok(QueryResponse::default())
+        let mut st = self.driver.st();
+        st.queries += 1;
+        st.query_reply
+            .clone()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
     }
 
     async fn poll_events(

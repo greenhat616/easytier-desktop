@@ -4,6 +4,7 @@ pub(crate) mod cores;
 pub(crate) mod editor;
 pub(crate) mod host_logs;
 pub(crate) mod logs;
+pub(crate) mod network;
 pub(crate) mod nodes;
 pub(crate) mod overview;
 pub(crate) mod routes;

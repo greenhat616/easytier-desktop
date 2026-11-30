@@ -32,7 +32,7 @@ protected install directory. Start-up wiring in `src/main.rs`:
 | Item | Purpose |
 | --- | --- |
 | `UiController`, `ExitHook` | Main-thread coordinator: bridge, `WindowTray`, `TrayDriver`, exit gate, window generations, service installation. |
-| `MainView` | Root view: sidebar (Instances, Reclaim, appearance menu) and section content. |
+| `MainView` | Routes first run and both modes. The professional pane lists networks, system pages and settings. |
 | `UiModel`, `Section`, `DetailTab`, `InstallStatus` | GPUI entity wrapping the latest `StateStore` plus view-only selection. |
 | `NetworkEditorState`, `SecretMode` | Network configuration editor. |
 | `NativeTrayBackend` | `etd_app::TrayBackend` over `tray-icon` + `muda`. |
@@ -84,11 +84,11 @@ an "Open log folder" entry in S4, unavailable until UI2-os supplies its native a
 | `shell/controller.rs` | `UiController`: applies `WindowAction`s, pumps tray events, runs the exit gate. When GPUI quits without our exit command (logoff or shutdown; on macOS also Quit from the Dock), its quit hook runs the gate with `ExitReason::SessionEnd`, blocking under the gate's deadlines because the process ends right after. |
 | `vm/model.rs`, `vm/{simple,pro}.rs` | Shared model, simple room state, and professional navigation and capability gates. |
 | `pages/editor.rs` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
-| `shell/mod.rs` | Routes first run, the simple lobby and the professional workspace. |
+| `shell/mod.rs`, `shell/navigation.rs` | Root routing, responsive professional navigation pane and page transitions. |
 | `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
 | `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation, and the module reserved for desktop notifications. |
 | `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
-| `pages/instances.rs` | Instance list and detail panel (Overview plus capability-gated pages). |
+| `pages/pro/{network,overview,nodes,routes,traffic}.rs` | Selected network controls, saved profiles and capability-gated detail tabs. |
 | `pages/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
 | `kit/` | Fluent controls, InfoBars, menus, layout and motion shared with the gallery. |
 | `i18n/` | Language detection, root font fallback, translated host errors and notices, and pseudo-locale preview. |
@@ -133,6 +133,16 @@ keeps its secret-free profile library and returns to per-connection mode if supp
 otherwise first run. Removal is explicitly confirmed and executed through the protected
 installed host with platform authorization. Failures retain service state in the UI
 and show a diagnostic with Details.
+
+Professional mode lists networks by instance ID in the navigation pane. Selecting
+one opens its overview. The pane also shows saved profiles, the Simple-mode room,
+network status and peer counts when available. At narrow widths, Back returns
+to the list. Host logs and cleanup reports are separate destinations; available
+pages follow the host capabilities and role. With the host offline, Save locally
+writes a secret-free profile on this computer. Reconnecting does not apply it
+to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
+for the current connection. Viewer and diagnostic sessions expose read-only
+controls. Switching modes preserves the running networks and their host.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.

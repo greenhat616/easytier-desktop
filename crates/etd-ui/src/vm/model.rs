@@ -16,6 +16,10 @@ pub enum Section {
     Instances,
     Reclaim,
     Editor,
+    HostLogs,
+    Cores,
+    Access,
+    Settings,
 }
 
 /// Detail sub-tab for the selected instance.
@@ -26,6 +30,8 @@ pub enum DetailTab {
     Nodes,
     Routes,
     Traffic,
+    Logs,
+    Configuration,
 }
 
 /// Progress of an in-app service installation attempt.
@@ -149,8 +155,8 @@ impl UiModel {
     /// Replaces the store snapshot and reconciles view-only pointers (selected
     /// instance, capability-gated tab, stale candidate decisions).
     pub fn apply_store(&mut self, store: StateStore) {
+        self.reconcile_candidate_decisions(&store);
         self.store = store;
-
         self.reconcile_pro_selection();
     }
 

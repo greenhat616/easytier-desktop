@@ -92,6 +92,23 @@ pub(crate) fn render(
         .flex()
         .flex_col()
         .gap_3();
+    if let Some((id, text)) = view.controller.join_feedback() {
+        let dismiss = action_button(
+            "simple-join-feedback-dismiss",
+            t!("host.dismiss"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Small)
+                .icon("fluent/dismiss.svg")
+                .icon_only(),
+            cx.listener(|view, _, _, cx| view.controller.dismiss_join_feedback(cx)),
+        );
+        body = body.child(arrive(
+            id,
+            Arrival::Content,
+            FluentInfoBar::new(id, InfoSeverity::Warning, text)
+                .close(dismiss)
+                .render(cx),
+        ));
+    }
     if let Some(state) = vm.banner.as_ref() {
         body = body.child(banner::status(state, view, cx));
     }

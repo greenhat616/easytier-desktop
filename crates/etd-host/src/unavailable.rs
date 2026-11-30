@@ -124,6 +124,15 @@ impl<D: CoreDriver> CoreDriver for FirewallGated<D> {
     fn profile(&self, descriptor: &CoreDescriptor) -> Option<AdapterProfile> {
         self.inner.profile(descriptor)
     }
+    fn config_capabilities(
+        &self,
+        descriptor: &CoreDescriptor,
+        privilege: Privilege,
+    ) -> Vec<&'static str> {
+        // Profile advertisement does not replace the firewall-effect check
+        // in plan_launch, which still refuses an unreclaimable plan.
+        self.inner.config_capabilities(descriptor, privilege)
+    }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         let plan = self.inner.plan_launch(ctx)?;
         if plan
@@ -235,6 +244,37 @@ impl Ledger for NoNewEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firewall_gated_driver_forwards_profile_capabilities() {
+        let inner = etd_testkit::fakes::core::FakeCoreDriver::new();
+        let rows = [etd_contract::capability::CONFIG_STUN_SERVERS];
+        inner.set_config_capabilities(&rows);
+        let descriptor = inner.descriptor();
+        let gated = FirewallGated {
+            inner,
+            supported: || Ok(()),
+        };
+        let release = CoreDescriptor {
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+        };
+        let blocked = BlockedDriver("native adapters unavailable".into());
+        assert!(blocked.profile(&release).is_some());
+        for privilege in [Privilege::System, Privilege::User] {
+            assert_eq!(
+                gated.config_capabilities(&descriptor, privilege).as_slice(),
+                &rows
+            );
+            assert!(
+                !EasyTierDriver
+                    .config_capabilities(&release, privilege)
+                    .is_empty()
+            );
+            assert!(blocked.config_capabilities(&release, privilege).is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn only_never_enabled_empty_installations_can_skip_native_sweep() {
         let missing = MissingNative {

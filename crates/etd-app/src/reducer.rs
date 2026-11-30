@@ -11,6 +11,7 @@ use crate::{
 use etd_client::ConnectionState;
 use etd_contract::v1::event::Payload;
 use etd_contract::{Desired, DesiredInstance, Event, HostSnapshot, InstanceId};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResyncCause {
@@ -184,7 +185,9 @@ fn apply_payload(store: &mut StateStore, at_unix_ms: i64, payload: Payload) {
             if store.notices.len() == NOTICE_LIMIT {
                 store.notices.pop_front();
             }
-            store.notices.push_back(NoticeEntry { at_unix_ms, notice });
+            let entry = NoticeEntry { at_unix_ms, notice };
+            Arc::make_mut(&mut store.session_notices).push(entry.clone());
+            store.notices.push_back(entry);
         }
         // `ResyncRequired` is handled by the caller; later variants are
         // ignored.

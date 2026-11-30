@@ -23,6 +23,9 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
 | `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
+| `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision. |
+| `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
+| `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 
 `lib.rs`, `Cargo.toml` and the three frozen modules belong to the `freeze-v1` interface
@@ -87,6 +90,24 @@ host sessions; `None` cancels the intent and task, and late results are ignored.
 connection before confirmation. `StopOtherNetworks` revalidates the same
 connection, host run, synchronized snapshot, role, serving phase and each
 named room before queueing and again before dispatch, never adding rooms.
+
+Professional `Watch(Some(id))` polls the visible network's supported queries,
+clearing data on selection, generation or connection changes. Traffic rates are
+derived from adjacent cumulative samples and their timestamps, never persisted;
+failed or discontinuous samples reset the five-minute history. `WatchLogs`
+follows the visible host or network log, retaining at most 500 host-redacted
+lines; switching tabs or disconnecting cancels the previous stream and discards
+late results. Log text is excluded from Debug output.
+The event page can show `session_notices` for the current host session,
+independently of the short banner queue.
+
+`LoadCores` and `LoadAllowList` distinguish idle, loading, loaded and failed
+states. The three administration mutations share the ordinary receipt/revision
+queue, but require an `AdminGuard` captured before confirmation and revalidated
+before enqueue and dispatch. Access-list writes also require the loaded list's
+revision. Purge requires a `PurgeConfirmation` produced after the UI's second
+confirmation. A reconnect invalidates the confirmation; a lost receipt may be
+looked up, never replayed on a changed connection or host run.
 
 ### Exit gate
 
@@ -195,6 +216,8 @@ All tests are unprivileged and use fakes from `etd-testkit`; none touch the real
   events.
 - `tests/simple_vm.rs`: simple lobby states, host choice, selected room and
   member/tray projections; bridge fake tests check join and quit ordering.
+- `tests/pro_vm.rs`: professional state table, navigation, field capabilities,
+  throughput and tray toggles; bridge fake tests check logs and admin guards.
 - `tests/launcher.rs`: probe and ensure with scripted connectors and processes.
 - `tests/profiles.rs`: atomic replace, migration, never losing the original (proptest).
 

@@ -367,4 +367,6 @@ fn notices_are_bounded() {
     }
     assert_eq!(store.notices.len(), NOTICE_LIMIT);
     assert_eq!(store.notices.front().unwrap().notice.code, "10");
+    assert_eq!(store.session_notices.len(), NOTICE_LIMIT + 10);
+    assert_eq!(store.session_notices.first().unwrap().notice.code, "0");
 }

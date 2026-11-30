@@ -2,9 +2,13 @@
 //!
 //! [`StateStore`] is the whole read model of the UI: views bind to it and
 //! never talk to the host themselves. It never holds a network secret.
+use crate::pro::telemetry::{LoadState, LogBuffer, ThroughputSeries};
 use crate::{LaunchError, Profile, SessionRefusal};
 use etd_client::CallError;
-use etd_contract::v1::{InstanceExited, ManagementAccess, Node, Notice, Route, TrafficStats};
+use etd_contract::v1::{
+    GetAllowListResponse, InstanceExited, ListCoresResponse, ManagementAccess, Node, Notice, Route,
+    TrafficStats,
+};
 use etd_contract::{
     Desired, DesiredInstance, ErrorCode, EventCursor, HostMode, HostPhase, InstanceId,
     InstanceState, InstanceStatus, Negotiated, NetworkSpec, QueryKind, Receipt, ReclaimReport,
@@ -13,6 +17,7 @@ use etd_contract::{
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
+    sync::Arc,
 };
 
 /// Notices kept for display; older ones are dropped.
@@ -333,6 +338,9 @@ pub enum OperationKind {
     RetryStart,
     RetryReclaim,
     ResolveCandidates,
+    SelectCore,
+    SetAllowList,
+    PurgeAllData,
 }
 
 /// A host rejection or call failure, kept for display.
@@ -398,6 +406,8 @@ pub struct WatchedInstance {
     pub nodes: Option<Vec<Node>>,
     pub routes: Option<Vec<Route>>,
     pub traffic: Option<TrafficStats>,
+    /// Recent rates, sampled only while this instance is watched.
+    pub throughput: ThroughputSeries,
     /// Last failure per kind; cleared by the next success.
     pub errors: Vec<(QueryKind, Failure)>,
 }
@@ -409,6 +419,7 @@ impl WatchedInstance {
             nodes: None,
             routes: None,
             traffic: None,
+            throughput: ThroughputSeries::default(),
             errors: Vec::new(),
         }
     }
@@ -441,11 +452,20 @@ pub struct StateStore {
     pub instances: BTreeMap<InstanceId, InstanceEntry>,
     pub reclaim: ReclaimReport,
     pub notices: VecDeque<NoticeEntry>,
+    /// Complete notice history for the current host session, separate from
+    /// the short banner queue. Shared by snapshots; never persisted.
+    pub session_notices: Arc<Vec<NoticeEntry>>,
     pub operations: Vec<Operation>,
     pub profiles: Vec<Profile>,
     /// Loading or saving the profile library failed.
     pub profile_error: Option<String>,
     pub watched: Option<WatchedInstance>,
+    /// Only the currently visible log target; never persisted.
+    pub logs: Option<LogBuffer>,
+    /// Most recent inventory read on the current host connection.
+    pub cores: LoadState<ListCoresResponse>,
+    /// The current service's allow list with the revision returned by the host.
+    pub allow_list: LoadState<GetAllowListResponse>,
     /// An explicit simple-room join waiting for its privileged host snapshot.
     /// The pending form and password are never published here.
     pub simple_connecting: Option<InstanceId>,

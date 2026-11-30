@@ -5,12 +5,13 @@ use crate::i18n::t;
 pub mod banners;
 pub mod controller;
 
-use crate::pages::{instances, reclaim};
+use crate::pages::{instances, reclaim, simple};
 use etd_app::UserCommand;
+use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, TestSupportExt as _, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{LayoutDirection, LogicalStyledExt as _},
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, sidebar::Sidebar},
     div, px,
@@ -27,6 +28,7 @@ use crate::{
 pub struct MainView {
     pub controller: UiController,
     pub editor: NetworkEditorState,
+    pub(crate) simple_form: simple::lobby::RoomForm,
     sidebar_collapsed: bool,
 }
 
@@ -34,10 +36,19 @@ impl MainView {
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |_, _, cx| cx.notify())
             .detach();
+        cx.observe_window_bounds(window, |view, w, cx| {
+            let m = view.controller.model.read(cx);
+            let viewport = w.viewport_size();
+            if (m.mode != Some(UiMode::Pro) || m.choosing_privilege) && viewport.width != px(360.) {
+                w.resize(gpui_kit::size(px(360.), viewport.height));
+            }
+        })
+        .detach();
         let editor = NetworkEditorState::new(window, cx);
         Self {
             controller,
             editor,
+            simple_form: simple::lobby::RoomForm::new(window, cx),
             sidebar_collapsed: false,
         }
     }
@@ -176,7 +187,20 @@ fn render_sidebar(
         .child(instances)
         .child(reclaim);
     if !collapsed {
-        sidebar = sidebar.footer(div().w_full().child(theme_menu(cx)));
+        let settings = action_button(
+            "pro-settings",
+            t!("simple.settings"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/settings.svg"),
+            cx.listener(|this, _, _, cx| this.controller.simple_settings(true, cx)),
+        );
+        sidebar = sidebar.footer(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(settings)
+                .child(theme_menu(cx)),
+        );
     }
     sidebar.into_any_element()
 }
@@ -188,10 +212,25 @@ fn render_section_content(
     banners: AnyElement,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let inner = match section {
-        Section::Instances => instances::render_instances_workspace(view, cx),
-        Section::Reclaim => reclaim::render_reclaim_view(view, cx),
-        Section::Editor => render_editor(view, cx),
+    let inner = if view.controller.model.read(cx).simple_settings {
+        div()
+            .id("pro-settings-page")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_5()
+            .overflow_y_scroll()
+            .child(div().text_lg().font_semibold().child(t!("simple.settings")))
+            .child(simple::settings::render(view, cx))
+            .into_any_element()
+    } else {
+        match section {
+            Section::Instances => instances::render_instances_workspace(view, cx),
+            Section::Reclaim => reclaim::render_reclaim_view(view, cx),
+            Section::Editor => render_editor(view, cx),
+        }
     };
     let page = div()
         .id("page-content")
@@ -216,6 +255,10 @@ fn render_section_content(
 
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.controller.model.read(cx);
+        if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
+            return simple::frame(self, cx);
+        }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
         let (active_section, instance_count, reclaim_count) = {
@@ -257,5 +300,6 @@ impl Render for MainView {
                     .child(header)
                     .child(content),
             )
+            .into_any_element()
     }
 }

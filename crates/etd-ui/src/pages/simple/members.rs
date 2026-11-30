@@ -1,0 +1,496 @@
+//! The room's member list, shared by the lobby and its optional floating window.
+use std::{collections::BTreeSet, net::Ipv4Addr, rc::Rc, time::Instant};
+
+use etd_app::simple::vm::MembersState;
+use etd_contract::v1::{ManagementAccess, Node};
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
+    component::{ActiveTheme as _, StyledExt as _},
+    div, px, size,
+};
+
+use crate::{
+    UiController, UiModel,
+    i18n::t,
+    kit::{
+        feedback::copy_button,
+        popout,
+        theme_transition::{self, Arrival, DELETE_FADE, Move, leaving_opacity},
+        ui::{FluentInfoBar, InfoSeverity},
+    },
+};
+
+pub(crate) fn open(controller: UiController, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+    let options = popout::window_options(
+        &title(controller.model.read(cx)),
+        px(420.),
+        px(520.),
+        size(px(320.), px(240.)),
+        cx,
+    );
+    let (handle, _) = gpui_kit::open_window(options, cx, |window, cx| {
+        crate::theme::bind_window(window, cx);
+        popout::pin(window);
+        cx.new(|cx| {
+            cx.observe(&controller.model, |_, _, cx| cx.notify())
+                .detach();
+            MembersWindow(controller)
+        })
+    })?;
+    Ok(handle)
+}
+
+struct MembersWindow(UiController);
+
+fn title(model: &UiModel) -> String {
+    let room = model
+        .simple_instance
+        .as_ref()
+        .and_then(|id| model.store.instances.get(id))
+        .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
+        .map(|spec| spec.network_name.as_str())
+        .filter(|name| !name.is_empty());
+    match room {
+        Some(room) => t!("members.room_title", room = room),
+        None => t!("members.title").to_owned(),
+    }
+}
+
+impl Render for MembersWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.0.model.read(cx);
+        crate::i18n::root()
+            .id("simple-members-window")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(popout::surface(cx))
+            .text_color(cx.theme().foreground)
+            .child(popout::title_bar(
+                "simple-members-title",
+                "fluent/people-community.svg",
+                title(model),
+                t!("control.close"),
+                Rc::new(|_, window, _| window.remove_window()),
+                window,
+                cx,
+            ))
+            .child(crate::kit::layout::scroll_viewer_fill(
+                "simple-members-scroll",
+                div().p_3().child(list(model, cx)).into_any_element(),
+                window,
+                cx,
+            ))
+    }
+}
+
+/// The caller owns visibility and tells the bridge when either view needs nodes.
+#[inline(never)]
+pub(crate) fn list(model: &UiModel, cx: &App) -> AnyElement {
+    let vm = model.simple_vm();
+    let state = vm.members;
+    let panel = div()
+        .id("simple-members-list")
+        .test_support()
+        .aria_label(t!("members.title"))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2();
+    let panel = if model.store.is_reconnecting() {
+        panel.child(
+            FluentInfoBar::new(
+                "simple-members-stale",
+                InfoSeverity::Warning,
+                t!("members.stale"),
+            )
+            .status()
+            .render(cx),
+        )
+    } else {
+        panel
+    };
+    let own_ip = match &state {
+        MembersState::Disconnected => None,
+        MembersState::Ready(nodes) => vm.ip.or_else(|| {
+            nodes
+                .iter()
+                .find(|node| node.is_self)
+                .and_then(ipv4)
+                .map(|ip| ip.to_string())
+        }),
+        _ => vm.ip,
+    };
+    let panel = panel.children(own_ip.map(|ip| {
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .border_1()
+            .border_color(crate::theme::card_stroke(cx))
+            .bg(crate::theme::card_fill(cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .text_base()
+                    .font_semibold()
+                    .child(t!("members.my_ip", ip = ip)),
+            )
+            .child(copy_button(
+                "simple-members-copy-ip",
+                t!("members.copy_ip"),
+                t!("members.copied"),
+                ip,
+            ))
+    }));
+    let message = match state {
+        MembersState::Ready(nodes) => {
+            let room = model
+                .simple_instance
+                .as_ref()
+                .map_or("", |id| id.as_str())
+                .to_owned()
+                .into();
+            return panel.child(MemberRows { room, nodes }).into_any_element();
+        }
+        MembersState::Failed(error) => {
+            let diagnostic = crate::i18n::host::failure(&error);
+            return panel
+                .child(
+                    FluentInfoBar::new(
+                        "simple-members-error",
+                        InfoSeverity::Error,
+                        diagnostic.summary,
+                    )
+                    .title(t!("members.failed"))
+                    .details(diagnostic.details)
+                    .render(cx),
+                )
+                .into_any_element();
+        }
+        MembersState::Disconnected => t!("members.disconnected"),
+        MembersState::Unsupported => t!("members.unsupported"),
+        MembersState::Pending => t!("members.pending"),
+        MembersState::Unavailable => match model
+            .simple_instance
+            .as_ref()
+            .and_then(|id| model.store.instances.get(id))
+            .and_then(|entry| entry.status.as_ref())
+            .map(|status| status.management())
+        {
+            Some(ManagementAccess::DenyAll) => t!("members.denied"),
+            Some(ManagementAccess::LifecycleOnly) => t!("members.lifecycle_only"),
+            _ => t!("members.unavailable"),
+        },
+        MembersState::Loading => t!("members.loading"),
+    };
+    panel
+        .child(
+            FluentInfoBar::new("simple-members-empty", InfoSeverity::Informational, message)
+                .title(t!("members.title"))
+                .status()
+                .render(cx),
+        )
+        .into_any_element()
+}
+
+fn ipv4(node: &Node) -> Option<Ipv4Addr> {
+    node.ipv4_cidr.split('/').next()?.parse().ok()
+}
+
+#[derive(IntoElement)]
+struct MemberRows {
+    room: SharedString,
+    nodes: Vec<Node>,
+}
+
+struct MemberRow {
+    node: Node,
+    left_at: Option<Instant>,
+}
+
+struct MemberMotion {
+    rows: Vec<MemberRow>,
+    movement: Move,
+}
+
+impl MemberMotion {
+    fn new() -> Self {
+        Self {
+            rows: Vec::new(),
+            movement: Move::make_room(),
+        }
+    }
+
+    /// Hold departing rows at their last index until they finish fading.
+    /// A node that reappears during the fade immediately becomes live again.
+    fn update(&mut self, nodes: Vec<Node>, now: Instant, reduced: bool) {
+        if self.rows.len() == nodes.len()
+            && self
+                .rows
+                .iter()
+                .zip(&nodes)
+                .all(|(old, new)| old.left_at.is_none() && old.node == *new)
+        {
+            return;
+        }
+        let live_ids: BTreeSet<_> = nodes.iter().map(|n| n.peer_id).collect();
+        let previous_ids: BTreeSet<_> = self.rows.iter().map(|r| r.node.peer_id).collect();
+        let mut leaving = Vec::new();
+        let mut closed_gap = false;
+        for (index, mut row) in self.rows.drain(..).enumerate() {
+            if live_ids.contains(&row.node.peer_id) {
+                continue;
+            }
+            let since = *row.left_at.get_or_insert(now);
+            if !reduced && now.saturating_duration_since(since) < DELETE_FADE {
+                leaving.push((index, row));
+            } else {
+                closed_gap = true;
+            }
+        }
+        if closed_gap {
+            self.movement = Move::close_gap();
+        } else if !live_ids.is_subset(&previous_ids) {
+            self.movement = Move::make_room();
+        }
+        let mut live = nodes.into_iter().map(|node| MemberRow {
+            node,
+            left_at: None,
+        });
+        for (index, row) in leaving {
+            let before = index.saturating_sub(self.rows.len());
+            self.rows.extend(live.by_ref().take(before));
+            self.rows.push(row);
+        }
+        self.rows.extend(live);
+    }
+}
+
+impl gpui_kit::RenderOnce for MemberRows {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let motion = window.use_keyed_state(
+            (
+                gpui_kit::ElementId::Name(self.room.clone()),
+                "members-motion",
+            ),
+            cx,
+            |_, _| MemberMotion::new(),
+        );
+        self.nodes.retain(|node| !node.is_self);
+        let count = self.nodes.len();
+        let now = cx.background_executor().now();
+        let reduced = cx.reduce_motion();
+        motion.update(cx, |motion, _| motion.update(self.nodes, now, reduced));
+        let motion = motion.read(cx);
+        let mut rows = div().w_full().min_w_0().flex().flex_col().gap_2().child(
+            div()
+                .text_base()
+                .font_semibold()
+                .child(t!("members.online", count = count)),
+        );
+        if motion.rows.is_empty() {
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .text_color(crate::theme::text_secondary(cx))
+                    .child(t!("members.no_peers")),
+            );
+        }
+        for row in &motion.rows {
+            let item = member_row(&row.node, cx);
+            let key = SharedString::from(format!("members-{}-{}", self.room, row.node.peer_id));
+            let item = if reduced {
+                item
+            } else if let Some(since) = row.left_at {
+                window.request_animation_frame();
+                let opacity = leaving_opacity(now.saturating_duration_since(since), DELETE_FADE)
+                    .unwrap_or(0.);
+                div().opacity(opacity).child(item).into_any_element()
+            } else {
+                theme_transition::arrive(key.clone(), Arrival::Added, item)
+            };
+            rows = rows.child(if reduced {
+                item
+            } else {
+                theme_transition::reposition(key, motion.movement, item)
+            });
+        }
+        rows
+    }
+}
+
+#[inline(never)]
+fn member_row(node: &Node, cx: &App) -> AnyElement {
+    let name = if node.hostname.trim().is_empty() {
+        t!("members.peer", id = node.peer_id)
+    } else {
+        node.hostname.clone()
+    };
+    let address =
+        ipv4(node).map_or_else(|| t!("members.no_address").to_owned(), |ip| ip.to_string());
+    let mut metrics = Vec::new();
+    if node.latency_us != 0 {
+        metrics.push(t!(
+            "members.latency",
+            ms = format!("{:.1}", f64::from(node.latency_us) / 1000.)
+        ));
+    }
+    match node.cost {
+        1 => metrics.push(t!("members.direct").to_owned()),
+        2.. => metrics.push(t!("members.relay").to_owned()),
+        _ => {}
+    }
+    // Route-only peers carry no per-link statistics. A default zero on those
+    // rows gives no evidence of a loss-free path.
+    if (node.loss_rate != 0.0 || !node.tunnels.is_empty()) && (0.0..=1.0).contains(&node.loss_rate)
+    {
+        metrics.push(t!(
+            "members.loss",
+            percent = format!("{:.1}", node.loss_rate * 100.)
+        ));
+    }
+    let metrics = metrics.join(" · ");
+    let secondary = crate::theme::text_secondary(cx);
+    let content = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_semibold()
+                        .child(name.clone()),
+                )
+                .child(div().text_xs().text_color(secondary).child(address.clone())),
+        )
+        .children(
+            (!metrics.is_empty())
+                .then(|| div().text_xs().text_color(secondary).child(metrics.clone())),
+        )
+        .into_any_element();
+    let id = SharedString::from(format!("simple-member-{}", node.peer_id));
+    let label = [name, address, metrics]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(t!("host.list_separator"));
+    popout::list_view_item(id, label, content, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, WindowOptions, test::TestWindowExt as _};
+    use std::time::Duration;
+
+    struct Room(Vec<u32>);
+    impl Render for Room {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let nodes = self
+                .0
+                .iter()
+                .map(|id| Node {
+                    peer_id: *id,
+                    ..Default::default()
+                })
+                .collect();
+            MemberRows {
+                room: "test-room".into(),
+                nodes,
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn departed_peer_fades_before_neighbors_close_the_gap(cx: &mut TestAppContext) {
+        let (handle, room) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Room(vec![1, 2]))
+            })
+            .unwrap()
+        });
+        let step = |cx: &mut TestAppContext, millis: u64| {
+            for _ in 0..millis / 50 {
+                cx.executor().advance_clock(Duration::from_millis(50));
+                cx.run_until_parked();
+                cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+                    .unwrap();
+            }
+        };
+        let top = |cx: &mut TestAppContext, id: &'static str| {
+            cx.update_window(handle, |_, w, cx| {
+                w.render_frame(cx);
+                w.find(id).bounds().top()
+            })
+            .unwrap()
+        };
+        let replace = |cx: &mut TestAppContext, peers: Vec<u32>| {
+            cx.update(|cx| {
+                room.update(cx, |room, cx| {
+                    room.0 = peers;
+                    cx.notify();
+                })
+            });
+            cx.update_window(handle, |_, w, cx| w.render_frame(cx))
+                .unwrap();
+        };
+        let first = top(cx, "simple-member-1");
+        let second = top(cx, "simple-member-2");
+        assert!(second > first);
+        step(cx, 850);
+        replace(cx, vec![2]);
+        step(cx, 50);
+        cx.update_window(handle, |_, w, _| {
+            assert!(w.try_find("simple-member-1").is_some())
+        })
+        .unwrap();
+        step(cx, 100);
+        cx.update_window(handle, |_, w, _| {
+            assert!(w.try_find("simple-member-1").is_none())
+        })
+        .unwrap();
+        assert_eq!(top(cx, "simple-member-2"), second);
+        step(cx, 650);
+        assert_eq!(top(cx, "simple-member-2"), first);
+
+        replace(cx, vec![1, 2]);
+        step(cx, 150);
+        let moving = top(cx, "simple-member-2");
+        assert!(first < moving && moving < second);
+        step(cx, 450);
+        assert_eq!(top(cx, "simple-member-2"), second);
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        replace(cx, vec![2]);
+        cx.update_window(handle, |_, w, _| {
+            assert!(w.try_find("simple-member-1").is_none())
+        })
+        .unwrap();
+        assert_eq!(top(cx, "simple-member-2"), first);
+    }
+}

@@ -77,6 +77,17 @@ pub enum CleanupStatus {
 #[derive(Debug, Clone)]
 pub struct UiModel {
     pub store: StateStore,
+    pub mode: Option<etd_app::ui_prefs::UiMode>,
+    pub onboarding_mode: etd_app::ui_prefs::UiMode,
+    pub choosing_privilege: bool,
+    pub simple_settings: bool,
+    pub simple_instance: Option<InstanceId>,
+    /// Resolve the initial simple-mode choice against one synchronized snapshot.
+    /// A later deletion must not silently put a different network under simple control.
+    pub(crate) pick_on_entry: bool,
+    pub service_installed: bool,
+    pub language: etd_app::ui_prefs::LanguagePreference,
+    pub disconnect_on_exit: bool,
     pub is_elevated: bool,
     pub tray_available: bool,
     pub keep_window_notice: bool,
@@ -98,6 +109,17 @@ impl UiModel {
     pub fn new(is_elevated: bool) -> Self {
         Self {
             store: StateStore::default(),
+            // Standalone windows retain the professional workspace. The desktop
+            // controller replaces this with the saved mode (None on first run).
+            mode: Some(etd_app::ui_prefs::UiMode::Pro),
+            onboarding_mode: etd_app::ui_prefs::UiMode::Simple,
+            choosing_privilege: false,
+            simple_settings: false,
+            simple_instance: None,
+            pick_on_entry: true,
+            service_installed: false,
+            language: Default::default(),
+            disconnect_on_exit: false,
             is_elevated,
             tray_available: false,
             keep_window_notice: false,
@@ -153,6 +175,27 @@ impl UiModel {
         );
         self.candidate_decisions
             .retain(|id, _| live_ids.contains(id.as_str()));
+    }
+
+    pub(crate) fn simple_host(&self) -> Option<HostMode> {
+        etd_app::simple::vm::simple_host_mode(&self.store, self.service_installed, self.host_choice)
+    }
+
+    pub(crate) fn session_disconnect_required(&self) -> bool {
+        self.simple_host() == Some(HostMode::ElevatedSession)
+            || self
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| n.host_mode == HostMode::ElevatedSession)
+    }
+
+    pub(crate) fn simple_vm(&self) -> etd_app::simple::vm::SimpleVm {
+        etd_app::simple::vm::SimpleVm::derive(
+            &self.store,
+            self.simple_instance.as_ref(),
+            self.simple_host(),
+        )
     }
 
     /// Instances currently in `CUT_UNCONFIRMED` (stop not yet durable).

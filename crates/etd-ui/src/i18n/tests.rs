@@ -119,6 +119,11 @@ fn host_rejections_keep_the_originating_reason_and_feature_labels() {
 
 #[test]
 fn reclaim_notes_translate_the_failure_and_keep_the_original_in_details() {
+    assert!(
+        include_str!("../../../etd-sysfx/src/engine/mod.rs")
+            .contains(r#"format!("sweep failed: {e}")"#),
+        "sweep note producer changed"
+    );
     for (reason, key) in [
         ("fw_timeout:", "sweep.timeout"),
         ("fw_list_incomplete:", "sweep.incomplete"),

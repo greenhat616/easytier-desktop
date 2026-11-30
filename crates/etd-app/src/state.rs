@@ -416,6 +416,9 @@ impl WatchedInstance {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StateStore {
     pub link: HostLink,
+    /// Opaque local handshake generation, changed on a new connection.
+    /// Confirmation dialogs bind their actions to this generation.
+    pub connection_generation: Option<u64>,
     /// Last successful handshake; kept while reconnecting.
     pub negotiated: Option<Negotiated>,
     /// Set while the endpoint is served by a process that failed server
@@ -445,6 +448,8 @@ pub struct StateStore {
     /// An explicit simple-room join waiting for its privileged host snapshot.
     /// The pending form and password are never published here.
     pub simple_connecting: Option<InstanceId>,
+    /// A join rejected locally before any Apply was sent. No form data is kept.
+    pub simple_join_failure: Option<(InstanceId, crate::simple::vm::SimpleJoinFailure)>,
 }
 
 impl StateStore {

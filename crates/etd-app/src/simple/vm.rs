@@ -63,6 +63,16 @@ pub enum SimpleBanner {
     UnknownInstance,
     OperationFailed(Failure),
     OperationUnconfirmed(Failure),
+    JoinNotApplied(SimpleJoinFailure),
+}
+
+/// Why the user's new settings were not sent to the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimpleJoinFailure {
+    PrivilegedHostRequired,
+    ActiveSession,
+    HostOrRoleMismatch,
+    RoomAlreadyActive,
 }
 
 /// Node information for the selected instance only. Missing/failed queries
@@ -95,10 +105,98 @@ pub struct SimpleVm {
     pub members: MembersState,
 }
 
+/// The exact other rooms named in a stop confirmation, bound to the host
+/// connection and run that supplied them. Never rebuild it after confirming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopOtherNetworks {
+    pub(crate) guard: StopOtherGuard,
+    ids: Vec<InstanceId>,
+}
+
+impl StopOtherNetworks {
+    pub fn ids(&self) -> &[InstanceId] {
+        &self.ids
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StopOtherGuard {
+    generation: u64,
+    stream_id: String,
+    host: HostMode,
+    selected: Option<InstanceId>,
+}
+
+impl StopOtherGuard {
+    pub(crate) fn permits(&self, store: &StateStore, id: &InstanceId) -> bool {
+        can_stop_others(store)
+            && store.connection_generation == Some(self.generation)
+            && store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| n.host_mode == self.host && n.stream_id == self.stream_id)
+            && store
+                .cursor
+                .as_ref()
+                .is_some_and(|c| c.stream_id == self.stream_id)
+            && self.selected.as_ref() != Some(id)
+            && store
+                .instance(id)
+                .is_some_and(|entry| is_ready(entry.condition()))
+    }
+}
+
+/// Capture the named other networks and host identity before displaying the
+/// confirmation. A stale or unauthorised store cannot create a plan.
+pub fn confirm_stop_other_networks(
+    store: &StateStore,
+    selected: Option<&InstanceId>,
+) -> Option<StopOtherNetworks> {
+    let negotiated = store.negotiated.as_ref()?;
+    let guard = StopOtherGuard {
+        generation: store.connection_generation?,
+        stream_id: negotiated.stream_id.clone(),
+        host: negotiated.host_mode,
+        selected: selected.cloned(),
+    };
+    let ids: Vec<_> = store
+        .instances
+        .keys()
+        .filter(|id| guard.permits(store, id))
+        .cloned()
+        .collect();
+    (!ids.is_empty()).then_some(StopOtherNetworks { guard, ids })
+}
+
 impl SimpleVm {
     /// Derive presentation from the selected instance and the intended
     /// privileged host. A stale snapshot never enables a mutation.
     pub fn derive(
+        store: &StateStore,
+        selected: Option<&InstanceId>,
+        host: Option<HostMode>,
+    ) -> Self {
+        let mut vm = Self::derive_state(store, selected, host);
+        if let Some((id, reason)) = &store.simple_join_failure
+            && Some(id) == selected
+            && !matches!(
+                vm.banner,
+                Some(
+                    SimpleBanner::HostUnverified
+                        | SimpleBanner::HostReconnecting
+                        | SimpleBanner::UpgradeRequired
+                        | SimpleBanner::HostPending
+                        | SimpleBanner::SessionExited
+                        | SimpleBanner::LaunchFailed(_)
+                )
+            )
+        {
+            vm.banner = Some(SimpleBanner::JoinNotApplied(*reason));
+        }
+        vm
+    }
+
+    fn derive_state(
         store: &StateStore,
         selected: Option<&InstanceId>,
         host: Option<HostMode>,
@@ -118,11 +216,7 @@ impl SimpleVm {
                 .filter(|(id, e)| Some(*id) != selected && is_ready(e.condition()))
                 .map(|(id, _)| id.clone())
                 .collect(),
-            can_stop_other_networks: store.link == HostLink::Connected
-                && store.sync == SyncState::Synced
-                && store.phase == HostPhase::Serving
-                && can_control(store)
-                && store.unverified_host.is_none(),
+            can_stop_other_networks: can_stop_others(store),
             advanced_settings: spec.map_or(0, advanced_setting_count),
             members: members_state(store, entry),
         };
@@ -200,8 +294,20 @@ impl SimpleVm {
             return vm;
         }
         let current_host = store.negotiated.as_ref().map(|n| n.host_mode);
+        // Installing a service changes the next join's target, not the host
+        // of an already active room. Keep its real state and stop action.
+        let active_room = entry.is_some_and(|e| {
+            e.desired_state() == Desired::Running || e.condition() != InstanceCondition::Stopped
+        }) || store.operations.iter().any(|op| {
+            op.instance.as_ref() == selected
+                && matches!(
+                    op.kind,
+                    OperationKind::Apply | OperationKind::Start | OperationKind::RetryStart
+                )
+                && !op.status.is_finished()
+        });
         if !current_host.is_some_and(privileged_host)
-            || host.is_some_and(|wanted| Some(wanted) != current_host)
+            || (!active_room && host.is_some_and(|wanted| Some(wanted) != current_host))
         {
             vm.phase = SimplePhase::Lobby;
             vm.action = connect_action;
@@ -298,11 +404,19 @@ impl SimpleVm {
     }
 }
 
-fn is_ready(condition: InstanceCondition) -> bool {
+pub(crate) fn is_ready(condition: InstanceCondition) -> bool {
     matches!(
         condition,
         InstanceCondition::RunningBasic | InstanceCondition::Running
     )
+}
+
+fn can_stop_others(store: &StateStore) -> bool {
+    store.link == HostLink::Connected
+        && store.sync == SyncState::Synced
+        && store.phase == HostPhase::Serving
+        && can_control(store)
+        && store.unverified_host.is_none()
 }
 
 pub(crate) fn privileged_host(mode: HostMode) -> bool {

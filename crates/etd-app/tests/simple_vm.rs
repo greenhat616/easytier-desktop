@@ -11,9 +11,9 @@ use etd_app::{
         SimpleView, online_preset,
         tray_model::{COPY_IP_ID, DISCONNECT_ID, SimpleTrayModel},
         vm::{
-            MembersState, SimpleAction as A, SimpleBanner as B, SimplePhase as P, SimplePick,
-            SimpleVm, advanced_setting_count, pick_simple_instance, quit_disconnect,
-            simple_host_mode,
+            MembersState, SimpleAction as A, SimpleBanner as B, SimpleJoinFailure,
+            SimplePhase as P, SimplePick, SimpleVm, advanced_setting_count, pick_simple_instance,
+            quit_disconnect, simple_host_mode,
         },
     },
 };
@@ -59,6 +59,37 @@ fn selected() -> InstanceId {
 
 fn vm(store: &StateStore) -> SimpleVm {
     SimpleVm::derive(store, Some(&selected()), Some(HostMode::Service))
+}
+
+#[test]
+fn installed_service_does_not_hide_the_active_elevated_room() {
+    let mut store = store_for(
+        HostMode::ElevatedSession,
+        &[(1, Desired::Running, InstanceState::ReadyFull)],
+    );
+    let selected = selected();
+    let next_host = simple_host_mode(&store, true, Some(HostChoice::ElevatedSession));
+    assert_eq!(next_host, Some(HostMode::Service));
+    let model = SimpleVm::derive(&store, Some(&selected), next_host);
+    assert_eq!((model.phase, model.action), (P::Connected, A::Disconnect));
+    store.simple_join_failure = Some((selected.clone(), SimpleJoinFailure::RoomAlreadyActive));
+    let model = SimpleVm::derive(&store, Some(&selected), next_host);
+    assert_eq!(
+        (model.phase, model.action, model.banner),
+        (
+            P::Connected,
+            A::Disconnect,
+            Some(B::JoinNotApplied(SimpleJoinFailure::RoomAlreadyActive))
+        )
+    );
+    store.simple_join_failure = None;
+    store.link = HostLink::Reconnecting { attempt: 1 };
+    let tray = SimpleTrayModel::derive(&store, Some(&selected));
+    assert_eq!(
+        (tray.phase, tray.indicator),
+        (P::Connecting, TrayIndicator::Connecting)
+    );
+    assert!(tray.ip.is_none() && !tray.can_disconnect);
 }
 
 #[test]

@@ -36,6 +36,8 @@ impl SimpleTrayModel {
             )
         ) {
             TrayIndicator::Attention
+        } else if store.is_reconnecting() {
+            TrayIndicator::Connecting
         } else {
             match vm.phase {
                 SimplePhase::Connected => TrayIndicator::Connected,
@@ -65,7 +67,11 @@ impl SimpleTrayModel {
             _ => TrayIndicator::Idle,
         };
         Self {
-            phase: vm.phase,
+            phase: if store.is_reconnecting() {
+                SimplePhase::Connecting
+            } else {
+                vm.phase
+            },
             indicator,
             counts,
             room_name: vm.room_name,

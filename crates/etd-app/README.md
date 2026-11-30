@@ -77,8 +77,16 @@ room uses the gaming preset; an existing stopped room merges only displayed
 settings. An active room is never restarted by a late join, and switching
 away from an active session-form host is refused so unrelated networks are
 not stopped by dropping its lease. A failed handshake, cancelled elevation,
-or exit discards the pending join. `WatchMembers(Some(id))` polls nodes only
-every three seconds; `None` cancels the task, and late results are ignored.
+or exit discards the pending join. A typed join failure explains when the
+requested settings were not applied. Installing the service while a selected
+room is active on an elevated session leaves that room controllable there.
+`WatchMembers(Some(id))` remembers the visible room even before a host exists,
+polls nodes only every three seconds while it is ready, and re-arms across
+host sessions; `None` cancels the intent and task, and late results are ignored.
+`confirm_stop_other_networks` captures the named other rooms and their host
+connection before confirmation. `StopOtherNetworks` revalidates the same
+connection, host run, synchronized snapshot, role, serving phase and each
+named room before queueing and again before dispatch, never adding rooms.
 
 ### Exit gate
 

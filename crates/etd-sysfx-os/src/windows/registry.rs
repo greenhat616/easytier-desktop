@@ -81,7 +81,7 @@ impl Key {
         check(rc, "open registry key")?;
         Ok(Some(Self(key)))
     }
-    fn create(
+    pub(super) fn create(
         root: HKEY,
         path: &str,
         options: REG_OPEN_CREATE_OPTIONS,

@@ -85,11 +85,7 @@ impl NetworkEditorState {
             network_name: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t!("UI3-editor.required_network_name"))
             }),
-            network_secret: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("UI3-editor.secret_hint"))
-                    .masked(true)
-            }),
+            network_secret: Self::secret_input(window, cx),
             hostname: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t!("UI3-editor.optional_hostname"))
             }),
@@ -234,9 +230,17 @@ impl NetworkEditorState {
         self.use_smoltcp = flags.is_some_and(|f| f.use_smoltcp);
     }
 
-    /// Scrubs the secret input field immediately.
+    fn secret_input(window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("UI3-editor.secret_hint"))
+                .masked(true)
+        })
+    }
+
+    /// Discard the value, reveal state and undo history together.
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {
-        set_input(&self.network_secret, "", window, cx);
+        self.network_secret = Self::secret_input(window, cx);
     }
 
     /// Fills the listeners field with the upstream 11010 suggested listener set
@@ -265,20 +269,7 @@ impl NetworkEditorState {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
-        let network_name = self.network_name.read(cx).value().trim().to_owned();
-        if network_name.is_empty() {
-            return Err(t!("UI3-editor.network_name_is_required").into());
-        }
-
-        let mtu = parse_optional_u32(self.mtu.read(cx).value().as_ref(), t!("UI3-editor.mtu"))?;
-        let socks5_port = parse_optional_u32(
-            self.socks5_port.read(cx).value().as_ref(),
-            t!("UI3-editor.socks5_port"),
-        )?;
-        if socks5_port > u16::MAX as u32 {
-            return Err(t!("UI3-editor.port_out_of_range").into());
-        }
-
+        let (instance_id, spec) = self.profile_spec(None, cx)?;
         let raw_secret = self.network_secret.read(cx).value().to_string();
         let secret = match self.secret_mode {
             SecretMode::Keep if self.editing_instance.is_some() => SecretInput::Keep,
@@ -301,6 +292,36 @@ impl NetworkEditorState {
                 }
             }
         };
+
+        self.clear_secret(window, cx);
+        self.validation_error = None;
+        Ok(ApplyDraft {
+            instance_id,
+            spec,
+            secret,
+            desired,
+        })
+    }
+
+    /// Local profiles use only these fields. The masked input is never read here.
+    pub(crate) fn profile_spec(
+        &self,
+        existing: Option<&NetworkSpec>,
+        cx: &App,
+    ) -> Result<(InstanceId, SecretFreeSpec), String> {
+        let network_name = self.network_name.read(cx).value().trim().to_owned();
+        if network_name.is_empty() {
+            return Err(t!("UI3-editor.network_name_is_required").into());
+        }
+
+        let mtu = parse_optional_u32(self.mtu.read(cx).value().as_ref(), t!("UI3-editor.mtu"))?;
+        let socks5_port = parse_optional_u32(
+            self.socks5_port.read(cx).value().as_ref(),
+            t!("UI3-editor.socks5_port"),
+        )?;
+        if socks5_port > u16::MAX as u32 {
+            return Err(t!("UI3-editor.port_out_of_range").into());
+        }
 
         let ipv4_text = self.ipv4_cidr.read(cx).value().trim().to_owned();
         let ipv4 = if self.dhcp {
@@ -333,7 +354,6 @@ impl NetworkEditorState {
             mtu,
             no_tun: self.no_tun,
             socks5_port,
-            port_forwards: Vec::new(),
             magic_dns: self.magic_dns,
             public_ipv6_provider: self.public_ipv6_provider,
             flags: Some(NetworkFlags {
@@ -344,32 +364,19 @@ impl NetworkEditorState {
                 disable_p2p: self.disable_p2p,
                 disable_udp_hole_punching: self.disable_udp_hole_punching,
                 relay_all_peer_rpc: self.relay_all_peer_rpc,
-                multi_thread: None,
                 private_mode: self.private_mode,
                 disable_ipv6: self.disable_ipv6,
                 use_smoltcp: self.use_smoltcp,
-                bind_device: None,
-                compression: String::new(),
-                ..Default::default()
+                ..existing.and_then(|s| s.flags.clone()).unwrap_or_default()
             }),
-            ..Default::default()
+            ..existing.cloned().unwrap_or_default()
         };
 
-        let instance_id = self
+        let id = self
             .editing_instance
             .clone()
             .unwrap_or_else(new_instance_id);
-
-        // Immediately wipe the secret field once packaged for dispatch.
-        self.clear_secret(window, cx);
-        self.validation_error = None;
-
-        Ok(ApplyDraft {
-            instance_id,
-            spec: SecretFreeSpec::new(spec),
-            secret,
-            desired,
-        })
+        Ok((id, SecretFreeSpec::new(spec)))
     }
 }
 
@@ -401,12 +408,10 @@ fn parse_optional_u32(raw: &str, label: &str) -> Result<u32, String> {
 /// Renders the Network Config Editor inside [`MainView`].
 #[inline(never)]
 pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let tun_available = view
-        .controller
-        .model
-        .read(cx)
-        .store
-        .has_capability(capability::TUN);
+    let model = view.controller.model.read(cx);
+    let tun_available = model.store.has_capability(capability::TUN);
+    let local = model.can_save_local_profile(view.editor.editing_instance.as_ref());
+    let can_apply = model.can_apply_editor(view.editor.editing_instance.as_ref());
     let is_edit = view.editor.editing_instance.is_some();
     let title = if is_edit {
         t!("UI3-editor.edit_network_configuration")
@@ -414,7 +419,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         t!("UI3-editor.new_network_configuration")
     };
 
-    let header = render_editor_header(title, is_edit, cx);
+    let header = render_editor_header(title, is_edit, local, can_apply, cx);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     if let Some(error) = &view.editor.validation_error {
@@ -453,6 +458,8 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 fn render_editor_header(
     title: &'static str,
     is_edit: bool,
+    local: bool,
+    can_apply: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let border = cx.theme().border;
@@ -472,19 +479,33 @@ fn render_editor_header(
         }),
     );
     let save_btn = action_button(
-        "editor-submit-save",
-        t!("UI3-editor.save"),
-        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+        if local {
+            "editor-save-local"
+        } else {
+            "editor-submit-save"
+        },
+        if local {
+            t!("UI3-shell.save_locally")
+        } else {
+            t!("UI3-editor.save")
+        },
+        BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(!local && !can_apply),
         cx.listener(move |this, _, window, cx| {
-            this.submit_editor(save_desired, window, cx);
+            if local {
+                this.save_local_profile(window, cx);
+            } else if can_apply {
+                this.submit_editor(save_desired, window, cx);
+            }
         }),
     );
     let start_btn = action_button(
         "editor-submit-start",
         t!("UI3-editor.save_start"),
-        BtnStyle::new(ButtonVariant::Primary, Size::Small),
-        cx.listener(|this, _, window, cx| {
-            this.submit_editor(Desired::Running, window, cx);
+        BtnStyle::new(ButtonVariant::Primary, Size::Small).disabled(!can_apply),
+        cx.listener(move |this, _, window, cx| {
+            if can_apply {
+                this.submit_editor(Desired::Running, window, cx);
+            }
         }),
     );
 

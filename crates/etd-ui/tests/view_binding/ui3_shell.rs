@@ -9,10 +9,96 @@ use etd_contract::{HostMode, InstanceState, capability};
 use etd_testkit::fakes::launcher::FakeHostLauncher;
 use etd_ui::ElevatedAwareLauncher;
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, TestAppContext, px};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+
+#[gpui_kit::test]
+fn hosted_mode_switches_handoff_the_selected_room_and_its_watch(cx: &mut TestAppContext) {
+    let harness = super::simple::harness(cx);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::QUERY_NODES,
+        capability::TUN,
+    ]);
+    let other = etd_app::new_instance_id();
+    let room = etd_app::new_instance_id();
+    for (id, name) in [(&other, "Office"), (&room, "Weekend room")] {
+        let entry = make_entry(
+            id.as_str(),
+            name,
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(id.clone(), entry);
+    }
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        // Pro's default is Office. Choosing the other room catches a switch
+        // that leaves the old Pro selection in place.
+        assert_eq!(
+            harness.controller.model.read(cx).selected_instance.as_ref(),
+            Some(&other)
+        );
+        w.click(format!("simple-pick-{}", room.0), cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [UserCommand::WatchMembers(Some(room.clone()))]
+        );
+
+        // Keep the members view visible while opening Settings so the switch
+        // itself must release an active members-only subscription.
+        w.click("simple-open-members", cx);
+        w.click("simple-settings", cx);
+        assert!(harness.controller.members_window().is_some());
+        assert!(harness.drain_commands().is_empty());
+        let viewport = w.find(("simple-scroll", 4usize)).bounds();
+        let target = w.find("simple-switch-pro").bounds();
+        w.scroll(
+            ("simple-scroll", 4usize),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                px(0.),
+                viewport.center().y - target.center().y,
+            )),
+            cx,
+        );
+        assert!(w.find("simple-switch-pro").visible());
+        w.click("simple-switch-pro", cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [
+                UserCommand::WatchMembers(None),
+                UserCommand::Watch(Some(room.clone())),
+            ]
+        );
+        assert!(harness.controller.members_window().is_none());
+        assert_eq!(
+            w.find(format!("btn-select-instance-{}", room.0)).selected(),
+            Some(true)
+        );
+        assert!(w.find("page-overview").visible());
+
+        // Opening Pro Settings leaves Overview and releases its watch. The
+        // Simple control on that page then starts watching the same room.
+        w.click("pro-settings", cx);
+        w.click("pro-simple-mode", cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [
+                UserCommand::Watch(None),
+                UserCommand::WatchMembers(Some(room.clone())),
+            ]
+        );
+        assert!(w.find("simple-lobby").visible());
+        assert_eq!(
+            harness.controller.model.read(cx).simple_instance.as_ref(),
+            Some(&room)
+        );
+    })
+    .unwrap();
+}
 
 #[gpui_kit::test]
 fn pane_and_page_header_share_top_edge_and_banners_are_in_content(cx: &mut TestAppContext) {
@@ -66,32 +152,82 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let harness = TestHarness::new(cx, Box::new(tray), installer, false);
-    harness.push_store(connected_store(&[capability::INSTANCES]), cx);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::RECLAIM,
+        capability::QUERY_NODES,
+        capability::LOGS,
+    ]);
+    for id in ["a", "b"] {
+        let entry = make_entry(
+            id,
+            "Same name",
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(entry.id.clone(), entry);
+    }
+    harness.push_store(store, cx);
     cx.update_window(harness.window, |_, window, cx| {
-        assert_eq!(window.find("nav-instances").selected(), Some(true));
+        assert_eq!(window.find("btn-select-instance-a").selected(), Some(true));
         assert_eq!(window.find("nav-reclaim").selected(), Some(false));
-        let pill = window.within("nav-instances").find("fluent-nav-pill");
-        assert_eq!(pill.bounds().size, size(px(3.), px(16.)));
+        window.click("tab-nodes", cx);
+        window.click("btn-select-instance-b", cx);
+        assert_eq!(window.find("btn-select-instance-b").selected(), Some(true));
+        assert!(window.find("tab-overview").visible());
+        assert_eq!(
+            harness.controller.model.read(cx).detail_tab,
+            etd_ui::model::DetailTab::Overview
+        );
+        assert!(window.find("pro-network-indicator").visible());
+        assert!(window.try_find("nav-access").is_none());
         window.click("nav-reclaim", cx);
         assert_eq!(window.find("nav-reclaim").selected(), Some(true));
-        assert!(
-            window
-                .within("nav-reclaim")
-                .find("fluent-nav-pill")
-                .visible()
-        );
-        assert!(
-            window
-                .within("nav-instances")
-                .try_find("fluent-nav-pill")
-                .is_none()
-        );
+        assert!(window.try_find("pro-network-indicator").is_none());
+        window.click("nav-host-logs", cx);
+        assert_eq!(window.find("nav-host-logs").selected(), Some(true));
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Expand navigation"));
-        assert!(window.find("nav-instances").visible());
+        assert!(window.find("btn-select-instance-a").visible());
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
         assert!(window.find("theme-follow-system").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inserting_a_network_above_the_selection_keeps_the_indicator_on_its_row(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let selected = make_entry(
+        "selected",
+        "Home",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(selected.id.clone(), selected);
+    harness.push_store(store.clone(), cx);
+    let earlier = make_entry(
+        "earlier",
+        "Archive",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(earlier.id.clone(), earlier);
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, _| {
+        let row = w.find("btn-select-instance-selected");
+        assert_eq!(row.selected(), Some(true));
+        let indicator = w.find("pro-network-indicator").bounds();
+        assert!(indicator.origin.y >= row.bounds().origin.y);
+        assert!(indicator.bottom() <= row.bounds().bottom());
     })
     .unwrap();
 }
@@ -396,7 +532,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 window.click("btn-suggested-listeners", cx);
                 window.click("editor-cancel", cx);
                 window.click("nav-reclaim", cx);
-                window.click("nav-instances", cx);
+                window.click("btn-select-instance-m1", cx);
             })
             .unwrap();
         })
@@ -415,7 +551,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
 fn capture_product_layout_screenshots() {
     use etd_app::AppBridge;
     use etd_ui::{MainView, UiController};
-    use gpui_kit::{Bounds, WindowBounds, WindowOptions};
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
     use gpui_kit::{
         HeadlessAppContext,
         platform::{current_headless_renderer, current_platform},
@@ -438,7 +574,7 @@ fn capture_product_layout_screenshots() {
         };
         let (tray, _, _) = FakeTray::available();
         let (installer, _) = FakeInstaller::ok();
-        let (handle, _) = cx.update(|cx| {
+        let (handle, controller) = cx.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
             let controller = UiController::new_for_window(
@@ -457,7 +593,8 @@ fn capture_product_layout_screenshots() {
                 },
                 cx,
             );
-            gpui_kit::open_window(
+            cx.set_reduce_motion(true);
+            let (handle, _) = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -468,9 +605,10 @@ fn capture_product_layout_screenshots() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| MainView::new(controller, window, cx)),
+                |window, cx| cx.new(|cx| MainView::new(controller.clone(), window, cx)),
             )
-            .unwrap()
+            .unwrap();
+            (handle, controller)
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -484,6 +622,46 @@ fn capture_product_layout_screenshots() {
         cx.capture_screenshot(handle)
             .unwrap()
             .save(output.join(format!("product-layout-{theme}.png")))
+            .unwrap();
+        let mut store = connected_store(&[
+            capability::INSTANCES,
+            capability::QUERY_NODES,
+            capability::QUERY_ROUTES,
+            capability::QUERY_TRAFFIC,
+            capability::LOGS,
+            capability::RECLAIM,
+            capability::ADMIN_CORES,
+            capability::ADMIN_ALLOW_LIST,
+        ]);
+        for (id, name, state) in [
+            ("friends", "Weekend LAN", InstanceState::ReadyFull),
+            ("office", "Office", InstanceState::Waiting),
+            ("home", "Home NAS", InstanceState::Stopped),
+        ] {
+            let entry = make_entry(id, name, state, ManagementAccess::Available, false);
+            store.instances.insert(entry.id.clone(), entry);
+        }
+        cx.update(|cx| controller.apply_store(store.clone(), cx));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("btn-select-instance-friends", cx);
+            assert!(window.find("tab-overview").visible());
+        })
+        .unwrap();
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("pro-networks-{theme}.png")))
+            .unwrap();
+        store.negotiated.as_mut().unwrap().role = etd_contract::Role::Viewer;
+        cx.update(|cx| controller.apply_store(store, cx));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("pro-view-only").visible());
+        })
+        .unwrap();
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("pro-viewer-{theme}.png")))
             .unwrap();
     }
 }

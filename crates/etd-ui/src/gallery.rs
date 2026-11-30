@@ -77,6 +77,7 @@ pub fn run() {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Page {
     Controls,
+    Kit(pages::Specimen),
     Settings,
     BasicInput,
     Menus,
@@ -98,6 +99,7 @@ struct Gallery {
     inputs: [Entity<InputState>; 3],
     page: Page,
     demo: pages::DemoState,
+    kit: pages::KitDemo,
     list_selected: usize,
     collapsed: bool,
     closed: [bool; 4],
@@ -124,6 +126,7 @@ impl Gallery {
             inputs: [normal, filled, secret],
             page: Page::Controls,
             demo: pages::DemoState::new(window, cx),
+            kit: pages::KitDemo::new(window, cx),
             list_selected: 1,
             collapsed: false,
             closed: [false; 4],
@@ -186,7 +189,7 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
             label,
             icon,
             filled,
-            view.page == page,
+            view.page == page || matches!((view.page, page), (Page::Kit(_), Page::Kit(_))),
             cx.listener(move |this, _, _, cx| {
                 this.page = page;
                 cx.notify();
@@ -199,6 +202,14 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
         t!("gallery.controls"),
         "fluent/globe.svg",
         "fluent/globe-filled.svg",
+        cx,
+    );
+    let kit = nav(
+        Page::Kit(pages::Specimen::Index),
+        "gallery-nav-kit",
+        t!("kit.shell_data"),
+        "fluent/grid.svg",
+        "fluent/grid.svg",
         cx,
     );
     let settings = nav(
@@ -327,6 +338,7 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
         .child(navigation)
         .child(layout)
         .child(feedback)
+        .child(kit)
         .child(page_transitions)
         .child(theme_transitions)
         .child(implicit)
@@ -698,6 +710,7 @@ impl Render for Gallery {
                     gallery_notifications(self, cx),
                 ],
             ),
+            Page::Kit(page) => (page.title(), pages::kit_page(self, page, window, cx)),
             Page::Settings => (t!("gallery.settings"), pages::settings_page(self, cx)),
             Page::BasicInput => (
                 t!("gallery.basic_input"),
@@ -776,6 +789,7 @@ impl Render for Gallery {
                                         cx.listener(|this, on: &bool, window, cx| {
                                             this.pseudo = *on;
                                             crate::i18n::pseudo::set(*on);
+                                            this.kit.localize(window, cx);
                                             for (input, hint) in this.inputs.iter().zip([
                                                 t!("gallery.type_here"),
                                                 t!("gallery.filled"),
@@ -1539,18 +1553,138 @@ mod tests {
         .unwrap();
     }
 
+    fn tab_to(window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App) {
+        for _ in 0..60 {
+            window.press("tab", cx);
+            window.render_frame(cx);
+            if window.find(id).focused() == Some(true) {
+                return;
+            }
+        }
+        panic!("Tab never reached {id}");
+    }
+
+    #[gpui_kit::test]
+    fn shell_and_data_specimens_support_keyboard_navigation(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let open = |window: &mut Window, cx: &mut App, page| {
+                window.click("gallery-nav-kit", cx);
+                window.render_frame(cx);
+                tab_to(window, page, cx);
+                window.press("enter", cx);
+                window.render_frame(cx);
+            };
+            open(window, cx, "kit-footer");
+            tab_to(window, "pane-settings", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("pane-settings").selected(), Some(true));
+            open(window, cx, "kit-list");
+            tab_to(window, "nodes-list", cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(("nodes-list", 1usize)).selected(), Some(true));
+            open(window, cx, "kit-table");
+            tab_to(window, "node-table-column-0", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            // atlas, cedar, juniper after the hostname sort.
+            tab_to(window, "node-table", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(("node-table", 2usize)).expanded(), Some(true));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(("node-table", 2usize)).expanded(), Some(false));
+            open(window, cx, "kit-search");
+            tab_to(window, "nodes-search", cx);
+            window.input("192.0.2.11", cx);
+            window.render_frame(cx);
+            assert!(window.find(("result", 2usize)).visible());
+            assert!(window.try_find(("result", 0usize)).is_none());
+            open(window, cx, "kit-toc");
+            tab_to(window, "section-links-2", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let anchor = window.find(("anchor", 2usize)).bounds();
+            assert_eq!(anchor.top(), window.find("section-scroll").bounds().top());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn expanded_shell_and_data_labels_fit(cx: &mut TestAppContext) {
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Default::default(),
+                        size: size(px(1200.), px(1000.)),
+                    })),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| cx.new(|cx| Gallery::new(window, cx)),
+            )
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("gallery-pseudo", cx);
+            window.render_frame(cx);
+            for (page, id, label, insets) in [
+                ("kit-groups", "pane-report", t!("kit.cleanup"), 84.),
+                ("kit-footer", "pane-settings", t!("gallery.settings"), 48.),
+                ("kit-table", "node-table-column-0", t!("kit.host"), 24.),
+                ("kit-search", "nodes-search", t!("kit.search_hint"), 64.),
+                ("kit-statistics", "nodes-stat", t!("network.nodes"), 32.),
+                ("kit-description", "field-label", t!("kit.host"), 0.),
+                ("kit-toc", "section-links-2", t!("network.routes"), 48.),
+            ] {
+                window.click("gallery-nav-kit", cx);
+                window.render_frame(cx);
+                window.click(page, cx);
+                window.render_frame(cx);
+                assert!(
+                    label.starts_with('['),
+                    "{page} did not use the pseudo-locale"
+                );
+                let run = window.text_style().to_run(label.len());
+                let width = window
+                    .text_system()
+                    .shape_line(label.into(), px(14.), &[run], None)
+                    .width;
+                let element_id = if id == "field-label" {
+                    gpui_kit::ElementId::from(("field-label", 0usize))
+                } else {
+                    id.into()
+                };
+                let available = window.find(element_id).bounds().size.width - px(insets);
+                assert!(
+                    width <= available + px(1.),
+                    "{page}: {label} needs {width:?}, has {available:?}"
+                );
+            }
+            window.click("gallery-pseudo", cx);
+        })
+        .unwrap();
+    }
+
     #[gpui_kit::test]
     fn gallery_exercises_controls_without_host(cx: &mut TestAppContext) {
-        fn tab_to(window: &mut gpui_kit::Window, id: &'static str, cx: &mut gpui_kit::App) {
-            for _ in 0..60 {
-                window.press("tab", cx);
-                window.render_frame(cx);
-                if window.find(id).focused() == Some(true) {
-                    return;
-                }
-            }
-            panic!("Tab never reached {id}");
-        }
         let (handle, view) = cx.update(|cx| {
             gpui_kit::init(cx);
             theme::install_palette(cx);
@@ -2327,6 +2461,26 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-navigation-{name}.png")))
                 .unwrap();
+
+            for (page, id) in pages::Specimen::PAGES {
+                cx.update_window(handle, |_, window, cx| {
+                    window.click("gallery-nav-kit", cx);
+                    window.render_frame(cx);
+                    window.click(id, cx);
+                    window.render_frame(cx);
+                    if page == pages::Specimen::Table {
+                        window.click(("node-table", 0usize), cx);
+                        window.render_frame(cx);
+                        assert_eq!(window.find(("node-table", 0usize)).expanded(), Some(true));
+                    }
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(handle)
+                    .unwrap()
+                    .save(output.join(format!("gallery-{id}-{name}.png")))
+                    .unwrap();
+            }
 
             // Doc#24's pseudo-locale check: every page once with labels
             // 40 % longer, in the light theme.

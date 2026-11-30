@@ -20,7 +20,7 @@ use crate::theme::{self, ControlState};
 
 pub type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-fn glyph(path: &'static str, size: f32, color: Hsla) -> Icon {
+pub(super) fn glyph(path: &'static str, size: f32, color: Hsla) -> Icon {
     Icon::default()
         .path(path)
         .with_size(Size::Size(px(size)))
@@ -113,6 +113,142 @@ pub fn nav_view_item(
         item = item.bg(subtle);
     }
     keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
+}
+
+/// Non-interactive NavigationView section label. Compact panes retain the group semantics.
+pub fn group_header(id: &'static str, label: &'static str, compact: bool, cx: &App) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Heading)
+        .aria_label(label)
+        .px_3()
+        .py_1()
+        .text_sm()
+        .text_color(theme::text_secondary(cx))
+        .children((!compact).then_some(label))
+        .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+pub enum InfoBadge {
+    Count(usize),
+    Dot,
+    Icon(&'static str),
+}
+
+impl InfoBadge {
+    pub fn render(self, id: impl Into<ElementId>, label: SharedString, cx: &App) -> AnyElement {
+        let fg = theme::text_on_accent(cx);
+        let pill = div()
+            .id(id)
+            .test_support()
+            .role(Role::Status)
+            .aria_label(label)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(theme::accent_fill(ControlState::Rest, cx))
+            .text_color(fg);
+        match self {
+            Self::Dot => pill.size(px(8.)),
+            Self::Count(n) => pill
+                .min_w(px(18.))
+                .min_h(px(18.))
+                .px(px(4.))
+                .text_size(px(12.))
+                .child(n.to_string()),
+            Self::Icon(path) => pill.size(px(18.)).child(glyph(path, 12., fg)),
+        }
+        .into_any_element()
+    }
+}
+
+/// Navigation command usable in either the scrolling body or the fixed footer.
+pub struct PaneItem {
+    pub label: SharedString,
+    pub icon: &'static str,
+    pub selected: bool,
+    pub badge: Option<(InfoBadge, SharedString)>,
+}
+
+impl PaneItem {
+    pub fn render(
+        self,
+        id: &'static str,
+        compact: bool,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let hover = theme::subtle_fill_secondary(cx);
+        let mut item = div()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .aria_selected(self.selected)
+            .relative()
+            .min_h(px(36.))
+            .rounded(px(4.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .hover(move |s| s.bg(hover))
+            .on_click(move |_, window, cx| on_click(window, cx))
+            .child(glyph(self.icon, 16., cx.theme().foreground));
+        if self.selected {
+            item = item.bg(hover).child(
+                div()
+                    .absolute()
+                    .inset_s(px(2.), cx)
+                    .w(px(3.))
+                    .h(px(16.))
+                    .rounded_full()
+                    .bg(theme::accent_fill(ControlState::Rest, cx)),
+            );
+        }
+        if !compact {
+            item = item.child(div().flex_1().min_w_0().child(self.label));
+        }
+        if let Some((badge, label)) = self.badge {
+            let badge = badge.render((ElementId::from(id), "badge"), label, cx);
+            item = if compact {
+                item.child(div().absolute().top_0().right_0().child(badge))
+            } else {
+                item.child(badge)
+            };
+        }
+        keyboard_focus(id, move |f| item.track_focus(f).into_any_element())
+    }
+}
+
+/// Fill the available height, keeping the footer reachable when groups overflow.
+pub fn navigation_pane(
+    id: &'static str,
+    body: impl IntoIterator<Item = AnyElement>,
+    footer: AnyElement,
+) -> AnyElement {
+    div()
+        .id((ElementId::from(id), "pane"))
+        .role(Role::Navigation)
+        .h_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(id)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(body),
+        )
+        .child(div().flex_shrink_0().child(footer))
+        .into_any_element()
 }
 
 /// Distance between the tops of two [`nav_view_item`]s: 36 px tall with a

@@ -82,7 +82,14 @@ fn captures(folder: Option<&Path>) {
                 assert!(w.find("candidate-delete-cand-1").visible());
                 assert_eq!(w.try_find("candidate-network-cand-1").is_none(), compact);
                 let instance = w.find("reclaim-instance-q1-2");
-                assert_eq!(instance.label().unwrap().contains("Office LAN"), !compact);
+                let expected = match (locale, compact) {
+                    ("en", true) => "Office LAN · Cleanup paused",
+                    ("en", false) => "Office LAN · generation 2 · Cleanup paused",
+                    ("zh-CN", true) => "Office LAN · 清理已暂停",
+                    ("zh-CN", false) => "Office LAN · 第 2 代 · 清理已暂停",
+                    _ => unreachable!(),
+                };
+                assert_eq!(instance.label(), Some(expected));
             })
             .unwrap();
             if let Some(folder) = folder {

@@ -436,7 +436,9 @@ impl ReportView {
             ReclaimStatus::AwaitingConfirmation => t!("UI3-reclaim.reclaim.awaiting_confirmation"),
             _ => t!("UI3-detail.network.unspecified"),
         };
-        let title = if self.page.compact {
+        let title = if self.page.compact && i.status() == ReclaimStatus::Quarantined {
+            format!("{} · {status}", network(m, &i.instance_id, 0))
+        } else if self.page.compact {
             status.to_owned()
         } else {
             format!("{} · {status}", network(m, &i.instance_id, i.epoch))

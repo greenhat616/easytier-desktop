@@ -203,6 +203,7 @@ impl LogView {
             .id(("log-row", index))
             .test_support()
             .h(px(ROW_HEIGHT))
+            .w_full()
             .px_3()
             .flex()
             .items_center()

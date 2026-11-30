@@ -24,6 +24,17 @@ pub struct NodeTraffic {
     pub mib: u64,
 }
 
+// Four equal intervals keep short rate labels legible, including on an idle network.
+fn throughput_ceiling(peak: u64) -> f64 {
+    let interval = (peak as f64 / 4.).max(1.);
+    let magnitude = 10_f64.powf(interval.log10().floor());
+    let step = [1., 2., 5., 10.]
+        .into_iter()
+        .find(|step| step * magnitude >= interval)
+        .unwrap_or(10.);
+    4. * step * magnitude
+}
+
 fn lines(
     id: ElementId,
     samples: &[ThroughputSample],
@@ -35,8 +46,7 @@ fn lines(
         .iter()
         .map(|s| s.received_kib_s.max(s.sent_kib_s))
         .max()
-        .unwrap_or(0)
-        .max(1);
+        .unwrap_or(0);
     AreaChart::new(samples.to_vec())
         .id(id)
         .x(|s| s.time.clone())
@@ -50,8 +60,8 @@ fn lines(
         .fill(cx.theme().chart_2.opacity(0.))
         .linear()
         .name(t!("kit.sent"))
-        .y_domain(0., peak as f64)
-        .y_padding(10., 2.)
+        .y_domain(0., throughput_ceiling(peak))
+        .y_padding(0., 0.)
         .y_axis(true)
         .x_tick_count(6)
         .grid_dashed(false)
@@ -188,6 +198,14 @@ pub fn traffic_chart(id: impl Into<ElementId>, data: &[NodeTraffic], cx: &App) -
 mod tests {
     use super::*;
     use gpui_kit::component::plot::Plot as _;
+    #[test]
+    fn rate_axis_covers_the_peak_in_four_intervals() {
+        assert_eq!(throughput_ceiling(0), 4.);
+        assert_eq!(throughput_ceiling(167), 200.);
+        assert_eq!(throughput_ceiling(200), 200.);
+        assert_eq!(throughput_ceiling(201), 400.);
+    }
+
     #[gpui_kit::test]
     fn chart_appearance_respects_reduced_motion(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {

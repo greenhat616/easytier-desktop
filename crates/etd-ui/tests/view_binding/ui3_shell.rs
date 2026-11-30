@@ -623,35 +623,14 @@ fn capture_product_layout_screenshots() {
             .unwrap()
             .save(output.join(format!("product-layout-{theme}.png")))
             .unwrap();
-        let mut store = connected_store(&[
-            capability::INSTANCES,
-            capability::QUERY_NODES,
-            capability::QUERY_ROUTES,
-            capability::QUERY_TRAFFIC,
-            capability::LOGS,
-            capability::RECLAIM,
-            capability::ADMIN_CORES,
-            capability::ADMIN_ALLOW_LIST,
-        ]);
-        for (id, name, state) in [
-            ("friends", "Weekend LAN", InstanceState::ReadyFull),
-            ("office", "Office", InstanceState::Waiting),
-            ("home", "Home NAS", InstanceState::Stopped),
-        ] {
-            let entry = make_entry(id, name, state, ManagementAccess::Available, false);
-            store.instances.insert(entry.id.clone(), entry);
-        }
+        let mut store = super::detail_gallery::store();
         cx.update(|cx| controller.apply_store(store.clone(), cx));
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("btn-select-instance-friends", cx);
-            assert!(window.find("tab-overview").visible());
-        })
-        .unwrap();
+        super::detail_gallery::select_network(&mut cx, handle, &controller);
         cx.capture_screenshot(handle)
             .unwrap()
             .save(output.join(format!("pro-networks-{theme}.png")))
             .unwrap();
+        super::detail_gallery::capture(&mut cx, handle, &controller, &output, theme);
         store.negotiated.as_mut().unwrap().role = etd_contract::Role::Viewer;
         cx.update(|cx| controller.apply_store(store, cx));
         cx.update_window(handle, |_, window, cx| {

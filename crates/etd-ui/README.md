@@ -88,7 +88,7 @@ an "Open log folder" entry in S4 that opens this directory in the desktop file m
 | `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
 | `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation and member notifications. |
 | `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
-| `pages/pro/{network,overview,nodes,routes,traffic}.rs` | Selected network controls, saved profiles and capability-gated detail tabs. |
+| `pages/pro/{network,overview,nodes,routes,traffic}.rs` | Network controls and capability-gated detail tabs with status cards, measured throughput, nodes, routes and per-peer traffic. |
 | `pages/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
 | `kit/` | Fluent controls, InfoBars, menus, layout and motion shared with the gallery. |
 | `i18n/` | Language detection, root font fallback, translated host errors and notices, and pseudo-locale preview. |
@@ -153,6 +153,17 @@ writes a secret-free profile on this computer. Reconnecting does not apply it
 to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
 for the current connection. Viewer and diagnostic sessions expose read-only
 controls. Switching modes preserves the running networks and their host.
+
+The professional Overview shows the selected network’s state, virtual addresses and
+cumulative traffic. Its five-minute chart uses intervals measured while that network
+is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and
+the separate nodes window show name, virtual IPv4, latency, connection and traffic
+by default. The Columns picker adds IPv6, loss, tunnels, NAT, version and peer ID.
+The nodes window uses the network’s display name, follows the selected network
+and keeps a nodes-only watch when the main detail page is hidden. The Traffic tab
+shows received and sent bytes and packets, with a per-peer breakdown. The host
+contract supplies node-level metrics and tunnel names. Per-connection and FEC
+statistics are unavailable.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.

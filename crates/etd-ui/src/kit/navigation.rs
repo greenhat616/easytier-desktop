@@ -407,6 +407,27 @@ pub fn selector_bar(
     on_select: IndexHandler,
     cx: &App,
 ) -> AnyElement {
+    keyed_selector_bar(
+        id,
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, label)| (SharedString::from(format!("{id}-{index}")), *label))
+            .collect(),
+        selected,
+        on_select,
+        cx,
+    )
+}
+
+/// A SelectorBar whose item identities remain stable when capabilities change.
+pub(crate) fn keyed_selector_bar(
+    id: &'static str,
+    items: Vec<(SharedString, &'static str)>,
+    selected: usize,
+    on_select: IndexHandler,
+    cx: &App,
+) -> AnyElement {
     let fg = cx.theme().foreground;
     let hover = theme::text_secondary(cx);
     let pressed = text_tertiary(cx);
@@ -418,18 +439,20 @@ pub fn selector_bar(
         .py(px(4.))
         .flex()
         .flex_row()
+        .flex_wrap()
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(fg);
-    for (ix, label) in items.iter().enumerate() {
+    let count = items.len();
+    for (ix, (item_id, label)) in items.into_iter().enumerate() {
         let on_select = on_select.clone();
-        let item_id = SharedString::from(format!("{id}-{ix}"));
+        let key_select = on_select.clone();
         let is_selected = ix == selected;
         let item = div()
             .id(item_id.clone())
             .test_support()
             .role(Role::Tab)
-            .aria_label(SharedString::from(*label))
+            .aria_label(SharedString::from(label))
             .aria_selected(is_selected)
             .relative()
             .pt(px(10.))
@@ -438,8 +461,22 @@ pub fn selector_bar(
             .rounded(px(4.))
             .hover(move |s| s.text_color(hover))
             .active(move |s| s.text_color(pressed))
-            .on_click(move |_, window, cx| on_select(ix, window, cx))
-            .child(*label)
+            .on_key_down(move |event, window, cx| {
+                let target = match event.keystroke.key.as_str() {
+                    "left" if ix > 0 => {
+                        window.focus_prev(cx);
+                        ix - 1
+                    }
+                    "right" if ix + 1 < count => {
+                        window.focus_next(cx);
+                        ix + 1
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                key_select(target, window, cx);
+            })
+            .child(label)
             .children(is_selected.then(|| {
                 div()
                     .absolute()
@@ -451,7 +488,13 @@ pub fn selector_bar(
                     .child(div().w(px(16.)).h(px(3.)).rounded(px(1.)).bg(accent))
             }));
         bar = bar.child(keyboard_focus(item_id, move |focus| {
-            item.track_focus(focus).into_any_element()
+            let target = focus.clone();
+            item.track_focus(focus)
+                .on_click(move |_, window, cx| {
+                    target.focus(window, cx);
+                    on_select(ix, window, cx);
+                })
+                .into_any_element()
         }));
     }
     bar.into_any_element()

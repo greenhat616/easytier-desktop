@@ -1,5 +1,8 @@
 //! GPUI view-binding tests running the real desktop views with fake host, tray and installer ports.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "view_binding/detail_gallery.rs"]
+mod detail_gallery;
 #[path = "view_binding/harness.rs"]
 mod harness;
 #[path = "view_binding/k1.rs"]
@@ -26,6 +29,8 @@ mod ui2_settings;
 mod ui3_admin;
 #[path = "view_binding/ui3_detail.rs"]
 mod ui3_detail;
+#[path = "view_binding/ui3_detail_data.rs"]
+mod ui3_detail_data;
 #[path = "view_binding/ui3_editor.rs"]
 mod ui3_editor;
 #[path = "view_binding/ui3_logs.rs"]
@@ -41,3 +46,6 @@ mod ui3_tray;
 mod ui3_feedback;
 #[path = "view_binding/ui3_routing.rs"]
 mod ui3_routing;
+
+#[path = "view_binding/ui3_nodes.rs"]
+mod ui3_nodes;

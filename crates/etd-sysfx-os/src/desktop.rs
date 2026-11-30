@@ -20,6 +20,19 @@ pub enum DesktopFeature {
     RevealFolder,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginState {
+    Off,
+    On,
+    DisabledByWindows,
+}
+
+impl From<bool> for LoginState {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::On } else { Self::Off }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopError {
     #[error("{0}")]
@@ -45,6 +58,14 @@ pub enum UnavailableReason {
     MissingShortcut,
     #[error("Windows notifications are disabled for EasyTier Desktop")]
     NotificationsDisabled,
+    #[error("Windows notifications are turned off for this user")]
+    NotificationsDisabledForUser,
+    #[error("Windows group policy disables notifications")]
+    NotificationsDisabledByPolicy,
+    #[error("Windows startup settings contain an unrecognized approval record")]
+    UnknownStartupApproval,
+    #[error("A disabled Windows startup entry has no matching EasyTier Desktop command")]
+    UnownedStartupApproval,
     #[error("The macOS desktop helper is unavailable")]
     MissingHelper,
     #[error("The desktop service did not respond")]
@@ -65,7 +86,16 @@ pub fn show_toast(title: &str, body: &str) -> Result<(), DesktopError> {
 }
 
 pub fn launch_at_login() -> Result<bool, DesktopError> {
-    native::launch_at_login()
+    Ok(login_state()? == LoginState::On)
+}
+
+pub fn login_state() -> Result<LoginState, DesktopError> {
+    #[cfg(windows)]
+    {
+        native::login_state()
+    }
+    #[cfg(not(windows))]
+    native::launch_at_login().map(Into::into)
 }
 
 pub fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {

@@ -24,7 +24,7 @@ reclaimed, privileged tests) are in [docs/platforms.md](docs/platforms.md).
 | `service::{HostLayout, HostFilesystem, NativeHostFilesystem, ServiceManager, NativeServiceManager, HostLock, MaintenanceLock, LifecycleJournal, SERVICE_NAME, installed_host_dir, ...}` | Host directories, singleton locks, service install / uninstall (SCM, systemd, launchd) |
 | `service::{NotConforming, session_root, elevated_session_token, harden_dll_search, ProcessPin, SessionEnd, ...}` (Windows) | Elevated session host: the protected `%ProgramData%\EasyTierDesk.session\<SID>` tree (created, verified, enumerated, removed through `HostFilesystem`), the elevated-administrator token check, the System32-only DLL search path, the UI-image pin for lease holders and the session-end window |
 | `appearance::{AppearanceSnapshot, AccentRamp, AppearanceWatch, mica_backdrop_accepted, set_window_dark_mode}` | Desktop appearance for the UI; inert stubs outside Windows |
-| `desktop::{availability, show_toast, launch_at_login, set_launch_at_login, reveal_folder}` | Current-user desktop capabilities, notifications, startup registration and opening directories |
+| `desktop::{availability, show_toast, login_state, launch_at_login, set_launch_at_login, reveal_folder}` | Current-user desktop capabilities, notifications, effective startup registration and opening directories |
 | `windows`, `linux`, `macos` | Platform modules (compiled only on their OS); internals are private |
 
 Feature `ci-test-fixtures` compiles the Windows identity fixture `service::ci_fixture`

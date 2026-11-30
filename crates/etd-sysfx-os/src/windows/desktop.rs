@@ -1,6 +1,6 @@
 //! User-session UI only. The Run value is bound to the quoted image path.
 use super::registry::{Key, RawValue};
-use crate::desktop::{DesktopError, DesktopFeature, UnavailableReason};
+use crate::desktop::{DesktopError, DesktopFeature, LoginState, UnavailableReason};
 use std::{io, os::windows::ffi::OsStrExt, path::Path};
 use windows::{
     UI::Notifications::{
@@ -11,7 +11,8 @@ use windows::{
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             Registry::{
-                HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+                HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_BINARY,
+                REG_OPTION_NON_VOLATILE, REG_SZ,
             },
         },
         UI::{
@@ -24,6 +25,7 @@ use windows::{
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const ID: &str = "EasyTier.Desktop";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 impl From<super::WinError> for DesktopError {
     fn from(error: super::WinError) -> Self {
@@ -62,12 +64,45 @@ fn owned(existing: Option<RawValue>, expected: &RawValue) -> Result<bool, Deskto
     }
 }
 
-pub(crate) fn launch_at_login() -> Result<bool, DesktopError> {
+// Explorer's 12-byte REG_BINARY contains a little-endian state and FILETIME.
+// Preserve unknown formats and states for Windows to interpret.
+fn approval_enabled(record: &RawValue) -> Result<bool, DesktopError> {
+    if record.ty == REG_BINARY && record.bytes.len() == 12 {
+        match &record.bytes[..4] {
+            [2 | 6, 0, 0, 0] => return Ok(true),
+            [3 | 7, 0, 0, 0] => return Ok(false),
+            _ => {}
+        }
+    }
+    Err(DesktopError::Unavailable(
+        UnavailableReason::UnknownStartupApproval,
+    ))
+}
+
+fn read_entry(key: Option<&Key>) -> Result<Option<RawValue>, DesktopError> {
+    Ok(key.map(|k| k.read(ID)).transpose()?.flatten())
+}
+
+fn effective_login(
+    registered: bool,
+    record: Option<&RawValue>,
+) -> Result<LoginState, DesktopError> {
+    let enabled = record.map(approval_enabled).transpose()?.unwrap_or(true);
+    match (registered, enabled) {
+        (false, false) => Err(DesktopError::Unavailable(
+            UnavailableReason::UnownedStartupApproval,
+        )),
+        (true, false) => Ok(LoginState::DisabledByWindows),
+        _ => Ok(registered.into()),
+    }
+}
+
+pub(crate) fn login_state() -> Result<LoginState, DesktopError> {
     let expected = run_value(&std::env::current_exe()?)?;
-    let Some(key) = Key::open(HKEY_CURRENT_USER, RUN, KEY_QUERY_VALUE)? else {
-        return Ok(false);
-    };
-    owned(key.read(ID)?, &expected)
+    let run = Key::open(HKEY_CURRENT_USER, RUN, KEY_QUERY_VALUE)?;
+    let registered = owned(read_entry(run.as_ref())?, &expected)?;
+    let approved = Key::open(HKEY_CURRENT_USER, APPROVED, KEY_QUERY_VALUE)?;
+    effective_login(registered, read_entry(approved.as_ref())?.as_ref())
 }
 
 pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
@@ -86,12 +121,27 @@ pub(crate) fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
     } else {
         return Ok(());
     };
-    if owned(key.read(ID)?, &expected)? != enabled {
-        if enabled {
-            key.set(ID, &expected)?;
-        } else {
-            key.delete_value(ID)?;
+    let registered = owned(key.read(ID)?, &expected)?;
+    let approved = Key::open(HKEY_CURRENT_USER, APPROVED, KEY_QUERY_VALUE)?;
+    let state = effective_login(registered, read_entry(approved.as_ref())?.as_ref())?;
+    match (enabled, state) {
+        (true, LoginState::Off) => key.set(ID, &expected)?,
+        (false, LoginState::On) => key.delete_value(ID)?,
+        (true, LoginState::DisabledByWindows) => {
+            // Recheck both records with writable access. Only an explicitly
+            // enabled, still-owned Run command can change its approval.
+            if let Some(approved) = Key::open(HKEY_CURRENT_USER, APPROVED, access)?
+                && let Some(mut record) = approved.read(ID)?
+                && !approval_enabled(&record)?
+            {
+                if !owned(key.read(ID)?, &expected)? {
+                    return Err(DesktopError::Unavailable(UnavailableReason::LoginConflict));
+                }
+                record.bytes[0] &= !1;
+                approved.set(ID, &record)?;
+            }
         }
+        _ => {}
     }
     Ok(())
 }
@@ -124,10 +174,23 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
         unsafe { SHCreateItemFromParsingName(w!(r"shell:AppsFolder\EasyTier.Desktop"), None) }
             .map_err(|_| DesktopError::Unavailable(UnavailableReason::MissingShortcut))?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))?;
-    if notifier.Setting()? != NotificationSetting::Enabled {
-        return Err(DesktopError::Unavailable(
-            UnavailableReason::NotificationsDisabled,
-        ));
+    match notifier.Setting()? {
+        NotificationSetting::Enabled => {}
+        NotificationSetting::DisabledByGroupPolicy => {
+            return Err(DesktopError::Unavailable(
+                UnavailableReason::NotificationsDisabledByPolicy,
+            ));
+        }
+        NotificationSetting::DisabledForUser => {
+            return Err(DesktopError::Unavailable(
+                UnavailableReason::NotificationsDisabledForUser,
+            ));
+        }
+        _ => {
+            return Err(DesktopError::Unavailable(
+                UnavailableReason::NotificationsDisabled,
+            ));
+        }
     }
     Ok(notifier)
 }
@@ -135,7 +198,7 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
 pub(crate) fn availability(feature: DesktopFeature) -> Result<(), DesktopError> {
     match feature {
         DesktopFeature::MemberNotifications => in_apartment(|| notifier().map(drop)),
-        DesktopFeature::LaunchAtLogin => launch_at_login().map(drop),
+        DesktopFeature::LaunchAtLogin => login_state().map(drop),
         DesktopFeature::RevealFolder => Ok(()),
     }
 }
@@ -179,6 +242,52 @@ pub(crate) fn reveal_folder(path: &Path) -> Result<(), DesktopError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fake_registry_startup_approval_checks_shape_ownership_and_flag() {
+        use std::collections::BTreeMap;
+        let mut values = BTreeMap::new();
+        assert_eq!(
+            effective_login(true, values.get(ID)).unwrap(),
+            LoginState::On
+        );
+        for (flag, expected) in [
+            (2, LoginState::On),
+            (3, LoginState::DisabledByWindows),
+            (6, LoginState::On),
+            (7, LoginState::DisabledByWindows),
+        ] {
+            let mut bytes = vec![0; 12];
+            bytes[0] = flag;
+            values.insert(
+                ID,
+                RawValue {
+                    ty: REG_BINARY,
+                    bytes,
+                },
+            );
+            assert_eq!(effective_login(true, values.get(ID)).unwrap(), expected);
+        }
+        assert!(matches!(
+            effective_login(false, values.get(ID)),
+            Err(DesktopError::Unavailable(
+                UnavailableReason::UnownedStartupApproval
+            ))
+        ));
+        for (ty, bytes) in [
+            (REG_BINARY, vec![3]),
+            (REG_SZ, vec![0; 12]),
+            (REG_BINARY, vec![8; 12]),
+        ] {
+            values.insert(ID, RawValue { ty, bytes });
+            assert!(matches!(
+                effective_login(true, values.get(ID)),
+                Err(DesktopError::Unavailable(
+                    UnavailableReason::UnknownStartupApproval
+                ))
+            ));
+        }
+    }
 
     #[test]
     #[ignore = "requires the installed MSI and a disposable Windows desktop runner"]

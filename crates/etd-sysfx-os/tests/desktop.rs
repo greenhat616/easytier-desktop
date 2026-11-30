@@ -28,23 +28,81 @@ fn login_roundtrip() {
         assert_eq!(launch_at_login().unwrap(), enabled);
         verify_login_registration(enabled);
     }
+    #[cfg(windows)]
+    verify_windows_startup_approval();
+}
+
+#[cfg(windows)]
+fn reg(args: &[&str]) -> std::process::Output {
+    use etd_testkit::no_window::NoWindow as _;
+    std::process::Command::new("reg.exe")
+        .no_window()
+        .args(args)
+        .arg("/reg:64")
+        .output()
+        .unwrap()
 }
 
 #[cfg(windows)]
 fn verify_login_registration(enabled: bool) {
-    use etd_testkit::no_window::NoWindow as _;
-    let result = std::process::Command::new("reg.exe")
-        .no_window()
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "EasyTier.Desktop",
-            "/reg:64",
-        ])
-        .output()
-        .unwrap();
+    let result = reg(&[
+        "query",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        "EasyTier.Desktop",
+    ]);
     assert_eq!(result.status.success(), enabled);
+}
+
+#[cfg(windows)]
+fn verify_windows_startup_approval() {
+    use etd_sysfx_os::desktop::{LoginState, login_state};
+    const KEY: &str =
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const ID: &str = "EasyTier.Desktop";
+    const DISABLED: &str = "030000000102030405060708";
+    const ENABLED: &str = "020000000102030405060708";
+    let query = || reg(&["query", KEY, "/v", ID]);
+    assert!(!query().status.success(), "expected a fresh approval slot");
+    set_launch_at_login(true).unwrap();
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let output = reg(&["query", KEY, "/v", ID]);
+            let data = String::from_utf8_lossy(&output.stdout);
+            if data
+                .split_whitespace()
+                .any(|s| s == DISABLED || s == ENABLED)
+            {
+                let _ = reg(&["delete", KEY, "/v", ID, "/f"]);
+            }
+        }
+    }
+    let _cleanup = Cleanup;
+    assert!(
+        reg(&[
+            "add",
+            KEY,
+            "/v",
+            ID,
+            "/t",
+            "REG_BINARY",
+            "/d",
+            DISABLED,
+            "/f"
+        ])
+        .status
+        .success()
+    );
+    assert_eq!(login_state().unwrap(), LoginState::DisabledByWindows);
+    assert!(!launch_at_login().unwrap());
+    set_launch_at_login(true).unwrap();
+    assert_eq!(login_state().unwrap(), LoginState::On);
+    assert!(
+        String::from_utf8_lossy(&query().stdout)
+            .split_whitespace()
+            .any(|s| s == ENABLED)
+    );
 }
 
 #[cfg(target_os = "linux")]

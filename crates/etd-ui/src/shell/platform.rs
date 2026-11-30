@@ -4,7 +4,7 @@ use crate::i18n::{Diagnostic, t};
 use etd_sysfx_os::desktop::{self, DesktopError, UnavailableReason};
 use std::path::Path;
 
-pub use desktop::DesktopFeature;
+pub use desktop::{DesktopFeature, LoginState};
 
 /// Blocking operations are called off the UI thread. The support query is
 /// cheap and reports whether controls can be used on this desktop.
@@ -17,6 +17,9 @@ pub trait DesktopPlatform: Send + Sync {
         Err(unavailable())
     }
     fn launch_at_login(&self) -> Result<bool, Diagnostic>;
+    fn login_state(&self) -> Result<LoginState, Diagnostic> {
+        self.launch_at_login().map(Into::into)
+    }
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), Diagnostic>;
     fn reveal_folder(&self, path: &Path) -> Result<(), Diagnostic>;
 }
@@ -73,6 +76,10 @@ fn reason(error: &DesktopError) -> &'static str {
             UnavailableReason::MissingHome => t!("UI2-os.missing_home"),
             UnavailableReason::MissingShortcut => t!("UI2-os.missing_shortcut"),
             UnavailableReason::NotificationsDisabled => t!("UI2-os.notifications_disabled"),
+            UnavailableReason::NotificationsDisabledForUser => t!("UI2-os.notifications_user"),
+            UnavailableReason::NotificationsDisabledByPolicy => t!("UI2-os.notifications_policy"),
+            UnavailableReason::UnknownStartupApproval => t!("UI2-os.unknown_approval"),
+            UnavailableReason::UnownedStartupApproval => t!("UI2-os.unowned_approval"),
             UnavailableReason::MissingHelper => t!("UI2-os.missing_helper"),
             UnavailableReason::DesktopTimeout => t!("UI2-os.desktop_timeout"),
             UnavailableReason::NoNotificationService => t!("UI2-os.no_notification_service"),
@@ -107,6 +114,9 @@ impl DesktopPlatform for NativeDesktop {
     }
     fn launch_at_login(&self) -> Result<bool, Diagnostic> {
         desktop::launch_at_login().map_err(diagnostic)
+    }
+    fn login_state(&self) -> Result<LoginState, Diagnostic> {
+        desktop::login_state().map_err(diagnostic)
     }
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), Diagnostic> {
         desktop::set_launch_at_login(enabled).map_err(diagnostic)

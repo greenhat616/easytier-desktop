@@ -717,6 +717,7 @@ simple.join_host_or_role: "连接方式与所选方式不符，或你没有更�
 simple.join_privileged: "创建虚拟网卡需要管理员权限。请安装后台服务，或在每次连接时授权。"
 simple.join_room: "加入房间"
 simple.join_room_active: "房间仍在运行或等待清理，原有设置保持不变。请在断开连接或清理完成后重试。"
+simple.join_identity_changed: "这个房间刚刚在别处被修改了，请重新确认房间信息后再加入。"
 simple.joining: "正在加入房间…"
 simple.keep_password: "留空以保留房间的现有密码。"
 simple.language: "语言"

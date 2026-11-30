@@ -717,6 +717,7 @@ simple.join_host_or_role: "The connection method differs from the one you chose,
 simple.join_privileged: "Creating a virtual network adapter requires administrator permission. Install the background service or use per-connection authorisation."
 simple.join_room: "Join a room"
 simple.join_room_active: "This room is already active or still needs cleanup. Its settings are unchanged. Finish disconnecting or cleaning up before trying again."
+simple.join_identity_changed: "This room was changed elsewhere. Check the room details again before joining."
 simple.joining: "Joining the room…"
 simple.keep_password: "Leave blank to keep the room’s current password."
 simple.language: "Language"

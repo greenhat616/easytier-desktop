@@ -16,6 +16,12 @@ use tokio::time::{sleep, timeout};
 /// What the user asked for, before it gets a request id's header.
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
+    /// A simple join prepared from a snapshot; re-check the identity before
+    /// dispatch, as another mutation may have changed it while queued.
+    SimpleApply {
+        draft: Box<ApplyDraft>,
+        creating: bool,
+    },
     SetDesired(InstanceId, Desired),
     StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
@@ -28,7 +34,9 @@ pub(super) enum Intent {
 impl Intent {
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
-            Self::Apply(draft) => (OperationKind::Apply, Some(draft.instance_id.clone())),
+            Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
+                (OperationKind::Apply, Some(draft.instance_id.clone()))
+            }
             Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
                 (OperationKind::Stop, Some(id.clone()))
             }
@@ -51,7 +59,7 @@ impl Intent {
             expected_revision,
         });
         match self {
-            Self::Apply(draft) => {
+            Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
                 let mut spec = draft.spec.get().clone();
                 spec.network_secret = match &draft.secret {
                     SecretInput::Keep => None,

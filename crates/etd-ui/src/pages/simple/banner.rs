@@ -105,6 +105,7 @@ pub(super) fn status(
                 SimpleJoinFailure::ActiveSession => t!("simple.join_active_session"),
                 SimpleJoinFailure::HostOrRoleMismatch => t!("simple.join_host_or_role"),
                 SimpleJoinFailure::RoomAlreadyActive => t!("simple.join_room_active"),
+                SimpleJoinFailure::RoomIdentityChanged => t!("simple.join_identity_changed"),
             }),
         ),
         SimpleBanner::PermissionDenied => (Error, plain(t!("error.permission_denied"))),

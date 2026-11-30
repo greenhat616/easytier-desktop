@@ -73,6 +73,7 @@ pub enum SimpleJoinFailure {
     ActiveSession,
     HostOrRoleMismatch,
     RoomAlreadyActive,
+    RoomIdentityChanged,
 }
 
 /// Node information for the selected instance only. Missing/failed queries

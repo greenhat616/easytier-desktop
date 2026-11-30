@@ -22,7 +22,7 @@ use crate::{
     scrub_secret,
     simple::{
         SimpleView,
-        room::RetireSimpleRoom,
+        room::{RetireSimpleRoom, same_room_identity},
         vm::{
             SimpleJoinFailure, StopOtherNetworks, can_control, host_switch_blocked, is_ready,
             privileged_host,
@@ -860,6 +860,10 @@ impl Actor {
             .instance(&join.instance)
             .and_then(|e| e.desired.as_ref()?.spec.as_ref());
         let creating = self.store.instance(&join.instance).is_none();
+        if !creating && existing.is_none_or(|spec| !same_room_identity(spec, &join.view)) {
+            self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
+            return;
+        }
         let draft = Box::new(match existing {
             Some(spec) => {
                 join.view
@@ -875,11 +879,66 @@ impl Actor {
                 }
             }
         });
-        self.save_profile(draft.instance_id.clone(), draft.spec.clone());
         let instance = draft.instance_id.clone();
-        let request = self.enqueue(Intent::Apply(draft));
+        let request = self.enqueue(Intent::SimpleApply { draft, creating });
         self.store.simple_create = creating.then_some((instance, request));
         self.dirty = true;
+    }
+
+    /// The queue may have waited behind another mutation. Confirm that the
+    /// room is still the same one and rebuild any edit from the latest full
+    /// spec, never writing an outdated hidden field with a newer revision.
+    fn revalidate_simple_apply(
+        &self,
+        draft: &mut ApplyDraft,
+        creating: bool,
+    ) -> Result<(), SimpleJoinFailure> {
+        use SimpleJoinFailure::{HostOrRoleMismatch, RoomAlreadyActive, RoomIdentityChanged};
+        if !can_control(&self.store)
+            || self.store.phase != HostPhase::Serving
+            || self.store.unverified_host.is_some()
+            || !self
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| privileged_host(n.host_mode))
+        {
+            return Err(HostOrRoleMismatch);
+        }
+        let entry = self.store.instance(&draft.instance_id);
+        if creating {
+            return if entry.is_none() {
+                Ok(())
+            } else {
+                Err(RoomIdentityChanged)
+            };
+        }
+        let entry = entry.ok_or(RoomIdentityChanged)?;
+        if entry.condition() != crate::InstanceCondition::Stopped
+            || entry.desired_state() == Desired::Running
+        {
+            return Err(RoomAlreadyActive);
+        }
+        let existing = entry
+            .desired
+            .as_ref()
+            .and_then(|d| d.spec.as_ref())
+            .ok_or(RoomIdentityChanged)?;
+        let view = SimpleView::from_spec(draft.spec.get());
+        if !same_room_identity(existing, &view) {
+            return Err(RoomIdentityChanged);
+        }
+        let password = match &draft.secret {
+            SecretInput::Set(secret) => Some(secret.clone()),
+            _ => None,
+        };
+        *draft = view.apply_draft(
+            draft.instance_id.clone(),
+            existing,
+            password,
+            Desired::Running,
+        );
+        Ok(())
     }
 
     fn disconnect_simple_on_exit(&mut self, instance: InstanceId) {
@@ -1087,6 +1146,30 @@ impl Actor {
                 break;
             };
             let request = match job.body {
+                Body::New(Intent::SimpleApply {
+                    mut draft,
+                    creating,
+                }) => {
+                    if let Err(reason) = self.revalidate_simple_apply(&mut draft, creating) {
+                        self.store.operations.retain(|op| op.request_id != job.id);
+                        if self
+                            .store
+                            .simple_create
+                            .as_ref()
+                            .is_some_and(|(_, id)| id == &job.id)
+                        {
+                            self.store.simple_create = None;
+                        }
+                        self.record_simple_failure(draft.instance_id, reason);
+                        continue;
+                    }
+                    self.save_profile(draft.instance_id.clone(), draft.spec.clone());
+                    if creating {
+                        self.store.simple_create =
+                            Some((draft.instance_id.clone(), job.id.clone()));
+                    }
+                    Intent::Apply(draft).into_request(&job.id, self.store.revision)
+                }
                 Body::New(intent) => intent.into_request(&job.id, self.store.revision),
                 Body::Resend(request) => request,
             };
@@ -1606,6 +1689,13 @@ impl Actor {
                     return;
                 }
                 let was_connected = self.store.link == HostLink::Connected;
+                // A creation receipt from an earlier connection/run is not
+                // provenance for a later room-switch retirement.
+                let same_run = matches!(&state, ConnectionState::Connected(n) if self.store.negotiated.as_ref().is_some_and(|old| old.stream_id == n.stream_id && old.host_mode == n.host_mode));
+                if was_connected && !same_run {
+                    self.store.simple_create = None;
+                    self.dirty = true;
+                }
                 let reduced = reducer::apply_connection(&mut self.store, state);
                 if self.store.link == HostLink::Connected {
                     self.store.session_host_exited = false;

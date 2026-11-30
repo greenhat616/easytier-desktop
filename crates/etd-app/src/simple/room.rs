@@ -8,7 +8,7 @@ use crate::{
     HostLink, InstanceCondition, OperationKind, OperationStatus, Secret, StateStore, SyncState,
     UserCommand, new_instance_id, ui_prefs::UiPreferences,
 };
-use etd_contract::{Desired, HostMode, HostPhase, InstanceId, RequestId};
+use etd_contract::{Desired, HostMode, HostPhase, InstanceId, NetworkSpec, RequestId};
 
 /// A room form and its write-only password, held only in memory.
 /// The caller passes these to `ConnectSimple`; a new room gets the existing
@@ -73,10 +73,7 @@ impl RoomDraft {
                     && store
                         .instance(id)
                         .and_then(|e| e.desired.as_ref()?.spec.as_ref())
-                        .is_some_and(|spec| {
-                            spec.network_name == self.view.room_name
-                                && spec.peers == self.view.servers
-                        })
+                        .is_some_and(|spec| same_room_identity(spec, &self.view))
             })
             .cloned()
             .unwrap_or_else(new_instance_id);
@@ -87,6 +84,10 @@ impl RoomDraft {
             password: Some(self.password),
         }
     }
+}
+
+pub(crate) fn same_room_identity(spec: &NetworkSpec, view: &SimpleView) -> bool {
+    spec.network_name == view.room_name && spec.peers == view.servers
 }
 
 /// The official invitation URL contains the room password. The wrapper has
@@ -144,6 +145,23 @@ impl RoomSwitch {
             replacement: instance.clone(),
             host: *host,
         })
+    }
+
+    /// Check a state published after the actor has handled ConnectSimple.
+    /// A pending host launch or unconfirmed Apply is not abandoned; a failed
+    /// Apply or a superseded/reset creation marker can no longer transfer
+    /// ownership. Do not call on the pre-command snapshot used by `begin`.
+    pub fn is_abandoned(&self, store: &StateStore) -> bool {
+        if store.simple_connecting.as_ref() == Some(&self.replacement) {
+            return false;
+        }
+        let Some((instance, request)) = &store.simple_create else {
+            return true;
+        };
+        instance != &self.replacement
+            || store
+                .operation(request)
+                .is_none_or(|op| matches!(op.status, OperationStatus::Failed(_)))
     }
 
     /// Called on published states after the join. Inside the atomic prefs

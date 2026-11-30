@@ -189,6 +189,13 @@ selection was simple-created and is desired and observed stopped. Pro-owned
 rooms are unlinked, never removed. The actor rechecks the exact accepted
 create request, verified connection generation, role and stopped old ID
 before enqueueing and dispatching the retirement.
+The retirement is deliberately one-shot: a previous room that cannot be
+proved stopped on the matching connection remains in the professional list;
+there is no automatic retry against a later host or state. The actor checks
+the selected room identity again before Apply preparation and dispatch; a
+room changed elsewhere is refused instead of merging the wrong secret or
+hidden settings. `RoomSwitch::is_abandoned` detects a failed or superseded
+creation after its command has been processed.
 
 Contract 1.1 profiles keep the full non-secret configuration and use schema
 version 2 only if an extended row is active. Secure-mode sources and managed

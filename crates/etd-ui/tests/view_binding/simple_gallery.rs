@@ -17,8 +17,8 @@ use etd_ui::{
     kit::menus::{MenuEntry, MenuItem, menu_content},
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, HeadlessAppContext, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, WindowBounds, WindowOptions,
+    AnyWindowHandle, AppContext as _, Bounds, ClipboardItem, Context, HeadlessAppContext,
+    IntoElement, ParentElement as _, Render, Styled as _, Window, WindowBounds, WindowOptions,
     component::ActiveTheme as _,
     div,
     platform::{current_headless_renderer, current_platform},
@@ -253,6 +253,82 @@ impl<'a> Capture<'a> {
     }
 }
 
+fn capture_room_tools(c: &mut Capture<'_>) {
+    c.click("simple-room-tabs-1");
+    c.app
+        .update_window(c.main, |_, window, cx| {
+            // Replace the live draft with public display text and clear its generated password.
+            let select_all = if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            };
+            window.click("simple-password", cx);
+            window.press(select_all, cx);
+            window.press("backspace", cx);
+            window.click("simple-room", cx);
+            window.press(select_all, cx);
+            window.input(ROOM_NAME, cx);
+            assert!(window.find("simple-password").value().is_none());
+        })
+        .unwrap();
+    c.page("s2-create", "simple-generate-room");
+    c.click("simple-room-tabs-0");
+    c.app.update(|cx| {
+        c.controller.model.update(cx, |m, cx| {
+            m.recent_rooms = vec!["Home".into()];
+            cx.notify();
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+    });
+    c.page("s2-recent", "simple-recent-0");
+    c.click("simple-recent-0");
+    c.click("simple-paste-invite");
+    c.page("s2-import-error", "simple-import-error");
+}
+
+fn capture_invite(c: &mut Capture<'_>) {
+    let mut store = room_store(InstanceState::ReadyFull);
+    store.connection_generation = Some(1);
+    store.cursor = Some(etd_contract::EventCursor {
+        stream_id: "stream-1".into(),
+        seq: 1,
+    });
+    // The live host reports protection; the renderer receives no password or link.
+    let room = store
+        .instances
+        .get_mut(&InstanceId(ROOM_ID.into()))
+        .unwrap();
+    room.desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .network_secret_set = true;
+    c.store(store);
+    c.app.update(|cx| {
+        c.controller.model.update(cx, |m, cx| {
+            m.first_connect_tip = true;
+            cx.notify();
+        })
+    });
+    c.page("s2-first-connect-tip", "simple-invite-tip");
+    c.click("simple-invite-tip-close");
+    c.click("simple-invite-open");
+    c.app
+        .update_window(c.main, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("simple-invite-link").is_none());
+            assert!(window.find("simple-invite-password").value().is_none());
+        })
+        .unwrap();
+    c.page("s2-invite-password", "simple-invite-password");
+    c.click("simple-invite-dialog-primary");
+    c.page("s2-invite-empty-password", "simple-invite-error");
+    c.click("simple-invite-dialog-close");
+}
+
 fn capture_members(c: &mut Capture<'_>) {
     c.click("simple-open-members");
     let members = c
@@ -478,7 +554,8 @@ fn exercise_states(output: Option<&Path>) {
         c.click("simple-more-header");
         c.page("s1-options", "simple-more-content");
         c.click("simple-more-header");
-        c.store(room_store(InstanceState::ReadyFull));
+        capture_room_tools(&mut c);
+        capture_invite(&mut c);
         c.page("s1-connected", "simple-open-members");
         capture_members(&mut c);
         c.tray_preview("s6-connected-menu-preview", true);

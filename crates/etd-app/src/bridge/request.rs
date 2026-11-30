@@ -1,6 +1,9 @@
 //! The requests the bridge sends and how a lost reply is settled.
 use super::{ApplyDraft, BridgeConfig};
-use crate::{OperationKind, SecretInput, simple::vm::StopOtherGuard};
+use crate::{
+    OperationKind, SecretInput,
+    simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
+};
 use etd_client::{CallError, HostClient};
 use etd_contract::v1::{
     ApplyRequest, MutationHeader, RemoveInstanceRequest, ResolveCandidatesRequest,
@@ -13,9 +16,19 @@ use tokio::time::{sleep, timeout};
 /// What the user asked for, before it gets a request id's header.
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
+    /// A simple join prepared from a snapshot; re-check the identity before
+    /// dispatch, as another mutation may have changed it while queued.
+    SimpleApply {
+        draft: Box<ApplyDraft>,
+        creating: bool,
+        // Both an omitted and an explicitly empty password merge as Keep on edit.
+        // Preserve the distinction until the dispatch snapshot has been checked.
+        explicitly_passwordless: bool,
+    },
     SetDesired(InstanceId, Desired),
     StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
+    RetireSimpleRoom(RetireSimpleRoom),
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
     Resolve(Vec<CandidateDecision>),
@@ -24,12 +37,15 @@ pub(super) enum Intent {
 impl Intent {
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
-            Self::Apply(draft) => (OperationKind::Apply, Some(draft.instance_id.clone())),
+            Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
+                (OperationKind::Apply, Some(draft.instance_id.clone()))
+            }
             Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
                 (OperationKind::Stop, Some(id.clone()))
             }
             Self::SetDesired(id, _) => (OperationKind::Start, Some(id.clone())),
             Self::Remove(id) => (OperationKind::Remove, Some(id.clone())),
+            Self::RetireSimpleRoom(plan) => (OperationKind::Remove, Some(plan.previous().clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
             Self::Resolve(_) => (OperationKind::ResolveCandidates, None),
@@ -46,7 +62,7 @@ impl Intent {
             expected_revision,
         });
         match self {
-            Self::Apply(draft) => {
+            Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
                 let mut spec = draft.spec.get().clone();
                 spec.network_secret = match &draft.secret {
                     SecretInput::Keep => None,
@@ -74,6 +90,10 @@ impl Intent {
             Self::Remove(id) => Request::Remove(RemoveInstanceRequest {
                 header,
                 instance_id: id.0,
+            }),
+            Self::RetireSimpleRoom(plan) => Request::Remove(RemoveInstanceRequest {
+                header,
+                instance_id: plan.previous().0.clone(),
             }),
             Self::RetryStart(id) => Request::RetryStart(RetryStartRequest {
                 header,
@@ -105,6 +125,8 @@ mod tests {
             ..Default::default()
         };
         let (created, create_secret) = view.create_spec(None);
+        let mut created_wire = created.clone();
+        created_wire.network_secret = Some(String::new());
         let (merged, _) = view.merge(&existing, None);
         let drafts = [
             ApplyDraft::create(created.clone(), create_secret),
@@ -115,7 +137,7 @@ mod tests {
                 Desired::Running,
             ),
         ];
-        for (draft, expected) in drafts.into_iter().zip([created, merged]) {
+        for (draft, expected) in drafts.into_iter().zip([created_wire, merged]) {
             let Request::Apply(request) =
                 Intent::Apply(Box::new(draft)).into_request(&RequestId("request".into()), 1)
             else {

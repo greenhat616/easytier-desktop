@@ -13,12 +13,12 @@ use etd_app::{
     UserCommand,
     simple::{
         SimpleView,
-        vm::{SimpleAction, SimpleBanner, SimplePhase, SimpleVm},
+        vm::{SimpleAction, SimpleBanner, SimpleJoinFailure, SimplePhase, SimpleVm},
     },
 };
 use etd_contract::{Desired, HostMode};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -70,13 +70,20 @@ pub(crate) fn render(
     } else {
         (None, None)
     };
-    view.simple_form.sync(instance, fields, window, cx);
+    view.simple_form.sync(
+        instance,
+        fields.as_ref(),
+        fresh_confirmation(&vm),
+        window,
+        cx,
+    );
     let connected_now = vm.phase == SimplePhase::Connected;
     if connected_now && !view.simple_form.was_connected {
         view.simple_form.clear_password(window, cx);
         prepare(ROOM_TITLE, ConnectedConfig::Direct, cx);
     }
     view.simple_form.was_connected = connected_now;
+    super::invite::sync(view, cx);
     let mut body = div()
         .id("simple-lobby")
         .test_support()
@@ -127,8 +134,17 @@ pub(crate) fn render(
     }
     if let Some(error) = &view.simple_form.error {
         body = body.child(
-            FluentInfoBar::new("simple-validation", InfoSeverity::Error, error.message())
-                .render(cx),
+            FluentInfoBar::new(
+                match error {
+                    form::RoomError::Invitation(_) | form::RoomError::NoInvitation => {
+                        "simple-import-error"
+                    }
+                    _ => "simple-validation",
+                },
+                InfoSeverity::Error,
+                error.message(),
+            )
+            .render(cx),
         );
     }
     let show_form = !connected_now
@@ -136,21 +152,41 @@ pub(crate) fn render(
             || matches!(vm.action, SimpleAction::Connect)
             || vm.phase == SimplePhase::Lobby);
     let entered_name = view.simple_form.room.read(cx).value();
-    let title = if vm.phase == SimplePhase::Connecting {
+    let recent = view.simple_form.recent_index.filter(|&index| {
+        show_form
+            && !view.simple_form.creating
+            && view
+                .controller
+                .model
+                .read(cx)
+                .recent_rooms
+                .get(index)
+                .is_some_and(|name| name == entered_name.as_ref())
+    });
+    let title = if recent.is_some() {
+        entered_name.to_string()
+    } else if vm.phase == SimplePhase::Connecting {
         vm.room_name
             .as_deref()
             .or_else(|| (!entered_name.trim().is_empty()).then_some(entered_name.trim()))
+            .unwrap_or_else(|| t!("UI2-lobby.join_room"))
+            .to_owned()
+    } else if show_form && view.simple_form.creating {
+        t!("UI2-lobby.create_tab").to_owned()
     } else {
-        vm.room_name.as_deref().filter(|_| !show_form)
-    }
-    .unwrap_or_else(|| t!("UI2-lobby.join_room"))
-    .to_owned();
+        vm.room_name
+            .as_deref()
+            .filter(|_| !show_form)
+            .unwrap_or_else(|| t!("UI2-lobby.join_room"))
+            .to_owned()
+    };
+    let title_key = recent.map_or_else(|| SharedString::from(ROOM_TITLE), super::recent::key);
     let heading = div()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(room_title(title))
+        .child(room_title(title_key, title))
         .children((vm.phase == SimplePhase::Connecting).then(|| {
             if cx.reduce_motion() {
                 div()
@@ -182,6 +218,19 @@ pub(crate) fn render(
             heading.into_any_element(),
         ));
     if show_form {
+        content = content.child(super::create::render(view, cx));
+        let password_hint = if fresh_confirmation(&vm) {
+            view.simple_form
+                .password
+                .read(cx)
+                .value()
+                .is_empty()
+                .then(|| t!("UI2-lobby.fresh_password_hint"))
+        } else {
+            password_hint
+                .filter(|_| view.simple_form.preserving_password(fields.as_ref(), cx))
+                .or_else(|| recent.map(|_| t!("UI2-lobby.recent_password_hint")))
+        };
         content = content.child(entrance(
             "simple-fields-entrance",
             1,
@@ -207,6 +256,10 @@ pub(crate) fn render(
             form::identity(&view.simple_form, vm.action != SimpleAction::Connect, cx),
         ));
     }
+    if show_form {
+        content = content.child(super::recent::render(view, cx));
+    }
+    content = content.child(super::invite::render(view, cx));
     if connected_now {
         content = content
             .child(action_button(
@@ -234,12 +287,12 @@ fn entrance(id: &'static str, order: usize, content: AnyElement) -> AnyElement {
     )
 }
 
-fn room_title(label: String) -> AnyElement {
+fn room_title(key: SharedString, label: String) -> AnyElement {
     div()
         .h(px(36.))
         .flex_1()
         .min_w_0()
-        .child(connected(ROOM_TITLE, move |_, _| {
+        .child(connected(key, move |_, _| {
             div()
                 .flex()
                 .size_full()
@@ -252,13 +305,26 @@ fn room_title(label: String) -> AnyElement {
         .into_any_element()
 }
 
+fn fresh_confirmation(vm: &SimpleVm) -> bool {
+    vm.action == SimpleAction::Connect
+        && matches!(
+            vm.banner,
+            Some(SimpleBanner::JoinNotApplied(
+                SimpleJoinFailure::RoomIdentityChanged
+            ))
+        )
+}
+
 #[inline(never)]
 fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let model = view.controller.model.read(cx);
     let id = model.simple_instance.clone();
     let host = model.simple_host();
     let action = vm.action.clone();
+    let fresh = fresh_confirmation(vm);
     let label = match &action {
+        SimpleAction::Connect if fresh => t!("UI2-lobby.confirm_new"),
+        SimpleAction::Connect if view.simple_form.creating => t!("UI2-lobby.create_connect"),
         SimpleAction::Connect
             if matches!(
                 vm.banner,
@@ -293,13 +359,21 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
         style = style.icon("fluent/shield.svg");
     }
     action_button(
-        "simple-primary",
+        if fresh {
+            "simple-confirm-fresh"
+        } else {
+            "simple-primary"
+        },
         label,
         style,
         cx.listener(move |view, _, _, cx| {
             // A snapshot can change between a paint and the activation event.
             let model = view.controller.model.read(cx);
-            if model.simple_instance != id || model.simple_vm().action != action {
+            let current = model.simple_vm();
+            if model.simple_instance != id
+                || current.action != action
+                || fresh_confirmation(&current) != fresh
+            {
                 return;
             }
             if action == SimpleAction::Connect {
@@ -310,7 +384,7 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                     return;
                 }
                 if let Some((fields, password)) = view.simple_form.submit(cx) {
-                    view.controller.simple_join(fields, password, cx);
+                    view.controller.join_room(fields, password, fresh, cx);
                     // The first join allocates its instance here. This is the same
                     // room, even if UAC is declined before any Apply took place.
                     view.simple_form.selected =

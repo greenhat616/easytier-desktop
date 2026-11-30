@@ -56,6 +56,9 @@ pub struct UiModel {
     pub onboarding_mode: etd_app::ui_prefs::UiMode,
     pub choosing_privilege: bool,
     pub simple_settings: bool,
+    /// Verified connected room names, newest first.
+    pub recent_rooms: Vec<String>,
+    pub first_connect_tip: bool,
     pub simple_instance: Option<InstanceId>,
     /// First consecutive successful members sample with no other peers, shared by both views.
     pub(crate) empty_members_since: Option<(InstanceId, std::time::Instant)>,
@@ -92,6 +95,8 @@ impl UiModel {
             onboarding_mode: etd_app::ui_prefs::UiMode::Simple,
             choosing_privilege: false,
             simple_settings: false,
+            recent_rooms: Vec::new(),
+            first_connect_tip: false,
             simple_instance: None,
             empty_members_since: None,
             pick_on_entry: true,

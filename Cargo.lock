@@ -2317,11 +2317,13 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-trait",
+ "base64 0.22.1",
  "directories",
  "etd-client",
  "etd-contract",
  "etd-ipc",
  "etd-testkit",
+ "flate2",
  "futures-util",
  "insta",
  "jiff",
@@ -2334,6 +2336,7 @@ dependencies = [
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "url",
  "uuid",
 ]
 

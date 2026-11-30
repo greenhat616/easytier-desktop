@@ -822,6 +822,7 @@ impl Render for Gallery {
                         div()
                             .id("gallery-scroll")
                             .test_support()
+                            .track_focus(&self.kit.content_focus)
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
@@ -1281,6 +1282,15 @@ mod tests {
         step(cx, 200);
         assert_eq!(left(cx, "implicit-translate") - start, px(200.));
 
+        cx.update_window(handle, |_, window, cx| {
+            cx.set_reduce_motion(true);
+            window.click("implicit-translate-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("implicit-translate").bounds().left(), start);
+            cx.set_reduce_motion(false);
+        })
+        .unwrap();
+
         // ParallaxView: scrolling moves the background up.
         cx.update_window(handle, |_, window, cx| {
             window.click("gallery-nav-parallax", cx);
@@ -1584,6 +1594,15 @@ mod tests {
                 window.render_frame(cx);
             };
             open(window, cx, "kit-footer");
+            let footer = window.find("pane-settings").bounds();
+            window.scroll(
+                "sample-pane",
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(window.find("pane-settings").bounds(), footer);
+            assert!(window.find("pane-report").visible());
             tab_to(window, "pane-settings", cx);
             window.press("enter", cx);
             window.render_frame(cx);
@@ -1645,14 +1664,63 @@ mod tests {
             window.render_frame(cx);
             window.click("gallery-pseudo", cx);
             window.render_frame(cx);
+            use gpui_kit::ElementId;
             for (page, id, label, insets) in [
-                ("kit-groups", "pane-report", t!("kit.cleanup"), 84.),
-                ("kit-footer", "pane-settings", t!("gallery.settings"), 48.),
-                ("kit-table", "node-table-column-0", t!("kit.host"), 24.),
-                ("kit-search", "nodes-search", t!("kit.search_hint"), 64.),
-                ("kit-statistics", "nodes-stat", t!("network.nodes"), 32.),
-                ("kit-description", "field-label", t!("kit.host"), 0.),
-                ("kit-toc", "section-links-2", t!("network.routes"), 48.),
+                (
+                    "kit-groups",
+                    "pane-networks".into(),
+                    t!("kit.networks"),
+                    24.,
+                ),
+                ("kit-groups", "pane-report".into(), t!("kit.cleanup"), 84.),
+                (
+                    "kit-footer",
+                    "pane-settings".into(),
+                    t!("gallery.settings"),
+                    48.,
+                ),
+                (
+                    "kit-badges",
+                    (ElementId::from("badge-dot"), "caption").into(),
+                    t!("kit.attention"),
+                    0.,
+                ),
+                (
+                    "kit-list",
+                    ("nodes-list", 1usize).into(),
+                    t!("sample.shared"),
+                    32.,
+                ),
+                (
+                    "kit-table",
+                    "node-table-column-0".into(),
+                    t!("kit.host"),
+                    24.,
+                ),
+                (
+                    "kit-search",
+                    "nodes-search".into(),
+                    t!("kit.search_hint"),
+                    64.,
+                ),
+                (
+                    "kit-statistics",
+                    "nodes-stat".into(),
+                    t!("network.nodes"),
+                    32.,
+                ),
+                (
+                    "kit-description",
+                    ("field-label", 0usize).into(),
+                    t!("kit.host"),
+                    0.,
+                ),
+                (
+                    "kit-toc",
+                    "section-links-2".into(),
+                    t!("network.routes"),
+                    48.,
+                ),
             ] {
                 window.click("gallery-nav-kit", cx);
                 window.render_frame(cx);
@@ -1667,11 +1735,7 @@ mod tests {
                     .text_system()
                     .shape_line(label.into(), px(14.), &[run], None)
                     .width;
-                let element_id = if id == "field-label" {
-                    gpui_kit::ElementId::from(("field-label", 0usize))
-                } else {
-                    id.into()
-                };
+                let element_id: ElementId = id;
                 let available = window.find(element_id).bounds().size.width - px(insets);
                 assert!(
                     width <= available + px(1.),

@@ -2107,7 +2107,8 @@ pub(super) struct KitDemo {
     rows: ListState,
     selected: Option<usize>,
     pane_item: usize,
-    pub(super) anchors: ScrollHandle,
+    anchors: ScrollHandle,
+    pub(super) content_focus: gpui_kit::FocusHandle,
 }
 
 fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
@@ -2143,10 +2144,11 @@ impl KitDemo {
         Self {
             table: demo_table(cx),
             query,
-            rows: ListState::new(NODES.len(), ListAlignment::Top, px(24.)),
+            rows: ListState::new(2, ListAlignment::Top, px(24.)),
             selected: Some(0),
             pane_item: 0,
             anchors: ScrollHandle::default(),
+            content_focus: cx.focus_handle(),
         }
     }
 
@@ -2163,14 +2165,21 @@ fn specimen_link(id: &'static str, page: Specimen, cx: &Context<Gallery>) -> Any
         id,
         page.title(),
         BtnStyle::new(ButtonVariant::Link, Size::Medium),
-        cx.listener(move |view, _, _, cx| {
+        cx.listener(move |view, _, window, cx| {
+            // The activated link disappears. Keep Tab navigation inside the new page.
+            view.kit.content_focus.focus(window, cx);
             view.page = Page::Kit(page);
             cx.notify();
         }),
     )
 }
 
-fn pane_sample(view: &Gallery, compact: bool, cx: &mut Context<Gallery>) -> AnyElement {
+fn pane_sample(
+    view: &Gallery,
+    compact: bool,
+    footer_sample: bool,
+    cx: &mut Context<Gallery>,
+) -> AnyElement {
     use crate::kit::navigation::group_header;
     let select = index_handler(cx, |this, ix| this.kit.pane_item = ix);
     let item = |ix, id, label: &'static str, icon, badge, cx: &Context<Gallery>| {
@@ -2206,7 +2215,7 @@ fn pane_sample(view: &Gallery, compact: bool, cx: &mut Context<Gallery>) -> AnyE
         cx,
     );
     div()
-        .h(px(216.))
+        .h(px(if footer_sample { 144. } else { 240. }))
         .w(px(if compact { 48. } else { 264. }))
         .p_1()
         .rounded(px(6.))
@@ -2230,9 +2239,12 @@ pub(super) fn kit_page(
                 .map(|(page, id)| specimen_link(id, page, cx))
                 .collect();
         }
-        Specimen::Groups | Specimen::Footer => {
-            pane_sample(view, window.viewport_size().width < px(720.), cx)
-        }
+        Specimen::Groups | Specimen::Footer => pane_sample(
+            view,
+            window.viewport_size().width < px(720.),
+            page == Specimen::Footer,
+            cx,
+        ),
         Specimen::Badges => {
             let mut row = div().flex().flex_row().flex_wrap().gap_4();
             for (id, badge, label) in [
@@ -2241,7 +2253,11 @@ pub(super) fn kit_page(
                     InfoBadge::Count(2),
                     t!("kit.pending", count = 2),
                 ),
-                ("badge-dot", InfoBadge::Dot, t!("kit.attention").to_owned()),
+                (
+                    "badge-dot",
+                    InfoBadge::Dot(Status::Critical),
+                    t!("kit.attention").to_owned(),
+                ),
                 (
                     "badge-icon",
                     InfoBadge::Icon("fluent/info.svg"),
@@ -2254,7 +2270,12 @@ pub(super) fn kit_page(
                         .flex_row()
                         .gap_2()
                         .items_center()
-                        .child(label.clone())
+                        .child(
+                            div()
+                                .id((gpui_kit::ElementId::from(id), "caption"))
+                                .test_support()
+                                .child(label.clone()),
+                        )
                         .child(badge.render(id, label.into(), cx)),
                 );
             }
@@ -2262,13 +2283,16 @@ pub(super) fn kit_page(
         }
         Specimen::List => selectable_list(
             "nodes-list",
-            NODES
-                .iter()
-                .map(|&(name, ip, _)| ListRow {
-                    title: name.into(),
-                    secondary: ip.into(),
-                })
-                .collect(),
+            Rc::from([
+                ListRow {
+                    title: t!("sample.home").into(),
+                    secondary: "atlas · 192.0.2.10".into(),
+                },
+                ListRow {
+                    title: t!("sample.shared").into(),
+                    secondary: "juniper · 192.0.2.12".into(),
+                },
+            ]),
             view.kit.selected,
             &view.kit.rows,
             px(200.),

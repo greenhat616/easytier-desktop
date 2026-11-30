@@ -133,7 +133,7 @@ pub fn group_header(id: &'static str, label: &'static str, compact: bool, cx: &A
 #[derive(Clone, Copy)]
 pub enum InfoBadge {
     Count(usize),
-    Dot,
+    Dot(crate::kit::feedback::Status),
     Icon(&'static str),
 }
 
@@ -153,7 +153,9 @@ impl InfoBadge {
             .bg(theme::accent_fill(ControlState::Rest, cx))
             .text_color(fg);
         match self {
-            Self::Dot => pill.size(px(8.)),
+            Self::Dot(status) => pill
+                .size(px(8.))
+                .bg(crate::kit::feedback::status_colors(status, cx).0),
             Self::Count(n) => pill
                 .min_w(px(18.))
                 .min_h(px(18.))
@@ -242,6 +244,7 @@ pub fn navigation_pane(
         .child(
             div()
                 .id(id)
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

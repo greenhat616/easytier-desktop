@@ -7,9 +7,7 @@ use etd_app::{
     pro::vm::{NetworkTab, ProVm, SystemPage},
     ui_prefs::UiPreferences,
 };
-use etd_contract::{
-    CandidateDecision, HostMode, InstanceId, QueryKind, Role, capability, v1::CandidateAction,
-};
+use etd_contract::{HostMode, InstanceId, QueryKind, Role, capability, v1::CandidateAction};
 
 impl From<SystemPage> for Section {
     fn from(page: SystemPage) -> Self {
@@ -65,14 +63,7 @@ impl DetailTab {
 }
 
 fn can_resolve_candidates(store: &StateStore) -> bool {
-    etd_app::pro::vm::read_only_reason(store).is_none()
-        && !store.session_host_exited
-        && store.has_capability(capability::RECLAIM)
-        && store.has_capability(capability::RECLAIM_CANDIDATES)
-        && store
-            .negotiated
-            .as_ref()
-            .is_some_and(|n| n.role == Role::Admin)
+    etd_app::pro::reclaim::ReclaimGuard::capture(store).is_some()
 }
 
 impl UiModel {
@@ -189,41 +180,25 @@ impl UiModel {
     }
 
     pub(super) fn reconcile_candidate_decisions(&mut self, next: &StateStore) {
-        if self.candidate_decisions.is_empty() {
-            return;
-        }
         let previous = &self.store;
-        let same_host = previous
-            .negotiated
-            .as_ref()
-            .zip(next.negotiated.as_ref())
-            .is_some_and(|(a, b)| a.host_mode == b.host_mode && a.stream_id == b.stream_id);
-        if !can_resolve_candidates(next)
-            || !same_host
-            || previous.connection_generation != next.connection_generation
-        {
-            self.candidate_decisions.clear();
-            return;
+        fn session(store: &StateStore) -> Option<(HostMode, &str)> {
+            store
+                .negotiated
+                .as_ref()
+                .map(|n| (n.host_mode, n.stream_id.as_str()))
         }
-        // A host may reuse an ID for a different object. Keep each decision
-        // only while the complete row the user saw still appears in the report.
-        self.candidate_decisions.retain(|id, _| {
-            if let Some(row) = previous
-                .reclaim
-                .candidates
-                .iter()
-                .find(|c| &c.candidate_id == id)
-            {
-                next.reclaim.candidates.contains(row)
-            } else {
-                previous
-                    .reclaim
-                    .conflicts
-                    .iter()
-                    .find(|c| &c.conflict_id == id)
-                    .is_some_and(|row| next.reclaim.conflicts.contains(row))
-            }
-        });
+        if previous.reclaim_generation != next.reclaim_generation
+            || previous.reclaim != next.reclaim
+            || previous.revision != next.revision
+            || previous.connection_generation != next.connection_generation
+            || session(previous) != session(next)
+            || can_resolve_candidates(previous) != can_resolve_candidates(next)
+            || etd_app::pro::vm::read_only_reason(previous)
+                != etd_app::pro::vm::read_only_reason(next)
+        {
+            self.reclaim_generation += 1;
+            self.candidate_decisions.clear();
+        }
     }
 
     /// Instances currently in `CUT_UNCONFIRMED` (stop not yet durable).
@@ -279,18 +254,6 @@ impl UiModel {
         }
     }
 
-    /// Builds the `ResolveCandidates` payload for all explicitly decided items.
-    pub fn take_candidate_decisions(&mut self) -> Vec<CandidateDecision> {
-        let mut decisions = Vec::new();
-        for (id, action) in std::mem::take(&mut self.candidate_decisions) {
-            decisions.push(CandidateDecision {
-                candidate_id: id,
-                action: action as i32,
-            });
-        }
-        decisions
-    }
-
     /// Human-readable label for an [`InstanceCondition`].
     pub fn condition_label(condition: InstanceCondition) -> &'static str {
         match condition {
@@ -322,6 +285,10 @@ mod tests {
             sync: etd_app::SyncState::Synced,
             phase: HostPhase::Serving,
             connection_generation: Some(1),
+            cursor: Some(etd_contract::EventCursor {
+                stream_id: "selection-test".into(),
+                ..Default::default()
+            }),
             negotiated: Some(Negotiated {
                 major: VERSION_MAJOR,
                 minor: VERSION_MINOR,
@@ -378,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn reclaim_decisions_follow_the_same_row_and_admin_session() {
+    fn reclaim_decisions_expire_with_the_report_revision_or_admin_session() {
         use etd_contract::v1::{Candidate, Conflict};
         let mut store = connected_store(&[
             capability::INSTANCES,
@@ -400,11 +367,13 @@ mod tests {
         model.set_candidate_decision("k1".into(), CandidateAction::Keep);
         store.revision += 1;
         model.apply_store(store.clone());
-        assert_eq!(model.candidate_decisions.len(), 2);
+        assert!(model.candidate_decisions.is_empty());
+        model.set_candidate_decision("c1".into(), CandidateAction::Delete);
+        model.set_candidate_decision("k1".into(), CandidateAction::Keep);
         store.reclaim.candidates[0].epoch += 1;
         model.apply_store(store.clone());
-        assert!(!model.candidate_decisions.contains_key("c1"));
-        assert!(model.candidate_decisions.contains_key("k1"));
+        assert!(model.candidate_decisions.is_empty());
+        model.set_candidate_decision("k1".into(), CandidateAction::Keep);
         store.connection_generation = Some(2);
         model.apply_store(store.clone());
         assert!(model.candidate_decisions.is_empty());

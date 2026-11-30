@@ -139,7 +139,7 @@ fn render_page(
         SETTINGS_NAME => settings_identity::render_for(view, SettingsPage::Name, cx),
         SETTINGS_SERVERS => settings_identity::render_for(view, SettingsPage::Servers, cx),
         SETTINGS_SERVICE => settings_service::render(view, cx),
-        SETTINGS_CLEANUP => crate::pages::reclaim::render_reclaim_view(view, cx),
+        SETTINGS_CLEANUP => crate::pages::reclaim::render_compact(view),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };

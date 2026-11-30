@@ -6,6 +6,20 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
 
+pub(crate) fn table_header(
+    id: impl Into<gpui_kit::ElementId>,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .role(Role::Row)
+        .text_color(theme::text_secondary(cx))
+        .border_b_1()
+        .border_color(theme::card_stroke(cx))
+        .flex()
+        .flex_row()
+}
+
 pub struct Column {
     pub label: SharedString,
     pub width: Pixels,
@@ -176,14 +190,7 @@ impl DataTable {
 impl Render for DataTable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
-        let mut header = div()
-            .id((gpui_kit::ElementId::from(id), "header"))
-            .role(Role::Row)
-            .text_color(theme::text_secondary(cx))
-            .border_b_1()
-            .border_color(theme::card_stroke(cx))
-            .flex()
-            .flex_row();
+        let mut header = table_header((gpui_kit::ElementId::from(id), "header"), cx);
         for (ix, col) in self.columns.iter().enumerate() {
             let key = SharedString::from(format!("{id}-column-{ix}"));
             let mut button = div()

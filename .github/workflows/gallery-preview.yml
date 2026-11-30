@@ -44,6 +44,13 @@ jobs:
           cargo test --locked -p etd-ui --test view_binding capture_product_layout_screenshots -- --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding simple_gallery::capture_simple_screenshots -- --exact --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding ui3_logs::gallery::capture_log_pages -- --exact --ignored --nocapture
+          cargo test --locked -p etd-ui --test view_binding ui3_reclaim::gallery::capture_cleanup_pages -- --exact --ignored --nocapture
+          for page in simple pro; do
+            for theme in light dark; do
+              test -s "$GALLERY_SCREENSHOT_DIR/cleanup-$page-en-$theme.png"
+              test -s "$GALLERY_SCREENSHOT_DIR/cleanup-$page-zh-CN-$theme.png"
+            done
+          done
           for page in network host events; do
             for theme in light dark; do
               test -s "$GALLERY_SCREENSHOT_DIR/pro-logs-$page-en-$theme.png"

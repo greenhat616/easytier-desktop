@@ -101,6 +101,8 @@ pub struct UiModel {
     pub active_section: Section,
     pub selected_instance: Option<InstanceId>,
     pub detail_tab: DetailTab,
+    /// Changes whenever callbacks from the previous cleanup report must expire.
+    pub(crate) reclaim_generation: u64,
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
@@ -146,6 +148,7 @@ impl UiModel {
             active_section: Section::Instances,
             selected_instance: None,
             detail_tab: DetailTab::Overview,
+            reclaim_generation: 0,
             candidate_decisions: BTreeMap::new(),
             install_status: None,
             ui_elevation: None,

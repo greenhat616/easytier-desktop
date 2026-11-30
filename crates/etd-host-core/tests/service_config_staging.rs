@@ -7,6 +7,107 @@ use futures_util::StreamExt;
 use prost::Message;
 use std::sync::atomic::Ordering;
 
+#[tokio::test]
+async fn legacy_uri_edit_without_a_planned_generation_keeps_only_matching_userinfo() {
+    use etd_sysfx::{Change, ChangeSet, RequestDigest, RequestRecord};
+    use std::sync::Arc;
+    let mut fixture = Fixture::new().await;
+    let synthetic = uuid::Uuid::new_v4().to_string();
+    let authenticated = format!("https://{synthetic}@relay.example.invalid/path");
+    let clean = "https://relay.example.invalid/path";
+    let instance = DesiredInstance {
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec {
+            network_name: "room".into(),
+            peers: vec![authenticated.clone()],
+            ..Default::default()
+        }),
+        desired: Desired::Stopped as i32,
+    };
+    let seed = fixture
+        .ledger
+        .commit(
+            1,
+            ChangeSet {
+                request: RequestRecord {
+                    request_id: "legacy-seed".into(),
+                    caller: "fixture".into(),
+                    digest: RequestDigest([0x44; 32]),
+                },
+                changes: vec![Change::PutInstance {
+                    instance: Box::new(instance.clone()),
+                    claims: vec![],
+                }],
+                generations: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    // The actual contract snapshot redaction, not a manually edited URI.
+    fixture.port.view.send_modify(|view| {
+        let snapshot = &mut Arc::make_mut(view).snapshot;
+        snapshot.revision = seed.revision;
+        snapshot.instances = vec![InstanceView {
+            desired: Some(instance),
+            status: None,
+        }];
+    });
+    fixture.start_commands();
+    let snapshot = fixture
+        .service
+        .snapshot(request(SnapshotRequest {}, Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut edit = snapshot.instances[0]
+        .desired
+        .as_ref()
+        .unwrap()
+        .spec
+        .clone()
+        .unwrap();
+    assert!(edit.peers == [clean], "snapshot retained URI userinfo");
+    edit.hostname = "renamed-computer".into();
+    let apply = |request_id: &str, revision, spec| ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: request_id.into(),
+            expected_revision: revision,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(spec),
+        desired: Desired::Stopped as i32,
+        ..Default::default()
+    };
+    let accepted = fixture
+        .service
+        .apply(request(
+            apply("legacy-edit", seed.revision, edit.clone()),
+            Role::Control,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .receipt
+        .unwrap();
+    let (_, stored) = fixture.ledger.desired().await.unwrap();
+    assert!(stored[0].spec.as_ref().unwrap().peers == [authenticated]);
+    let different = "https://other.example.invalid/path";
+    edit.peers = vec![different.into()];
+    fixture
+        .service
+        .apply(request(
+            apply("legacy-move", accepted.revision, edit),
+            Role::Control,
+        ))
+        .await
+        .unwrap();
+    let (_, stored) = fixture.ledger.desired().await.unwrap();
+    assert!(
+        stored[0].spec.as_ref().unwrap().peers == [different],
+        "changed endpoint retained URI userinfo"
+    );
+}
+
 async fn assert_rejected(
     spec: NetworkSpec,
     marker: Vec<String>,

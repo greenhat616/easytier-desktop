@@ -261,17 +261,40 @@ pub fn redact_config_secrets(spec: &mut crate::NetworkSpec) {
     }
 }
 
-/// Removes userinfo from the URI authority, including malformed scheme-less
-/// input. Keep the endpoint and its path, but never export its credentials.
+/// Removes userinfo from a URI's authority. Invalid credential-bearing
+/// text with no usable scheme/host is discarded rather than reinterpreted
+/// as a different endpoint on a subsequent redaction pass.
 pub fn without_uri_userinfo(uri: &str) -> String {
-    let (prefix, rest) = uri.find("://").map_or(("", uri), |i| uri.split_at(i + 3));
+    let malformed = || {
+        if uri.contains('@') {
+            String::new()
+        } else {
+            uri.to_owned()
+        }
+    };
+    let Some((scheme, rest)) = uri.split_once("://") else {
+        return malformed();
+    };
+    if !scheme
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+        || !scheme
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+    {
+        return malformed();
+    }
     // Malformed special-scheme URLs can be normalized by their eventual
     // parser (for example, extra leading slashes). Do not keep credentials.
     let rest = rest.trim_start_matches(['/', '\\']);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
     if let Some((_, host)) = authority.rsplit_once('@') {
-        format!("{prefix}{host}{tail}")
+        if host.trim_matches('\\').is_empty() {
+            return String::new();
+        }
+        format!("{scheme}://{host}{tail}")
     } else {
         uri.to_owned()
     }
@@ -402,5 +425,22 @@ mod tests {
         assert_eq!(spec.peers, ["https://example.invalid/path"]);
         assert_eq!(spec.listeners, ["tcp://127.0.0.1:11010"]);
         assert_eq!(spec.mapped_listeners, ["udp://127.0.0.1:11010"]);
+    }
+
+    #[test]
+    fn uri_redaction_does_not_reinterpret_malformed_endpoints() {
+        for input in [
+            "/@/name@host",
+            "https://@/name@host",
+            "unknown@https://name@host",
+            "https://user@host/path@name",
+        ] {
+            let once = without_uri_userinfo(input);
+            assert_eq!(without_uri_userinfo(&once), once);
+        }
+        assert_eq!(
+            without_uri_userinfo("https://user@host/path@name"),
+            "https://host/path@name"
+        );
     }
 }

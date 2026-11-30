@@ -367,8 +367,14 @@ async fn legacy_snapshot_edit_retains_only_unchanged_uri_userinfo() {
         .spec
         .clone()
         .unwrap();
-    assert_eq!(edit.peers, [redacted]);
+    assert!(edit.peers == [redacted], "snapshot retained URI userinfo");
     edit.hostname = "renamed-computer".into();
+    // This H1 harness commits the original input when no generation can
+    // be reserved; the real service merges before calling H1. Stop first
+    // so this test exercises H1's merged generation inputs rather than
+    // that shortcut (the service no-generation path has its own regression).
+    h.set_desired("a", Desired::Stopped).await.unwrap();
+    h.wait_state("a", S::Stopped).await;
     h.apply("a", edit, Desired::Running).await;
     h.until("edited instance ready", |h| {
         h.status("a")
@@ -387,9 +393,14 @@ async fn legacy_snapshot_edit_retains_only_unchanged_uri_userinfo() {
         .unwrap();
     let different = "https://other.example.invalid/path";
     moved.peers = vec![different.into()];
+    h.set_desired("a", Desired::Stopped).await.unwrap();
+    h.wait_state("a", S::Stopped).await;
     h.apply("a", moved, Desired::Running).await;
     let (_, desired) = world.ledger.inner.desired().await.unwrap();
-    assert_eq!(desired[0].spec.as_ref().unwrap().peers, [different]);
+    assert!(
+        desired[0].spec.as_ref().unwrap().peers == [different],
+        "changed endpoint retained URI userinfo"
+    );
 }
 
 #[tokio::test]

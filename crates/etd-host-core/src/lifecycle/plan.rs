@@ -562,7 +562,7 @@ fn merge_uri_userinfo(
             .or_insert(Some(old));
     }
     for uri in incoming {
-        if etd_contract::without_uri_userinfo(uri) != *uri {
+        if uri.is_empty() || etd_contract::without_uri_userinfo(uri) != *uri {
             continue;
         }
         match by_redacted.get(uri.as_str()) {

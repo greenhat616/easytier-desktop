@@ -832,15 +832,20 @@ impl Actor {
             .store
             .instance(&join.instance)
             .and_then(|e| e.desired.as_ref()?.spec.as_ref());
-        let (spec, secret) = match existing {
-            Some(spec) => join.view.merge(spec, join.password),
-            None => join.view.create_spec(join.password),
-        };
-        let draft = Box::new(ApplyDraft {
-            instance_id: join.instance,
-            spec: SecretFreeSpec::new(spec),
-            secret,
-            desired: Desired::Running,
+        let draft = Box::new(match existing {
+            Some(spec) => {
+                join.view
+                    .apply_draft(join.instance, spec, join.password, Desired::Running)
+            }
+            None => {
+                let (spec, secret) = join.view.create_spec(join.password);
+                ApplyDraft {
+                    instance_id: join.instance,
+                    spec: SecretFreeSpec::new(spec),
+                    secret,
+                    desired: Desired::Running,
+                }
+            }
         });
         self.save_profile(draft.instance_id.clone(), draft.spec.clone());
         self.enqueue(Intent::Apply(draft));

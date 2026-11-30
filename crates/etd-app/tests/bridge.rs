@@ -15,10 +15,10 @@ use etd_app::{
     },
 };
 use etd_client::{CallError, ConnectionState, HostClient};
-use etd_contract::v1::{ErrorDetail, LeaseRelease, Node, NodeList, query_response};
+use etd_contract::v1::{ErrorDetail, LeaseRelease, Node, NodeList, StringList, query_response};
 use etd_contract::{
     Desired, ErrorCode, HostMode, InstanceId, InstanceState, NetworkSpec, QueryKind, QueryResponse,
-    Role,
+    Role, capability,
 };
 use etd_testkit::fakes::host::{FakeHostClient, HostCall, MutationReply};
 use etd_testkit::fakes::launcher::{FakeHostLauncher, LauncherCall};
@@ -280,6 +280,7 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
     };
     assert_eq!(request.instance_id, instance.0);
     assert_eq!(request.desired(), Desired::Running);
+    assert!(request.understood_config_capabilities.is_empty());
     let mut sent = request.spec.clone().unwrap();
     assert!(sent.network_secret.as_deref() == Some(password.as_str()));
     sent.network_secret = None;
@@ -309,7 +310,7 @@ fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that
 }
 
 #[test]
-fn simple_join_edits_latest_snapshot_and_does_not_apply_to_an_active_room() {
+fn simple_join_preserves_latest_snapshot_including_contract_1_1_rows() {
     let mut app = App::start(HostMode::Service);
     let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);
     let spec = existing.desired.as_mut().unwrap().spec.as_mut().unwrap();
@@ -318,6 +319,16 @@ fn simple_join_edits_latest_snapshot_and_does_not_apply_to_an_active_room() {
     spec.mtu = 1300;
     let mut form = SimpleView::from_spec(spec);
     form.hostname = "computer".into();
+    // These hidden rows were changed after the simple form was populated.
+    // Presence (including an empty list) must survive the actual actor Apply.
+    spec.stun_servers = Some(StringList::default());
+    spec.manual_routes = Some(StringList {
+        values: vec!["192.0.2.0/24".into()],
+    });
+    spec.ipv6_cidr = Some("fd00::2/64".into());
+    spec.flags
+        .get_or_insert_with(Default::default)
+        .multi_thread_count = Some(2);
     app.host.set_snapshot(snapshot(
         1,
         0,
@@ -344,6 +355,26 @@ fn simple_join_edits_latest_snapshot_and_does_not_apply_to_an_active_room() {
     assert_eq!(spec.mtu, 1300);
     assert_eq!(spec.hostname, "computer");
     assert!(spec.network_secret.is_none());
+    assert!(
+        spec.stun_servers
+            .as_ref()
+            .is_some_and(|row| row.values.is_empty())
+    );
+    assert_eq!(
+        spec.manual_routes.as_ref().unwrap().values,
+        ["192.0.2.0/24"]
+    );
+    assert_eq!(spec.ipv6_cidr.as_deref(), Some("fd00::2/64"));
+    assert_eq!(spec.flags.as_ref().unwrap().multi_thread_count, Some(2));
+    assert_eq!(
+        request.understood_config_capabilities,
+        [
+            capability::CONFIG_IPV6_CIDR,
+            capability::CONFIG_STUN_SERVERS,
+            capability::CONFIG_MULTI_THREAD_COUNT,
+            capability::CONFIG_MANUAL_ROUTES,
+        ]
+    );
     app.send(UserCommand::ConnectSimple {
         host: HostMode::Service,
         instance: InstanceId(id(2)),

@@ -128,6 +128,13 @@ notifications and open-log-folder controls report unavailable until the UI2-os p
 has its real platform adapter. Tests inject a fake; neither setting runs a system
 operation on the developer desktop.
 
+The simple lobby's **Diagnose** action captures one published state and the existing
+empty-member observation. It renders ordered status rows with shared Entrance
+motion (or immediately under reduced motion); Check again reads the latest state.
+It issues no query, probe, mutation or new member poll. A visible remote tunnel
+is evidence, not proof of a particular configured server or game reachability.
+An unavailable host, role, stopped room or missing node list truncates the checks;
+cleanup links open the existing report and never resolve anything automatically.
 Service removal stops all rooms and removes their service-side saved state; the UI
 keeps its secret-free profile library and returns to per-connection mode if supported,
 otherwise first run. Removal is explicitly confirmed and executed through the protected

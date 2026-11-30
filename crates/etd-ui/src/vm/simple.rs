@@ -3,13 +3,7 @@ use super::model::UiModel;
 use etd_app::HostLink;
 use etd_contract::HostMode;
 
-/// Room peers with an assigned virtual IPv4 contribute to the other-members count.
-pub(crate) fn other_member_ipv4(node: &etd_contract::v1::Node) -> Option<std::net::Ipv4Addr> {
-    if node.is_self {
-        return None;
-    }
-    node.ipv4_cidr.split('/').next()?.parse().ok()
-}
+pub(crate) use etd_app::simple::diagnose::other_member_ipv4;
 
 impl UiModel {
     pub(crate) fn simple_host(&self) -> Option<HostMode> {

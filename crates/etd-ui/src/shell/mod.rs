@@ -30,6 +30,7 @@ pub struct MainView {
     pub controller: UiController,
     pub editor: NetworkEditorState,
     pub(crate) simple_form: simple::lobby::RoomForm,
+    pub(crate) diagnosis: simple::diagnose::DiagnosisState,
     sidebar_collapsed: bool,
 }
 
@@ -50,6 +51,7 @@ impl MainView {
             controller,
             editor,
             simple_form: simple::lobby::RoomForm::new(window, cx),
+            diagnosis: Default::default(),
             sidebar_collapsed: false,
         }
     }

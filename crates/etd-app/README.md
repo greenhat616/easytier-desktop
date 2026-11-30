@@ -23,6 +23,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
 | `simple::room::{RoomDraft, InviteLink, remember_connected_room}` | Generate or import a room, prepare a temporary invite and remember successful joins without credentials. |
 | `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
+| `simple::diagnose::{diagnose, DiagnosisReport}` | Read-only ordered connection diagnosis from one verified snapshot; stops at the first blocker and never probes. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision. |
 | `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |

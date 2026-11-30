@@ -46,17 +46,17 @@ fn state_detail(store: &StateStore, instance: Option<&InstanceId>) -> String {
     lines.join("\n")
 }
 
-#[inline(never)]
-pub(super) fn status(
+/// Shared localized explanation of the captured host/room state; the lobby
+/// renders its own actions, while diagnosis only displays this explanation.
+pub(in crate::pages::simple) fn diagnostic(
     state: &SimpleBanner,
-    view: &MainView,
-    cx: &mut Context<MainView>,
-) -> AnyElement {
+    store: &StateStore,
+    instance: Option<&InstanceId>,
+) -> (InfoSeverity, Diagnostic) {
     use InfoSeverity::{Error, Informational, Warning};
     use etd_app::simple::vm::SimpleJoinFailure;
-    let model = view.controller.model.read(cx);
     let plain = |message| Diagnostic::new(message, "");
-    let (severity, diagnostic) = match state {
+    match state {
         SimpleBanner::ChooseHost => (Informational, plain(t!("UI1-ui.choose_host"))),
         SimpleBanner::HostPending => (Informational, plain(t!("UI1-ui.host_pending"))),
         SimpleBanner::HostReconnecting => (Warning, plain(t!("UI1-ui.host_reconnecting"))),
@@ -64,11 +64,11 @@ pub(super) fn status(
             Error,
             Diagnostic::new(
                 t!("UI1-ui.host_unverified"),
-                model.store.unverified_host.as_deref().unwrap_or_default(),
+                store.unverified_host.as_deref().unwrap_or_default(),
             ),
         ),
         SimpleBanner::UpgradeRequired => {
-            let detail = match model.store.link {
+            let detail = match store.link {
                 HostLink::UpgradeRequired {
                     host_major,
                     host_minor,
@@ -125,10 +125,7 @@ pub(super) fn status(
             };
             (
                 Warning,
-                Diagnostic::new(
-                    summary,
-                    state_detail(&model.store, model.simple_instance.as_ref()),
-                ),
+                Diagnostic::new(summary, state_detail(store, instance)),
             )
         }
         SimpleBanner::GaveUp
@@ -145,10 +142,7 @@ pub(super) fn status(
             };
             (
                 level,
-                Diagnostic::new(
-                    summary,
-                    state_detail(&model.store, model.simple_instance.as_ref()),
-                ),
+                Diagnostic::new(summary, state_detail(store, instance)),
             )
         }
         SimpleBanner::OperationFailed(error) => (Error, host::failure(error)),
@@ -162,7 +156,19 @@ pub(super) fn status(
                 },
             )
         }
-    };
+    }
+}
+
+#[inline(never)]
+pub(super) fn status(
+    state: &SimpleBanner,
+    view: &MainView,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    use InfoSeverity::Informational;
+    use etd_app::simple::vm::SimpleJoinFailure;
+    let model = view.controller.model.read(cx);
+    let (severity, diagnostic) = diagnostic(state, &model.store, model.simple_instance.as_ref());
     let installing = matches!(model.install_status, Some(InstallStatus::InProgress));
     let mut banner = FluentInfoBar::new("simple-status-banner", severity, diagnostic.summary)
         .details(diagnostic.details);

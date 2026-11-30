@@ -190,12 +190,29 @@ impl UiModel {
                 .is_some_and(|n| n.host_mode == HostMode::ElevatedSession)
     }
 
+    pub(crate) fn needs_service_selection(&self) -> bool {
+        self.pick_on_entry && self.simple_instance.is_none() && self.service_installed
+    }
+
     pub(crate) fn simple_vm(&self) -> etd_app::simple::vm::SimpleVm {
-        etd_app::simple::vm::SimpleVm::derive(
+        use etd_app::simple::vm::{SimpleAction, SimpleBanner, SimplePhase, SimpleVm};
+        let mut vm = SimpleVm::derive(
             &self.store,
             self.simple_instance.as_ref(),
             self.simple_host(),
-        )
+        );
+        if self.needs_service_selection()
+            && vm.banner.is_none()
+            && matches!(
+                self.store.link,
+                HostLink::Idle | HostLink::NoHost | HostLink::Closed
+            )
+        {
+            vm.action = SimpleAction::None;
+            vm.phase = SimplePhase::Connecting;
+            vm.banner = Some(SimpleBanner::HostPending);
+        }
+        vm
     }
 
     /// Instances currently in `CUT_UNCONFIRMED` (stop not yet durable).

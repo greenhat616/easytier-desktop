@@ -15,7 +15,7 @@ use crate::{
     UiController, UiModel,
     i18n::t,
     kit::{
-        feedback::copy_button,
+        feedback::copy_button_with,
         popout,
         theme_transition::{self, Arrival, DELETE_FADE, Move, leaving_opacity},
         ui::{FluentInfoBar, InfoSeverity},
@@ -80,16 +80,29 @@ impl Render for MembersWindow {
             ))
             .child(crate::kit::layout::scroll_viewer_fill(
                 "simple-members-scroll",
-                div().p_3().child(list(model, cx)).into_any_element(),
+                div()
+                    .p_3()
+                    .child(list(&self.0.model, cx))
+                    .into_any_element(),
                 window,
                 cx,
             ))
     }
 }
 
+fn copyable_ip(model: &UiModel, room: &etd_contract::InstanceId) -> Option<String> {
+    if model.mode != Some(etd_app::ui_prefs::UiMode::Simple)
+        || model.simple_instance.as_ref() != Some(room)
+    {
+        return None;
+    }
+    etd_app::simple::tray_model::SimpleTrayModel::derive(&model.store, Some(room)).ip
+}
+
 /// The caller owns visibility and tells the bridge when either view needs nodes.
 #[inline(never)]
-pub(crate) fn list(model: &UiModel, cx: &App) -> AnyElement {
+pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
+    let model = entity.read(cx);
     let vm = model.simple_vm();
     let state = vm.members;
     let panel = div()
@@ -114,18 +127,12 @@ pub(crate) fn list(model: &UiModel, cx: &App) -> AnyElement {
     } else {
         panel
     };
-    let own_ip = match &state {
-        MembersState::Disconnected => None,
-        MembersState::Ready(nodes) => vm.ip.or_else(|| {
-            nodes
-                .iter()
-                .find(|node| node.is_self)
-                .and_then(ipv4)
-                .map(|ip| ip.to_string())
-        }),
-        _ => vm.ip,
-    };
-    let panel = panel.children(own_ip.map(|ip| {
+    let own_ip = model
+        .simple_instance
+        .as_ref()
+        .and_then(|id| copyable_ip(model, id).map(|ip| (id.clone(), ip)));
+    let panel = panel.children(own_ip.map(|(selected, ip)| {
+        let entity = entity.clone();
         div()
             .flex()
             .flex_row()
@@ -146,11 +153,15 @@ pub(crate) fn list(model: &UiModel, cx: &App) -> AnyElement {
                     .font_semibold()
                     .child(t!("members.my_ip", ip = ip)),
             )
-            .child(copy_button(
+            .child(copy_button_with(
                 "simple-members-copy-ip",
                 t!("members.copy_ip"),
                 t!("members.copied"),
-                ip,
+                move |cx| {
+                    copyable_ip(entity.read(cx), &selected)
+                        .filter(|current| *current == ip)
+                        .map(Into::into)
+                },
             ))
     }));
     let message = match state {

@@ -61,7 +61,7 @@ fn onboarding_remembers_session_without_starting_a_host_and_modes_switch_live(
     assert_eq!(installs.load(Ordering::SeqCst), 0);
     assert!(!harness.drain_commands().iter().any(|cmd| matches!(
         cmd,
-        UserCommand::AutoConnect | UserCommand::Connect(_) | UserCommand::ConnectSimple { .. }
+        UserCommand::Connect(_) | UserCommand::ConnectSimple { .. }
     )));
 
     cx.update_window(harness.window, |_, window, cx| {
@@ -367,12 +367,21 @@ fn tray_actions_and_exit_target_only_the_simple_room(cx: &mut TestAppContext) {
             desired: Desired::Stopped
         }]
     );
-    cx.update(|cx| harness.controller.end_session(cx));
-    assert!(
+    cx.update(|cx| {
         harness
-            .drain_commands()
-            .contains(&UserCommand::DisconnectSimpleOnExit(room))
-    );
+            .controller
+            .request_exit(etd_app::window_tray::ExitReason::AppMenu, cx);
+        harness.controller.end_session(cx);
+    });
+    let stops: Vec<_> = harness
+        .drain_commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            UserCommand::DisconnectSimpleOnExit(room) => Some(room),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stops, [room]);
 }
 
 #[gpui_kit::test]
@@ -499,4 +508,168 @@ async fn installing_a_service_preserves_an_active_elevated_room(cx: &mut TestApp
         instance: room,
         desired: Desired::Stopped
     }));
+}
+
+#[gpui_kit::test]
+fn installed_service_on_first_run_selects_existing_room_before_join(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.mode = None;
+            cx.notify();
+        })
+    });
+    harness.push_store(StateStore::default(), cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("onboarding-next", cx);
+        assert_eq!(window.find("simple-primary").disabled(), Some(true));
+        assert!(window.find("simple-connecting-ring").visible());
+        window.click("simple-primary", cx);
+    })
+    .unwrap();
+    let cmds = harness.drain_commands();
+    assert_eq!(
+        cmds.iter()
+            .filter(|c| matches!(c, UserCommand::Connect(HostMode::Service)))
+            .count(),
+        1
+    );
+    assert!(
+        !cmds
+            .iter()
+            .any(|c| matches!(c, UserCommand::ConnectSimple { .. }))
+    );
+    cx.update(|cx| assert!(harness.controller.model.read(cx).simple_instance.is_none()));
+    let room = etd_app::new_instance_id();
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    store.instances.insert(
+        room.clone(),
+        make_entry(
+            room.as_str(),
+            "Existing room",
+            InstanceState::Stopped,
+            ManagementAccess::Pending,
+            false,
+        ),
+    );
+    harness.push_store(store, cx);
+    cx.update(|cx| {
+        assert_eq!(
+            harness.controller.model.read(cx).simple_instance.as_ref(),
+            Some(&room)
+        )
+    });
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("simple-primary", cx)
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::ConnectSimple { instance, .. } if instance == &room))
+    );
+}
+
+#[gpui_kit::test]
+fn members_copy_checks_the_room_and_connection_again_on_release(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardItem, InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+    let harness = harness(cx);
+    let room = etd_app::new_instance_id();
+    let other = etd_app::new_instance_id();
+    let mut ready = connected_store(&[
+        capability::INSTANCES,
+        capability::TUN,
+        capability::QUERY_NODES,
+    ]);
+    for id in [&room, &other] {
+        ready.instances.insert(
+            id.clone(),
+            make_entry(
+                id.as_str(),
+                "Room",
+                InstanceState::ReadyFull,
+                ManagementAccess::Available,
+                false,
+            ),
+        );
+    }
+    cx.update(|cx| {
+        harness
+            .controller
+            .model
+            .update(cx, |m, _| m.simple_instance = Some(room.clone()))
+    });
+    harness.push_store(ready.clone(), cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("simple-open-members", cx)
+    })
+    .unwrap();
+    let popout = harness.controller.members_window().unwrap();
+    // Both rooms deliberately have the same IP. Matching the string alone is insufficient.
+    for (link, sync, selected, allowed) in [
+        (HostLink::Connected, SyncState::Synced, &room, true),
+        (HostLink::Connected, SyncState::Stale, &room, false),
+        (
+            HostLink::Reconnecting { attempt: 1 },
+            SyncState::Synced,
+            &room,
+            false,
+        ),
+        (HostLink::Connected, SyncState::Synced, &other, false),
+    ] {
+        cx.update(|cx| {
+            harness.controller.model.update(cx, |m, cx| {
+                m.store = ready.clone();
+                m.simple_instance = Some(room.clone());
+                cx.notify();
+            })
+        });
+        cx.update_window(popout, |_, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
+            window.render_frame(cx);
+            let position = window.find("simple-members-copy-ip").bounds().center();
+            let button = MouseButton::Left;
+            let modifiers = window.modifiers();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            // A host update can arrive after the button was drawn and pressed.
+            harness.controller.model.update(cx, |m, cx| {
+                m.store.link = link;
+                m.store.sync = sync;
+                m.simple_instance = Some(selected.clone());
+                cx.notify();
+            });
+            window.dispatch_event(
+                MouseUpEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some(if allowed { "10.144.144.1" } else { "untouched" })
+            );
+            window.render_frame(cx);
+            if sync != SyncState::Synced
+                || harness.controller.model.read(cx).store.is_reconnecting()
+            {
+                assert!(window.try_find("simple-members-copy-ip").is_none());
+            }
+        })
+        .unwrap();
+    }
 }

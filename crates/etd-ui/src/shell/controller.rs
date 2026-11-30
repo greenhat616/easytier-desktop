@@ -210,8 +210,8 @@ impl UiController {
         let m = controller.model.read(cx);
         if m.mode == Some(UiMode::Pro) {
             controller.send_command(UserCommand::AutoConnect);
-        } else if m.service_installed {
-            controller.send_command(UserCommand::Connect(HostMode::Service));
+        } else if m.mode == Some(UiMode::Simple) {
+            controller.connect_if_idle(cx);
         }
         controller.sync_simple(cx);
 
@@ -450,22 +450,9 @@ impl UiController {
                         if let Some((_, h)) = *ctrl.active_window.borrow() {
                             let _ = h.update(cx, |_, window, cx| ctrl.resize_for_mode(window, cx));
                         }
-                    }
-                    let m = ctrl.model.read(cx);
-                    // A completed installation must not release a live user or elevated
-                    // session. ConnectSimple will switch hosts when it is safe to join.
-                    if m.mode != Some(UiMode::Simple)
-                        || (m.store.simple_connecting.is_none()
-                            && (m.store.unverified_host.is_some()
-                                || matches!(
-                                    m.store.link,
-                                    etd_app::HostLink::Idle
-                                        | etd_app::HostLink::NoHost
-                                        | etd_app::HostLink::Closed
-                                        | etd_app::HostLink::UpgradeRequired { .. }
-                                        | etd_app::HostLink::LaunchFailed(_)
-                                )))
-                    {
+                    } else if ctrl.model.read(cx).mode == Some(UiMode::Simple) {
+                        ctrl.connect_if_idle(cx);
+                    } else {
                         ctrl.send_command(UserCommand::Connect(HostMode::Service));
                     }
                 }
@@ -497,13 +484,21 @@ impl UiController {
                 cx.notify();
             });
         }
-        let action = self.window_tray.borrow_mut().handle(input);
+        let action = self.next_window_action(input, cx);
         if let Some(action) = action
             && let Err(error) = self.perform_window_action(action, cx)
         {
             tracing::warn!(?action, %error, "window action failed");
         }
         self.sync_members(cx);
+        action
+    }
+
+    fn next_window_action(&self, input: WindowInput, cx: &mut App) -> Option<WindowAction> {
+        let action = self.window_tray.borrow_mut().handle(input);
+        if matches!(action, Some(WindowAction::BeginExit(_))) {
+            self.prepare_simple_exit(cx);
+        }
         action
     }
 
@@ -673,12 +668,7 @@ impl UiController {
         if self.exit_gate.is_triggered() {
             return;
         }
-        self.prepare_simple_exit(cx);
-        // Only marks the state table as exiting: the gate cannot wait for a task.
-        let _ = self
-            .window_tray
-            .borrow_mut()
-            .handle(WindowInput::ExitRequested(ExitReason::SessionEnd));
+        self.next_window_action(WindowInput::ExitRequested(ExitReason::SessionEnd), cx);
         let mut steps = OptionalRuntime(self.runtime.borrow_mut().take());
         let tray_driver = self.tray_driver.clone();
         let gate = self.exit_gate.clone();
@@ -702,7 +692,6 @@ impl UiController {
     pub async fn run_exit_gate(&self, cx: &mut AsyncApp) {
         // Close any visible window first so native teardown is deterministic.
         cx.update(|cx| {
-            self.prepare_simple_exit(cx);
             let handle = self.active_window.borrow_mut().take().map(|(_, h)| h);
             if let Some(handle) = handle {
                 let _ = handle.update(cx, |_, window, _| {

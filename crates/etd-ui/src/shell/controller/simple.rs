@@ -92,6 +92,30 @@ impl UiController {
         } else {
             self.send_command(UserCommand::Watch(None));
         }
+        self.connect_if_idle(cx);
+    }
+
+    /// Probe the existing configuration without releasing a live connection.
+    pub(super) fn connect_if_idle(&self, cx: &App) {
+        use etd_app::HostLink;
+        let model = self.model.read(cx);
+        if model.store.simple_connecting.is_none()
+            && (model.store.unverified_host.is_some()
+                || matches!(
+                    model.store.link,
+                    HostLink::Idle
+                        | HostLink::NoHost
+                        | HostLink::Closed
+                        | HostLink::LaunchFailed(_)
+                        | HostLink::UpgradeRequired { .. }
+                ))
+        {
+            self.send_command(if model.service_installed {
+                UserCommand::Connect(HostMode::Service)
+            } else {
+                UserCommand::AutoConnect
+            });
+        }
     }
 
     pub(crate) fn onboarding_privilege(
@@ -121,7 +145,6 @@ impl UiController {
         self.finish_mode(cx);
         self.resize_for_mode(window, cx);
         self.sync_simple(cx);
-        self.send_command(UserCommand::AutoConnect);
     }
 
     pub(crate) fn remember_host(&self, choice: HostChoice, cx: &mut App) {
@@ -171,6 +194,9 @@ impl UiController {
         let Some(host) = m.simple_host() else {
             return;
         };
+        if m.needs_service_selection() {
+            return;
+        }
         let instance = m
             .simple_instance
             .clone()

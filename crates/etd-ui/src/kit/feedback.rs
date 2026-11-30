@@ -133,21 +133,35 @@ pub fn copy_button(
     copied: impl Into<SharedString>,
     value: impl Into<SharedString>,
 ) -> AnyElement {
+    let value = value.into();
+    copy_button_with(id, label, copied, move |_| Some(value.clone()))
+}
+
+/// Resolves the current value at activation. A stale action leaves the
+/// clipboard unchanged and does not show a success message.
+pub(crate) fn copy_button_with(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    copied: impl Into<SharedString>,
+    value: impl Fn(&App) -> Option<SharedString> + 'static,
+) -> AnyElement {
     CopyButton {
         id,
         label: label.into(),
         copied: copied.into(),
-        value: value.into(),
+        value: Box::new(value),
     }
     .into_any_element()
 }
+
+type CopyValue = Box<dyn Fn(&App) -> Option<SharedString>>;
 
 #[derive(IntoElement)]
 struct CopyButton {
     id: &'static str,
     label: SharedString,
     copied: SharedString,
-    value: SharedString,
+    value: CopyValue,
 }
 
 /// When the button last copied; `None` once the note has gone.
@@ -171,7 +185,7 @@ impl RenderOnce for CopyButton {
         let fg = cx.theme().foreground;
         let subtle = theme::subtle_fill_secondary(cx);
         let pressed = theme::subtle_fill_tertiary(cx);
-        let value = self.value.clone();
+        let value = self.value;
         let on_copy = state.clone();
         let button = div()
             .id(id)
@@ -192,6 +206,7 @@ impl RenderOnce for CopyButton {
             .hover(move |s| s.bg(subtle))
             .active(move |s| s.bg(pressed))
             .on_click(move |_, window, cx| {
+                let Some(value) = value(cx) else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
                 let at = cx.background_executor().now();
                 on_copy.update(cx, |s, _| s.copied_at = Some(at));

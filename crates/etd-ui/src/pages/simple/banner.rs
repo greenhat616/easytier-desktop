@@ -173,7 +173,7 @@ pub(super) fn status(
         SimpleBanner::HostUnverified
             | SimpleBanner::UpgradeRequired
             | SimpleBanner::JoinNotApplied(SimpleJoinFailure::PrivilegedHostRequired)
-    ) || matches!(state, SimpleBanner::LaunchFailed(f) if matches!(f.kind, LaunchFailureKind::ElevationDenied | LaunchFailureKind::Unsupported))
+    ) || matches!(state, SimpleBanner::LaunchFailed(f) if matches!(f.kind, LaunchFailureKind::ElevationDenied | LaunchFailureKind::Unsupported | LaunchFailureKind::NotInstalled))
         || matches!(state, SimpleBanner::OperationFailed(f) if f.code() == Some(ErrorCode::CoreUnavailable));
     if matches!(state, SimpleBanner::ChooseHost) {
         banner = banner.actions([action_button(

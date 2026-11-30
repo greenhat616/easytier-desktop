@@ -18,8 +18,8 @@ use etd_app::{
 };
 use etd_contract::{Desired, HostMode};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
 };
@@ -132,15 +132,26 @@ pub(crate) fn render(
         .items_center()
         .gap_2()
         .child(room_title(title))
-        .children(
-            (vm.phase == SimplePhase::Connecting && !cx.reduce_motion()).then(|| {
+        .children((vm.phase == SimplePhase::Connecting).then(|| {
+            if cx.reduce_motion() {
+                div()
+                    .id("simple-connecting-ring")
+                    .test_support()
+                    .role(gpui_kit::Role::ProgressIndicator)
+                    .aria_label(t!("host.connecting"))
+                    .size(px(20.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(cx.theme().primary)
+                    .into_any_element()
+            } else {
                 progress_ring(
                     "simple-connecting-ring",
                     t!("host.connecting"),
                     Size::Medium,
                 )
-            }),
-        );
+            }
+        }));
     let mut content = div()
         .flex()
         .flex_col()
@@ -185,7 +196,7 @@ pub(crate) fn render(
                 BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
                 cx.listener(|view, _, _, cx| view.controller.open_members(cx)),
             ))
-            .child(super::members::list(view.controller.model.read(cx), cx));
+            .child(super::members::list(&view.controller.model, cx));
     }
     if matches!(vm.banner, Some(SimpleBanner::HostReconnecting)) {
         content = content.opacity(0.65);
@@ -273,6 +284,12 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                 return;
             }
             if action == SimpleAction::Connect {
+                if model.needs_service_selection() {
+                    // Recover the service snapshot before allocating a room.
+                    view.controller
+                        .send_command(UserCommand::Connect(HostMode::Service));
+                    return;
+                }
                 if let Some((fields, password)) = view.simple_form.submit(cx) {
                     view.controller.simple_join(fields, password, cx);
                     // The first join allocates its instance here. This is the same

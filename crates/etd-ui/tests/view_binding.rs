@@ -36,3 +36,8 @@ mod ui3_reclaim;
 mod ui3_shell;
 #[path = "view_binding/ui3_tray.rs"]
 mod ui3_tray;
+
+#[path = "view_binding/ui3_feedback.rs"]
+mod ui3_feedback;
+#[path = "view_binding/ui3_routing.rs"]
+mod ui3_routing;

@@ -20,6 +20,19 @@ use gpui_kit::App;
 pub(super) struct RoomSession {
     pending: Option<Join>,
     invitation: Option<BoundInvitation>,
+    feedback: Option<JoinFeedback>,
+}
+
+// Local transport and preference refusals precede an actor failure. Do not
+// retain the rejected command: it may hold a password and invitation servers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JoinFeedback {
+    Pending,
+    QueueFull,
+    QueueClosed,
+    SelectionChanged,
+    SelectionChangedAfterApply,
+    PreferencesUnavailable,
 }
 
 struct RoomIdentity {
@@ -203,6 +216,40 @@ impl BoundInvitation {
 }
 
 impl UiController {
+    pub(crate) fn join_feedback(&self) -> Option<(&'static str, &'static str)> {
+        use crate::i18n::t;
+        Some(match self.rooms.borrow().feedback? {
+            JoinFeedback::Pending => ("simple-join-pending", t!("UI3-shell.join.pending")),
+            JoinFeedback::QueueFull => ("simple-join-queue-full", t!("UI3-shell.join.queue_full")),
+            JoinFeedback::QueueClosed => (
+                "simple-join-queue-closed",
+                t!("UI3-shell.join.queue_closed"),
+            ),
+            JoinFeedback::SelectionChanged => (
+                "simple-join-selection-changed",
+                t!("UI3-shell.join.selection_changed"),
+            ),
+            JoinFeedback::SelectionChangedAfterApply => (
+                "simple-join-selection-changed-after-apply",
+                t!("UI3-shell.join.selection_changed_after_apply"),
+            ),
+            JoinFeedback::PreferencesUnavailable => (
+                "simple-join-preferences",
+                t!("UI3-shell.join.preferences_unavailable"),
+            ),
+        })
+    }
+
+    fn refuse_join(&self, reason: JoinFeedback, cx: &mut App) {
+        self.rooms.borrow_mut().feedback = Some(reason);
+        self.model.update(cx, |_, cx| cx.notify());
+    }
+
+    pub(crate) fn dismiss_join_feedback(&self, cx: &mut App) {
+        self.rooms.borrow_mut().feedback = None;
+        self.model.update(cx, |_, cx| cx.notify());
+    }
+
     pub(crate) fn room_invitation(&self, cx: &App) -> Option<InviteLink> {
         let rooms = self.rooms.borrow();
         let invitation = rooms.invitation.as_ref()?;
@@ -220,7 +267,9 @@ impl UiController {
     pub(super) fn leave_room_ui(&self, cx: &mut App) {
         let mut rooms = self.rooms.borrow_mut();
         rooms.invitation = None;
+        rooms.feedback = None;
         let pending = rooms.pending.take();
+        drop(rooms);
         self.model.update(cx, |m, cx| {
             m.first_connect_tip = false;
             if let Some(join) = pending.filter(|j| j.switch.is_some()) {
@@ -232,15 +281,15 @@ impl UiController {
 
     /// The host reported a different room behind the saved ID. Give up the old
     /// removal authority before capturing the replacement switch's preconditions.
-    fn relinquish_refused_room(&self, cx: &mut App) -> bool {
+    fn relinquish_refused_room(&self, cx: &mut App) -> Result<(), JoinFeedback> {
         use etd_app::simple::vm::SimpleJoinFailure::RoomIdentityChanged;
 
         let model = self.model.read(cx);
         let Some((refused, RoomIdentityChanged)) = &model.store.simple_join_failure else {
-            return false;
+            return Err(JoinFeedback::SelectionChanged);
         };
         if model.simple_instance.as_ref() != Some(refused) {
-            return false;
+            return Err(JoinFeedback::SelectionChanged);
         }
         let cached = theme::desktop_preferences(cx);
         let selected = cached.and_then(|p| p.simple_instance);
@@ -248,7 +297,7 @@ impl UiController {
         if selected.is_some_and(|id| id.to_string() != refused.0)
             || (owned.is_some() && owned != selected)
         {
-            return false;
+            return Err(JoinFeedback::SelectionChanged);
         }
         let updated = theme::update_room_preferences(
             |p| {
@@ -261,7 +310,11 @@ impl UiController {
             cx,
         );
         // An in-memory gallery can proceed only when it had no removal authority.
-        matches!(updated, Some((true, durable)) if durable || owned.is_none())
+        match updated {
+            Some((false, _)) => Err(JoinFeedback::SelectionChanged),
+            Some((true, durable)) if durable || owned.is_none() => Ok(()),
+            _ => Err(JoinFeedback::PreferencesUnavailable),
+        }
     }
 
     pub(crate) fn join_room(
@@ -279,7 +332,8 @@ impl UiController {
         if model.needs_service_selection() {
             return;
         }
-        if force_fresh && !self.relinquish_refused_room(cx) {
+        if force_fresh && let Err(reason) = self.relinquish_refused_room(cx) {
+            self.refuse_join(reason, cx);
             return;
         }
         let model = self.model.read(cx);
@@ -291,6 +345,7 @@ impl UiController {
                 HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
             )
         {
+            self.refuse_join(JoinFeedback::Pending, cx);
             return;
         }
         let selected = model.simple_instance.as_ref().filter(|_| !force_fresh);
@@ -355,7 +410,14 @@ impl UiController {
             || !pending.room.on_host(store)
             || store.instance(&instance).is_none();
         if let Err(error) = self.bridge.commands.try_send(command) {
-            tracing::warn!(%error, "failed to send simple-room join");
+            self.refuse_join(
+                if error.is_full() {
+                    JoinFeedback::QueueFull
+                } else {
+                    JoinFeedback::QueueClosed
+                },
+                cx,
+            );
             return;
         }
         if model.simple_instance.as_ref() != Some(&instance) {
@@ -364,6 +426,7 @@ impl UiController {
         *self.rooms.borrow_mut() = RoomSession {
             pending: track_creation.then_some(pending),
             invitation: None,
+            feedback: None,
         };
         self.model.update(cx, |m, cx| {
             m.simple_instance = Some(instance);
@@ -376,11 +439,11 @@ impl UiController {
 
     /// Only actor publications reach this hook, never a local selection repaint.
     pub(super) fn observe_rooms(&self, cx: &mut App) {
-        let mut rooms = self.rooms.borrow_mut();
         let retire = self.model.update(cx, |model, cx| {
             if model.mode != Some(UiMode::Simple) {
                 return None;
             }
+            let mut rooms = self.rooms.borrow_mut();
             let retire = rooms.observe_join(model, cx);
             rooms.invitation = rooms.invitation.take().filter(|b| b.valid(model));
             if let Some(b) = &mut rooms.invitation
@@ -394,12 +457,15 @@ impl UiController {
                     .map(|s| s.epoch);
             }
             if rooms.pending.is_none() {
+                if rooms.feedback == Some(JoinFeedback::Pending) {
+                    rooms.feedback = None;
+                }
                 remember(model, cx);
             }
+            drop(rooms);
             cx.notify();
             retire
         });
-        drop(rooms);
         self.sync_members(cx);
         if let Some(retire) = retire {
             self.send_command(retire);
@@ -442,6 +508,11 @@ impl RoomSession {
                     }
                 }
                 _ => {
+                    self.feedback = Some(if result.is_some() {
+                        JoinFeedback::SelectionChangedAfterApply
+                    } else {
+                        JoinFeedback::PreferencesUnavailable
+                    });
                     model.simple_instance = theme::desktop_preferences(cx)
                         .map(|p| p.simple_instance.map(|id| InstanceId(id.to_string())))
                         .unwrap_or(join.previous);
@@ -750,6 +821,15 @@ mod tests {
                 let view = SimpleView::new_room("replacement".into(), "computer".into());
                 ctrl.join_room(view, None, true, cx);
                 if !matches!(scenario, Scenario::Accepted) {
+                    let (id, _) = ctrl.join_feedback().expect("the refusal is visible");
+                    assert_eq!(
+                        id,
+                        if matches!(scenario, Scenario::WriteFailed) {
+                            "simple-join-preferences"
+                        } else {
+                            "simple-join-selection-changed"
+                        }
+                    );
                     assert!(
                         received.is_empty(),
                         "a refused ownership change must not send any command"
@@ -793,6 +873,48 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_full_queue_preserves_selection_and_allows_a_later_join(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            let (commands, received) = async_channel::bounded(1);
+            commands.try_send(UserCommand::Refresh).unwrap();
+            let (_, states) = async_channel::bounded(1);
+            let ctrl = UiController::new_for_window(
+                etd_app::AppBridge { commands, states },
+                None,
+                Box::new(TestTray),
+                std::sync::Arc::new(crate::composition::PlatformServiceInstaller::with_parts(
+                    None, None, false,
+                )),
+                false,
+                std::rc::Rc::new(|_| {}),
+                cx,
+            );
+            let old = etd_app::new_instance_id();
+            ctrl.model.update(cx, |m, _| {
+                m.mode = Some(UiMode::Simple);
+                m.store = stopped_room_store(&old);
+                m.service_installed = true;
+                m.simple_instance = Some(old.clone());
+                m.pick_on_entry = false;
+            });
+            let view = SimpleView::new_room("Friday".into(), "Desktop".into());
+            ctrl.join_room(view.clone(), None, false, cx);
+            assert_eq!(ctrl.join_feedback().unwrap().0, "simple-join-queue-full");
+            assert_eq!(ctrl.model.read(cx).simple_instance.as_ref(), Some(&old));
+            assert!(ctrl.rooms.borrow().pending.is_none());
+            assert!(matches!(received.try_recv(), Ok(UserCommand::Refresh)));
+            ctrl.join_room(view, None, false, cx);
+            assert!(ctrl.join_feedback().is_none());
+            assert!(matches!(
+                received.try_recv(),
+                Ok(UserCommand::ConnectSimple { .. })
+            ));
         });
     }
 
@@ -852,6 +974,7 @@ mod tests {
                         session: host_session(&model.store),
                     }),
                     invitation: None,
+                    feedback: None,
                 };
                 model.simple_instance = Some(instance.clone());
                 // An older queued publication must not abandon this join. A Pro Apply

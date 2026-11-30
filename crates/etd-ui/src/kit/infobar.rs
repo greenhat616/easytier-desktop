@@ -238,7 +238,11 @@ impl RenderOnce for Details {
             } else {
                 t!("control.show_details")
             },
-            BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
+            BtnStyle::new(ButtonVariant::Link, Size::XSmall).icon(if open {
+                "fluent/chevron-up.svg"
+            } else {
+                "fluent/chevron-down.svg"
+            }),
             move |_, window, cx| {
                 expanded.update(cx, |open, _| *open = !*open);
                 window.refresh();

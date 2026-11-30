@@ -754,6 +754,18 @@ mod tests {
             assert!(window.try_find("btn-reset-preferences").is_none());
             set_preference(ThemePreference::Dark, window, cx);
             assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+
+            let backup = path.with_added_extension("collision-safe.bad");
+            cx.global_mut::<FluentChrome>().preference_notice = Some(PreferenceNotice::Failed(
+                etd_app::ui_prefs::PreferencesError::ResetAfterBackup {
+                    backup: backup.clone(),
+                    source: std::io::Error::other("publication failed"),
+                },
+            ));
+            window.render_frame(cx);
+            let banner = window.find("banner-preferences");
+            assert!(banner.label().unwrap().contains(backup.to_str().unwrap()));
+            assert!(!banner.label().unwrap().contains("publication failed"));
         })
         .unwrap();
     }

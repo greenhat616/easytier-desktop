@@ -410,6 +410,7 @@ prefs.corrupt: "Your saved preferences could not be read. Reset them to restore 
 prefs.io: "The app could not access your saved preferences."
 prefs.newer: "These preferences use file version %{version}. Update EasyTier Desktop to use them. Your saved settings are preserved."
 prefs.reset: "Reset preferences"
+prefs.reset_incomplete: "The app could not finish restoring default preferences. Your previous settings are backed up at %{path}."
 prefs.restored: "Default preferences restored. The previous file is saved at %{path}."
 prefs.unavailable: "The app could not locate your preferences folder. Changes apply to this session."
 reclaim.admin_required: "Administrator role is required by the host to submit candidate resolutions."

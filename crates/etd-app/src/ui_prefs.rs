@@ -83,6 +83,8 @@ pub enum PreferencesError {
     UnsupportedVersion { found: u32 },
     #[error("UI preferences I/O failed: {0}")]
     Io(#[from] io::Error),
+    #[error("could not finish resetting preferences; original saved at {backup}: {source}")]
+    ResetAfterBackup { backup: PathBuf, source: io::Error },
 }
 
 const VERSION: u32 = 1;
@@ -123,7 +125,9 @@ fn parse(bytes: &[u8]) -> Result<UiPreferences, PreferencesError> {
     Ok(prefs)
 }
 
-/// The sole writer of `ui-preferences.json`; synchronous filesystem operations.
+/// Writes `ui-preferences.json` using synchronous filesystem operations.
+/// Locking and version checks coordinate upgraded writers only. Older theme-only
+/// binaries can still overwrite the shared file without observing either rule.
 #[derive(Debug, Clone)]
 pub struct UiPreferencesStore {
     path: PathBuf,
@@ -143,10 +147,17 @@ impl UiPreferencesStore {
 
     /// Missing files and older theme-only files use defaults for missing fields.
     pub fn load(&self) -> Result<UiPreferences, PreferencesError> {
+        match self.read_bytes()? {
+            Some(bytes) => parse(&bytes),
+            None => Ok(UiPreferences::default()),
+        }
+    }
+
+    fn read_bytes(&self) -> io::Result<Option<Vec<u8>>> {
         match fs::read(&self.path) {
-            Ok(bytes) => parse(&bytes),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(UiPreferences::default()),
-            Err(error) => Err(error.into()),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
@@ -171,20 +182,49 @@ impl UiPreferencesStore {
     /// repaired or missing file alone; a future schema is always refused.
     pub fn reset_corrupt(&self) -> Result<Option<PathBuf>, PreferencesError> {
         let _lock = self.lock_writer()?;
-        match self.load() {
+        let Some(bytes) = self.read_bytes()? else {
+            return Ok(None);
+        };
+        match parse(&bytes) {
             Ok(_) => return Ok(None),
             Err(PreferencesError::Invalid) => {}
             Err(error) => return Err(error),
         }
-        let backup = self
-            .path
-            .with_added_extension(format!("{}.bad", uuid::Uuid::new_v4()));
-        // Prepare defaults before touching the original. If publication then
-        // fails, the complete original remains recoverable at its backup path.
+
         let defaults = self.prepare(&UiPreferences::default())?;
-        fs::rename(&self.path, &backup)?;
-        self.publish(defaults)?;
-        Ok(Some(backup))
+        let backup = self.back_up(&bytes)?;
+        self.publish_reset(defaults, backup).map(Some)
+    }
+
+    fn back_up(&self, original: &[u8]) -> io::Result<PathBuf> {
+        let mut file = tempfile::NamedTempFile::new_in(self.directory())?;
+        file.write_all(original)?;
+        file.as_file().sync_all()?;
+        let mut path = self.path.with_added_extension("bad");
+        loop {
+            match file.persist_noclobber(&path) {
+                Ok(_) => return Ok(path),
+                Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                    file = error.file;
+                    path = self
+                        .path
+                        .with_added_extension(format!("{}.bad", uuid::Uuid::new_v4()));
+                }
+                Err(error) => return Err(error.error),
+            }
+        }
+    }
+
+    fn publish_reset(
+        &self,
+        defaults: tempfile::NamedTempFile,
+        backup: PathBuf,
+    ) -> Result<PathBuf, PreferencesError> {
+        // Commit the backup directory entry before replacing the original.
+        if let Err(source) = self.sync_directory().and_then(|()| self.publish(defaults)) {
+            return Err(PreferencesError::ResetAfterBackup { backup, source });
+        }
+        Ok(backup)
     }
 
     fn directory(&self) -> &Path {
@@ -210,6 +250,7 @@ impl UiPreferencesStore {
 
     fn write(&self, prefs: &UiPreferences) -> Result<(), PreferencesError> {
         self.publish(self.prepare(prefs)?)
+            .map_err(PreferencesError::Io)
     }
 
     fn prepare(&self, prefs: &UiPreferences) -> Result<tempfile::NamedTempFile, PreferencesError> {
@@ -230,8 +271,12 @@ impl UiPreferencesStore {
         Ok(file)
     }
 
-    fn publish(&self, file: tempfile::NamedTempFile) -> Result<(), PreferencesError> {
+    fn publish(&self, file: tempfile::NamedTempFile) -> io::Result<()> {
         file.persist(&self.path).map_err(|error| error.error)?;
+        self.sync_directory()
+    }
+
+    fn sync_directory(&self) -> io::Result<()> {
         #[cfg(unix)]
         fs::File::open(self.directory())?.sync_all()?;
         Ok(())
@@ -379,6 +424,40 @@ mod tests {
             Err(PreferencesError::UnsupportedVersion { found: 2 })
         ));
         assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn existing_backup_is_preserved_on_name_collision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-preferences.json");
+        let occupied = path.with_added_extension("bad");
+        fs::write(&occupied, b"prior recovery").unwrap();
+        fs::write(&path, [0xff, 0x00]).unwrap();
+        let store = UiPreferencesStore::new(&path);
+        let backup = store.reset_corrupt().unwrap().unwrap();
+        assert_ne!(backup, occupied);
+        assert_eq!(fs::read(occupied).unwrap(), b"prior recovery");
+        assert_eq!(fs::read(backup).unwrap(), [0xff, 0x00]);
+        assert_eq!(store.load().unwrap(), UiPreferences::default());
+    }
+
+    #[test]
+    fn failed_default_publication_reports_the_completed_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-preferences.json");
+        let store = UiPreferencesStore::new(&path);
+        let original = b"original bytes";
+        fs::write(&path, original).unwrap();
+        let defaults = store.prepare(&UiPreferences::default()).unwrap();
+        let backup = store.back_up(original).unwrap();
+        // Simulate a publication failure after the full backup was committed.
+        fs::remove_file(defaults.path()).unwrap();
+        let error = store.publish_reset(defaults, backup.clone()).unwrap_err();
+        assert!(
+            matches!(error, PreferencesError::ResetAfterBackup { backup: reported, .. } if reported == backup)
+        );
+        assert_eq!(fs::read(backup).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 
     #[test]

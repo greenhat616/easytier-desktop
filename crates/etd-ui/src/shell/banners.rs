@@ -359,6 +359,14 @@ pub(crate) fn render_preferences_banner(cx: &App) -> Option<AnyElement> {
                 t!("prefs.newer", version = found),
             )
         }
+        PreferenceNotice::Failed(PreferencesError::ResetAfterBackup { backup, source }) => {
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Error,
+                t!("prefs.reset_incomplete", path = backup.display()),
+            )
+            .details(Some(source.to_string()))
+        }
         PreferenceNotice::Failed(PreferencesError::Io(error)) => {
             FluentInfoBar::new("banner-preferences", InfoSeverity::Warning, t!("prefs.io"))
                 .details(Some(error.to_string()))

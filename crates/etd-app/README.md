@@ -127,9 +127,10 @@ including the existing theme preference. It atomically replaces the file and
 loads a missing file or an older theme-only file using defaults. Recent rooms
 store only the ten most recent names, not passwords or invitations. Field
 updates hold an exclusive lock on a persistent sidecar while reading and
-replacing the current document. Only explicit recovery moves a malformed file or
+replacing the current document. Explicit recovery copies a malformed file or
 one with unknown fields to a unique `.bad` backup before publishing defaults.
-Files with an unsupported version are preserved.
+Files with an unsupported version are preserved by current writers. Older theme-only
+binaries do not honor the lock or version check and can overwrite the shared file.
 
 `SimpleView::merge` takes the latest host snapshot and the write-only password
 input; an empty input keeps the host's existing secret. A room rename updates

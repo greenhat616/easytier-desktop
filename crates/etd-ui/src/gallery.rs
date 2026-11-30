@@ -408,7 +408,7 @@ fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
         let mut cells = Vec::new();
         for (state, name, disabled, loading) in [
             ("Rest", t!("gallery.rest"), false, false),
-            ("Disabled", t!("network.disabled"), true, false),
+            ("Disabled", t!("UI3-detail.network.disabled"), true, false),
             ("Loading", t!("gallery.loading"), false, true),
         ] {
             let mut style = BtnStyle::new(variant, Size::Medium)
@@ -1706,7 +1706,7 @@ mod tests {
                 (
                     "kit-statistics",
                     "nodes-stat".into(),
-                    t!("network.nodes"),
+                    t!("UI3-detail.network.nodes"),
                     32.,
                 ),
                 (
@@ -1718,7 +1718,7 @@ mod tests {
                 (
                     "kit-toc",
                     "section-links-2".into(),
-                    t!("network.routes"),
+                    t!("UI3-detail.network.routes"),
                     48.,
                 ),
             ] {

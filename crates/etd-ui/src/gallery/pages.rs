@@ -130,14 +130,14 @@ impl DemoState {
             slider,
             slider_disabled,
             number,
-            last: t!("network.none").into(),
+            last: t!("UI3-detail.network.none").into(),
             context_at: None,
             submenu: false,
             show_hidden: true,
             sort: 0,
             preview: false,
             dialog_open: false,
-            dialog_result: t!("network.none").into(),
+            dialog_result: t!("UI3-detail.network.none").into(),
             tip_open: false,
             nav_selected: 0,
             nav_prev: 0,
@@ -506,7 +506,7 @@ pub(super) fn basic_input_page(
     );
     let toggle_disabled = toggle_button(
         "basic-toggle-disabled",
-        t!("network.disabled"),
+        t!("UI3-detail.network.disabled"),
         true,
         true,
         |_, _, _| {},
@@ -661,7 +661,7 @@ pub(super) fn basic_input_page(
     );
     let radios_disabled = fluent_radio_group(
         "basic-radio-disabled",
-        t!("network.disabled"),
+        t!("UI3-detail.network.disabled"),
         &[t!("sample.option_1"), t!("sample.option_2")],
         0,
         true,
@@ -815,7 +815,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             })
             .collect();
         let open = command(t!("sample.open"), cx);
-        let save = command(t!("editor.save"), cx);
+        let save = command(t!("UI3-editor.save"), cx);
         let entries = vec![
             MenuEntry::Item(
                 MenuItem::new("menu-open", t!("sample.open"))
@@ -824,7 +824,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
                     .on_click(move |e, w, cx| open(e, w, cx)),
             ),
             MenuEntry::Item(
-                MenuItem::new("menu-save", t!("editor.save"))
+                MenuItem::new("menu-save", t!("UI3-editor.save"))
                     .icon("fluent/document.svg")
                     .accelerator("Ctrl+S")
                     .on_click(move |e, w, cx| save(e, w, cx)),
@@ -850,7 +850,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             ),
             MenuEntry::Separator,
             MenuEntry::Item(
-                MenuItem::new("menu-delete", t!("network.delete"))
+                MenuItem::new("menu-delete", t!("UI3-detail.network.delete"))
                     .icon("fluent/delete.svg")
                     .accelerator("Del")
                     .disabled(true),
@@ -964,7 +964,12 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
     };
     let primary = vec![
         button("bar-add", t!("motion.add"), "fluent/add.svg", cx),
-        button("bar-edit", t!("network.edit"), "fluent/edit.svg", cx),
+        button(
+            "bar-edit",
+            t!("UI3-detail.network.edit"),
+            "fluent/edit.svg",
+            cx,
+        ),
         button("bar-copy", t!("sample.copy"), "fluent/copy.svg", cx),
         BarCommand::Separator,
         BarCommand::Button {
@@ -1020,18 +1025,18 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
             t!("sample.save_your_work"),
             div().child(t!("sample.unsaved_changes")).into_any_element(),
             DialogButtons {
-                primary: Some(t!("editor.save")),
+                primary: Some(t!("UI3-editor.save")),
                 secondary: Some(t!("sample.don_t_save")),
-                close: t!("editor.cancel"),
+                close: t!("UI3-editor.cancel"),
                 default: DialogResult::Primary,
             },
             Rc::new(move |result, _, cx| {
                 view.update(cx, |this, cx| {
                     this.demo.dialog_open = false;
                     this.demo.dialog_result = SharedString::from(match result {
-                        DialogResult::Primary => t!("editor.save"),
+                        DialogResult::Primary => t!("UI3-editor.save"),
                         DialogResult::Secondary => t!("sample.don_t_save"),
-                        DialogResult::None => t!("editor.cancel"),
+                        DialogResult::None => t!("UI3-editor.cancel"),
                     });
                     cx.notify();
                 })
@@ -1348,7 +1353,7 @@ fn tab_names() -> [&'static str; 5] {
         t!("sample.document_1"),
         t!("sample.document_2"),
         t!("sample.document_3"),
-        t!("reclaim.notes"),
+        t!("UI3-reclaim.reclaim.notes"),
         t!("sample.draft"),
     ]
 }
@@ -2005,7 +2010,7 @@ impl gpui_kit::Render for RoomPopOut {
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .font_semibold()
-                    .child(t!("editor.peers")),
+                    .child(t!("UI3-editor.peers")),
             )
             .child(crate::kit::layout::scroll_viewer_fill(
                 "popout-peers",
@@ -2121,7 +2126,7 @@ fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
                     width: px(200.),
                 },
                 Column {
-                    label: t!("network.addresses").into(),
+                    label: t!("UI3-detail.network.addresses").into(),
                     width: px(200.),
                 },
             ],
@@ -2325,9 +2330,9 @@ pub(super) fn kit_page(
         }
         Specimen::Toc => {
             let headings = [
-                t!("network.overview"),
-                t!("network.nodes"),
-                t!("network.routes"),
+                t!("UI3-detail.network.overview"),
+                t!("UI3-detail.network.nodes"),
+                t!("UI3-detail.network.routes"),
             ];
             let mut scroll = div()
                 .id("section-scroll")
@@ -2364,7 +2369,10 @@ pub(super) fn kit_page(
             "node-description",
             [
                 (t!("kit.host").into(), "atlas".into()),
-                (t!("network.addresses").into(), "192.0.2.10".into()),
+                (
+                    t!("UI3-detail.network.addresses").into(),
+                    "192.0.2.10".into(),
+                ),
                 (t!("kit.transport").into(), "TCP".into()),
             ],
             cx,
@@ -2376,20 +2384,20 @@ pub(super) fn kit_page(
             .gap_2()
             .child(stat_card(
                 "nodes-stat",
-                t!("network.nodes").into(),
+                t!("UI3-detail.network.nodes").into(),
                 "3".into(),
                 cx,
             ))
             .child(stat_card(
                 "routes-stat",
-                t!("network.routes").into(),
+                t!("UI3-detail.network.routes").into(),
                 "2".into(),
                 cx,
             ))
             .child(stat_card(
                 "traffic-stat",
-                t!("network.traffic").into(),
-                t!("network.mib", value = 42).into(),
+                t!("UI3-detail.network.traffic").into(),
+                t!("UI3-detail.network.mib", value = 42).into(),
                 cx,
             ))
             .into_any_element(),

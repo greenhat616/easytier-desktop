@@ -4,6 +4,7 @@ use crate::i18n::t;
 
 pub mod banners;
 pub mod controller;
+pub(crate) mod platform;
 
 use crate::pages::{instances, reclaim, simple};
 use etd_app::UserCommand;
@@ -189,7 +190,7 @@ fn render_sidebar(
     if !collapsed {
         let settings = action_button(
             "pro-settings",
-            t!("simple.settings"),
+            t!("UI2-settings.settings"),
             BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/settings.svg"),
             cx.listener(|this, _, _, cx| this.controller.simple_settings(true, cx)),
         );
@@ -222,7 +223,12 @@ fn render_section_content(
             .gap_3()
             .p_5()
             .overflow_y_scroll()
-            .child(div().text_lg().font_semibold().child(t!("simple.settings")))
+            .child(
+                div()
+                    .text_lg()
+                    .font_semibold()
+                    .child(t!("UI2-settings.settings")),
+            )
             .child(simple::settings::render(view, cx))
             .into_any_element()
     } else {

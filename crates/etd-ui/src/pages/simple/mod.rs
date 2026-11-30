@@ -1,7 +1,29 @@
 //! Pages hosted by the narrow simple-mode window.
+pub(crate) mod create;
+pub(crate) mod diagnose;
+pub(crate) mod invite;
 pub(crate) mod lobby;
 pub(crate) mod members;
+pub(crate) mod recent;
+pub(crate) mod servers;
 pub(crate) mod settings;
+pub(crate) mod settings_appearance;
+pub(crate) mod settings_connection;
+pub(crate) mod settings_identity;
+pub(crate) mod settings_service;
+
+const _: &[crate::pages::PageRenderer] = &[
+    create::render,
+    diagnose::render,
+    invite::render,
+    recent::render,
+    servers::render,
+    settings_appearance::render,
+    settings_connection::render,
+    settings_identity::render,
+    settings_service::render,
+    settings::render,
+];
 
 use crate::{
     i18n::t,
@@ -119,22 +141,22 @@ fn render_page(
             header = header
                 .child(action_button(
                     "simple-settings-back",
-                    t!("simple.back"),
+                    t!("UI1-ui.back"),
                     BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
                     cx.listener(|this, _, _, cx| this.controller.simple_settings(false, cx)),
                 ))
-                .child(div().font_semibold().child(t!("simple.settings")));
+                .child(div().font_semibold().child(t!("UI2-settings.settings")));
         } else {
             header = header
                 .child(
                     div()
                         .text_xl()
                         .font_semibold()
-                        .child(t!("simple.lobby_title")),
+                        .child(t!("UI1-ui.lobby_title")),
                 )
                 .child(action_button(
                     "simple-settings",
-                    t!("simple.settings"),
+                    t!("UI2-settings.settings"),
                     BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
                         .icon("fluent/settings.svg")
                         .icon_only(),
@@ -144,7 +166,7 @@ fn render_page(
         outer = outer.child(header);
     }
     if view.controller.model.read(cx).keep_window_notice {
-        outer = outer.child(div().p_2().text_sm().child(t!("simple.no_tray")).child(
+        outer = outer.child(div().p_2().text_sm().child(t!("UI1-ui.no_tray")).child(
             action_button(
                 "simple-quit",
                 t!("host.exit"),
@@ -172,7 +194,7 @@ fn picker(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().text_lg().child(t!("simple.pick")));
+        .child(div().text_lg().child(t!("UI1-ui.pick")));
     for (id, entry) in &m.store.instances {
         let id = id.clone();
         list = list.child(action_button(
@@ -189,15 +211,15 @@ fn picker(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
 
 pub(crate) fn tray_status(tray: &SimpleTrayModel) -> String {
     let state = match tray.phase {
-        SimplePhase::Lobby => t!("simple.tray_idle"),
+        SimplePhase::Lobby => t!("UI1-ui.tray_idle"),
         SimplePhase::Connecting => t!("host.connecting"),
-        SimplePhase::Connected => t!("simple.connected"),
-        SimplePhase::Disconnecting => t!("simple.disconnecting"),
-        SimplePhase::Failed => t!("simple.tray_failed"),
-        SimplePhase::GaveUp => t!("simple.tray_paused"),
+        SimplePhase::Connected => t!("UI2-lobby.connected"),
+        SimplePhase::Disconnecting => t!("UI2-lobby.disconnecting"),
+        SimplePhase::Failed => t!("UI1-ui.tray_failed"),
+        SimplePhase::GaveUp => t!("UI1-ui.tray_paused"),
     };
     match &tray.room_name {
-        Some(room) => t!("simple.tray_room", status = state, room = room),
+        Some(room) => t!("UI1-ui.tray_room", status = state, room = room),
         None => state.to_owned(),
     }
 }

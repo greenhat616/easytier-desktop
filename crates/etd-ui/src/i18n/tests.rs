@@ -1,5 +1,9 @@
 use super::*;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[test]
 fn system_language_selects_simplified_chinese_by_script_or_region() {
@@ -64,12 +68,55 @@ fn collect_calls(dir: &Path, used: &mut BTreeSet<String>) {
     }
 }
 
+/// Read the flat YAML catalogs independently of rust-i18n's merged fallback.
+fn catalog_files(dir: &Path, catalogs: &mut BTreeMap<String, BTreeSet<String>>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            catalog_files(&path, catalogs);
+            continue;
+        }
+        if path.extension().is_none_or(|ext| ext != "yml") {
+            continue;
+        }
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let (package, locale) = stem.rsplit_once('.').unwrap_or(("", stem));
+        for required in [EN, ZH_CN] {
+            let sibling = path.with_file_name(if package.is_empty() {
+                format!("{required}.yml")
+            } else {
+                format!("{package}.{required}.yml")
+            });
+            assert!(sibling.is_file(), "missing {}", sibling.display());
+        }
+        let keys = catalogs.entry(locale.to_owned()).or_default();
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            if line.is_empty() || line.starts_with(['#', ' ', '\t']) || line == "{}" {
+                continue;
+            }
+            let (key, _) = line.split_once(':').expect("flat YAML translation key");
+            assert!(
+                package.is_empty()
+                    || key.split_once('.').map(|(prefix, _)| prefix) == Some(package),
+                "{key} has the wrong prefix in {}",
+                path.display()
+            );
+            assert!(keys.insert(key.to_owned()), "duplicate {key} for {locale}");
+        }
+    }
+}
+
 #[test]
 fn catalogs_cover_exactly_the_keys_used_and_preserve_parameters() {
     let mut used = BTreeSet::new();
     collect_calls(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut used,
+    );
+    let mut files = BTreeMap::new();
+    catalog_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("locales"),
+        &mut files,
     );
     let locales = rust_i18n::available_locales!();
     for required in [EN, ZH_CN] {
@@ -81,6 +128,11 @@ fn catalogs_cover_exactly_the_keys_used_and_preserve_parameters() {
     for locale in locales {
         let catalog = messages(&locale);
         let keys: BTreeSet<_> = catalog.keys().map(ToString::to_string).collect();
+        assert_eq!(
+            files.remove::<str>(locale.as_ref()).unwrap(),
+            keys,
+            "embedded keys for {locale}"
+        );
         let missing: Vec<_> = used.difference(&keys).collect();
         let unused: Vec<_> = keys.difference(&used).collect();
         assert!(missing.is_empty(), "missing translations: {missing:?}");
@@ -90,6 +142,10 @@ fn catalogs_cover_exactly_the_keys_used_and_preserve_parameters() {
             assert_eq!(placeholders(text), placeholders(&ENGLISH[key]), "{key}");
         }
     }
+    assert!(
+        files.is_empty(),
+        "catalogs missing from the embedded locales"
+    );
 }
 
 #[test]
@@ -104,7 +160,7 @@ fn host_rejections_keep_the_originating_reason_and_feature_labels() {
     assert_eq!(text.summary, label("error.feature_rejected"));
     let text = text.details.unwrap();
     assert!(text.contains("driver unavailable"));
-    assert!(text.contains(label("editor.enable_magic_dns")));
+    assert!(text.contains(label("UI3-editor.enable_magic_dns")));
     assert!(text.contains("future_feature"));
     let notice = etd_contract::v1::Notice {
         code: "future.notice".into(),
@@ -125,9 +181,9 @@ fn reclaim_notes_translate_the_failure_and_keep_the_original_in_details() {
         "sweep note producer changed"
     );
     for (reason, key) in [
-        ("fw_timeout:", "sweep.timeout"),
-        ("fw_list_incomplete:", "sweep.incomplete"),
-        ("future_reason", "sweep.firewall"),
+        ("fw_timeout:", "UI3-reclaim.sweep.timeout"),
+        ("fw_list_incomplete:", "UI3-reclaim.sweep.incomplete"),
+        ("future_reason", "UI3-reclaim.sweep.firewall"),
     ] {
         let message = format!(
             "sweep failed: indeterminate: Windows sweep class firewall failed: {reason} build=26300: rule=\"fw_service_stopped build=7\""
@@ -140,7 +196,11 @@ fn reclaim_notes_translate_the_failure_and_keep_the_original_in_details() {
         let diagnostic = host::notice(&notice);
         assert_eq!(
             diagnostic.summary,
-            t!("sweep.on_build", summary = label(key), build = "26300")
+            t!(
+                "UI3-reclaim.sweep.on_build",
+                summary = label(key),
+                build = "26300"
+            )
         );
         assert_eq!(diagnostic.details.as_deref(), Some(message.as_str()));
     }
@@ -183,7 +243,9 @@ fn cleanup_summary_limits_its_claim_to_the_ledger_that_was_checked() {
             closed
         );
         assert_eq!(
-            diagnostic.summary.contains(label("sweep.timeout")),
+            diagnostic
+                .summary
+                .contains(label("UI3-reclaim.sweep.timeout")),
             class == CauseClass::SweepUnverified
         );
         assert!(!diagnostic.summary.contains("original host report"));
@@ -240,7 +302,10 @@ fn powershell_cleanup_distinguishes_failure_modes_and_retains_report_details() {
     };
     let fallback =
         "Firewall rules were handled through PowerShell on this Windows version: worker details";
-    let fallback_detail = t!("sweep.powershell_used", description = "worker details");
+    let fallback_detail = t!(
+        "UI3-reclaim.sweep.powershell_used",
+        description = "worker details"
+    );
     let done = cleanup::done(&CleanupDone {
         firewall_fallback: Some(fallback.into()),
         ..Default::default()
@@ -253,24 +318,24 @@ fn powershell_cleanup_distinguishes_failure_modes_and_retains_report_details() {
         (
             "fw_powershell_failed",
             "the host ended PowerShell while this firewall operation ran",
-            "sweep.powershell_stopped",
+            "UI3-reclaim.sweep.powershell_stopped",
         ),
         (
             "fw_powershell_failed",
             "pwsh.exe is not started: directory verification failed",
-            "sweep.powershell_verification",
+            "UI3-reclaim.sweep.powershell_verification",
         ),
         (
             "fw_powershell_failed",
             "access denied",
-            "sweep.powershell_failed",
+            "UI3-reclaim.sweep.powershell_failed",
         ),
         (
             "fw_timeout",
             "PowerShell did not answer in time",
-            "sweep.powershell_timeout",
+            "UI3-reclaim.sweep.powershell_timeout",
         ),
-        ("fw_timeout", "no answer", "sweep.timeout"),
+        ("fw_timeout", "no answer", "UI3-reclaim.sweep.timeout"),
     ] {
         // Text in the rule name cannot turn an ordinary failure into a
         // verification failure, or a native timeout into a PowerShell timeout.

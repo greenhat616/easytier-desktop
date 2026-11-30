@@ -1,6 +1,8 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+mod notify;
+mod pro;
 mod simple;
 use crate::i18n::t;
 use etd_app::ui_prefs::UiMode;
@@ -23,7 +25,7 @@ use gpui_kit::{
 
 use crate::{
     composition::{ServiceInstaller, SessionCleaner},
-    model::{CleanupStatus, DetailTab, InstallStatus, Section, UiModel},
+    model::{CleanupStatus, InstallStatus, UiModel},
     shell::MainView,
 };
 
@@ -306,35 +308,6 @@ impl UiController {
         }
     }
 
-    pub fn select_section(&self, section: Section, cx: &mut App) {
-        self.model.update(cx, |m, cx| {
-            m.active_section = section;
-            m.simple_settings = false;
-            cx.notify();
-        });
-    }
-
-    pub fn select_instance(&self, instance: Option<InstanceId>, cx: &mut App) {
-        self.model.update(cx, |m, cx| {
-            m.selected_instance = instance.clone();
-            m.active_section = Section::Instances;
-            cx.notify();
-        });
-        self.send_command(UserCommand::Watch(instance));
-    }
-
-    pub fn select_detail_tab(&self, tab: DetailTab, cx: &mut App) {
-        self.model.update(cx, |m, cx| {
-            if let Some(cap) = tab.required_capability()
-                && !m.store.has_capability(cap)
-            {
-                return;
-            }
-            m.detail_tab = tab;
-            cx.notify();
-        });
-    }
-
     pub fn dismiss_keep_window_notice(&self, cx: &mut App) {
         self.model.update(cx, |m, cx| {
             m.keep_window_notice = false;
@@ -360,19 +333,6 @@ impl UiController {
             cx.notify();
         });
         self
-    }
-
-    /// The first-run choice (doc#13 #choose): remembered, then acted on at
-    /// once. Choosing the session form connects, which shows the one UAC
-    /// prompt; nothing prompts later without a Connect.
-    pub fn choose_host(&self, choice: HostChoice, cx: &mut App) {
-        self.remember_host(choice, cx);
-        match choice {
-            HostChoice::Service => self.request_service_install(cx),
-            HostChoice::ElevatedSession => {
-                self.send_command(UserCommand::Connect(HostMode::ElevatedSession));
-            }
-        }
     }
 
     /// Runs the session clean-up off the UI thread (one UAC prompt when

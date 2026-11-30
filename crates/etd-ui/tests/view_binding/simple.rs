@@ -1,9 +1,26 @@
 //! User-visible routing and actions in simple mode, with a fake host and tray.
-use super::*;
+use super::harness::{
+    FakeInstaller, FakeTray, StaticFactory, TestHarness, connected_store, make_entry,
+};
+use etd_app::window_tray::WindowInput;
+use etd_app::{
+    AppRuntime, AppServices, BridgeConfig, HostLink, Secret, StateStore, SyncState, TrayEvent,
+    UserCommand,
+};
 use etd_app::{
     launcher_session::{HostChoice, UiElevation},
     ui_prefs::UiMode,
 };
+use etd_contract::v1::{ManagementAccess, Node};
+use etd_contract::{Desired, HostMode, InstanceId, InstanceState, capability};
+use etd_testkit::fakes::host::{FakeHostClient, HostCall};
+use etd_testkit::fakes::launcher::FakeHostLauncher;
+use etd_testkit::fakes::profiles::FakeProfileStore;
+use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
+use gpui_kit::{AppContext as _, TestAppContext};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 fn harness(cx: &mut TestAppContext) -> TestHarness {
     let (tray, _, _) = FakeTray::available();

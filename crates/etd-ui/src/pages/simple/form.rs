@@ -49,8 +49,8 @@ pub(super) enum RoomError {
 impl RoomError {
     pub(super) fn message(&self) -> String {
         match self {
-            Self::EmptyRoom => t!("simple.room_required").to_owned(),
-            Self::InvalidServer(position) => t!("simple.invalid_server", position = position),
+            Self::EmptyRoom => t!("UI2-lobby.room_required").to_owned(),
+            Self::InvalidServer(position) => t!("UI2-lobby.invalid_server", position = position),
         }
     }
 }
@@ -248,9 +248,9 @@ pub(super) fn fields(
         .flex_col()
         .gap_3()
         .child(text_field(
-            t!("simple.room"),
+            t!("UI2-lobby.room"),
             "simple-room",
-            t!("simple.room"),
+            t!("UI2-lobby.room"),
             &form.room,
             disabled,
             cx,
@@ -260,10 +260,10 @@ pub(super) fn fields(
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_sm().child(t!("simple.password")))
+                .child(div().text_sm().child(t!("UI2-lobby.password")))
                 .child(password_input(
                     "simple-password",
-                    t!("simple.password"),
+                    t!("UI2-lobby.password"),
                     &form.password,
                     disabled,
                 ))
@@ -287,33 +287,33 @@ pub(super) fn fields(
 pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
     let name = form.hostname.read(cx).value();
     let name = if name.is_empty() {
-        t!("simple.computer_name")
+        t!("UI2-lobby.computer_name")
     } else {
         name.as_ref()
     };
     let servers = form.servers.read(cx).value();
     let summary = if servers.trim() == etd_app::simple::DEFAULT_SERVER {
-        t!("simple.default_identity", name = name)
+        t!("UI2-lobby.default_identity", name = name)
     } else {
         t!(
-            "simple.custom_identity",
+            "UI2-lobby.custom_identity",
             name = name,
             count = servers.split_whitespace().count()
         )
     };
     let fields = [
         text_field(
-            t!("simple.my_name"),
+            t!("UI2-lobby.my_name"),
             "simple-hostname",
-            t!("simple.my_name"),
+            t!("UI2-lobby.my_name"),
             &form.hostname,
             disabled,
             cx,
         ),
         text_field(
-            t!("simple.servers"),
+            t!("UI2-lobby.servers"),
             "simple-servers",
-            t!("simple.servers"),
+            t!("UI2-lobby.servers"),
             &form.servers,
             disabled,
             cx,
@@ -348,7 +348,7 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
     let options = [
         settings_switch(
             "simple-latency-first",
-            t!("simple.latency_first"),
+            t!("UI2-lobby.latency_first"),
             form.latency_first,
             disabled,
             cx.listener(|view, value, _, cx| {
@@ -358,7 +358,7 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
         ),
         settings_switch(
             "simple-disable-p2p",
-            t!("simple.relay_only"),
+            t!("UI2-lobby.relay_only"),
             form.disable_p2p,
             disabled,
             cx.listener(|view, value, _, cx| {
@@ -368,7 +368,7 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
         ),
         settings_switch(
             "simple-private-mode",
-            t!("editor.private_mode"),
+            t!("UI3-editor.private_mode"),
             form.private_mode,
             disabled,
             cx.listener(|view, value, _, cx| {
@@ -380,7 +380,7 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
     settings_expander(
         "simple-more",
         None,
-        t!("simple.more"),
+        t!("UI2-lobby.more"),
         None,
         None,
         form.expanded,

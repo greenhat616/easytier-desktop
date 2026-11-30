@@ -26,6 +26,7 @@ use crate::{
     scrub_secret,
     simple::{
         SimpleView,
+        room::{RetireSimpleRoom, can_reuse_room},
         vm::{
             SimpleJoinFailure, StopOtherNetworks, can_control, host_switch_blocked, is_ready,
             privileged_host,
@@ -139,6 +140,9 @@ pub enum UserCommand {
     },
     /// Stop only the other rooms explicitly named on the same host connection.
     StopOtherNetworks(StopOtherNetworks),
+    /// Retire a previously selected, simple-created stopped room only after
+    /// the replacement room's Apply was accepted on this host connection.
+    RetireSimpleRoom(RetireSimpleRoom),
     /// "Retry confirm" of an instance shown as cut, unconfirmed.
     RetryConfirmStop(InstanceId),
     Remove {
@@ -800,6 +804,29 @@ impl Actor {
                     }
                 }
             }
+            UserCommand::RetireSimpleRoom(plan) => {
+                let previous = plan.previous().clone();
+                let already_removing = self.store.operations.iter().any(|op| {
+                    op.instance.as_ref() == Some(&previous)
+                        && op.kind == OperationKind::Remove
+                        && !matches!(op.status, OperationStatus::Failed(_))
+                });
+                if !already_removing {
+                    if plan.permits(&self.store) {
+                        let id = self.enqueue(Intent::RetireSimpleRoom(plan));
+                        self.forget_on_accept.insert(id, previous);
+                    } else {
+                        self.store.put_operation(Operation {
+                            request_id: new_request_id(),
+                            kind: OperationKind::Remove,
+                            instance: Some(previous),
+                            status: OperationStatus::Failed(Failure(unavailable(
+                                "the previous room or host connection changed",
+                            ))),
+                        });
+                    }
+                }
+            }
             UserCommand::DisconnectSimpleOnExit(instance) => {
                 self.disconnect_simple_on_exit(instance)
             }
@@ -922,6 +949,18 @@ impl Actor {
             .store
             .instance(&join.instance)
             .and_then(|e| e.desired.as_ref()?.spec.as_ref());
+        let creating = self.store.instance(&join.instance).is_none();
+        let explicitly_passwordless = join
+            .password
+            .as_ref()
+            .is_some_and(|secret| secret.expose().is_empty());
+        if !creating
+            && existing
+                .is_none_or(|spec| !can_reuse_room(spec, &join.view, explicitly_passwordless))
+        {
+            self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
+            return;
+        }
         let draft = Box::new(match existing {
             Some(spec) => {
                 join.view
@@ -937,9 +976,71 @@ impl Actor {
                 }
             }
         });
-        self.save_profile(draft.instance_id.clone(), draft.spec.clone());
-        self.enqueue(Intent::Apply(draft));
+        let instance = draft.instance_id.clone();
+        let request = self.enqueue(Intent::SimpleApply {
+            draft,
+            creating,
+            explicitly_passwordless,
+        });
+        self.store.simple_create = creating.then_some((instance, request));
         self.dirty = true;
+    }
+
+    /// The queue may have waited behind another mutation. Confirm that the
+    /// room is still the same one and rebuild any edit from the latest full
+    /// spec, never writing an outdated hidden field with a newer revision.
+    fn revalidate_simple_apply(
+        &self,
+        draft: &mut ApplyDraft,
+        creating: bool,
+        explicitly_passwordless: bool,
+    ) -> Result<(), SimpleJoinFailure> {
+        use SimpleJoinFailure::{HostOrRoleMismatch, RoomAlreadyActive, RoomIdentityChanged};
+        if !can_control(&self.store)
+            || self.store.phase != HostPhase::Serving
+            || self.store.unverified_host.is_some()
+            || !self
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| privileged_host(n.host_mode))
+        {
+            return Err(HostOrRoleMismatch);
+        }
+        let entry = self.store.instance(&draft.instance_id);
+        if creating {
+            return if entry.is_none() {
+                Ok(())
+            } else {
+                Err(RoomIdentityChanged)
+            };
+        }
+        let entry = entry.ok_or(RoomIdentityChanged)?;
+        if entry.condition() != crate::InstanceCondition::Stopped
+            || entry.desired_state() == Desired::Running
+        {
+            return Err(RoomAlreadyActive);
+        }
+        let existing = entry
+            .desired
+            .as_ref()
+            .and_then(|d| d.spec.as_ref())
+            .ok_or(RoomIdentityChanged)?;
+        let view = SimpleView::from_spec(draft.spec.get());
+        if !can_reuse_room(existing, &view, explicitly_passwordless) {
+            return Err(RoomIdentityChanged);
+        }
+        let password = match &draft.secret {
+            SecretInput::Set(secret) => Some(secret.clone()),
+            _ => None,
+        };
+        *draft = view.apply_draft(
+            draft.instance_id.clone(),
+            existing,
+            password,
+            Desired::Running,
+        );
+        Ok(())
     }
 
     fn disconnect_simple_on_exit(&mut self, instance: InstanceId) {
@@ -1131,6 +1232,12 @@ impl Actor {
                 self.fail_job_with(job, error);
                 continue;
             }
+            if let Some(job) = self.queue.pop_front_if(|job| {
+                matches!(&job.body, Body::New(Intent::RetireSimpleRoom(plan)) if !plan.permits(&self.store))
+            }) {
+                self.fail_job(job, "the previous room or host connection changed");
+                continue;
+            }
             let usable = !matches!(
                 self.store.link,
                 HostLink::Reconnecting { .. } | HostLink::UpgradeRequired { .. } | HostLink::Closed
@@ -1162,6 +1269,33 @@ impl Actor {
             };
             let resending = matches!(&job.body, Body::Resend(_));
             let request = match job.body {
+                Body::New(Intent::SimpleApply {
+                    mut draft,
+                    creating,
+                    explicitly_passwordless,
+                }) => {
+                    if let Err(reason) =
+                        self.revalidate_simple_apply(&mut draft, creating, explicitly_passwordless)
+                    {
+                        self.store.operations.retain(|op| op.request_id != job.id);
+                        if self
+                            .store
+                            .simple_create
+                            .as_ref()
+                            .is_some_and(|(_, id)| id == &job.id)
+                        {
+                            self.store.simple_create = None;
+                        }
+                        self.record_simple_failure(draft.instance_id, reason);
+                        continue;
+                    }
+                    self.save_profile(draft.instance_id.clone(), draft.spec.clone());
+                    if creating {
+                        self.store.simple_create =
+                            Some((draft.instance_id.clone(), job.id.clone()));
+                    }
+                    Intent::Apply(draft).into_request(&job.id, self.store.revision)
+                }
                 Body::New(intent) => intent.into_request(&job.id, self.store.revision),
                 Body::Resend(request) => request,
             };
@@ -1798,6 +1932,13 @@ impl Actor {
                     current.observed_connection = Some(observed);
                 }
                 let connected = matches!(&state, ConnectionState::Connected(_));
+                // Every new handshake observation advances our connection
+                // generation, even for the same run. Do not transfer room
+                // creation provenance across that boundary.
+                if self.store.link == HostLink::Connected {
+                    self.store.simple_create = None;
+                    self.dirty = true;
+                }
                 let reduced = reducer::apply_connection(&mut self.store, state);
                 self.clear_professional_reads();
                 self.stop_watch();

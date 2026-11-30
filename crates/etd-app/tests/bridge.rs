@@ -11,11 +11,15 @@ use etd_app::{
     StateStore, SyncState, UserCommand,
     simple::{
         SimpleView, online_preset,
+        room::{RoomDraft, RoomSwitch},
         vm::{SimpleJoinFailure, confirm_stop_other_networks, quit_disconnect},
     },
+    ui_prefs::{UiPreferences, UiPreferencesStore},
 };
 use etd_client::{CallError, ConnectionState, HostClient};
-use etd_contract::v1::{ErrorDetail, LeaseRelease, Node, NodeList, StringList, query_response};
+use etd_contract::v1::{
+    DesiredChanged, ErrorDetail, LeaseRelease, Node, NodeList, StringList, query_response,
+};
 use etd_contract::{
     Desired, ErrorCode, HostMode, InstanceId, InstanceState, NetworkSpec, QueryKind, QueryResponse,
     Role, capability,
@@ -388,6 +392,394 @@ fn simple_join_preserves_latest_snapshot_including_contract_1_1_rows() {
         app.host.mutations().as_slice(),
         [HostCall::Apply(_)]
     ));
+    app.exit();
+}
+
+fn app_with_passwordless_room() -> App {
+    let mut app = App::start(HostMode::Service);
+    let mut open = view(1, Desired::Stopped, InstanceState::Stopped);
+    open.desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .network_secret_set = false;
+    app.host.set_snapshot(snapshot(
+        1,
+        0,
+        vec![open, view(2, Desired::Running, InstanceState::ReadyFull)],
+    ));
+    app.connect(HostMode::Service);
+    app
+}
+
+fn same_room_join(app: &App) -> UserCommand {
+    let selected = InstanceId(id(1));
+    let spec = app
+        .last
+        .instance(&selected)
+        .unwrap()
+        .desired
+        .as_ref()
+        .unwrap()
+        .spec
+        .as_ref()
+        .unwrap();
+    let mut view = SimpleView::from_spec(spec);
+    view.hostname = "updated local name".into();
+    let command = (RoomDraft {
+        view,
+        password: Secret::new(""),
+    })
+    .into_connect(HostMode::Service, &app.last, Some(&selected));
+    assert!(
+        matches!(&command, UserCommand::ConnectSimple { instance, .. } if instance == &selected)
+    );
+    command
+}
+
+fn change_room(app: &mut App, update: impl FnOnce(&mut NetworkSpec)) {
+    let mut changed = app
+        .last
+        .instance(&InstanceId(id(1)))
+        .unwrap()
+        .desired
+        .clone()
+        .unwrap();
+    update(changed.spec.as_mut().unwrap());
+    app.host
+        .emit(etd_contract::v1::event::Payload::DesiredChanged(
+            DesiredChanged {
+                instance: Some(changed),
+                revision: 2,
+                ..Default::default()
+            },
+        ));
+    app.wait("actor sees room change", |_, s| s.revision == 2);
+}
+
+fn assert_stale_join_refused(update: impl FnOnce(&mut NetworkSpec)) {
+    let mut app = app_with_passwordless_room();
+    let command = same_room_join(&app);
+    change_room(&mut app, update);
+    app.send(command);
+    app.wait("identity refused", |_, s| {
+        s.simple_join_failure == Some((InstanceId(id(1)), SimpleJoinFailure::RoomIdentityChanged))
+    });
+    assert!(app.host.mutations().is_empty());
+    assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn simple_join_refuses_when_the_actor_has_a_different_room_than_the_ui_snapshot() {
+    assert_stale_join_refused(|spec| spec.network_name = "room changed elsewhere".into());
+}
+
+#[test]
+fn explicitly_passwordless_join_refuses_a_room_that_now_has_a_password() {
+    assert_stale_join_refused(|spec| spec.network_secret_set = true);
+}
+
+fn assert_queued_join_refused(update: impl FnOnce(&mut NetworkSpec)) {
+    let mut app = app_with_passwordless_room();
+    let command = same_room_join(&app);
+    app.host.script(MutationReply::Hang);
+    app.send(stop(2));
+    app.wait_operation(0, "prior mutation sending", |s| {
+        matches!(s, OperationStatus::Sending)
+    });
+    app.send(command);
+    app.wait_operation(1, "join queued", |s| matches!(s, OperationStatus::Queued));
+    change_room(&mut app, update);
+    app.wait("queued identity refused", |_, s| {
+        s.simple_join_failure == Some((InstanceId(id(1)), SimpleJoinFailure::RoomIdentityChanged))
+    });
+    assert!(
+        app.host
+            .mutations()
+            .iter()
+            .all(|call| matches!(call, HostCall::SetDesired(_)))
+    );
+    assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn queued_simple_join_rechecks_server_identity_before_dispatch() {
+    assert_queued_join_refused(|spec| spec.peers = vec!["tcp://elsewhere.example:11010".into()]);
+}
+
+#[test]
+fn queued_explicitly_passwordless_join_rechecks_protection_before_dispatch() {
+    assert_queued_join_refused(|spec| spec.network_secret_set = true);
+}
+
+fn switch_from_stopped_room(
+    app: &mut App,
+    owned: bool,
+) -> (UiPreferences, Option<UserCommand>, InstanceId) {
+    let old = InstanceId(id(1));
+    let old_uuid = uuid::Uuid::parse_str(old.as_str()).unwrap();
+    let mut prefs = UiPreferences {
+        simple_instance: Some(old_uuid),
+        simple_owned_instance: owned.then_some(old_uuid),
+        ..Default::default()
+    };
+    // An imported open room must not inherit the previous room's password.
+    let draft = RoomDraft {
+        view: SimpleView::new_room("open room".into(), "computer".into()),
+        password: Secret::new(""),
+    };
+    let command = draft.into_connect(HostMode::Service, &app.last, Some(&old));
+    let UserCommand::ConnectSimple { instance: new, .. } = &command else {
+        panic!("expected join");
+    };
+    let new = new.clone();
+    assert_ne!(new, old);
+    let switch = RoomSwitch::begin(&prefs, &app.last, &command).unwrap();
+    assert!(switch.finish(&mut prefs, &app.last).is_none());
+    assert_eq!(prefs.simple_instance, Some(old_uuid));
+    app.send(command);
+    let accepted = app.wait_operation(0, "new room Apply accepted", accepted);
+    assert!(!switch.is_abandoned(&accepted));
+    let mut reset = accepted.clone();
+    reset.simple_create = None;
+    assert!(switch.is_abandoned(&reset));
+    assert!(
+        matches!(&app.host.mutations()[0], HostCall::Apply(req) if req.instance_id == new.0 && req.spec.as_ref().is_some_and(|spec| spec.network_secret.as_deref() == Some("")))
+    );
+    // Ownership is published atomically, only after the replacement receipt.
+    let dir = tempfile::tempdir().unwrap();
+    let file = UiPreferencesStore::new(dir.path().join("prefs.json"));
+    file.save(&prefs).unwrap();
+    let mut result = None;
+    file.update(|prefs| result = switch.finish(prefs, &accepted))
+        .unwrap();
+    let committed = result.unwrap();
+    let prefs = file.load().unwrap();
+    assert_eq!(
+        prefs.simple_instance,
+        Some(uuid::Uuid::parse_str(new.as_str()).unwrap())
+    );
+    assert_eq!(prefs.simple_owned_instance, prefs.simple_instance);
+    (prefs, committed.retire, new)
+}
+
+#[test]
+fn room_switch_retires_only_the_previous_simple_created_stopped_room() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[
+            (1, Desired::Stopped, InstanceState::Stopped),
+            (2, Desired::Running, InstanceState::ReadyFull),
+        ],
+    );
+    let (_, retire, new) = switch_from_stopped_room(&mut app, true);
+    let command = retire.expect("owned stopped room is eligible");
+    app.send(command.clone());
+    app.send(command); // a duplicate confirmation cannot send another Remove
+    app.wait_operation(1, "previous room removed", accepted);
+    assert!(
+        matches!(app.host.mutations().as_slice(), [HostCall::Apply(apply), HostCall::RemoveInstance(remove)] if apply.instance_id == new.0 && remove.instance_id == id(1))
+    );
+    app.exit();
+}
+
+#[test]
+fn room_switch_unlinks_a_pro_owned_room_without_removing_it() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let (_, retire, _) = switch_from_stopped_room(&mut app, false);
+    assert!(retire.is_none());
+    assert!(matches!(
+        app.host.mutations().as_slice(),
+        [HostCall::Apply(_)]
+    ));
+    app.exit();
+}
+
+#[test]
+fn room_switch_cannot_mark_a_professional_apply_as_simple_created() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let old = InstanceId(id(1));
+    let old_uuid = uuid::Uuid::parse_str(old.as_str()).unwrap();
+    let mut prefs = UiPreferences {
+        simple_instance: Some(old_uuid),
+        simple_owned_instance: Some(old_uuid),
+        ..Default::default()
+    };
+    let draft = RoomDraft::generate(&SimpleView::new_room("old".into(), "computer".into()));
+    let command = draft.into_connect(HostMode::Service, &app.last, Some(&old));
+    let switch = RoomSwitch::begin(&prefs, &app.last, &command).unwrap();
+    let UserCommand::ConnectSimple {
+        instance,
+        view,
+        password,
+        ..
+    } = command
+    else {
+        panic!("expected join");
+    };
+    // A professional Apply of this ID is not evidence it was created by
+    // simple mode, even if the receipt and ID otherwise match.
+    let (spec, secret) = view.create_spec(password);
+    app.send(UserCommand::Apply(Box::new(ApplyDraft {
+        instance_id: instance,
+        spec: SecretFreeSpec::new(spec),
+        secret,
+        desired: Desired::Running,
+    })));
+    let accepted = app.wait_operation(0, "ordinary Apply accepted", accepted);
+    assert!(switch.finish(&mut prefs, &accepted).is_none());
+    assert_eq!(prefs.simple_instance, Some(old_uuid));
+    assert_eq!(prefs.simple_owned_instance, Some(old_uuid));
+    app.exit();
+}
+
+#[test]
+fn room_switch_is_abandoned_when_the_replacement_apply_fails() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let old = InstanceId(id(1));
+    let old_uuid = uuid::Uuid::parse_str(old.as_str()).unwrap();
+    let prefs = UiPreferences {
+        simple_instance: Some(old_uuid),
+        simple_owned_instance: Some(old_uuid),
+        ..Default::default()
+    };
+    let draft = RoomDraft::generate(&SimpleView::new_room("old".into(), "computer".into()));
+    let command = draft.into_connect(HostMode::Service, &app.last, Some(&old));
+    let switch = RoomSwitch::begin(&prefs, &app.last, &command).unwrap();
+    app.host
+        .script(MutationReply::Reject(CallError::Unsupported(
+            "test rejection".into(),
+        )));
+    app.send(command);
+    let state = app.wait_operation(0, "replacement refused", failed);
+    assert!(switch.is_abandoned(&state));
+    app.exit();
+}
+
+#[test]
+fn room_switch_does_not_transfer_ownership_from_an_earlier_host_run() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let old = InstanceId(id(1));
+    let old_uuid = uuid::Uuid::parse_str(old.as_str()).unwrap();
+    let mut prefs = UiPreferences {
+        simple_instance: Some(old_uuid),
+        simple_owned_instance: Some(old_uuid),
+        ..Default::default()
+    };
+    let draft = RoomDraft::generate(&SimpleView::new_room("old".into(), "computer".into()));
+    let command = draft.into_connect(HostMode::Service, &app.last, Some(&old));
+    let switch = RoomSwitch::begin(&prefs, &app.last, &command).unwrap();
+    app.send(command);
+    let state = app.wait_operation(0, "replacement accepted", accepted);
+    assert!(!switch.is_abandoned(&state));
+    app.host.restart_host("new-run");
+    let state = app.wait("new run synchronized", |_, s| {
+        s.sync == SyncState::Synced && s.cursor.as_ref().is_some_and(|c| c.stream_id == "new-run")
+    });
+    assert!(switch.is_abandoned(&state));
+    assert!(switch.finish(&mut prefs, &state).is_none());
+    assert_eq!(prefs.simple_owned_instance, Some(old_uuid));
+    assert!(matches!(
+        app.host.mutations().as_slice(),
+        [HostCall::Apply(_)]
+    ));
+    app.exit();
+}
+
+#[test]
+fn same_run_connection_notification_invalidates_simple_creation_provenance() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let (_, retire, _) = switch_from_stopped_room(&mut app, true);
+    assert!(retire.is_some());
+    assert!(app.last.simple_create.is_some());
+    let generation = app.last.connection_generation;
+    app.host.reconnected();
+    let state = app.wait("new connection observation", |_, s| {
+        s.link == HostLink::Connected && s.connection_generation != generation
+    });
+    assert!(state.simple_create.is_none());
+    app.exit();
+}
+
+#[test]
+fn room_retirement_refuses_stale_snapshot_or_previous_connection() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let (_, retire, _) = switch_from_stopped_room(&mut app, true);
+    let command = retire.unwrap();
+    app.host.reconnecting(1);
+    app.wait("host down", |_, s| s.is_reconnecting());
+    app.host
+        .fail_streams(CallError::Transport("lost events".into()));
+    app.wait("snapshot stale", |_, s| s.sync == SyncState::Stale);
+    app.send(command.clone());
+    app.wait_operation(1, "stale retirement refused", failed);
+    app.host.reconnected();
+    app.wait("fresh snapshot", |_, s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    });
+    app.send(command);
+    app.wait_operation(2, "previous session retirement refused", failed);
+    assert!(matches!(
+        app.host.mutations().as_slice(),
+        [HostCall::Apply(_)]
+    ));
+    app.exit();
+}
+
+#[test]
+fn queued_room_retirement_rechecks_that_the_old_room_is_still_stopped() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[
+            (1, Desired::Stopped, InstanceState::Stopped),
+            (2, Desired::Running, InstanceState::ReadyFull),
+        ],
+    );
+    let (_, retire, _) = switch_from_stopped_room(&mut app, true);
+    app.host.script(MutationReply::Hang);
+    app.send(stop(2));
+    app.wait_operation(1, "previous request sending", |s| {
+        matches!(s, OperationStatus::Sending)
+    });
+    app.send(retire.unwrap());
+    app.wait_operation(2, "retirement queued", |s| {
+        matches!(s, OperationStatus::Queued)
+    });
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(status(
+            1,
+            InstanceState::ReadyFull,
+        )));
+    app.wait_condition(1, InstanceCondition::Running);
+    app.wait_operation(2, "retirement refused after room restarted", failed);
+    assert!(
+        !app.host
+            .mutations()
+            .iter()
+            .any(|c| matches!(c, HostCall::RemoveInstance(_)))
+    );
     app.exit();
 }
 

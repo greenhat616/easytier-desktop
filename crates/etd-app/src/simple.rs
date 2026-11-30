@@ -1,5 +1,6 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
+pub mod room;
 pub mod tray_model;
 pub mod vm;
 
@@ -90,7 +91,17 @@ impl SimpleView {
     /// New configuration only: apply the online preset, then the user's fields.
     /// Existing instances must use `merge`, not this method.
     pub fn create_spec(&self, password: Option<Secret>) -> (NetworkSpec, SecretInput) {
-        self.merge(&online_preset(), password)
+        let (spec, secret) = self.merge(&online_preset(), password);
+        // An empty new room has no secret to keep. Spell that explicitly so
+        // a fresh room can never accidentally inherit a prior room's key.
+        (
+            spec,
+            if secret == SecretInput::Keep {
+                SecretInput::Clear
+            } else {
+                secret
+            },
+        )
     }
 
     /// Build an edit from the latest full snapshot. Only this constructor
@@ -131,7 +142,15 @@ pub fn online_preset() -> NetworkSpec {
 
 /// Generate a fresh room name without depending on system locale or time.
 pub fn generate_room_name() -> String {
-    format!("room-{}", uuid::Uuid::new_v4().simple())
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    // Use sixteen random hex digits, avoiding the UUID version and variant.
+    format!(
+        "room-{}-{}-{}-{}",
+        &random[..4],
+        &random[4..8],
+        &random[8..12],
+        &random[28..32]
+    )
 }
 
 /// Room invitation data only. The password is masked in Debug and has no
@@ -765,7 +784,7 @@ mod tests {
         let view = SimpleView::new_room(generate_room_name(), "computer".into());
         assert_ne!(view.room_name, generate_room_name());
         let (spec, input) = view.create_spec(Some(Secret::new("")));
-        assert_eq!(input, SecretInput::Keep);
+        assert_eq!(input, SecretInput::Clear);
         assert_eq!(spec.ipv4, Some(Ipv4::Dhcp(true)));
         assert_eq!(spec.peers, [DEFAULT_SERVER]);
         assert_eq!(
@@ -832,6 +851,12 @@ mod tests {
         assert_eq!(share.room_name, "sample-room");
         assert!(share.password_text().is_empty());
         assert_eq!(share.servers, ["tcp://localhost:11010"]);
+        let current = SimpleView::new_room("old-room".into(), "local-host".into());
+        let draft = room::RoomDraft::import(link, &current).unwrap();
+        assert_eq!(draft.view.room_name, share.room_name);
+        assert_eq!(draft.view.servers, share.servers);
+        assert_eq!(draft.password, share.password);
+        assert_eq!(draft.view.hostname, current.hostname);
 
         // EasytierGame bc66a13 pages/index.vue share_config, independently
         // encoded with Python quote + standard Base64; hidden fields ignored.
@@ -843,6 +868,12 @@ mod tests {
             share.servers,
             ["tcp://localhost:11010", "udp://localhost:11010"]
         );
+        let draft = room::RoomDraft::import(code, &current).unwrap();
+        assert_eq!(draft.view.room_name, share.room_name);
+        assert_eq!(draft.view.servers, share.servers);
+        assert_eq!(draft.password, share.password);
+        assert_eq!(draft.view.hostname, current.hostname);
+        assert!(!draft.view.private_mode); // the sample's hidden local option is ignored
     }
 
     #[test]

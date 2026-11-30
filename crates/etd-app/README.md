@@ -21,6 +21,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `profiles_toml::TomlProfileStore` | Real profile store (TOML file). |
 | `ui_prefs::{UiPreferences, UiPreferencesStore}` | Secret-free UI preferences, atomic JSON replacement. |
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
+| `simple::room::{RoomDraft, InviteLink, remember_connected_room}` | Generate or import a room, prepare a temporary invite and remember successful joins without credentials. |
 | `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision. |
@@ -189,6 +190,36 @@ uses standard Base64 of URI-encoded JSON. Both import only room, password and
 server fields, and reject oversized payloads, unsupported endpoints, userinfo,
 and room names longer than 256 Unicode characters or containing control or bidi
 formatting characters.
+
+`simple::room` generates independent 64-bit grouped room names and UUID-v4
+passwords (122 random bits), preserving server and option choices. Its import
+updates only room identity and servers, keeping the local hostname and
+options. `InviteLink` masks the
+entire URL in Debug and cannot be serialized. An invitation needs an explicit
+in-memory password; a snapshot or preference cannot recover it. After a
+successful join, `remember_connected_room` copies only the name of the selected
+ready room from the synchronized privileged host, using the existing ten-name
+list. Call it inside `UiPreferencesStore::update` to persist only that field.
+
+`RoomDraft::into_connect` reuses a selected ID only when its verified current
+snapshot has the same room name and server list. A passwordless invitation also
+requires an open room. If the selected room is protected, the app creates a new
+ID with the game preset and an explicit clear-secret operation. Capture `RoomSwitch::begin`
+before changing the selected ID, then call `finish` inside the atomic
+preferences update when the new simple-created Apply is accepted. It records
+the ownership marker (`simple_owned_instance`; missing in legacy files) and
+provides a session-bound `RetireSimpleRoom` command only if the previous
+selection was simple-created and is desired and observed stopped. Pro-owned
+rooms are unlinked, never removed. The actor rechecks the exact accepted
+create request, verified connection generation, role and stopped old ID
+before enqueueing and dispatching the retirement.
+The retirement is deliberately one-shot: a previous room that cannot be
+proved stopped on the matching connection remains in the professional list;
+there is no automatic retry against a later host or state. The actor checks
+the selected room identity again before Apply preparation and dispatch; a
+room changed elsewhere is refused instead of merging the wrong secret or
+hidden settings. `RoomSwitch::is_abandoned` detects a failed or superseded
+creation after its command has been processed.
 
 Contract 1.1 profiles keep the full non-secret configuration and use schema
 version 2 only if an extended row is active. Secure-mode sources and managed

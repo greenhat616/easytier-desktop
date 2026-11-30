@@ -32,10 +32,11 @@ pub enum Reduced {
 
 fn sanitized(mut instance: DesiredInstance) -> DesiredInstance {
     // The host redacts already; the store must not depend on that.
-    if let Some(spec) = instance.spec.as_mut()
-        && let Some(secret) = spec.network_secret.take()
-    {
-        spec.network_secret_set |= !secret.is_empty();
+    if let Some(spec) = instance.spec.as_mut() {
+        if let Some(secret) = spec.network_secret.take() {
+            spec.network_secret_set |= !secret.is_empty();
+        }
+        etd_contract::redact_config_secrets(spec);
     }
     instance
 }

@@ -41,6 +41,7 @@ pub fn new_instance_id() -> InstanceId {
 /// Removes everything secret-related from a spec before it is kept anywhere.
 pub fn scrub_secret(spec: &mut NetworkSpec) {
     spec.network_secret = None;
+    etd_contract::redact_config_secrets(spec);
 }
 
 /// A network secret on its way to the host. `Debug` never shows it.

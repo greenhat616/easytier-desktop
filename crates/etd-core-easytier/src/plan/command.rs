@@ -39,9 +39,10 @@ pub fn command(
     runtime_dir: &Path,
     management: SocketAddr,
     guard: ManagementGuard,
+    key_material: bool,
 ) -> Command {
     let config = runtime_dir.join(CONFIG_FILE);
-    let args: Vec<OsString> = vec![
+    let mut args: Vec<OsString> = vec![
         "-c".into(),
         config.into_os_string(),
         // Full address: a bare port would bind 0.0.0.0 (`parse_rpc_portal`).
@@ -58,10 +59,36 @@ pub fn command(
         "--file-log-dir".into(),
         runtime_dir.as_os_str().to_owned(),
     ];
+    if key_material {
+        // Only the host may retain redacted output. Do not let the kernel
+        // write an unredacted copy to an epoch log file.
+        args.extend(["--file-log-level".into(), "off".into()]);
+    }
     Command {
         executable: binary.to_owned(),
         args,
         env: Vec::new(),
         cwd: Some(runtime_dir.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_material_disables_the_raw_file_logger() {
+        let plan = command(
+            Path::new("kernel"),
+            Path::new("epoch"),
+            "127.0.0.1:15999".parse().unwrap(),
+            ManagementGuard::Unguarded,
+            true,
+        );
+        assert!(
+            plan.args
+                .windows(2)
+                .any(|args| args[0] == "--file-log-level" && args[1] == "off")
+        );
     }
 }

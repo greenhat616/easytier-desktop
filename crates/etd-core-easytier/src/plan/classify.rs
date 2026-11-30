@@ -6,6 +6,27 @@
 use super::{Platform, spec::Settings};
 use etd_core_api::{CoreError, FeatureClass, FeatureVerdict, Privilege};
 
+/// Extended settings are supported only by an exact, proven profile.
+pub fn configuration(
+    spec: &etd_contract::NetworkSpec,
+    profile: Option<&crate::profiles::Profile>,
+) -> Vec<FeatureVerdict> {
+    let supported = crate::profiles::config_capabilities(profile);
+    etd_contract::configured_capabilities(spec)
+        .into_iter()
+        .map(|feature| FeatureVerdict {
+            feature: feature.to_owned(),
+            class: if supported.contains(&feature) {
+                FeatureClass::Supported
+            } else {
+                FeatureClass::Disabled {
+                    reason: "configuration feature is not verified for this kernel profile".into(),
+                }
+            },
+        })
+        .collect()
+}
+
 /// Single-writer resource: the machine-wide Windows Magic DNS (NRPT rules
 /// and `HKLM\SOFTWARE\EasyTier\MagicDNS`, cleaned by whichever EasyTier
 /// process next wins the 127.0.0.1:49813 election).

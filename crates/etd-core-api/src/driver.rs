@@ -12,6 +12,15 @@ pub trait CoreDriver: Send + Sync {
     /// The adapter profile paired with this exact kernel, if any. Privileged
     /// hosts refuse kernels without one; user hosts run them lifecycle-only.
     fn profile(&self, core: &CoreDescriptor) -> Option<AdapterProfile>;
+    /// Verified configuration rows for this exact core and host privilege.
+    /// Drivers which have not verified any rows advertise none.
+    fn config_capabilities(
+        &self,
+        _core: &CoreDescriptor,
+        _privilege: Privilege,
+    ) -> Vec<&'static str> {
+        Vec::new()
+    }
     /// Pure: command line, files to write, readiness, and the side effects
     /// this kernel version will cause with this configuration. Returns
     /// `Err(UnmodelledEffects)` for features whose write set is unknown or

@@ -9,6 +9,30 @@ use etd_core_api::{CoreError, FeatureClass, ManagementGuard, Privilege};
 use etd_core_easytier::plan::{Platform, plan_for};
 use fixtures::*;
 
+#[test]
+fn extended_rows_require_an_exact_verified_profile() {
+    use etd_contract::{capability, v1::StringList};
+    let mut spec = no_tun();
+    spec.stun_servers = Some(StringList::default());
+    let mut unknown = user_ctx(spec);
+    unknown.inputs.core.profile = None;
+    unknown.inputs.guard = ManagementGuard::LifecycleOnly;
+    assert!(
+        matches!(plan_for(&unknown, Platform::Windows), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_STUN_SERVERS)
+    );
+
+    let mut spec = basic();
+    spec.ipv6_cidr = Some("fd00::1/64".into());
+    assert!(
+        matches!(plan_for(&ctx(spec), Platform::Linux), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
+    );
+    let mut spec = basic();
+    spec.manual_routes = Some(StringList::default());
+    assert!(
+        matches!(plan_for(&ctx(spec), Platform::Linux), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_MANUAL_ROUTES)
+    );
+}
+
 fn class_of(plan: &etd_core_api::LaunchPlan, feature: &str) -> FeatureClass {
     plan.features
         .iter()
@@ -157,6 +181,7 @@ fn deny_all_whitelist_admits_no_client() {
         &runtime_dir(),
         "127.0.0.1:15999".parse().unwrap(),
         ManagementGuard::DenyAll,
+        false,
     );
     let args: Vec<_> = cmd.args.iter().map(|a| a.to_string_lossy()).collect();
     let i = args

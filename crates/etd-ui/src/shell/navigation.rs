@@ -1,0 +1,307 @@
+//! Professional-mode destinations from the current host snapshot and local profiles.
+use super::MainView;
+use crate::{
+    i18n::t,
+    kit::{
+        feedback::{Status, fluent_tooltip},
+        navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
+        ui::{BtnStyle, action_button, keyboard_focus, theme_menu},
+    },
+    model::{Section, UiModel},
+    theme,
+};
+use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    base::LogicalStyledExt as _,
+    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    div, px,
+};
+
+fn dot(meaning: StatusDot) -> Status {
+    match meaning {
+        StatusDot::Idle | StatusDot::Stale => Status::Neutral,
+        StatusDot::Running => Status::Success,
+        StatusDot::Busy => Status::Informational,
+        StatusDot::Attention => Status::Caution,
+        StatusDot::Error => Status::Critical,
+    }
+}
+
+fn network_item(
+    network: NetworkRow,
+    selected: bool,
+    compact: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let name = &network.name;
+    let state = if network.saved_only {
+        t!("UI3-shell.local_only")
+    } else if network.dot == StatusDot::Stale {
+        t!("UI3-shell.last_known")
+    } else {
+        UiModel::condition_label(network.condition)
+    };
+    let mut accessible = t!(
+        "UI3-detail.network.row_summary",
+        display_name = name,
+        cond_label = state
+    );
+    if network.simple {
+        accessible.push_str(&format!(" · {}", t!("UI3-shell.simple_badge")));
+    }
+    let count = network
+        .peer_count
+        .map(|n| t!("UI3-shell.online_count", count = n));
+    if let Some(count) = &count {
+        accessible.push_str(&format!(" · {count}"));
+    }
+    let row_id = SharedString::from(format!("instance-row-{}", network.id.0));
+    let button_id = SharedString::from(format!("btn-select-instance-{}", network.id.0));
+    let badge = InfoBadge::Dot(dot(network.dot)).render(
+        SharedString::from(format!("network-dot-{}", network.id.0)),
+        state.into(),
+        cx,
+    );
+    let hover = theme::subtle_fill_secondary(cx);
+    let muted = theme::text_secondary(cx);
+    let entity = cx.entity().downgrade();
+    let tip: SharedString = accessible.into();
+    let mut button = div()
+        .id(button_id.clone())
+        .test_support()
+        .role(Role::Button)
+        .aria_label(tip.clone())
+        .aria_selected(selected)
+        .w_full()
+        .h(px(36.))
+        .rounded(px(4.))
+        .flex_row_dir(cx)
+        .items_center()
+        .px_3()
+        .gap_2()
+        .hover(move |el| el.bg(hover))
+        .tooltip(fluent_tooltip(tip))
+        .on_click(move |_, _, cx| {
+            let _ = entity.update(cx, |view, cx| {
+                view.narrow_detail = true;
+                view.controller
+                    .select_instance(Some(network.id.clone()), cx);
+            });
+        })
+        .child(badge);
+    if selected {
+        button = button.bg(hover);
+    }
+    if compact {
+        button = button.justify_center();
+    } else {
+        button = button.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .child(network.name),
+        );
+        if network.simple {
+            button = button.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(t!("UI3-shell.simple_badge")),
+            );
+        }
+        if network.saved_only {
+            button = button.child(div().text_xs().text_color(muted).child(state));
+        }
+        if let Some(count) = count {
+            button = button.child(div().text_xs().text_color(muted).child(count));
+        }
+    }
+    div()
+        .id(row_id)
+        .test_support()
+        .h(px(40.))
+        .px_1()
+        .py(px(2.))
+        .child(keyboard_focus(button_id, move |focus| {
+            button.track_focus(focus).into_any_element()
+        }))
+        .into_any_element()
+}
+
+fn system_item(
+    page: SystemPage,
+    active: Section,
+    cleanup: usize,
+    compact: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let (id, label, icon) = match page {
+        SystemPage::Logs => (
+            "nav-host-logs",
+            t!("UI3-shell.host_logs"),
+            "fluent/document-text.svg",
+        ),
+        SystemPage::Cleanup => (
+            "nav-reclaim",
+            t!("shell.reclaim_report"),
+            "fluent/shield.svg",
+        ),
+        SystemPage::Cores => ("nav-cores", t!("UI3-shell.cores"), "fluent/server.svg"),
+        SystemPage::Access => (
+            "nav-access",
+            t!("UI3-shell.access"),
+            "fluent/person-lock.svg",
+        ),
+        SystemPage::Settings => (
+            "pro-settings",
+            t!("UI2-settings.settings"),
+            "fluent/settings.svg",
+        ),
+    };
+    let section = Section::from(page);
+    let entity = cx.entity().downgrade();
+    PaneItem {
+        label: label.into(),
+        icon,
+        selected: active == section,
+        badge: (page == SystemPage::Cleanup && cleanup > 0).then(|| {
+            (
+                InfoBadge::Count(cleanup),
+                t!("shell.reclaim_count", reclaim_count = cleanup).into(),
+            )
+        }),
+    }
+    .render(
+        id,
+        compact,
+        move |_, cx| {
+            let _ = entity.update(cx, |view, cx| {
+                view.narrow_detail = true;
+                view.controller.select_section(section, cx);
+            });
+        },
+        cx,
+    )
+}
+
+pub(super) fn pane(
+    view: &mut MainView,
+    active: Section,
+    narrow: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let compact = !narrow && view.sidebar_collapsed;
+    let model = view.controller.model.read(cx);
+    let vm = model.pro_vm();
+    let selected = model.selected_instance.clone();
+    let selected_index = vm
+        .networks
+        .iter()
+        .position(|row| active == Section::Instances && Some(&row.id) == selected.as_ref());
+    let mut list = div().relative().flex().flex_col();
+    for (index, row) in vm.networks.into_iter().enumerate() {
+        list = list.child(network_item(
+            row,
+            selected_index == Some(index),
+            compact,
+            cx,
+        ));
+    }
+    if let Some(index) = selected_index {
+        let (from, to) = view.nav_indicator.unwrap_or((index, index));
+        let from = if to == index { from } else { to };
+        view.nav_indicator = Some((from, index));
+        list = list.child(nav_selection_indicator(
+            "pro-network-indicator",
+            0.,
+            if cx.reduce_motion() { index } else { from },
+            index,
+            cx,
+        ));
+    } else {
+        view.nav_indicator = None;
+    }
+    let mut new_style = BtnStyle::new(ButtonVariant::Ghost, Size::Small)
+        .icon("fluent/add.svg")
+        .disabled(!view.can_open_editor(cx));
+    if compact {
+        new_style = new_style.icon_only();
+    }
+    let new_network = action_button(
+        "btn-new-network",
+        t!("shell.new_network"),
+        new_style,
+        cx.listener(|view, _, w, cx| view.open_new_editor(w, cx)),
+    );
+    let mut body = vec![
+        group_header("nav-instances", t!("UI3-shell.networks"), compact, cx),
+        list.into_any_element(),
+        new_network,
+    ];
+    if vm.system_pages.iter().any(|p| *p != SystemPage::Settings) {
+        body.push(group_header(
+            "nav-system",
+            t!("UI3-shell.system"),
+            compact,
+            cx,
+        ));
+    }
+    for page in vm
+        .system_pages
+        .into_iter()
+        .filter(|p| *p != SystemPage::Settings)
+    {
+        body.push(system_item(page, active, vm.cleanup_count, compact, cx));
+    }
+    let footer = div()
+        .child(system_item(SystemPage::Settings, active, 0, compact, cx))
+        .children((!compact).then(|| theme_menu(cx)))
+        .into_any_element();
+    let header = div()
+        .id("pane-title")
+        .test_support()
+        .flex_row_dir(cx)
+        .h(px(40.))
+        .items_center()
+        .children((!narrow).then(|| {
+            action_button(
+                "collapse",
+                if compact {
+                    t!("shell.expand_navigation")
+                } else {
+                    t!("shell.collapse_navigation")
+                },
+                BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
+                    .icon("fluent/navigation.svg")
+                    .icon_only(),
+                cx.listener(|view, _, _, cx| {
+                    view.sidebar_collapsed = !view.sidebar_collapsed;
+                    cx.notify();
+                }),
+            )
+        }))
+        .children((!compact).then(|| div().px_2().font_semibold().child(t!("shell.title"))));
+    let mut pane = div()
+        .h_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .bg(theme::chrome_fill(cx, cx.theme().sidebar))
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(navigation_pane("sidebar-nav", body, footer)),
+        );
+    if narrow {
+        pane = pane.w_full();
+    } else {
+        pane = pane.flex_shrink_0().w(px(if compact { 48. } else { 248. }));
+    }
+    pane.into_any_element()
+}

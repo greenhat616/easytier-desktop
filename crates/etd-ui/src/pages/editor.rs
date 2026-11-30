@@ -401,12 +401,10 @@ fn parse_optional_u32(raw: &str, label: &str) -> Result<u32, String> {
 /// Renders the Network Config Editor inside [`MainView`].
 #[inline(never)]
 pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let tun_available = view
-        .controller
-        .model
-        .read(cx)
-        .store
-        .has_capability(capability::TUN);
+    let store = &view.controller.model.read(cx).store;
+    let tun_available = store.has_capability(capability::TUN);
+    let read_only =
+        store.session_host_exited || etd_app::pro::vm::read_only_reason(store).is_some();
     let is_edit = view.editor.editing_instance.is_some();
     let title = if is_edit {
         t!("UI3-editor.edit_network_configuration")
@@ -414,7 +412,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         t!("UI3-editor.new_network_configuration")
     };
 
-    let header = render_editor_header(title, is_edit, cx);
+    let header = render_editor_header(title, is_edit, read_only, cx);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     if let Some(error) = &view.editor.validation_error {
@@ -453,6 +451,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 fn render_editor_header(
     title: &'static str,
     is_edit: bool,
+    read_only: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let border = cx.theme().border;
@@ -474,7 +473,7 @@ fn render_editor_header(
     let save_btn = action_button(
         "editor-submit-save",
         t!("UI3-editor.save"),
-        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+        BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(read_only),
         cx.listener(move |this, _, window, cx| {
             this.submit_editor(save_desired, window, cx);
         }),
@@ -482,7 +481,7 @@ fn render_editor_header(
     let start_btn = action_button(
         "editor-submit-start",
         t!("UI3-editor.save_start"),
-        BtnStyle::new(ButtonVariant::Primary, Size::Small),
+        BtnStyle::new(ButtonVariant::Primary, Size::Small).disabled(read_only),
         cx.listener(|this, _, window, cx| {
             this.submit_editor(Desired::Running, window, cx);
         }),

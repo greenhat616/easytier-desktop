@@ -64,6 +64,7 @@ impl UiController {
             self.finish_mode(cx);
         }
         self.resize_for_mode(window, cx);
+        self.sync_pro_watches(cx);
         self.sync_simple(cx);
     }
 
@@ -79,13 +80,15 @@ impl UiController {
 
     pub(super) fn finish_mode(&self, cx: &mut App) {
         let mode = self.model.read(cx).onboarding_mode;
-        let first = self.model.read(cx).mode.is_none();
+        let previous = self.model.read(cx).mode;
+        let first = previous.is_none();
         if !save_mode(mode, first, cx) {
             return;
         }
         self.model.update(cx, |m, cx| {
             if mode == UiMode::Simple && m.mode != Some(mode) {
                 m.pick_on_entry = true;
+                m.candidate_decisions.clear();
             }
             m.mode = Some(mode);
             m.choosing_privilege = false;
@@ -100,12 +103,20 @@ impl UiController {
             self.close_members(cx);
             // Stop the members-only watch before starting the professional watch.
             self.sync_members(cx);
-            self.send_command(UserCommand::Watch(
-                self.model.read(cx).selected_instance.clone(),
-            ));
-        } else {
-            self.send_command(UserCommand::Watch(None));
+            if previous != Some(UiMode::Pro) {
+                self.model.update(cx, |m, cx| {
+                    if let Some(id) = &m.simple_instance
+                        && m.has_network(id)
+                    {
+                        m.selected_instance = Some(id.clone());
+                    }
+                    m.active_section = crate::model::Section::Instances;
+                    m.detail_tab = crate::model::DetailTab::Overview;
+                    cx.notify();
+                });
+            }
         }
+        self.sync_pro_watches(cx);
         self.connect_if_idle(cx);
     }
 
@@ -218,6 +229,17 @@ impl UiController {
     }
 
     pub(crate) fn simple_settings(&self, open: bool, cx: &mut App) {
+        if self.model.read(cx).mode == Some(UiMode::Pro) {
+            self.select_section(
+                if open {
+                    crate::model::Section::Settings
+                } else {
+                    crate::model::Section::Instances
+                },
+                cx,
+            );
+            return;
+        }
         self.model.update(cx, |m, cx| {
             m.simple_settings = open;
             cx.notify();

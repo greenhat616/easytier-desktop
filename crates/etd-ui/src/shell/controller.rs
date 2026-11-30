@@ -90,6 +90,7 @@ pub struct UiController {
     rooms: Rc<RefCell<rooms::RoomSession>>,
     member_close_subscription: Rc<RefCell<Option<gpui_kit::Subscription>>>,
     watched_members: Rc<RefCell<Option<InstanceId>>>,
+    pro_watches: Rc<RefCell<pro::ProWatches>>,
     shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
     exit_gate: ExitGate,
     exit_hook: ExitHook,
@@ -169,6 +170,7 @@ impl UiController {
             rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
+            pro_watches: Default::default(),
             shown_menu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
@@ -262,6 +264,7 @@ impl UiController {
             rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
+            pro_watches: Default::default(),
             shown_menu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
@@ -269,14 +272,19 @@ impl UiController {
     }
 
     pub fn send_command(&self, command: UserCommand) {
+        self.try_send_command(command);
+    }
+
+    fn try_send_command(&self, command: UserCommand) -> bool {
         if let Err(error) = self.bridge.commands.try_send(command) {
             tracing::warn!(%error, "failed to send command to background runtime");
+            return false;
         }
+        true
     }
 
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.
     pub fn apply_store(&self, store: etd_app::StateStore, cx: &mut App) {
-        let previous_selected = self.model.read(cx).selected_instance.clone();
         let maybe_summary = tray_counts(&store).map(crate::tray::localized_summary);
 
         self.model.update(cx, |m, cx| {
@@ -284,11 +292,7 @@ impl UiController {
             cx.notify();
         });
 
-        let new_selected = self.model.read(cx).selected_instance.clone();
-        if self.model.read(cx).mode == Some(UiMode::Pro) && new_selected != previous_selected {
-            self.send_command(UserCommand::Watch(new_selected));
-        }
-
+        self.sync_pro_watches(cx);
         self.sync_simple(cx);
         self.observe_rooms(cx);
         if let Some(summary) =
@@ -456,6 +460,7 @@ impl UiController {
         {
             tracing::warn!(?action, %error, "window action failed");
         }
+        self.sync_pro_watches(cx);
         self.sync_members(cx);
         action
     }
@@ -587,6 +592,7 @@ impl UiController {
                             .is_some_and(|(active_gen, _)| active_gen == closed_gen);
                         if is_this {
                             *close_ctrl.active_window.borrow_mut() = None;
+                            close_ctrl.sync_pro_watches(cx);
                             close_ctrl.sync_members(cx);
                         }
                         true

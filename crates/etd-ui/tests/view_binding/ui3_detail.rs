@@ -51,7 +51,8 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
     let _ = harness.drain_commands();
 
     cx.update_window(harness.window, |_, window, cx| {
-        // WAITING, GAVE_UP, and CutUnconfirmed states are all distinctly rendered.
+        // Each selected network retains its state, detail and lifecycle action.
+        window.click("btn-select-instance-wait", cx);
         assert_eq!(
             window.find("state-waiting-wait").label(),
             Some("Waiting to start")
@@ -78,10 +79,13 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
                 .find_all("infobar-details-text")
                 .is_empty()
         );
+        window.click("btn-select-instance-gave", cx);
         assert_eq!(
             window.find("state-gave-up-gave").label(),
             Some("Stopped retrying")
         );
+        window.click("btn-retry-start-gave", cx);
+        window.click("btn-select-instance-cut", cx);
         assert_eq!(
             window.find("state-cut-unconfirmed-cut").label(),
             Some("Cut, unconfirmed")
@@ -93,8 +97,8 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
         assert!(banner.label().unwrap().contains("Cut, unconfirmed · retry"));
 
         // Action buttons emit the expected UserCommands.
-        window.click("btn-retry-start-gave", cx);
         window.click("btn-retry-confirm-cut", cx);
+        window.click("btn-select-instance-run", cx);
         window.click("btn-stop-run", cx);
     })
     .unwrap();
@@ -111,6 +115,7 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
     waiting.status.as_mut().unwrap().message = "original status reason".into();
     harness.push_store(store, cx);
     cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-select-instance-wait", cx);
         let mut waiting = window.within("waiting-detail-wait");
         waiting.click("infobar-details-toggle", cx);
         window.render_frame(cx);

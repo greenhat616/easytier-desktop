@@ -1,5 +1,7 @@
 //! Network editor and its password control.
-use super::harness::{FakeInstaller, FakeTray, TestHarness, connected_store, make_entry};
+use super::harness::{
+    FakeInstaller, FakeTray, TestHarness, click_scrolled, connected_store, make_entry,
+};
 use etd_app::{SUGGESTED_LISTENERS, Secret, SecretInput, UserCommand};
 use etd_contract::v1::ManagementAccess;
 use etd_contract::{Desired, InstanceId, InstanceState, capability};
@@ -36,7 +38,12 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         window.input("alpha-net", cx);
         window.click("editor-network-secret", cx);
         window.input("ephemeral-secret-99", cx);
-        window.click("btn-suggested-listeners", cx);
+        click_scrolled(
+            window,
+            "network-editor-scroll",
+            "btn-suggested-listeners",
+            cx,
+        );
         window.click("editor-submit-start", cx);
     })
     .unwrap();
@@ -79,6 +86,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
 
     // 2. Edit existing instance with network_secret_set=true: defaults to Keep, empty input.
     cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-select-instance-exist", cx);
         window.click("btn-edit-exist", cx);
     })
     .unwrap();
@@ -122,6 +130,48 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         })
         .expect("expected Apply on clear");
     assert_eq!(clear_draft.secret, SecretInput::Clear);
+}
+
+#[gpui_kit::test]
+fn open_editor_cannot_submit_after_the_host_becomes_read_only(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES]);
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.click("editor-network-name", cx);
+        w.input("test-network", cx);
+    })
+    .unwrap();
+    for role_change in [true, false] {
+        store.negotiated.as_mut().unwrap().role = if role_change {
+            etd_contract::Role::Viewer
+        } else {
+            etd_contract::Role::Admin
+        };
+        store.phase = if role_change {
+            etd_contract::HostPhase::Serving
+        } else {
+            etd_contract::HostPhase::DiagnosticOnly
+        };
+        harness.push_store(store.clone(), cx);
+        cx.update_window(harness.window, |_, w, cx| {
+            for id in ["editor-submit-save", "editor-submit-start"] {
+                assert_eq!(w.find(id).disabled(), Some(true));
+                w.click(id, cx);
+            }
+            assert!(w.find("network-editor-view").visible());
+        })
+        .unwrap();
+        assert!(
+            !harness
+                .drain_commands()
+                .iter()
+                .any(|c| matches!(c, UserCommand::Apply(_)))
+        );
+    }
 }
 
 #[test]

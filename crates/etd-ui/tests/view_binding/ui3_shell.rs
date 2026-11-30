@@ -9,7 +9,7 @@ use etd_contract::{HostMode, InstanceState, capability};
 use etd_testkit::fakes::launcher::FakeHostLauncher;
 use etd_ui::ElevatedAwareLauncher;
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, TestAppContext, px};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -66,29 +66,44 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let harness = TestHarness::new(cx, Box::new(tray), installer, false);
-    harness.push_store(connected_store(&[capability::INSTANCES]), cx);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::RECLAIM,
+        capability::QUERY_NODES,
+        capability::LOGS,
+    ]);
+    for id in ["a", "b"] {
+        let entry = make_entry(
+            id,
+            "Same name",
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(entry.id.clone(), entry);
+    }
+    harness.push_store(store, cx);
     cx.update_window(harness.window, |_, window, cx| {
-        assert_eq!(window.find("nav-instances").selected(), Some(true));
+        assert_eq!(window.find("btn-select-instance-a").selected(), Some(true));
         assert_eq!(window.find("nav-reclaim").selected(), Some(false));
-        let pill = window.within("nav-instances").find("fluent-nav-pill");
-        assert_eq!(pill.bounds().size, size(px(3.), px(16.)));
+        window.click("tab-nodes", cx);
+        window.click("btn-select-instance-b", cx);
+        assert_eq!(window.find("btn-select-instance-b").selected(), Some(true));
+        assert!(window.find("tab-overview").visible());
+        assert_eq!(
+            harness.controller.model.read(cx).detail_tab,
+            etd_ui::model::DetailTab::Overview
+        );
+        assert!(window.find("pro-network-indicator").visible());
+        assert!(window.try_find("nav-access").is_none());
         window.click("nav-reclaim", cx);
         assert_eq!(window.find("nav-reclaim").selected(), Some(true));
-        assert!(
-            window
-                .within("nav-reclaim")
-                .find("fluent-nav-pill")
-                .visible()
-        );
-        assert!(
-            window
-                .within("nav-instances")
-                .try_find("fluent-nav-pill")
-                .is_none()
-        );
+        assert!(window.try_find("pro-network-indicator").is_none());
+        window.click("nav-host-logs", cx);
+        assert_eq!(window.find("nav-host-logs").selected(), Some(true));
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Expand navigation"));
-        assert!(window.find("nav-instances").visible());
+        assert!(window.find("btn-select-instance-a").visible());
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
         assert!(window.find("theme-follow-system").visible());
@@ -396,7 +411,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 window.click("btn-suggested-listeners", cx);
                 window.click("editor-cancel", cx);
                 window.click("nav-reclaim", cx);
-                window.click("nav-instances", cx);
+                window.click("btn-select-instance-m1", cx);
             })
             .unwrap();
         })
@@ -415,7 +430,7 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
 fn capture_product_layout_screenshots() {
     use etd_app::AppBridge;
     use etd_ui::{MainView, UiController};
-    use gpui_kit::{Bounds, WindowBounds, WindowOptions};
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, size};
     use gpui_kit::{
         HeadlessAppContext,
         platform::{current_headless_renderer, current_platform},
@@ -438,7 +453,7 @@ fn capture_product_layout_screenshots() {
         };
         let (tray, _, _) = FakeTray::available();
         let (installer, _) = FakeInstaller::ok();
-        let (handle, _) = cx.update(|cx| {
+        let (handle, controller) = cx.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
             let controller = UiController::new_for_window(
@@ -457,7 +472,8 @@ fn capture_product_layout_screenshots() {
                 },
                 cx,
             );
-            gpui_kit::open_window(
+            cx.set_reduce_motion(true);
+            let (handle, _) = gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: Default::default(),
@@ -468,9 +484,10 @@ fn capture_product_layout_screenshots() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| MainView::new(controller, window, cx)),
+                |window, cx| cx.new(|cx| MainView::new(controller.clone(), window, cx)),
             )
-            .unwrap()
+            .unwrap();
+            (handle, controller)
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -484,6 +501,46 @@ fn capture_product_layout_screenshots() {
         cx.capture_screenshot(handle)
             .unwrap()
             .save(output.join(format!("product-layout-{theme}.png")))
+            .unwrap();
+        let mut store = connected_store(&[
+            capability::INSTANCES,
+            capability::QUERY_NODES,
+            capability::QUERY_ROUTES,
+            capability::QUERY_TRAFFIC,
+            capability::LOGS,
+            capability::RECLAIM,
+            capability::ADMIN_CORES,
+            capability::ADMIN_ALLOW_LIST,
+        ]);
+        for (id, name, state) in [
+            ("friends", "Weekend LAN", InstanceState::ReadyFull),
+            ("office", "Office", InstanceState::Waiting),
+            ("home", "Home NAS", InstanceState::Stopped),
+        ] {
+            let entry = make_entry(id, name, state, ManagementAccess::Available, false);
+            store.instances.insert(entry.id.clone(), entry);
+        }
+        cx.update(|cx| controller.apply_store(store.clone(), cx));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("btn-select-instance-friends", cx);
+            assert!(window.find("tab-overview").visible());
+        })
+        .unwrap();
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("pro-networks-{theme}.png")))
+            .unwrap();
+        store.negotiated.as_mut().unwrap().role = etd_contract::Role::Viewer;
+        cx.update(|cx| controller.apply_store(store, cx));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("pro-view-only").visible());
+        })
+        .unwrap();
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("pro-viewer-{theme}.png")))
             .unwrap();
     }
 }

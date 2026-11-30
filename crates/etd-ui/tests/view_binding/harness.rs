@@ -208,6 +208,41 @@ impl TestHarness {
     }
 }
 
+/// Bring a control's center into the visible part of its scroll container before clicking it.
+pub(super) fn click_scrolled(
+    window: &mut gpui_kit::Window,
+    scroll: &'static str,
+    control: &'static str,
+    cx: &mut gpui_kit::App,
+) {
+    window.render_frame(cx);
+    for _ in 0..8 {
+        let viewport = window.find(scroll).bounds();
+        let top = viewport.origin.y.max(px(0.));
+        let bottom = (viewport.origin.y + viewport.size.height).min(window.viewport_size().height);
+        let target = window.find(control);
+        let y = target.bounds().center().y;
+        if target.visible() && y >= top && y < bottom {
+            window.click(control, cx);
+            return;
+        }
+        let delta = (top + bottom) * 0.5 - y;
+        window.scroll(
+            scroll,
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), delta)),
+            cx,
+        );
+    }
+    let target = window.find(control);
+    panic!(
+        "could not scroll {control} ({:?}, visible={}) into {scroll} ({:?}), window {:?}",
+        target.bounds(),
+        target.visible(),
+        window.find(scroll).bounds(),
+        window.viewport_size()
+    );
+}
+
 pub(super) fn negotiated_with(mode: HostMode, role: Role, caps: &[&str]) -> Negotiated {
     Negotiated {
         major: VERSION_MAJOR,

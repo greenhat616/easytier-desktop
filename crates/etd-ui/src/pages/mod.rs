@@ -1,5 +1,9 @@
 pub mod editor;
-pub mod instances;
+
+/// Compatibility path for callers that embed the selected professional network.
+pub mod instances {
+    pub use super::pro::network::render as render_instances_workspace;
+}
 pub(crate) mod onboarding;
 pub(crate) mod pro;
 pub mod reclaim;

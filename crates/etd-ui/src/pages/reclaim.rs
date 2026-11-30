@@ -10,7 +10,7 @@ use crate::i18n::t;
 
 use std::collections::BTreeMap;
 
-use etd_app::UserCommand;
+use etd_app::{StateStore, UserCommand, pro::vm::read_only_reason};
 use etd_contract::{
     InstanceId, Role, capability,
     v1::{
@@ -28,11 +28,34 @@ use gpui_kit::{
 use crate::kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button};
 use crate::shell::MainView;
 
+fn on_reclaim_page(model: &crate::model::UiModel) -> bool {
+    model.mode == Some(etd_app::ui_prefs::UiMode::Pro)
+        && model.active_section == crate::model::Section::Reclaim
+}
+
+fn can_retry(model: &crate::model::UiModel) -> bool {
+    on_reclaim_page(model)
+        && !model.store.session_host_exited
+        && read_only_reason(&model.store).is_none()
+        && model.store.has_capability(capability::RECLAIM)
+}
+
+fn current_decision(store: &StateStore, id: &str, action: CandidateAction) -> bool {
+    !id.is_empty()
+        && (store
+            .reclaim
+            .candidates
+            .iter()
+            .any(|c| c.candidate_id == id)
+            || (action == CandidateAction::Keep
+                && store.reclaim.conflicts.iter().any(|c| c.conflict_id == id)))
+}
+
 #[inline(never)]
 pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let (report, can_resolve, is_admin, decisions) = {
+    let (report, writable, can_resolve, is_admin, decisions) = {
         let model = view.controller.model.read(cx);
-        let can_resolve = model.store.has_capability(capability::RECLAIM_CANDIDATES);
+        let can_resolve = model.can_resolve_candidates();
         let is_admin = model
             .store
             .negotiated
@@ -40,6 +63,7 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
             .is_some_and(|n| n.role == Role::Admin);
         (
             model.store.reclaim.clone(),
+            can_retry(model),
             can_resolve,
             is_admin,
             model.candidate_decisions.clone(),
@@ -93,7 +117,7 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
         );
     } else {
         if !report.instances.is_empty() {
-            sections.push(render_reclaim_instances(&report.instances, cx));
+            sections.push(render_reclaim_instances(&report.instances, writable, cx));
         }
         if !report.candidates.is_empty() {
             sections.push(render_reclaim_candidates(
@@ -138,11 +162,12 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
 #[inline(never)]
 fn render_reclaim_instances(
     instances: &[InstanceReclaim],
+    writable: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let cards: Vec<AnyElement> = instances
         .iter()
-        .map(|item| render_reclaim_instance_card(item, cx))
+        .map(|item| render_reclaim_instance_card(item, writable, cx))
         .collect();
     div()
         .flex()
@@ -159,7 +184,11 @@ fn render_reclaim_instances(
 }
 
 #[inline(never)]
-fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainView>) -> AnyElement {
+fn render_reclaim_instance_card(
+    item: &InstanceReclaim,
+    writable: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let border = crate::theme::card_stroke(cx);
     let card = crate::theme::card_fill(cx);
 
@@ -171,13 +200,24 @@ fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainVie
         _ => t!("UI3-detail.network.unspecified"),
     };
     let inst_id = InstanceId(item.instance_id.clone());
+    let epoch = item.epoch;
     let retry_btn = action_button(
         SharedString::from(format!("btn-reclaim-retry-{}", item.instance_id)),
         t!("UI3-reclaim.reclaim.retry_reclaim"),
-        BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
-        cx.listener(move |this, _, _, _| {
-            this.controller
-                .send_command(UserCommand::RetryReclaim(inst_id.clone()));
+        BtnStyle::new(ButtonVariant::Warning, Size::XSmall)
+            .disabled(!writable || item.status() != ReclaimStatus::Quarantined),
+        cx.listener(move |this, _, _, cx| {
+            let model = this.controller.model.read(cx);
+            if can_retry(model)
+                && model.store.reclaim.instances.iter().any(|i| {
+                    i.instance_id == inst_id.0
+                        && i.epoch == epoch
+                        && i.status() == ReclaimStatus::Quarantined
+                })
+            {
+                this.controller
+                    .send_command(UserCommand::RetryReclaim(inst_id.clone()));
+            }
         }),
     );
 
@@ -305,8 +345,8 @@ fn render_candidate_row(
     let card = crate::theme::card_fill(cx);
 
     let cid = candidate.candidate_id.clone();
-    let cid_del = cid.clone();
-    let cid_keep = cid.clone();
+    let delete_target = candidate.clone();
+    let keep_target = candidate.clone();
     let origin = match candidate.origin() {
         CandidateOrigin::NoCredential => t!("UI3-reclaim.reclaim.no_creation_credential"),
         CandidateOrigin::LedgerLost => t!("UI3-reclaim.reclaim.ledger_lost_repair_index"),
@@ -331,11 +371,20 @@ fn render_candidate_row(
             },
             Size::XSmall,
         )
-        .disabled(!can_resolve),
+        .disabled(!can_resolve || cid.is_empty()),
         cx.listener(move |this, _, _, cx| {
             this.controller.model.update(cx, |m, cx| {
-                m.set_candidate_decision(cid_del.clone(), CandidateAction::Delete);
-                cx.notify();
+                if on_reclaim_page(m)
+                    && m.can_resolve_candidates()
+                    && !delete_target.candidate_id.is_empty()
+                    && m.store.reclaim.candidates.contains(&delete_target)
+                {
+                    m.set_candidate_decision(
+                        delete_target.candidate_id.clone(),
+                        CandidateAction::Delete,
+                    );
+                    cx.notify();
+                }
             });
         }),
     );
@@ -351,11 +400,20 @@ fn render_candidate_row(
             },
             Size::XSmall,
         )
-        .disabled(!can_resolve),
+        .disabled(!can_resolve || cid.is_empty()),
         cx.listener(move |this, _, _, cx| {
             this.controller.model.update(cx, |m, cx| {
-                m.set_candidate_decision(cid_keep.clone(), CandidateAction::Keep);
-                cx.notify();
+                if on_reclaim_page(m)
+                    && m.can_resolve_candidates()
+                    && !keep_target.candidate_id.is_empty()
+                    && m.store.reclaim.candidates.contains(&keep_target)
+                {
+                    m.set_candidate_decision(
+                        keep_target.candidate_id.clone(),
+                        CandidateAction::Keep,
+                    );
+                    cx.notify();
+                }
             });
         }),
     );
@@ -450,7 +508,7 @@ fn render_conflict_row(
 ) -> AnyElement {
     let warning = cx.theme().warning;
     let cid = conflict.conflict_id.clone();
-    let cid_keep = cid.clone();
+    let keep_target = conflict.clone();
     let summary = t!(
         "UI3-reclaim.reclaim.conflict_summary",
         kind = conflict.kind,
@@ -472,8 +530,17 @@ fn render_conflict_row(
         .disabled(!can_resolve || cid.is_empty()),
         cx.listener(move |this, _, _, cx| {
             this.controller.model.update(cx, |m, cx| {
-                m.set_candidate_decision(cid_keep.clone(), CandidateAction::Keep);
-                cx.notify();
+                if on_reclaim_page(m)
+                    && m.can_resolve_candidates()
+                    && !keep_target.conflict_id.is_empty()
+                    && m.store.reclaim.conflicts.contains(&keep_target)
+                {
+                    m.set_candidate_decision(
+                        keep_target.conflict_id.clone(),
+                        CandidateAction::Keep,
+                    );
+                    cx.notify();
+                }
             });
         }),
     );
@@ -514,6 +581,15 @@ fn render_submit_bar(
             .disabled(!can_resolve || decided_count == 0),
         cx.listener(|this, _, _, cx| {
             let decisions = this.controller.model.update(cx, |m, cx| {
+                if !on_reclaim_page(m)
+                    || !m.can_resolve_candidates()
+                    || !m
+                        .candidate_decisions
+                        .iter()
+                        .all(|(id, action)| current_decision(&m.store, id, *action))
+                {
+                    return Vec::new();
+                }
                 let out = m.take_candidate_decisions();
                 cx.notify();
                 out

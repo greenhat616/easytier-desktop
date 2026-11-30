@@ -13,10 +13,10 @@ fn fixture(cx: &mut TestAppContext) -> (TestHarness, StateStore) {
     let harness = TestHarness::new(cx, Box::new(tray), installer, false);
     cx.update(|cx| cx.set_reduce_motion(true));
     let mut store = connected_store(&[capability::INSTANCES, capability::QUERY_NODES]);
-    for id in ["a", "b"] {
+    for (id, name) in [("a", "Weekend LAN"), ("b", "")] {
         let entry = make_entry(
             id,
-            id,
+            name,
             InstanceState::ReadyFull,
             ManagementAccess::Available,
             false,
@@ -27,7 +27,7 @@ fn fixture(cx: &mut TestAppContext) -> (TestHarness, StateStore) {
     watched.nodes = Some(vec![
         Node {
             peer_id: 70,
-            hostname: "local".into(),
+            hostname: "my-desktop".into(),
             is_self: true,
             ..Default::default()
         },
@@ -41,8 +41,8 @@ fn fixture(cx: &mut TestAppContext) -> (TestHarness, StateStore) {
             nat_type: "PortRestricted".into(),
             tunnels: vec!["udp".into(), "tcp".into()],
             cost: 2,
-            rx_bytes: 4000,
-            tx_bytes: 3000,
+            rx_bytes: 1_202_590_842,
+            tx_bytes: 268_435_456,
             version: "2.4.5".into(),
             is_self: false,
         },
@@ -76,7 +76,10 @@ fn professional_popout_follows_live_selection_and_releases_only_its_watch(cx: &m
     );
     cx.update_window(popout, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.find("pro-members-window").visible());
+        assert_eq!(
+            w.find("pro-members-window").label(),
+            Some("Weekend LAN · Nodes")
+        );
         assert!(w.find("node-row-71").label().unwrap().contains("remote"));
     })
     .unwrap();
@@ -96,6 +99,7 @@ fn professional_popout_follows_live_selection_and_releases_only_its_watch(cx: &m
     );
     cx.update_window(popout, |_, w, cx| {
         w.render_frame(cx);
+        assert_eq!(w.find("pro-members-window").label(), Some("net-b · Nodes"));
         assert!(w.try_find("node-row-71").is_none());
     })
     .unwrap();
@@ -123,20 +127,69 @@ fn professional_popout_follows_live_selection_and_releases_only_its_watch(cx: &m
 fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContext) {
     let (harness, _) = fixture(cx);
     let popout = harness.controller.members_window().unwrap();
+    for surface in [harness.window, popout] {
+        cx.update_window(surface, |_, w, cx| {
+            w.render_frame(cx);
+            for col in ["name", "ipv4", "latency", "path", "traffic"] {
+                assert!(
+                    w.find(format!("nodes-table-header-{col}")).visible(),
+                    "{col}"
+                );
+            }
+            for col in ["ipv6", "loss", "tunnels", "nat", "version", "id"] {
+                assert!(
+                    w.try_find(format!("nodes-table-header-{col}")).is_none(),
+                    "{col}"
+                );
+            }
+            assert!(w.find("node-row-70").label().unwrap().contains("self"));
+            let style = w.text_style();
+            for (id, insets) in [
+                ("node-row-70-name", 36.),
+                ("node-row-71-traffic", 16.),
+                ("node-row-71-latency", 16.),
+            ] {
+                let cell = w.find(id);
+                let value = cell.label().unwrap();
+                let text = w.text_system().shape_line(
+                    value.to_owned().into(),
+                    style.font_size.to_pixels(w.rem_size()),
+                    &[style.to_run(value.len())],
+                    None,
+                );
+                assert!(
+                    cell.bounds().size.width >= text.width + px(insets),
+                    "{value}"
+                );
+            }
+            assert_eq!(w.find("node-row-71-ipv4").label(), Some("192.0.2.71/24"));
+            assert_eq!(w.find("node-row-71-path").label(), Some("Relayed ×2"));
+            assert_eq!(w.find("node-row-71-latency").label(), Some("18.0 ms"));
+            assert!(
+                w.find("node-row-71-traffic")
+                    .label()
+                    .unwrap()
+                    .contains("GiB")
+            );
+        })
+        .unwrap();
+    }
+    cx.simulate_window_resize(popout, size(px(540.), px(500.)));
     cx.update_window(popout, |_, w, cx| {
         w.render_frame(cx);
-        assert!(w.find("node-row-70").label().unwrap().contains("self"));
-        for (id, value) in [
-            ("node-row-71-ipv4", "192.0.2.71/24"),
-            ("node-row-71-ipv6", "2001:db8::71/64"),
-            ("node-row-71-version", "2.4.5"),
-            ("node-row-71-id", "71"),
-            ("node-row-71-nat", "PortRestricted"),
-            ("node-row-71-latency", "18.0 ms"),
-            ("node-row-71-loss", "1.2%"),
-            ("node-row-71-path", "Relayed ×2"),
+        w.click("nodes-columns", cx);
+        for col in ["ipv6", "loss", "tunnels", "nat", "version", "id"] {
+            w.click(format!("nodes-toggle-{col}"), cx);
+        }
+        w.click("nodes-columns", cx);
+        for (col, value) in [
+            ("ipv6", "2001:db8::71/64"),
+            ("loss", "1.2%"),
+            ("nat", "PortRestricted"),
+            ("version", "2.4.5"),
+            ("id", "71"),
         ] {
-            assert_eq!(w.find(id).label(), Some(value));
+            assert_eq!(w.find(format!("node-row-71-{col}")).label(), Some(value));
         }
         assert!(
             w.find("node-row-71-tunnels")
@@ -144,28 +197,12 @@ fn full_node_columns_respond_to_width_visibility_and_mode(cx: &mut TestAppContex
                 .unwrap()
                 .contains("udp")
         );
-        assert!(
-            w.find("node-row-71-traffic")
-                .label()
-                .unwrap()
-                .contains("KiB")
-        );
         w.click("nodes-columns", cx);
         w.click("nodes-toggle-nat", cx);
-        assert!(w.try_find("nodes-table-header-nat").is_none());
         w.click("nodes-columns", cx);
+        assert!(w.try_find("nodes-table-header-nat").is_none());
         w.click("node-row-71-name", cx);
         assert!(w.find("node-row-71-details").visible());
-    })
-    .unwrap();
-    cx.simulate_window_resize(popout, size(px(540.), px(500.)));
-    cx.update_window(popout, |_, w, cx| {
-        w.render_frame(cx);
-        w.render_frame(cx);
-        assert!(w.try_find("nodes-table-header-ipv6").is_none());
-        assert!(w.try_find("nodes-table-header-version").is_none());
-        assert!(w.try_find("nodes-table-header-id").is_none());
-        assert!(w.find("nodes-table-header-ipv4").visible());
     })
     .unwrap();
     cx.update_window(harness.window, |_, w, cx| {
@@ -214,4 +251,70 @@ fn node_numeric_sort_and_open_row_survive_a_new_poll(cx: &mut TestAppContext) {
         assert!(w.find("node-row-71").bounds().top() < w.find("node-row-72").bounds().top());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn node_headers_and_longest_cidrs_get_their_full_measured_width(cx: &mut TestAppContext) {
+    let (harness, mut store) = fixture(cx);
+    let popup = harness.controller.members_window().unwrap();
+    // Uncompressed IPv6 with an embedded dotted quad is longer than the
+    // eight-hextet representation. Include the longest prefix lengths too.
+    let ipv4 = "255.255.255.255/32";
+    let ipv6 = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255/128";
+    let node = &mut store.watched.as_mut().unwrap().nodes.as_mut().unwrap()[1];
+    node.ipv4_cidr = ipv4.into();
+    node.ipv6_cidr = ipv6.into();
+    etd_ui::i18n::pseudo::set(true);
+    harness.push_store(store, cx);
+    cx.update_window(popup, |_, w, cx| {
+        w.render_frame(cx);
+        w.click("nodes-columns", cx);
+        w.click("nodes-toggle-ipv6", cx);
+        w.click("nodes-columns", cx);
+        w.click("nodes-table-header-ipv4", cx);
+        w.render_frame(cx);
+        let style = w.text_style();
+        let text_width = |text: &str| {
+            w.text_system()
+                .shape_line(
+                    text.to_owned().into(),
+                    style.font_size.to_pixels(w.rem_size()),
+                    &[style.to_run(text.len())],
+                    None,
+                )
+                .width
+        };
+        let mut previous_right = None;
+        for col in ["name", "ipv4", "ipv6", "latency", "path", "traffic"] {
+            let header = w.find(format!("nodes-table-header-{col}"));
+            let label = header.label().unwrap();
+            assert!(label.starts_with('['), "{label}");
+            let bounds = header.bounds();
+            // Header width includes two 8px insets, a 4px gap and 12px sort glyph.
+            assert!(bounds.size.width >= text_width(label) + px(32.), "{label}");
+            if let Some(right) = previous_right {
+                assert!(right <= bounds.left() + px(1.), "{label}");
+            }
+            let cell = w.find(format!("node-row-71-{col}"));
+            assert!(
+                (cell.bounds().left() - bounds.left()).abs() <= px(1.),
+                "{col}"
+            );
+            assert!(
+                (cell.bounds().size.width - bounds.size.width).abs() <= px(1.),
+                "{col}"
+            );
+            previous_right = Some(bounds.right());
+        }
+        for (col, address) in [("ipv4", ipv4), ("ipv6", ipv6)] {
+            let cell = w.find(format!("node-row-71-{col}"));
+            assert_eq!(cell.label(), Some(address));
+            assert!(
+                cell.bounds().size.width >= text_width(address) + px(16.),
+                "{address}"
+            );
+        }
+    })
+    .unwrap();
+    etd_ui::i18n::pseudo::set(false);
 }

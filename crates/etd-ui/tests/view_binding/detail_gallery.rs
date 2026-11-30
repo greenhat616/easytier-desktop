@@ -67,7 +67,7 @@ fn nodes() -> Vec<Node> {
             peer_id: DESKTOP,
             hostname: "gaming-pc".into(),
             ipv4_cidr: "10.144.144.3/24".into(),
-            ipv6_cidr: "fd00::3/64".into(),
+            ipv6_cidr: "2001:db8:1234:5678:9abc:def0:1234:5678/128".into(),
             latency_us: 18_000,
             cost: 1,
             tunnels: vec!["udp".into()],
@@ -285,13 +285,36 @@ pub(super) fn capture(
                 app.run_until_parked();
                 app.update_window(popup, |_, w, cx| {
                     w.render_frame(cx);
-                    assert!(w.find("pro-members-window").visible());
+                    let title = w.find("pro-members-window");
+                    assert!(
+                        title
+                            .label()
+                            .is_some_and(|label| label.starts_with("Weekend LAN · "))
+                    );
+                    for column in ["name", "ipv4", "latency", "path", "traffic"] {
+                        assert!(w.find(format!("nodes-table-header-{column}")).visible());
+                    }
                     assert!(w.find(marker).visible());
                 })
                 .unwrap();
                 app.capture_screenshot(popup)
                     .unwrap()
                     .save(output.join(format!("pro-detail-nodes-window-{locale}-{theme}.png")))
+                    .unwrap();
+                // Preserve the default-window capture, then exercise the optional
+                // address column against a full-length IPv6 CIDR in the same window.
+                app.update_window(popup, |_, w, cx| {
+                    assert!(w.try_find("nodes-table-header-ipv6").is_none());
+                    w.click("nodes-columns", cx);
+                    w.click("nodes-toggle-ipv6", cx);
+                    w.click("nodes-columns", cx);
+                    w.render_frame(cx);
+                    assert!(w.find("node-row-5837261-ipv6").visible());
+                })
+                .unwrap();
+                app.capture_screenshot(popup)
+                    .unwrap()
+                    .save(output.join(format!("pro-detail-nodes-addresses-{locale}-{theme}.png")))
                     .unwrap();
                 app.update_window(popup, |_, w, _| w.remove_window())
                     .unwrap();

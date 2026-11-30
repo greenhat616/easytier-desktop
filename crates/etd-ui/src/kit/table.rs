@@ -13,6 +13,21 @@ use gpui_kit::{
 };
 use std::time::Instant;
 
+const CELL_PADDING: Pixels = px(8.);
+const SORT_GLYPH: Pixels = px(12.);
+const SORT_GAP: Pixels = px(4.);
+
+/// Include both cell insets and leave room for layout rounding.
+pub(crate) fn padded_text_width(text: &SharedString, window: &Window) -> Pixels {
+    let style = window.text_style();
+    let run = style.to_run(text.len());
+    let size = style.font_size.to_pixels(window.rem_size());
+    let line = window
+        .text_system()
+        .shape_line(text.clone(), size, &[run], None);
+    line.width.ceil() + CELL_PADDING * 2. + px(1.)
+}
+
 #[derive(PartialEq)]
 pub struct Column {
     pub label: SharedString,
@@ -153,6 +168,7 @@ impl DataTable {
     fn row(
         &self,
         row: usize,
+        widths: &[Pixels],
         focus: &gpui_kit::FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -163,11 +179,11 @@ impl DataTable {
         let style = self.presentation.as_ref().and_then(|p| p.rows.get(row));
         let key = self.row_ids.get(row).cloned();
         let mut cells = div().flex().flex_row().items_center();
-        for (ix, col) in self.columns.iter().enumerate() {
+        for (ix, width) in widths.iter().copied().enumerate() {
             let mut cell = div()
-                .w(col.width)
+                .w(width)
                 .flex_shrink_0()
-                .px_2()
+                .px(CELL_PADDING)
                 .py_2()
                 .flex()
                 .flex_row()
@@ -381,7 +397,7 @@ impl RenderOnce for LiveTable {
 }
 
 impl Render for DataTable {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
         let mut header = div()
             .id((gpui_kit::ElementId::from(id), "header"))
@@ -391,7 +407,21 @@ impl Render for DataTable {
             .border_color(theme::card_stroke(cx))
             .flex()
             .flex_row();
-        for (ix, col) in self.columns.iter().enumerate() {
+        // Size the header and virtualized body from one set of widths. The
+        // sorted header reserves the glyph even before the first click.
+        let widths = self
+            .columns
+            .iter()
+            .map(|col| {
+                col.width
+                    .max(padded_text_width(&col.label, window) + SORT_GLYPH + SORT_GAP)
+            })
+            .collect::<Vec<_>>();
+        let total_width = widths
+            .iter()
+            .copied()
+            .fold(px(0.), |sum, width| sum + width);
+        for (ix, (col, &width)) in self.columns.iter().zip(&widths).enumerate() {
             let key = self
                 .presentation
                 .as_ref()
@@ -406,9 +436,12 @@ impl Render for DataTable {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_1()
-                .px_2()
+                .gap(SORT_GAP)
+                .px(CELL_PADDING)
                 .py_2()
+                .w(width)
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .child(col.label.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sort_column(ix);
@@ -427,14 +460,9 @@ impl Render for DataTable {
                     theme::text_secondary(cx),
                 ));
             }
-            header = header.child(
-                div()
-                    .w(col.width)
-                    .flex_shrink_0()
-                    .child(keyboard_focus(key, move |f| {
-                        button.track_focus(f).into_any_element()
-                    })),
-            );
+            header = header.child(keyboard_focus(key, move |f| {
+                button.track_focus(f).into_any_element()
+            }));
         }
         let view = cx.entity();
         let state = self.list.clone();
@@ -450,7 +478,7 @@ impl Render for DataTable {
                 .child(
                     list(state, move |pos, window, cx| {
                         view.update(cx, |this, cx| {
-                            this.row(this.order[pos], &handle, window, cx)
+                            this.row(this.order[pos], &widths, &handle, window, cx)
                         })
                     })
                     .w_full()
@@ -458,12 +486,11 @@ impl Render for DataTable {
                 )
                 .into_any_element()
         });
-        let width = self.columns.iter().fold(px(0.), |sum, col| sum + col.width);
         div()
             .id((gpui_kit::ElementId::from(id), "scroll"))
             .role(Role::Table)
             .overflow_x_scroll()
             .w_full()
-            .child(div().min_w(width).child(header).child(body))
+            .child(div().min_w(total_width).child(header).child(body))
     }
 }

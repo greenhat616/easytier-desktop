@@ -149,8 +149,10 @@ controls. Switching modes preserves the running networks and their host.
 
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network
-is watched. The Nodes and Routes tables support sorting. Nodes can also open in a
-separate window with the full column set. That window follows the selected network
+is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and
+the separate nodes window show name, virtual IPv4, latency, connection and traffic
+by default. The Columns picker adds IPv6, loss, tunnels, NAT, version and peer ID.
+The nodes window uses the network’s display name, follows the selected network
 and keeps a nodes-only watch when the main detail page is hidden. The Traffic tab
 shows received and sent bytes and packets, with a per-peer breakdown. The host
 contract supplies node-level metrics and tunnel names. Per-connection and FEC

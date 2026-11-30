@@ -7,7 +7,7 @@ use crate::{
     i18n::t,
     kit::{
         chart::measured_throughput,
-        description::{description_list, stat_card_with_note},
+        description::{description_list, stat_card_content, stat_card_with_note},
         theme_transition::{Arrival, arrive},
         ui::{FluentInfoBar, InfoSeverity},
     },
@@ -17,13 +17,15 @@ use crate::{
 use etd_app::{HostLink, InstanceEntry, StateStore, SyncState};
 use etd_contract::{
     Desired, QueryKind, capability,
-    v1::{ManagementAccess, NoticeLevel},
+    v1::{ManagementAccess, NoticeLevel, TrafficStats},
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::ActiveTheme as _, div, px,
+    component::{ActiveTheme as _, StyledExt as _},
+    div, px,
 };
+use jiff::{Timestamp, tz::TimeZone};
 
 const UNKNOWN: &str = "—";
 
@@ -36,12 +38,28 @@ pub(super) fn current(store: &StateStore) -> bool {
 }
 
 fn timestamp(ms: i64) -> Option<String> {
+    calendar_timestamp(ms, TimeZone::system())
+}
+
+fn calendar_timestamp(ms: i64, zone: TimeZone) -> Option<String> {
     if ms <= 0 {
         return None;
     }
-    jiff::Timestamp::from_millisecond(ms)
-        .ok()
-        .map(|t| t.to_string())
+    let utc_fallback = zone.is_unknown();
+    let local = Timestamp::from_millisecond(ms)
+        .ok()?
+        .to_zoned_datetime(zone);
+    let mut date = t!(
+        "UI3-detail.data.calendar_time",
+        year = local.year(),
+        month = local.month(),
+        day = local.day(),
+        time = local.strftime("%H:%M:%S").to_string()
+    );
+    if utc_fallback {
+        date.push_str(" UTC");
+    }
+    Some(date)
 }
 
 fn state_time(since: i64, now: i64, fresh: bool) -> Option<String> {
@@ -94,17 +112,9 @@ fn last_exit(entry: &InstanceEntry) -> String {
     fields.join(" · ")
 }
 
-fn statistic(
-    id: &'static str,
-    order: usize,
-    label: &'static str,
-    value: String,
-    note: Option<String>,
-    cx: &App,
-) -> AnyElement {
-    let card = stat_card_with_note(id, label.into(), value.into(), note.map(Into::into), cx);
+fn statistic(id: &'static str, order: usize, min_width: f32, card: AnyElement) -> AnyElement {
     div()
-        .min_w(px(155.))
+        .min_w(px(min_width))
         .flex_1()
         .child(arrive(
             format!("{id}-entrance"),
@@ -115,6 +125,70 @@ fn statistic(
             card,
         ))
         .into_any_element()
+}
+
+fn traffic_card(
+    stats: Option<&TrafficStats>,
+    rate: Option<&etd_app::pro::telemetry::ThroughputSample>,
+    cx: &App,
+) -> AnyElement {
+    let title = t!("UI3-detail.data.cumulative");
+    let Some(stats) = stats else {
+        return stat_card_with_note("overview-traffic", title.into(), UNKNOWN.into(), None, cx);
+    };
+    let mut summary = title.to_owned();
+    let mut content = div().flex().flex_col().gap_1();
+    for (id, label, arrow, bytes, per_second) in [
+        (
+            "overview-traffic-rx",
+            t!("kit.received"),
+            "↓",
+            stats.rx_bytes,
+            rate.map(|s| s.rx_bytes_per_second),
+        ),
+        (
+            "overview-traffic-tx",
+            t!("kit.sent"),
+            "↑",
+            stats.tx_bytes,
+            rate.map(|s| s.tx_bytes_per_second),
+        ),
+    ] {
+        let total = format_bytes(bytes);
+        let measured_rate = per_second.map(rate_label);
+        let direction = match &measured_rate {
+            Some(rate) => format!("{label} {total} · {rate}"),
+            None => format!("{label} {total}"),
+        };
+        summary.push_str(&format!(" · {direction}"));
+        content = content.child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(direction)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-total")))
+                        .test_support()
+                        .whitespace_nowrap()
+                        .text_size(px(17.))
+                        .font_semibold()
+                        .child(format!("{arrow} {total}")),
+                )
+                .children(measured_rate.map(|rate| {
+                    div()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(crate::theme::text_secondary(cx))
+                        .child(rate)
+                })),
+        );
+    }
+    stat_card_content("overview-traffic", title.into(), summary, content, cx)
 }
 
 #[inline(never)]
@@ -163,15 +237,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .chain(addresses.iter().skip(1).map(String::as_str))
         .collect::<Vec<_>>()
         .join(" · ");
-    let count = stats
-        .map(|s| {
-            t!(
-                "UI3-detail.data.rx_tx",
-                rx = format_bytes(s.rx_bytes),
-                tx = format_bytes(s.tx_bytes)
-            )
-        })
-        .unwrap_or_else(|| UNKNOWN.to_owned());
     let cards = div()
         .flex()
         .flex_wrap()
@@ -179,32 +244,36 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .child(statistic(
             "overview-state",
             0,
-            t!("UI3-detail.network.state"),
-            condition.to_owned(),
-            since,
-            cx,
+            155.,
+            stat_card_with_note(
+                "overview-state",
+                t!("UI3-detail.network.state").into(),
+                condition.into(),
+                since.map(Into::into),
+                cx,
+            ),
         ))
         .child(statistic(
             "overview-address",
             1,
-            t!("UI3-detail.network.addresses"),
-            addresses.first().map_or(UNKNOWN, String::as_str).to_owned(),
-            (!addr_note.is_empty()).then_some(addr_note),
-            cx,
+            155.,
+            stat_card_with_note(
+                "overview-address",
+                t!("UI3-detail.network.addresses").into(),
+                addresses
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| UNKNOWN.to_owned())
+                    .into(),
+                (!addr_note.is_empty()).then(|| addr_note.into()),
+                cx,
+            ),
         ))
         .child(statistic(
             "overview-traffic",
             2,
-            t!("UI3-detail.data.cumulative"),
-            count,
-            rate.map(|s| {
-                t!(
-                    "UI3-detail.data.rates",
-                    rx = rate_label(s.rx_bytes_per_second),
-                    tx = rate_label(s.tx_bytes_per_second)
-                )
-            }),
-            cx,
+            196.,
+            traffic_card(stats, rate, cx),
         ));
     let management = status.map_or(UNKNOWN, |s| match s.management() {
         ManagementAccess::Available => t!("UI3-detail.network.available"),
@@ -395,6 +464,40 @@ fn kv_row(key: &str, value: &str, cx: &Context<MainView>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_exit_uses_the_local_calendar_date_and_clock() {
+        use etd_contract::{
+            InstanceId,
+            v1::{ExitInfo, InstanceExited},
+        };
+        let instant = "2026-01-01T22:09:12Z"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        let east = TimeZone::fixed(jiff::tz::Offset::constant(8));
+        assert_eq!(
+            calendar_timestamp(instant, east),
+            Some(t!(
+                "UI3-detail.data.calendar_time",
+                year = 2026,
+                month = 1,
+                day = 2,
+                time = "06:09:12"
+            ))
+        );
+        let mut entry = InstanceEntry::new(InstanceId("a".into()));
+        entry.last_exit = Some(InstanceExited {
+            exit: Some(ExitInfo {
+                at_unix_ms: instant,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let exit = last_exit(&entry);
+        assert!(exit.ends_with(&timestamp(instant).unwrap()));
+        assert!(!exit.contains("T22:09:12Z"));
+    }
 
     #[test]
     fn current_state_reports_elapsed_time_and_stale_state_reports_its_timestamp() {

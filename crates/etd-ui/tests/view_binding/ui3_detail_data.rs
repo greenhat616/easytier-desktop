@@ -5,7 +5,7 @@ use etd_contract::{
     InstanceId, InstanceState, QueryKind, capability,
     v1::{ManagementAccess, PeerTraffic, Route, TrafficStats},
 };
-use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{AppContext as _, TestAppContext, px, size, test::TestWindowExt as _};
 use std::time::{Duration, Instant};
 
 #[gpui_kit::test]
@@ -118,4 +118,62 @@ fn live_cards_routes_and_peer_totals_follow_only_the_selected_watch(cx: &mut Tes
         assert!(w.try_find("traffic-totals").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn traffic_card_keeps_each_total_on_its_own_line_at_medium_widths(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut store = connected_store(&[capability::INSTANCES, capability::QUERY_TRAFFIC]);
+    let entry = make_entry(
+        "a",
+        "Network",
+        InstanceState::ReadyFull,
+        ManagementAccess::Available,
+        false,
+    );
+    let mut watch = WatchedInstance::new(entry.id.clone());
+    let mut stats = TrafficStats {
+        rx_bytes: 1_810_000_000,
+        tx_bytes: 412_000_000,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    watch.throughput.observe(3, 1000, start, &stats);
+    stats.rx_bytes += 96 * 1024;
+    stats.tx_bytes += 32 * 1024;
+    watch
+        .throughput
+        .observe(3, 2000, start + Duration::from_secs(1), &stats);
+    watch.traffic = Some(stats);
+    store.watched = Some(watch);
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store, cx);
+    for width in [960., 1000.] {
+        cx.simulate_window_resize(h.window, size(px(width), px(800.)));
+        cx.update_window(h.window, |_, w, cx| {
+            w.render_frame(cx);
+            assert_eq!(w.viewport_size().width, px(width));
+            let card = w.find("overview-traffic").bounds();
+            let rx = w.find("overview-traffic-rx-total").bounds();
+            let tx = w.find("overview-traffic-tx-total").bounds();
+            assert!(rx.bottom() <= tx.top());
+            assert_eq!(rx.left(), tx.left());
+            for (row, unit) in [
+                ("overview-traffic-rx", "GiB"),
+                ("overview-traffic-tx", "MiB"),
+            ] {
+                let row = w.find(row);
+                let label = row.label().unwrap();
+                assert!(label.contains(unit) && label.contains("KiB/s"));
+            }
+            for total in [rx, tx] {
+                assert!(total.size.height > px(0.) && total.size.height < px(32.));
+                assert!(total.left() >= card.left() && total.right() <= card.right());
+            }
+        })
+        .unwrap();
+    }
 }

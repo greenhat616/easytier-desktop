@@ -64,6 +64,27 @@ pub(crate) fn stat_card_with_note(
         Some(note) => format!("{label} · {value} · {note}"),
         None => format!("{label} · {value}"),
     };
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_size(px(28.)).font_semibold().child(value))
+        .children(note.map(|note| {
+            div()
+                .text_xs()
+                .text_color(theme::text_secondary(cx))
+                .child(note)
+        }));
+    stat_card_content(id, label, summary, content, cx)
+}
+
+pub(crate) fn stat_card_content(
+    id: &'static str,
+    label: SharedString,
+    summary: String,
+    content: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
     div()
         .id(id)
         .test_support()
@@ -84,12 +105,6 @@ pub(crate) fn stat_card_with_note(
                 .text_color(theme::text_secondary(cx))
                 .child(label),
         )
-        .child(div().text_size(px(28.)).font_semibold().child(value))
-        .children(note.map(|note| {
-            div()
-                .text_xs()
-                .text_color(theme::text_secondary(cx))
-                .child(note)
-        }))
+        .child(content)
         .into_any_element()
 }

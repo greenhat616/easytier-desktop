@@ -17,11 +17,10 @@ use crate::{
 };
 use etd_contract::{QueryKind, capability, v1::Node};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     base::CheckboxState,
-    canvas,
     component::{Size, button::ButtonVariant},
     div, px,
 };
@@ -131,22 +130,18 @@ const COLUMNS: [Column; 11] = [
 impl Column {
     fn metadata(self) -> (&'static str, &'static str, f32) {
         match self {
-            Name => ("name", t!("UI3-detail.nodes.name"), 134.),
-            Ipv4 => ("ipv4", t!("UI3-detail.nodes.ipv4"), 110.),
+            Name => ("name", t!("UI3-detail.nodes.name"), 176.),
+            Ipv4 => ("ipv4", t!("UI3-detail.nodes.ipv4"), 150.),
             Ipv6 => ("ipv6", t!("UI3-detail.nodes.ipv6"), 92.),
-            Latency => ("latency", t!("UI3-detail.nodes.latency"), 64.),
+            Latency => ("latency", t!("UI3-detail.nodes.latency"), 100.),
             Loss => ("loss", t!("UI3-detail.nodes.loss"), 54.),
-            Path => ("path", t!("UI3-detail.nodes.path"), 83.),
+            Path => ("path", t!("UI3-detail.nodes.path"), 112.),
             Tunnels => ("tunnels", t!("UI3-detail.nodes.tunnels"), 68.),
             Nat => ("nat", t!("UI3-detail.nodes.nat"), 88.),
-            Traffic => ("traffic", t!("UI3-detail.nodes.traffic"), 128.),
+            Traffic => ("traffic", t!("UI3-detail.nodes.traffic"), 230.),
             Version => ("version", t!("UI3-detail.nodes.version"), 64.),
             Id => ("id", t!("UI3-detail.nodes.id"), 80.),
         }
-    }
-
-    fn auto_hide(self, narrow: bool) -> bool {
-        narrow && matches!(self, Ipv6 | Version | Id)
     }
 
     fn numeric(self, n: &Node) -> Option<u64> {
@@ -208,11 +203,18 @@ impl Column {
     }
 }
 
-#[derive(Default)]
 struct TableState {
     columns_open: bool,
-    narrow: bool,
-    hidden: BTreeSet<Column>,
+    visible: BTreeSet<Column>,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            columns_open: false,
+            visible: [Name, Ipv4, Latency, Path, Traffic].into_iter().collect(),
+        }
+    }
 }
 
 /// The room scopes expansion and transient row state. Each surface owns its
@@ -225,19 +227,14 @@ pub(crate) struct NodeTable {
 
 impl NodeTable {
     pub(crate) fn new(room: &SharedString, window: &mut Window, cx: &mut App) -> Self {
-        let narrow = window.viewport_size().width < px(850.);
-        let state = window.use_keyed_state(
-            (ElementId::Name(room.clone()), "node-table"),
-            cx,
-            move |_, _| TableState {
-                narrow,
-                ..Default::default()
-            },
-        );
+        let state =
+            window.use_keyed_state((ElementId::Name(room.clone()), "node-table"), cx, |_, _| {
+                TableState::default()
+            });
         let prefs = state.read(cx);
         let visible = COLUMNS
             .into_iter()
-            .filter(|col| !col.auto_hide(narrow || prefs.narrow) && !prefs.hidden.contains(col))
+            .filter(|col| prefs.visible.contains(col))
             .collect();
         Self {
             room: room.clone(),
@@ -290,11 +287,18 @@ impl NodeTable {
         let columns = self
             .visible
             .iter()
-            .map(|c| {
-                let (_, label, width) = c.metadata();
+            .enumerate()
+            .map(|(ix, c)| {
+                let (_, label, min_width) = c.metadata();
+                let mut width = px(min_width);
+                if matches!(c, Ipv4 | Ipv6) {
+                    for (_, row) in &rows {
+                        width = width.max(table::padded_text_width(&row.cells[ix], window));
+                    }
+                }
                 table::Column {
                     label: label.into(),
-                    width: px(width),
+                    width,
                 }
             })
             .collect();
@@ -323,15 +327,12 @@ impl NodeTable {
         let prefs = state.read(cx);
         let show_cols = prefs.columns_open;
         let mut chooser = div().flex().flex_row().flex_wrap().gap_3();
-        for col in COLUMNS
-            .into_iter()
-            .filter(|c| *c != Name && !c.auto_hide(prefs.narrow))
-        {
+        for col in COLUMNS.into_iter().filter(|c| *c != Name) {
             let (id, label, _) = col.metadata();
-            let checked = if prefs.hidden.contains(&col) {
-                CheckboxState::Unchecked
-            } else {
+            let checked = if prefs.visible.contains(&col) {
                 CheckboxState::Checked
+            } else {
+                CheckboxState::Unchecked
             };
             let state = self.state.clone();
             chooser = chooser.child(fluent_checkbox(
@@ -342,9 +343,9 @@ impl NodeTable {
                 move |check, window, cx| {
                     state.update(cx, |s, _| {
                         if *check == CheckboxState::Checked {
-                            s.hidden.remove(&col);
+                            s.visible.insert(col);
                         } else {
-                            s.hidden.insert(col);
+                            s.visible.remove(&col);
                         }
                     });
                     window.refresh();
@@ -361,26 +362,7 @@ impl NodeTable {
                 window.refresh();
             },
         ));
-        let state = self.state.clone();
-        // Measure the content slot. A sidebar or scroll gutter can leave much
-        // less room than the outer window's viewport.
-        let probe = canvas(
-            move |bounds: Bounds<Pixels>, window, cx| {
-                let narrow = bounds.size.width < px(850.);
-                if state.read(cx).narrow != narrow {
-                    state.update(cx, |s, _| s.narrow = narrow);
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(px(1.));
         div()
-            .relative()
             .w_full()
             .min_w_0()
             .flex()
@@ -399,7 +381,6 @@ impl NodeTable {
                     .text_color(theme::text_secondary(cx))
                     .child(t!("UI3-detail.network.no_peer_nodes_reported"))
             }))
-            .child(probe)
             .into_any_element()
     }
 }

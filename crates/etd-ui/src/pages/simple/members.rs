@@ -69,21 +69,22 @@ struct MembersWindow {
 }
 
 fn title(model: &UiModel, columns: Columns) -> String {
-    let selection = match columns {
-        Columns::Simple => &model.simple_instance,
-        Columns::Full => &model.selected_instance,
-    };
-    let room = selection
-        .as_ref()
-        .and_then(|id| model.store.instances.get(id))
-        .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
-        .map(|spec| spec.network_name.as_str())
-        .filter(|name| !name.is_empty());
-    match room {
-        Some(room) if columns == Columns::Full => t!("UI3-detail.nodes.room_title", room = room),
-        Some(room) => t!("UI3-detail.members.room_title", room = room),
-        None if columns == Columns::Full => t!("UI3-detail.network.nodes").to_owned(),
-        None => t!("UI3-detail.members.title").to_owned(),
+    match columns {
+        Columns::Full => model
+            .selected_instance
+            .as_ref()
+            .and_then(|id| model.store.instance(id))
+            .map(|entry| t!("UI3-detail.nodes.room_title", room = entry.display_name()))
+            .unwrap_or_else(|| t!("UI3-detail.network.nodes").to_owned()),
+        Columns::Simple => model
+            .simple_instance
+            .as_ref()
+            .and_then(|id| model.store.instance(id))
+            .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
+            .map(|spec| spec.network_name.as_str())
+            .filter(|name| !name.is_empty())
+            .map(|room| t!("UI3-detail.members.room_title", room = room))
+            .unwrap_or_else(|| t!("UI3-detail.members.title").to_owned()),
     }
 }
 
@@ -108,6 +109,7 @@ impl Render for MembersWindow {
                 "simple-members-window"
             })
             .test_support()
+            .aria_label(self.title.clone())
             .size_full()
             .flex()
             .flex_col()

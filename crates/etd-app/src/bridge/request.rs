@@ -55,6 +55,7 @@ impl Intent {
                     instance_id: draft.instance_id.0,
                     spec: Some(spec),
                     desired: draft.desired as i32,
+                    understood_config_capabilities: Vec::new(),
                 }))
             }
             Self::SetDesired(id, desired) => Request::SetDesired(SetDesiredRequest {

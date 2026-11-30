@@ -218,3 +218,114 @@ async fn idle_event_and_log_streams_end_immediately_after_revocation() {
     .await
     .unwrap();
 }
+
+/// The host stops: open event and log streams end without an error, their
+/// presence is released, and a stream asked for afterwards ends at once.
+#[tokio::test]
+async fn streams_end_when_the_host_stops() {
+    use etd_host_core::api::Command;
+    use std::time::Duration;
+    let mut f = Fixture::new().await;
+    let mut events = f
+        .service
+        .subscribe(request(SubscribeRequest::default(), Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    let logs_call = tokio::spawn({
+        let service = f.service.clone();
+        async move {
+            service
+                .stream_logs(request(StreamLogsRequest::default(), Role::Viewer))
+                .await
+        }
+    });
+    loop {
+        if let Command::Logs { reply, .. } = f.port.commands.recv().await.unwrap() {
+            assert!(
+                reply
+                    .send(Ok(Box::pin(futures_util::stream::pending())))
+                    .is_ok()
+            );
+            break;
+        }
+    }
+    let mut logs = logs_call.await.unwrap().unwrap().into_inner();
+    // Nothing ends them while the host serves.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), events.next())
+            .await
+            .is_err()
+    );
+    f.service.end_streams();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        assert!(events.next().await.is_none());
+        assert!(logs.next().await.is_none());
+        loop {
+            if let Command::Clients(presence) = f.port.commands.recv().await.unwrap()
+                && presence.subscribers == 0
+            {
+                break;
+            }
+        }
+        let mut late = f
+            .service
+            .subscribe(request(SubscribeRequest::default(), Role::Viewer))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(late.next().await.is_none());
+    })
+    .await
+    .expect("the streams end once the host stops");
+}
+
+/// The orchestrator's last events are published just before the host ends
+/// its streams. A reader that is slow, and has read none of them yet, still
+/// gets every one, in order, before its stream ends.
+#[tokio::test]
+async fn a_slow_reader_gets_every_event_published_before_the_stop() {
+    use std::time::Duration;
+    let f = Fixture::new().await;
+    let cursor = f
+        .service
+        .snapshot(request(SnapshotRequest {}, Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner()
+        .cursor
+        .unwrap();
+    let mut events = f
+        .service
+        .subscribe(request(
+            SubscribeRequest {
+                after: Some(cursor),
+            },
+            Role::Viewer,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    for seq in 1..=5 {
+        f.port
+            .events
+            .send(HostEvent {
+                seq,
+                at_unix_ms: 0,
+                payload: event::Payload::Notice(Notice::default()),
+            })
+            .unwrap();
+    }
+    // At once: nothing has had a turn to take the events in.
+    f.service.end_streams();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for seq in 1..=5 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let event = events.next().await.expect("an event is owed").unwrap();
+            assert_eq!(event.cursor.unwrap().seq, seq);
+        }
+        assert!(events.next().await.is_none());
+    })
+    .await
+    .expect("the stream ends after its last event");
+}

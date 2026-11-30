@@ -45,7 +45,9 @@ fn full_spec() -> NetworkSpec {
             use_smoltcp: true,
             bind_device: None,
             compression: "zstd".into(),
+            ..Default::default()
         }),
+        ..Default::default()
     }
 }
 

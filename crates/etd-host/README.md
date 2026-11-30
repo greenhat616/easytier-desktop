@@ -127,6 +127,9 @@ cargo nextest run -p etd-host
   `ReleaseLease`; a file in place of `profile`; another user's leftover blocking until
   `reclaim --all-users`; the uninstaller purge run as LocalSystem; `install` draining
   a session root.
+  `elevated_session_kernel_with_tun` (only with `ETD_KCOM_REPRO=1`, from the manual
+  `kernel-com-repro.yml`): a kernel with TUN under the session host, for the accepted
+  kernel COM risk record.
 - `core_lock.rs`: `cores.lock` parser (row forms, invalid names, duplicates, targets).
 - `singleton.rs`: a second process cannot take the host lock until it is released.
 - `user_mode_e2e.rs`: native IPC, the production composition and lease loop, real
@@ -140,5 +143,9 @@ cargo nextest run -p etd-host
   elevated CI jobs on disposable runners
   (`--profile privileged --run-ignored only --test install_roundtrip`). Never run it
   on a developer machine: it installs a machine-wide service.
+- `service_stop.rs` (Windows, same conditions; `service-stop.yml` on windows-2022 and
+  windows-2025): the installed service, without instances, stopped while a client has
+  left, is idle, reads its event subscription or never reads its connection again;
+  how long the stop takes, that the ledger closes and the lock is given back.
 
 See [docs/testing/README.md](../../docs/testing/README.md).

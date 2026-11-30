@@ -102,6 +102,7 @@ pub fn apply(request_id: &str, expected_revision: u64) -> ApplyRequest {
         instance_id: "00000000-0000-4000-8000-000000000001".into(),
         spec: Some(NetworkSpec::default()),
         desired: Desired::Running as i32,
+        understood_config_capabilities: Vec::new(),
     }
 }
 

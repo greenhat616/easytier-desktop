@@ -340,7 +340,8 @@ impl Render for LogView {
             let Some(last) = this.rows.len().checked_sub(1) else {
                 return;
             };
-            let top = this.scroll.logical_scroll_top_index();
+            let offset = this.scroll.0.borrow().base_handle.offset().y;
+            let top = (-offset / px(ROW_HEIGHT)).floor() as usize;
             let index = match event.keystroke.key.as_str() {
                 "home" => 0,
                 "end" => last,

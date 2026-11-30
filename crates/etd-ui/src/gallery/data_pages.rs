@@ -292,6 +292,13 @@ mod tests {
             w.render_frame(c);
             assert!(w.find(("log-row", 0usize)).visible());
             assert_eq!(w.find("log-follow").checked(), Some(false));
+            w.press("pagedown", c);
+            w.render_frame(c);
+            assert!(w.find(("log-row", 13usize)).visible());
+            assert!(w.try_find(("log-row", 2usize)).is_none());
+            w.press("pageup", c);
+            w.render_frame(c);
+            assert!(w.find(("log-row", 1usize)).visible());
             w.press("end", c);
             w.render_frame(c);
             assert!(w.find(("log-row", 45usize)).visible());

@@ -89,14 +89,18 @@ impl UiController {
     }
 
     pub fn select_section(&self, section: Section, cx: &mut App) {
-        self.model.update(cx, |m, cx| {
+        let opened_settings = self.model.update(cx, |m, cx| {
             if m.mode != Some(UiMode::Pro) || !section.available(&m.pro_vm()) {
-                return;
+                return false;
             }
             m.active_section = section;
             m.simple_settings = section == Section::Settings;
             cx.notify();
+            m.simple_settings
         });
+        if opened_settings {
+            self.refresh_desktop(cx);
+        }
         self.sync_pro_watches(cx);
     }
 

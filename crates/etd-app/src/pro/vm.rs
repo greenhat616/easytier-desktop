@@ -324,14 +324,7 @@ impl ProVm {
                                     w.nodes.as_ref().map(|nodes| {
                                         nodes
                                             .iter()
-                                            .filter(|node| {
-                                                !node.is_self
-                                                    && node.ipv4_cidr.split('/').next().is_some_and(
-                                                        |ip| {
-                                                            ip.parse::<std::net::Ipv4Addr>().is_ok()
-                                                        },
-                                                    )
-                                            })
+                                            .filter_map(crate::notify::other_member_ipv4)
                                             .count()
                                     })
                                 })

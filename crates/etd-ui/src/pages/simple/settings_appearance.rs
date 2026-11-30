@@ -38,7 +38,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         Some(if notifications {
             t!("UI2-settings.notifications_hint")
         } else {
-            t!("UI2-settings.platform_unavailable")
+            view.controller
+                .desktop_unavailable_hint(DesktopFeature::MemberNotifications)
         }),
         Some(notice_switch),
         None,

@@ -75,7 +75,9 @@
       <Component Id="EtdUi">
         <File Id="EtdUi" Source="@PAYLOAD@\etd-ui.exe" KeyPath="yes" />
         <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir" Name="EasyTier Desktop"
-                  Target="[#EtdUi]" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[#EtdUi]" WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="EasyTier.Desktop" />
+        </Shortcut>
         <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
       </Component>
       <Component Id="EtdHost">

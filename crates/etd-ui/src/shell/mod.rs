@@ -47,6 +47,12 @@ impl MainView {
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |_, _, cx| cx.notify())
             .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() && view.controller.model.read(cx).simple_settings {
+                view.controller.refresh_desktop(cx);
+            }
+        })
+        .detach();
         cx.observe_window_bounds(window, |view, w, cx| {
             let m = view.controller.model.read(cx);
             let viewport = w.viewport_size();

@@ -43,10 +43,14 @@ jobs:
           cargo test --locked -p etd-ui --lib gallery::tests::capture_gallery_screenshots -- --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding capture_product_layout_screenshots -- --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding simple_gallery::capture_simple_screenshots -- --exact --ignored --nocapture
+          cargo test --locked -p etd-ui --test view_binding ui3_logs::gallery::capture_log_pages -- --exact --ignored --nocapture
           for locale in en zh-CN; do
             for theme in light dark; do
               for page in overview nodes routes traffic nodes-window; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-detail-$page-$locale-$theme.png"
+              done
+              for page in network host events; do
+                test -s "$GALLERY_SCREENSHOT_DIR/pro-logs-$page-$locale-$theme.png"
               done
             done
           done

@@ -108,15 +108,14 @@ flowchart TB
     cet --> coreapi
     coreapi --> sysfx
     sysos --> sysfx
-    ui -. "install location, elevation,<br/>appearance" .-> sysos
+    ui -. "install location, elevation,<br/>appearance, user desktop" .-> sysos
     ctl -. "install directory" .-> sysos
 ```
 
-Dependencies point down; real implementations plug in from the side. The UI and CLI
-use `etd-sysfx-os` only for read-only queries (where the service is installed, whether
-the process is elevated, the desktop appearance). To install the service, the UI runs
-`etd-host install` with the platform's elevation prompt; it never changes the system
-itself. `etd-host-core`
+The UI and CLI query `etd-sysfx-os` for the service location and elevation. The
+UI also uses its desktop adapters for appearance, notifications, current-user
+login startup and opening folders. To install the service, the UI runs
+`etd-host install` with the platform's elevation prompt. `etd-host-core`
 sees only traits (`ProcessEngine`, `Ledger`, `ReclaimEngine`, `PortFence`,
 `SystemObserver`, `CoreDriver`, `Authorizer`, `CoreStore`, ...). `etd-host` assembles
 the real implementations; tests assemble fakes from `etd-testkit`. There is no

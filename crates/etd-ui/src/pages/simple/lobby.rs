@@ -49,8 +49,27 @@ pub(crate) fn render(
         .as_ref()
         .and_then(|id| model.store.instance(id))
         .and_then(|entry| entry.desired.as_ref()?.spec.as_ref());
-    let has_secret = spec.is_some_and(|spec| spec.network_secret_set);
-    let fields = spec.map(SimpleView::from_spec);
+    // A per-connection service may be offline at startup. Its last saved
+    // profile restores the editable fields, but cannot report password status.
+    let (fields, password_hint) = if let Some(spec) = spec {
+        (
+            Some(SimpleView::from_spec(spec)),
+            spec.network_secret_set
+                .then(|| t!("UI2-lobby.keep_password")),
+        )
+    } else if let Some(profile) = model
+        .store
+        .profiles
+        .iter()
+        .find(|profile| Some(&profile.instance_id) == instance.as_ref())
+    {
+        (
+            Some(SimpleView::from_spec(&profile.spec)),
+            Some(t!("UI2-lobby.keep_password_if_set")),
+        )
+    } else {
+        (None, None)
+    };
     view.simple_form.sync(instance, fields, window, cx);
     let connected_now = vm.phase == SimplePhase::Connected;
     if connected_now && !view.simple_form.was_connected {
@@ -100,7 +119,7 @@ pub(crate) fn render(
             FluentInfoBar::new(
                 "simple-advanced",
                 InfoSeverity::Informational,
-                t!("simple.advanced", count = vm.advanced_settings),
+                t!("UI2-lobby.advanced", count = vm.advanced_settings),
             )
             .status()
             .render(cx),
@@ -124,7 +143,7 @@ pub(crate) fn render(
     } else {
         vm.room_name.as_deref().filter(|_| !show_form)
     }
-    .unwrap_or_else(|| t!("simple.join_room"))
+    .unwrap_or_else(|| t!("UI2-lobby.join_room"))
     .to_owned();
     let heading = div()
         .flex()
@@ -166,14 +185,14 @@ pub(crate) fn render(
         content = content.child(entrance(
             "simple-fields-entrance",
             1,
-            form::fields(view, vm.action != SimpleAction::Connect, has_secret, cx),
+            form::fields(view, vm.action != SimpleAction::Connect, password_hint, cx),
         ));
     } else if connected_now {
         content = content.child(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child(t!("simple.connected")),
+                .child(t!("UI2-lobby.connected")),
         );
     }
     content = content.child(entrance(
@@ -192,7 +211,7 @@ pub(crate) fn render(
         content = content
             .child(action_button(
                 "simple-open-members",
-                t!("simple.pop_members"),
+                t!("UI2-lobby.pop_members"),
                 BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
                 cx.listener(|view, _, _, cx| view.controller.open_members(cx)),
             ))
@@ -248,16 +267,16 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
         {
             t!("host.retry")
         }
-        SimpleAction::Connect => t!("simple.connect"),
-        SimpleAction::Disconnect => t!("simple.disconnect"),
+        SimpleAction::Connect => t!("UI2-lobby.connect"),
+        SimpleAction::Disconnect => t!("UI2-lobby.disconnect"),
         SimpleAction::RetryStart | SimpleAction::RetryOperation(_) => t!("host.retry"),
         SimpleAction::RetryReclaim => t!("operation.retry_reclaim"),
-        SimpleAction::RetryConfirmStop => t!("network.retry_confirm"),
+        SimpleAction::RetryConfirmStop => t!("UI3-detail.network.retry_confirm"),
         SimpleAction::None => match vm.phase {
             SimplePhase::Connecting => t!("host.connecting"),
-            SimplePhase::Disconnecting => t!("simple.disconnecting"),
-            SimplePhase::Connected => t!("simple.disconnect"),
-            _ => t!("simple.connect"),
+            SimplePhase::Disconnecting => t!("UI2-lobby.disconnecting"),
+            SimplePhase::Connected => t!("UI2-lobby.disconnect"),
+            _ => t!("UI2-lobby.connect"),
         },
     };
     let mut style = BtnStyle::new(ButtonVariant::Primary, Size::Medium)
@@ -339,7 +358,7 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
             .join("\n");
         let cancel = action_button(
             "simple-stop-cancel",
-            t!("editor.cancel"),
+            t!("UI3-editor.cancel"),
             BtnStyle::new(ButtonVariant::Default, Size::Small),
             cx.listener(|view, _, _, cx| {
                 view.simple_form.stop_plan = None;
@@ -348,7 +367,7 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
         );
         let confirm = action_button(
             "simple-stop-confirm",
-            t!("simple.stop_all"),
+            t!("UI2-lobby.stop_all"),
             BtnStyle::new(ButtonVariant::Primary, Size::Small),
             cx.listener(|view, _, _, cx| {
                 if let Some(plan) = view.simple_form.stop_plan.take() {
@@ -361,7 +380,7 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
         return FluentInfoBar::new(
             "simple-stop-plan",
             InfoSeverity::Warning,
-            t!("simple.stop_confirm", networks = networks),
+            t!("UI2-lobby.stop_confirm", networks = networks),
         )
         .actions([cancel, confirm])
         .render(cx);
@@ -369,7 +388,7 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
     let count = vm.other_running.len();
     let stop = action_button(
         "simple-stop-others",
-        t!("simple.stop_all"),
+        t!("UI2-lobby.stop_all"),
         BtnStyle::new(ButtonVariant::Default, Size::Small)
             .outline()
             .disabled(!vm.can_stop_other_networks),
@@ -385,7 +404,7 @@ fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) ->
     FluentInfoBar::new(
         "simple-other-networks",
         InfoSeverity::Informational,
-        t!("simple.others", count = count),
+        t!("UI2-lobby.others", count = count),
     )
     .actions([stop])
     .status()

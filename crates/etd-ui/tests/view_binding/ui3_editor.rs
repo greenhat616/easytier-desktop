@@ -1,0 +1,140 @@
+//! Network editor and its password control.
+use super::harness::{FakeInstaller, FakeTray, TestHarness, connected_store, make_entry};
+use etd_app::{SUGGESTED_LISTENERS, Secret, SecretInput, UserCommand};
+use etd_contract::v1::ManagementAccess;
+use etd_contract::{Desired, InstanceId, InstanceState, capability};
+use etd_ui::SecretMode;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, TestAppContext};
+
+#[gpui_kit::test]
+fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp(
+    cx: &mut TestAppContext,
+) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let existing = make_entry(
+        "exist",
+        "Existing Net",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    store.instances.insert(existing.id.clone(), existing);
+    harness.push_store(store, cx);
+    let _ = harness.drain_commands();
+
+    // 1. Create a new network: enter secret + apply suggested 11010 listeners.
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-new-network", cx);
+        window.click("editor-display-name", cx);
+        window.input("Mesh Alpha", cx);
+        window.click("editor-network-name", cx);
+        window.input("alpha-net", cx);
+        window.click("editor-network-secret", cx);
+        window.input("ephemeral-secret-99", cx);
+        window.click("btn-suggested-listeners", cx);
+        window.click("editor-submit-start", cx);
+    })
+    .unwrap();
+
+    let cmds = harness.drain_commands();
+    let applied = cmds.iter().find_map(|cmd| match cmd {
+        UserCommand::Apply(draft) => Some(draft.as_ref()),
+        _ => None,
+    });
+    let draft = applied.expect("expected Apply command");
+    assert_eq!(draft.spec.get().display_name, "Mesh Alpha");
+    assert_eq!(draft.spec.get().network_name, "alpha-net");
+    assert_eq!(draft.spec.get().network_secret, None);
+    assert_eq!(
+        draft.secret,
+        SecretInput::Set(Secret::new("ephemeral-secret-99"))
+    );
+    assert_eq!(draft.desired, Desired::Running);
+
+    let expected_listeners: Vec<String> = SUGGESTED_LISTENERS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    assert_eq!(draft.spec.get().listeners, expected_listeners);
+    assert!(
+        draft
+            .spec
+            .get()
+            .listeners
+            .iter()
+            .all(|uri| !uri.contains("faketcp")),
+        "faketcp must never be in suggested listeners"
+    );
+
+    // Secret input must be scrubbed immediately after submit.
+    cx.update(|cx| {
+        let secret_val = harness.view.read(cx).editor.network_secret.read(cx).value();
+        assert!(secret_val.is_empty(), "secret input was not cleared");
+    });
+
+    // 2. Edit existing instance with network_secret_set=true: defaults to Keep, empty input.
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-edit-exist", cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert_eq!(view.editor.secret_mode, SecretMode::Keep);
+        assert!(view.editor.network_secret.read(cx).value().is_empty());
+    });
+
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("editor-submit-save", cx);
+    })
+    .unwrap();
+
+    let edit_cmds = harness.drain_commands();
+    let edit_draft = edit_cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft.as_ref()),
+            _ => None,
+        })
+        .expect("expected Apply on edit");
+    assert_eq!(edit_draft.instance_id, InstanceId("exist".into()));
+    assert_eq!(edit_draft.secret, SecretInput::Keep);
+
+    // 3. Edit again and choose Clear Secret.
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-edit-exist", cx);
+        window.click("secret-mode-clear", cx);
+        window.click("editor-submit-save", cx);
+    })
+    .unwrap();
+
+    let clear_cmds = harness.drain_commands();
+    let clear_draft = clear_cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft.as_ref()),
+            _ => None,
+        })
+        .expect("expected Apply on clear");
+    assert_eq!(clear_draft.secret, SecretInput::Clear);
+}
+
+#[test]
+fn icon_asset_source_serves_eye_svg() {
+    use gpui_kit::AssetSource as _;
+
+    let bytes = etd_ui::assets::FluentAssets
+        .load("icons/eye.svg")
+        .expect("asset source should not error")
+        .expect("icons/eye.svg must be embedded for Input::mask_toggle()");
+    let svg = std::str::from_utf8(&bytes).expect("icons/eye.svg should be valid UTF-8");
+    assert!(
+        svg.contains("<svg"),
+        "expected SVG markup for icons/eye.svg"
+    );
+}

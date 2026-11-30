@@ -85,14 +85,14 @@ fn render_instance_list(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
             div()
                 .id("instance-list-empty")
                 .test_support()
-                .aria_label(t!("network.no_instances_configured"))
+                .aria_label(t!("UI3-detail.network.no_instances_configured"))
                 .p_4()
                 .rounded_md()
                 .border_1()
                 .border_color(border)
                 .text_sm()
                 .text_color(muted_fg)
-                .child(t!("network.empty_help"))
+                .child(t!("UI3-detail.network.empty_help"))
                 .into_any_element(),
         );
     } else {
@@ -139,7 +139,7 @@ fn render_saved_profiles(profiles: &[Profile], cx: &mut Context<MainView>) -> An
                 .text_xs()
                 .font_semibold()
                 .text_color(muted_fg)
-                .child(t!("network.saved_profiles_not_on_host")),
+                .child(t!("UI3-detail.network.saved_profiles_not_on_host")),
         )
         .children(rows)
         .into_any_element()
@@ -161,7 +161,7 @@ fn render_profile_row(profile: &Profile, cx: &mut Context<MainView>) -> AnyEleme
 
     let load_btn = action_button(
         SharedString::from(format!("btn-load-profile-{}", profile.instance_id.0)),
-        t!("network.edit_apply"),
+        t!("UI3-detail.network.edit_apply"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(move |this, _, window, cx| {
             this.open_edit_editor(profile_id.clone(), &profile_spec, window, cx);
@@ -169,7 +169,7 @@ fn render_profile_row(profile: &Profile, cx: &mut Context<MainView>) -> AnyEleme
     );
     let del_btn = action_button(
         SharedString::from(format!("btn-delete-profile-{}", profile.instance_id.0)),
-        t!("network.delete"),
+        t!("UI3-detail.network.delete"),
         BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
         cx.listener(move |this, _, _, _| {
             this.controller
@@ -272,7 +272,7 @@ fn render_instance_card(
         .id(SharedString::from(format!("instance-row-{}", id.0)))
         .test_support()
         .aria_label(SharedString::from(t!(
-            "network.row_summary",
+            "UI3-detail.network.row_summary",
             display_name = display_name,
             cond_label = cond_label
         )))
@@ -296,7 +296,7 @@ fn render_instance_card(
         );
 
     if is_simple {
-        card = card.child(div().text_xs().child(t!("simple.mode")));
+        card = card.child(div().text_xs().child(t!("UI2-settings.mode")));
     }
     if let Some(detail) = render_card_status_detail(entry, cx) {
         card = card.child(detail);
@@ -319,7 +319,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
                 .map(crate::i18n::host::notice)
                 .unwrap_or_else(|| {
                     Diagnostic::new(
-                        t!("network.start_deferred"),
+                        t!("UI3-detail.network.start_deferred"),
                         entry.status.as_ref().map_or("", |s| s.message.as_str()),
                     )
                 });
@@ -336,7 +336,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
         }
         InstanceCondition::GaveUp => {
             let attempts = entry.status.as_ref().map_or(0, |s| s.restart_attempt);
-            let detail = t!("network.breaker_tripped", attempts = attempts);
+            let detail = t!("UI3-detail.network.breaker_tripped", attempts = attempts);
             Some(
                 div()
                     .id(SharedString::from(format!("gave-up-detail-{}", id.0)))
@@ -352,7 +352,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
             div()
                 .text_xs()
                 .text_color(danger)
-                .child(t!("network.retry_stop_hint"))
+                .child(t!("UI3-detail.network.retry_stop_hint"))
                 .into_any_element(),
         ),
         _ => entry
@@ -363,7 +363,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
                 FluentInfoBar::new(
                     SharedString::from(format!("status-detail-{}", id.0)),
                     InfoSeverity::Informational,
-                    t!("network.status_updated"),
+                    t!("UI3-detail.network.status_updated"),
                 )
                 .details(Some(s.message.clone()))
                 .status()
@@ -382,7 +382,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let start_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-start-{}", id.0)),
-                t!("network.start"),
+                t!("UI3-detail.network.start"),
                 BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller.send_command(UserCommand::SetDesired {
@@ -400,7 +400,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let stop_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-stop-{}", id.0)),
-                t!("network.stop"),
+                t!("UI3-detail.network.stop"),
                 BtnStyle::new(ButtonVariant::Secondary, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller.send_command(UserCommand::SetDesired {
@@ -414,7 +414,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let retry_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-start-{}", id.0)),
-                t!("network.retry_start"),
+                t!("UI3-detail.network.retry_start"),
                 BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -426,7 +426,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let retry_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-confirm-{}", id.0)),
-                t!("network.retry_confirm"),
+                t!("UI3-detail.network.retry_confirm"),
                 BtnStyle::new(ButtonVariant::Danger, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -438,7 +438,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let reclaim_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-reclaim-{}", id.0)),
-                t!("network.retry_cleanup"),
+                t!("UI3-detail.network.retry_cleanup"),
                 BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -447,7 +447,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             ));
             btns.push(action_button(
                 SharedString::from(format!("btn-open-reclaim-{}", id.0)),
-                t!("network.view_report"),
+                t!("UI3-detail.network.view_report"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
                 cx.listener(|this, _, _, cx| {
                     this.controller.select_section(Section::Reclaim, cx);
@@ -461,7 +461,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
         let edit_id = id.clone();
         btns.push(action_button(
             SharedString::from(format!("btn-edit-{}", id.0)),
-            t!("network.edit"),
+            t!("UI3-detail.network.edit"),
             BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
             cx.listener(move |this, _, window, cx| {
                 this.open_edit_editor(edit_id.clone(), &spec, window, cx);
@@ -472,7 +472,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
     let remove_id = id.clone();
     btns.push(action_button(
         SharedString::from(format!("btn-remove-{}", id.0)),
-        t!("network.remove"),
+        t!("UI3-detail.network.remove"),
         BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
         cx.listener(move |this, _, _, _| {
             this.controller.send_command(UserCommand::Remove {
@@ -501,11 +501,11 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
             return div()
                 .id("detail-empty")
                 .test_support()
-                .aria_label(t!("network.select_instance"))
+                .aria_label(t!("UI3-detail.network.select_instance"))
                 .p_6()
                 .text_sm()
                 .text_color(muted_fg)
-                .child(t!("network.select_hint"))
+                .child(t!("UI3-detail.network.select_hint"))
                 .into_any_element();
         };
         let Some(entry) = store.instance(selected_id).cloned() else {
@@ -514,7 +514,7 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                 .p_6()
                 .text_sm()
                 .text_color(muted_fg)
-                .child(t!("network.instance_gone"))
+                .child(t!("UI3-detail.network.instance_gone"))
                 .into_any_element();
         };
         (
@@ -552,12 +552,10 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                         .font_semibold()
                         .child(selected_entry.display_name().to_owned()),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted_fg)
-                        .child(t!("network.instance_id", id = selected_entry.id.0)),
-                ),
+                .child(div().text_xs().text_color(muted_fg).child(t!(
+                    "UI3-detail.network.instance_id",
+                    id = selected_entry.id.0
+                ))),
         )
         .child(tabs)
         .child(body)
@@ -582,7 +580,7 @@ fn render_detail_tabs(
 
     let mut btns = vec![action_button(
         "tab-overview",
-        t!("network.overview"),
+        t!("UI3-detail.network.overview"),
         BtnStyle::new(variant_for(DetailTab::Overview), Size::Small),
         cx.listener(|this, _, _, cx| {
             this.controller.select_detail_tab(DetailTab::Overview, cx);
@@ -592,7 +590,7 @@ fn render_detail_tabs(
     if has_nodes {
         btns.push(action_button(
             "tab-nodes",
-            t!("network.nodes"),
+            t!("UI3-detail.network.nodes"),
             BtnStyle::new(variant_for(DetailTab::Nodes), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Nodes, cx);
@@ -602,7 +600,7 @@ fn render_detail_tabs(
     if has_routes {
         btns.push(action_button(
             "tab-routes",
-            t!("network.routes"),
+            t!("UI3-detail.network.routes"),
             BtnStyle::new(variant_for(DetailTab::Routes), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Routes, cx);
@@ -612,7 +610,7 @@ fn render_detail_tabs(
     if has_traffic {
         btns.push(action_button(
             "tab-traffic",
-            t!("network.traffic"),
+            t!("UI3-detail.network.traffic"),
             BtnStyle::new(variant_for(DetailTab::Traffic), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Traffic, cx);
@@ -635,7 +633,7 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
     let desired = match entry.desired_state() {
         Desired::Stopped => t!("state.stopped"),
         Desired::Running => t!("state.running"),
-        Desired::Unspecified => t!("network.unspecified"),
+        Desired::Unspecified => t!("UI3-detail.network.unspecified"),
     };
     let epoch = entry.status.as_ref().map_or(0, |s| s.epoch);
     let iface = entry
@@ -660,41 +658,41 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
         .status
         .as_ref()
         .map(|s| match s.management() {
-            ManagementAccess::Available => t!("network.available"),
-            ManagementAccess::Pending => t!("network.pending"),
-            ManagementAccess::DenyAll => t!("network.deny_all"),
-            ManagementAccess::LifecycleOnly => t!("network.lifecycle_only"),
-            _ => t!("network.unspecified"),
+            ManagementAccess::Available => t!("UI3-detail.network.available"),
+            ManagementAccess::Pending => t!("UI3-detail.network.pending"),
+            ManagementAccess::DenyAll => t!("UI3-detail.network.deny_all"),
+            ManagementAccess::LifecycleOnly => t!("UI3-detail.network.lifecycle_only"),
+            _ => t!("UI3-detail.network.unspecified"),
         })
         .unwrap_or("—");
 
     let mut rows = vec![
-        kv_row(t!("network.state"), condition, cx),
-        kv_row(t!("network.desired"), desired, cx),
-        kv_row(t!("network.epoch"), &epoch.to_string(), cx),
-        kv_row(t!("network.interface"), iface, cx),
-        kv_row(t!("network.addresses"), &addrs, cx),
-        kv_row(t!("network.core_version"), core_ver, cx),
-        kv_row(t!("network.management_access"), mgmt, cx),
+        kv_row(t!("UI3-detail.network.state"), condition, cx),
+        kv_row(t!("UI3-detail.network.desired"), desired, cx),
+        kv_row(t!("UI3-detail.network.epoch"), &epoch.to_string(), cx),
+        kv_row(t!("UI3-detail.network.interface"), iface, cx),
+        kv_row(t!("UI3-detail.network.addresses"), &addrs, cx),
+        kv_row(t!("UI3-detail.network.core_version"), core_ver, cx),
+        kv_row(t!("UI3-detail.network.management_access"), mgmt, cx),
     ];
 
     if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) {
         rows.push(kv_row(
-            t!("editor.network_name_label"),
+            t!("UI3-editor.network_name_label"),
             &spec.network_name,
             cx,
         ));
         rows.push(kv_row(
-            t!("editor.network_secret"),
+            t!("UI3-editor.network_secret"),
             if spec.network_secret_set {
-                t!("network.secret_configured")
+                t!("UI3-detail.network.secret_configured")
             } else {
-                t!("network.none")
+                t!("UI3-detail.network.none")
             },
             cx,
         ));
         rows.push(kv_row(
-            t!("editor.peers"),
+            t!("UI3-editor.peers"),
             &if spec.peers.is_empty() {
                 "—".to_owned()
             } else {
@@ -703,11 +701,11 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
             cx,
         ));
         rows.push(kv_row(
-            t!("editor.listeners"),
+            t!("UI3-editor.listeners"),
             &if spec.no_listener {
-                t!("network.disabled").to_owned()
+                t!("UI3-detail.network.disabled").to_owned()
             } else if spec.listeners.is_empty() {
-                t!("network.dial_out_only").to_owned()
+                t!("UI3-detail.network.dial_out_only").to_owned()
             } else {
                 spec.listeners.join(t!("host.list_separator"))
             },
@@ -723,7 +721,7 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
                 InfoSeverity::Informational,
                 diagnostic.summary,
             )
-            .title(t!("network.latest_notice"))
+            .title(t!("UI3-detail.network.latest_notice"))
             .details(diagnostic.details)
             .status()
             .render(cx),
@@ -734,7 +732,7 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
         .id("page-overview")
         .test_support()
         .aria_label(SharedString::from(t!(
-            "network.overview_summary",
+            "UI3-detail.network.overview_summary",
             condition = condition,
             desired = desired
         )))
@@ -762,15 +760,15 @@ fn render_management_unavailable(
         .as_ref()
         .map(|s| match s.management() {
             ManagementAccess::DenyAll => {
-                t!("network.management_denied")
+                t!("UI3-detail.network.management_denied")
             }
             ManagementAccess::LifecycleOnly => {
-                t!("network.management_unsupported")
+                t!("UI3-detail.network.management_unsupported")
             }
-            ManagementAccess::Pending => t!("network.management_pending"),
-            _ => t!("network.management_unavailable"),
+            ManagementAccess::Pending => t!("UI3-detail.network.management_pending"),
+            _ => t!("UI3-detail.network.management_unavailable"),
         })
-        .unwrap_or(t!("network.management_unavailable"));
+        .unwrap_or(t!("UI3-detail.network.management_unavailable"));
     div()
         .id(page_id)
         .test_support()
@@ -821,7 +819,7 @@ fn render_nodes_page(
     let mut box_el = div()
         .id("page-nodes")
         .test_support()
-        .aria_label(t!("network.nodes_page"))
+        .aria_label(t!("UI3-detail.network.nodes_page"))
         .flex()
         .flex_col()
         .gap_2();
@@ -831,7 +829,10 @@ fn render_nodes_page(
             FluentInfoBar::new(
                 "nodes-query-error",
                 InfoSeverity::Error,
-                t!("network.nodes_query_error_err", err = err.summary),
+                t!(
+                    "UI3-detail.network.nodes_query_error_err",
+                    err = err.summary
+                ),
             )
             .details(err.details)
             .render(cx),
@@ -844,7 +845,7 @@ fn render_nodes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!("network.waiting_for_node_data")),
+                    .child(t!("UI3-detail.network.waiting_for_node_data")),
             );
         }
         Some([]) => {
@@ -852,7 +853,7 @@ fn render_nodes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!("network.no_peer_nodes_reported")),
+                    .child(t!("UI3-detail.network.no_peer_nodes_reported")),
             );
         }
         Some(list) => {
@@ -860,9 +861,13 @@ fn render_nodes_page(
                 let latency_ms = node.latency_us as f64 / 1000.0;
                 let loss_pct = node.loss_rate * 100.0;
                 let summary = t!(
-                    "network.node_summary",
+                    "UI3-detail.network.node_summary",
                     name = node.hostname,
-                    local = if node.is_self { t!("network.self") } else { "" },
+                    local = if node.is_self {
+                        t!("UI3-detail.network.self")
+                    } else {
+                        ""
+                    },
                     address = node.ipv4_cidr,
                     latency = format!("{latency_ms:.1}"),
                     loss = format!("{loss_pct:.1}"),
@@ -908,7 +913,7 @@ fn render_routes_page(
     let mut box_el = div()
         .id("page-routes")
         .test_support()
-        .aria_label(t!("network.routes_page"))
+        .aria_label(t!("UI3-detail.network.routes_page"))
         .flex()
         .flex_col()
         .gap_2();
@@ -918,7 +923,10 @@ fn render_routes_page(
             FluentInfoBar::new(
                 "routes-query-error",
                 InfoSeverity::Error,
-                t!("network.routes_query_error_err", err = err.summary),
+                t!(
+                    "UI3-detail.network.routes_query_error_err",
+                    err = err.summary
+                ),
             )
             .details(err.details)
             .render(cx),
@@ -931,7 +939,7 @@ fn render_routes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!("network.waiting_for_route_table")),
+                    .child(t!("UI3-detail.network.waiting_for_route_table")),
             );
         }
         Some([]) => {
@@ -939,14 +947,14 @@ fn render_routes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!("network.no_routes_reported")),
+                    .child(t!("UI3-detail.network.no_routes_reported")),
             );
         }
         Some(list) => {
             for route in list {
                 let latency_ms = route.path_latency_us as f64 / 1000.0;
                 let summary = t!(
-                    "network.route_summary",
+                    "UI3-detail.network.route_summary",
                     name = route.hostname,
                     address = route.ipv4_cidr,
                     hop = route.next_hop_peer_id,
@@ -997,7 +1005,7 @@ fn render_traffic_page(
     let mut box_el = div()
         .id("page-traffic")
         .test_support()
-        .aria_label(t!("network.traffic_page"))
+        .aria_label(t!("UI3-detail.network.traffic_page"))
         .flex()
         .flex_col()
         .gap_2();
@@ -1007,7 +1015,10 @@ fn render_traffic_page(
             FluentInfoBar::new(
                 "traffic-query-error",
                 InfoSeverity::Error,
-                t!("network.traffic_query_error_err", err = err.summary),
+                t!(
+                    "UI3-detail.network.traffic_query_error_err",
+                    err = err.summary
+                ),
             )
             .details(err.details)
             .render(cx),
@@ -1020,12 +1031,12 @@ fn render_traffic_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(t!("network.waiting_for_traffic_statistics")),
+                    .child(t!("UI3-detail.network.waiting_for_traffic_statistics")),
             );
         }
         Some(stats) => {
             let totals = t!(
-                "network.traffic_totals",
+                "UI3-detail.network.traffic_totals",
                 rx = format_bytes(stats.rx_bytes),
                 rx_packets = stats.rx_packets,
                 tx = format_bytes(stats.tx_bytes),
@@ -1047,7 +1058,7 @@ fn render_traffic_page(
             );
             for peer in &stats.peers {
                 let row = t!(
-                    "network.peer_traffic",
+                    "UI3-detail.network.peer_traffic",
                     peer = peer.peer_id,
                     rx = format_bytes(peer.rx_bytes),
                     tx = format_bytes(peer.tx_bytes)
@@ -1090,12 +1101,12 @@ fn format_bytes(bytes: u64) -> String {
     const GIB: f64 = MIB * 1024.0;
     let b = bytes as f64;
     if b >= GIB {
-        t!("network.gib", value = format!("{:.2}", b / GIB))
+        t!("UI3-detail.network.gib", value = format!("{:.2}", b / GIB))
     } else if b >= MIB {
-        t!("network.mib", value = format!("{:.2}", b / MIB))
+        t!("UI3-detail.network.mib", value = format!("{:.2}", b / MIB))
     } else if b >= KIB {
-        t!("network.kib", value = format!("{:.1}", b / KIB))
+        t!("UI3-detail.network.kib", value = format!("{:.1}", b / KIB))
     } else {
-        t!("network.bytes", bytes = bytes)
+        t!("UI3-detail.network.bytes", bytes = bytes)
     }
 }

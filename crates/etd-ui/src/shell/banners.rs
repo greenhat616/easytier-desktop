@@ -63,7 +63,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     HostMode::User => t!("host.user_host"),
                     HostMode::Service => t!("host.system_service"),
                     HostMode::ElevatedSession => t!("host.elevated_session"),
-                    _ => t!("network.unspecified"),
+                    _ => t!("UI3-detail.network.unspecified"),
                 }
             ),
             HostLink::LaunchFailed(_) => t!("host.launch_failed").to_owned(),
@@ -219,7 +219,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         upgrade_required,
         unverified_host,
         keep_window_notice,
-        profile_error,
         actionable_ops,
     ) = {
         let model = view.controller.model.read(cx);
@@ -262,7 +261,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             upgrade_required,
             store.unverified_host.clone(),
             model.keep_window_notice,
-            store.profile_error.clone(),
             actionable_ops,
         )
     };
@@ -272,6 +270,7 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     let host_choice = model.host_choice;
     let session_exited = model.store.session_host_exited;
     let cleaning = matches!(model.cleanup_status, Some(CleanupStatus::InProgress));
+    let profile_banner = render_profile_error(model.store.profile_error.as_deref(), cx);
     let cleanup_banner = match &model.cleanup_status {
         Some(CleanupStatus::Finished(result)) => Some(render_cleanup_result(result, cx)),
         _ => None,
@@ -341,15 +340,7 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if keep_window_notice {
         items.push(render_keep_window_banner(cx));
     }
-    if let Some(err) = profile_error {
-        items.push(render_simple_alert(
-            "banner-profile-error",
-            t!("host.profile_error").into(),
-            Some(err),
-            InfoSeverity::Warning,
-            cx,
-        ));
-    }
+    items.extend(profile_banner);
     if !actionable_ops.is_empty() {
         items.push(render_operations_bar(&actionable_ops, cx));
     }
@@ -368,6 +359,17 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         stack
     };
     stack.into_any_element()
+}
+
+pub(crate) fn render_profile_error(reason: Option<&str>, cx: &App) -> Option<AnyElement> {
+    let reason = reason?;
+    Some(render_simple_alert(
+        "banner-profile-error",
+        t!("host.profile_error").into(),
+        Some(reason.to_owned()),
+        InfoSeverity::Warning,
+        cx,
+    ))
 }
 
 #[inline(never)]

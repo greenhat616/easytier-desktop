@@ -28,38 +28,44 @@ fn sweep_summary(
         .and_then(|reason| firewall_detail(text, reason))
         .unwrap_or_default();
     let message = match reason {
-        Some("fw_unavailable") => t!("sweep.unavailable"),
-        Some("fw_service_stopped") => t!("sweep.service_stopped"),
-        Some("fw_check_interrupted") => t!("sweep.interrupted"),
+        Some("fw_unavailable") => t!("UI3-reclaim.sweep.unavailable"),
+        Some("fw_service_stopped") => t!("UI3-reclaim.sweep.service_stopped"),
+        Some("fw_check_interrupted") => t!("UI3-reclaim.sweep.interrupted"),
         Some("fw_powershell_failed") if detail.starts_with("the host ended PowerShell") => {
-            t!("sweep.powershell_stopped")
+            t!("UI3-reclaim.sweep.powershell_stopped")
         }
         Some("fw_powershell_failed") if detail.contains(" is not started: ") => {
-            t!("sweep.powershell_verification")
+            t!("UI3-reclaim.sweep.powershell_verification")
         }
-        Some("fw_powershell_failed") => t!("sweep.powershell_failed"),
-        Some("fw_timeout") if detail.contains("PowerShell") => t!("sweep.powershell_timeout"),
-        Some("fw_timeout") => t!("sweep.timeout"),
-        Some("fw_list_incomplete") => t!("sweep.incomplete"),
-        Some("fw_rule_damaged") => t!("sweep.damaged"),
-        Some("fw_rule_changed") => t!("sweep.changed"),
-        Some("fw_still_present") => t!("sweep.still_present"),
-        _ if component == Some("firewall") => t!("sweep.firewall"),
+        Some("fw_powershell_failed") => t!("UI3-reclaim.sweep.powershell_failed"),
+        Some("fw_timeout") if detail.contains("PowerShell") => {
+            t!("UI3-reclaim.sweep.powershell_timeout")
+        }
+        Some("fw_timeout") => t!("UI3-reclaim.sweep.timeout"),
+        Some("fw_list_incomplete") => t!("UI3-reclaim.sweep.incomplete"),
+        Some("fw_rule_damaged") => t!("UI3-reclaim.sweep.damaged"),
+        Some("fw_rule_changed") => t!("UI3-reclaim.sweep.changed"),
+        Some("fw_still_present") => t!("UI3-reclaim.sweep.still_present"),
+        _ if component == Some("firewall") => t!("UI3-reclaim.sweep.firewall"),
         _ => {
             let part = match component {
-                Some("interfaces") => t!("sweep.interfaces"),
-                Some("profiles") => t!("sweep.profiles"),
-                Some("drivers") => t!("sweep.drivers"),
-                Some("wfp") => t!("sweep.wfp"),
-                Some("magic") => t!("sweep.magic"),
-                Some("registry_rows") => t!("sweep.registry"),
-                _ => return t!("sweep.unknown").to_owned(),
+                Some("interfaces") => t!("UI3-reclaim.sweep.interfaces"),
+                Some("profiles") => t!("UI3-reclaim.sweep.profiles"),
+                Some("drivers") => t!("UI3-reclaim.sweep.drivers"),
+                Some("wfp") => t!("UI3-reclaim.sweep.wfp"),
+                Some("magic") => t!("UI3-reclaim.sweep.magic"),
+                Some("registry_rows") => t!("UI3-reclaim.sweep.registry"),
+                _ => return t!("UI3-reclaim.sweep.unknown").to_owned(),
             };
-            return t!("sweep.part", part = part);
+            return t!("UI3-reclaim.sweep.part", part = part);
         }
     };
     match build {
-        Some(build) => t!("sweep.on_build", summary = message, build = build),
+        Some(build) => t!(
+            "UI3-reclaim.sweep.on_build",
+            summary = message,
+            build = build
+        ),
         None => message.to_owned(),
     }
 }
@@ -103,7 +109,10 @@ fn cleanup_details(left: &LeftInPlace, firewall_fallback: Option<&str>) -> Vec<S
         const PREFIX: &str =
             "Firewall rules were handled through PowerShell on this Windows version: ";
         lines.push(match line.strip_prefix(PREFIX) {
-            Some(description) => t!("sweep.powershell_used", description = description),
+            Some(description) => t!(
+                "UI3-reclaim.sweep.powershell_used",
+                description = description
+            ),
             None => line.to_owned(),
         });
     }

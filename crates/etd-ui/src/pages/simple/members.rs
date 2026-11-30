@@ -1,5 +1,5 @@
 //! The room's member list, shared by the lobby and its optional floating window.
-use std::{collections::BTreeSet, net::Ipv4Addr, rc::Rc, time::Instant};
+use std::{collections::BTreeSet, rc::Rc, time::Instant};
 
 use etd_app::simple::vm::MembersState;
 use etd_contract::v1::{ManagementAccess, Node};
@@ -20,6 +20,7 @@ use crate::{
         theme_transition::{self, Arrival, DELETE_FADE, Move, leaving_opacity},
         ui::{FluentInfoBar, InfoSeverity},
     },
+    vm::simple::other_member_ipv4,
 };
 
 pub(crate) fn open(controller: UiController, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
@@ -53,8 +54,8 @@ fn title(model: &UiModel) -> String {
         .map(|spec| spec.network_name.as_str())
         .filter(|name| !name.is_empty());
     match room {
-        Some(room) => t!("members.room_title", room = room),
-        None => t!("members.title").to_owned(),
+        Some(room) => t!("UI3-detail.members.room_title", room = room),
+        None => t!("UI3-detail.members.title").to_owned(),
     }
 }
 
@@ -108,7 +109,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
     let panel = div()
         .id("simple-members-list")
         .test_support()
-        .aria_label(t!("members.title"))
+        .aria_label(t!("UI3-detail.members.title"))
         .w_full()
         .min_w_0()
         .flex()
@@ -119,7 +120,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
             FluentInfoBar::new(
                 "simple-members-stale",
                 InfoSeverity::Warning,
-                t!("members.stale"),
+                t!("UI3-detail.members.stale"),
             )
             .status()
             .render(cx),
@@ -151,12 +152,12 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                     .min_w_0()
                     .text_base()
                     .font_semibold()
-                    .child(t!("members.my_ip", ip = ip)),
+                    .child(t!("UI3-detail.members.my_ip", ip = ip)),
             )
             .child(copy_button_with(
                 "simple-members-copy-ip",
-                t!("members.copy_ip"),
-                t!("members.copied"),
+                t!("UI3-detail.members.copy_ip"),
+                t!("UI3-detail.members.copied"),
                 move |cx| {
                     copyable_ip(entity.read(cx), &selected)
                         .filter(|current| *current == ip)
@@ -172,7 +173,24 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                 .map_or("", |id| id.as_str())
                 .to_owned()
                 .into();
-            return panel.child(MemberRows { room, nodes }).into_any_element();
+            let show_join_hint = model
+                .empty_members_since
+                .as_ref()
+                .is_some_and(|(id, since)| {
+                    Some(id) == model.simple_instance.as_ref()
+                        && cx
+                            .background_executor()
+                            .now()
+                            .saturating_duration_since(*since)
+                            >= std::time::Duration::from_secs(15)
+                });
+            return panel
+                .child(MemberRows {
+                    room,
+                    nodes,
+                    show_join_hint,
+                })
+                .into_any_element();
         }
         MembersState::Failed(error) => {
             let diagnostic = crate::i18n::host::failure(&error);
@@ -183,15 +201,15 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                         InfoSeverity::Error,
                         diagnostic.summary,
                     )
-                    .title(t!("members.failed"))
+                    .title(t!("UI3-detail.members.failed"))
                     .details(diagnostic.details)
                     .render(cx),
                 )
                 .into_any_element();
         }
-        MembersState::Disconnected => t!("members.disconnected"),
-        MembersState::Unsupported => t!("members.unsupported"),
-        MembersState::Pending => t!("members.pending"),
+        MembersState::Disconnected => t!("UI3-detail.members.disconnected"),
+        MembersState::Unsupported => t!("UI3-detail.members.unsupported"),
+        MembersState::Pending => t!("UI3-detail.members.pending"),
         MembersState::Unavailable => match model
             .simple_instance
             .as_ref()
@@ -199,30 +217,27 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
             .and_then(|entry| entry.status.as_ref())
             .map(|status| status.management())
         {
-            Some(ManagementAccess::DenyAll) => t!("members.denied"),
-            Some(ManagementAccess::LifecycleOnly) => t!("members.lifecycle_only"),
-            _ => t!("members.unavailable"),
+            Some(ManagementAccess::DenyAll) => t!("UI3-detail.members.denied"),
+            Some(ManagementAccess::LifecycleOnly) => t!("UI3-detail.members.lifecycle_only"),
+            _ => t!("UI3-detail.members.unavailable"),
         },
-        MembersState::Loading => t!("members.loading"),
+        MembersState::Loading => t!("UI3-detail.members.loading"),
     };
     panel
         .child(
             FluentInfoBar::new("simple-members-empty", InfoSeverity::Informational, message)
-                .title(t!("members.title"))
+                .title(t!("UI3-detail.members.title"))
                 .status()
                 .render(cx),
         )
         .into_any_element()
 }
 
-fn ipv4(node: &Node) -> Option<Ipv4Addr> {
-    node.ipv4_cidr.split('/').next()?.parse().ok()
-}
-
 #[derive(IntoElement)]
 struct MemberRows {
     room: SharedString,
     nodes: Vec<Node>,
+    show_join_hint: bool,
 }
 
 struct MemberRow {
@@ -299,23 +314,37 @@ impl gpui_kit::RenderOnce for MemberRows {
             |_, _| MemberMotion::new(),
         );
         self.nodes.retain(|node| !node.is_self);
-        let count = self.nodes.len();
+        let count = self.nodes.iter().filter_map(other_member_ipv4).count();
         let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
         motion.update(cx, |motion, _| motion.update(self.nodes, now, reduced));
         let motion = motion.read(cx);
+        let heading = t!("UI3-detail.members.online", count = count);
         let mut rows = div().w_full().min_w_0().flex().flex_col().gap_2().child(
             div()
+                .id("simple-members-count")
+                .test_support()
+                .aria_label(heading.clone())
                 .text_base()
                 .font_semibold()
-                .child(t!("members.online", count = count)),
+                .child(heading),
         );
-        if motion.rows.is_empty() {
+        if count == 0 {
+            let (id, message) = if self.show_join_hint {
+                (
+                    "simple-members-join-hint",
+                    t!("UI3-detail.members.check_room"),
+                )
+            } else {
+                ("simple-members-waiting", t!("UI3-detail.members.no_peers"))
+            };
             rows = rows.child(
                 div()
+                    .id(id)
+                    .test_support()
                     .text_sm()
                     .text_color(crate::theme::text_secondary(cx))
-                    .child(t!("members.no_peers")),
+                    .child(message),
             );
         }
         for row in &motion.rows {
@@ -344,22 +373,24 @@ impl gpui_kit::RenderOnce for MemberRows {
 #[inline(never)]
 fn member_row(node: &Node, cx: &App) -> AnyElement {
     let name = if node.hostname.trim().is_empty() {
-        t!("members.peer", id = node.peer_id)
+        t!("UI3-detail.members.peer", id = node.peer_id)
     } else {
         node.hostname.clone()
     };
-    let address =
-        ipv4(node).map_or_else(|| t!("members.no_address").to_owned(), |ip| ip.to_string());
+    let address = other_member_ipv4(node).map_or_else(
+        || t!("UI3-detail.members.no_address").to_owned(),
+        |ip| ip.to_string(),
+    );
     let mut metrics = Vec::new();
     if node.latency_us != 0 {
         metrics.push(t!(
-            "members.latency",
+            "UI3-detail.members.latency",
             ms = format!("{:.1}", f64::from(node.latency_us) / 1000.)
         ));
     }
     match node.cost {
-        1 => metrics.push(t!("members.direct").to_owned()),
-        2.. => metrics.push(t!("members.relay").to_owned()),
+        1 => metrics.push(t!("UI3-detail.members.direct").to_owned()),
+        2.. => metrics.push(t!("UI3-detail.members.relay").to_owned()),
         _ => {}
     }
     // Route-only peers carry no per-link statistics. A default zero on those
@@ -367,7 +398,7 @@ fn member_row(node: &Node, cx: &App) -> AnyElement {
     if (node.loss_rate != 0.0 || !node.tunnels.is_empty()) && (0.0..=1.0).contains(&node.loss_rate)
     {
         metrics.push(t!(
-            "members.loss",
+            "UI3-detail.members.loss",
             percent = format!("{:.1}", node.loss_rate * 100.)
         ));
     }
@@ -430,6 +461,7 @@ mod tests {
             MemberRows {
                 room: "test-room".into(),
                 nodes,
+                show_join_hint: false,
             }
         }
     }

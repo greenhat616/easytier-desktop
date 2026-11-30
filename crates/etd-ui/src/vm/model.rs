@@ -1,18 +1,13 @@
 //! Reactive GPUI UI model wrapping [`etd_app::StateStore`] plus view-only
 //! selection/navigation state. Never holds a network secret.
 
-use crate::i18n::t;
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use etd_app::{
-    HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind, StateStore,
+    StateStore,
     launcher_session::{HostChoice, UiElevation},
 };
-use etd_contract::{
-    CandidateDecision, HostMode, InstanceId, QueryKind, capability,
-    v1::{CandidateAction, ReclaimStatus},
-};
+use etd_contract::{InstanceId, v1::CandidateAction};
 
 /// Top-level workspace section shown in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,26 +26,6 @@ pub enum DetailTab {
     Nodes,
     Routes,
     Traffic,
-}
-
-impl DetailTab {
-    pub fn required_capability(self) -> Option<&'static str> {
-        match self {
-            Self::Overview => None,
-            Self::Nodes => Some(capability::QUERY_NODES),
-            Self::Routes => Some(capability::QUERY_ROUTES),
-            Self::Traffic => Some(capability::QUERY_TRAFFIC),
-        }
-    }
-
-    pub fn query_kind(self) -> Option<QueryKind> {
-        match self {
-            Self::Overview => None,
-            Self::Nodes => Some(QueryKind::Nodes),
-            Self::Routes => Some(QueryKind::Routes),
-            Self::Traffic => Some(QueryKind::Traffic),
-        }
-    }
 }
 
 /// Progress of an in-app service installation attempt.
@@ -82,6 +57,8 @@ pub struct UiModel {
     pub choosing_privilege: bool,
     pub simple_settings: bool,
     pub simple_instance: Option<InstanceId>,
+    /// First consecutive successful members sample with no other peers, shared by both views.
+    pub(crate) empty_members_since: Option<(InstanceId, std::time::Instant)>,
     /// Resolve the initial simple-mode choice against one synchronized snapshot.
     /// A later deletion must not silently put a different network under simple control.
     pub(crate) pick_on_entry: bool,
@@ -116,6 +93,7 @@ impl UiModel {
             choosing_privilege: false,
             simple_settings: false,
             simple_instance: None,
+            empty_members_since: None,
             pick_on_entry: true,
             service_installed: false,
             language: Default::default(),
@@ -139,90 +117,7 @@ impl UiModel {
     pub fn apply_store(&mut self, store: StateStore) {
         self.store = store;
 
-        // Keep selected instance valid; auto-select first instance if none selected.
-        if let Some(selected) = &self.selected_instance
-            && !self.store.instances.contains_key(selected)
-        {
-            self.selected_instance = None;
-        }
-        if self.selected_instance.is_none() {
-            self.selected_instance = self.store.instances.keys().next().cloned();
-        }
-
-        // If the host no longer advertises the capability for the active detail tab,
-        // fall back to Overview immediately.
-        if let Some(cap) = self.detail_tab.required_capability()
-            && !self.store.has_capability(cap)
-        {
-            self.detail_tab = DetailTab::Overview;
-        }
-
-        // Drop candidate decisions for items that are no longer in the report.
-        let mut live_ids: BTreeSet<&str> = self
-            .store
-            .reclaim
-            .candidates
-            .iter()
-            .map(|c| c.candidate_id.as_str())
-            .collect();
-        live_ids.extend(
-            self.store
-                .reclaim
-                .conflicts
-                .iter()
-                .filter(|c| !c.conflict_id.is_empty())
-                .map(|c| c.conflict_id.as_str()),
-        );
-        self.candidate_decisions
-            .retain(|id, _| live_ids.contains(id.as_str()));
-    }
-
-    pub(crate) fn simple_host(&self) -> Option<HostMode> {
-        etd_app::simple::vm::simple_host_mode(&self.store, self.service_installed, self.host_choice)
-    }
-
-    pub(crate) fn session_disconnect_required(&self) -> bool {
-        self.simple_host() == Some(HostMode::ElevatedSession)
-            || self
-                .store
-                .negotiated
-                .as_ref()
-                .is_some_and(|n| n.host_mode == HostMode::ElevatedSession)
-    }
-
-    pub(crate) fn needs_service_selection(&self) -> bool {
-        self.pick_on_entry && self.simple_instance.is_none() && self.service_installed
-    }
-
-    pub(crate) fn simple_vm(&self) -> etd_app::simple::vm::SimpleVm {
-        use etd_app::simple::vm::{SimpleAction, SimpleBanner, SimplePhase, SimpleVm};
-        let mut vm = SimpleVm::derive(
-            &self.store,
-            self.simple_instance.as_ref(),
-            self.simple_host(),
-        );
-        if self.needs_service_selection()
-            && vm.banner.is_none()
-            && matches!(
-                self.store.link,
-                HostLink::Idle | HostLink::NoHost | HostLink::Closed
-            )
-        {
-            vm.action = SimpleAction::None;
-            vm.phase = SimplePhase::Connecting;
-            vm.banner = Some(SimpleBanner::HostPending);
-        }
-        vm
-    }
-
-    /// Instances currently in `CUT_UNCONFIRMED` (stop not yet durable).
-    pub fn cut_unconfirmed_instances(&self) -> Vec<(InstanceId, String)> {
-        self.store
-            .instances
-            .values()
-            .filter(|entry| entry.needs_stop_confirm())
-            .map(|entry| (entry.id.clone(), entry.display_name().to_owned()))
-            .collect()
+        self.reconcile_pro_selection();
     }
 
     /// The elevated session form can be offered: Windows, an administrator
@@ -232,91 +127,5 @@ impl UiModel {
             self.ui_elevation,
             Some(UiElevation::Limited | UiElevation::Elevated)
         )
-    }
-
-    /// Whether the current launch failure indicates the system service is not installed.
-    pub fn is_service_not_installed(&self) -> bool {
-        matches!(
-            &self.store.link,
-            HostLink::LaunchFailed(LaunchFailure {
-                kind: LaunchFailureKind::NotInstalled,
-                ..
-            })
-        )
-    }
-
-    /// Whether a user-mode host launch was refused because the process is elevated.
-    pub fn is_elevated_user_host_refused(&self) -> bool {
-        let failure_is_elevated_refusal = |failure: &LaunchFailure| {
-            let msg = failure.message.to_ascii_lowercase();
-            let mentions_elevated = msg.contains("elevated")
-                || msg.contains("administrator")
-                || msg.contains("system service");
-            failure.mode == Some(HostMode::User) && (self.is_elevated || mentions_elevated)
-        };
-
-        matches!(&self.store.link, HostLink::LaunchFailed(f) if failure_is_elevated_refusal(f))
-            || self
-                .store
-                .relaunch_failure
-                .as_ref()
-                .is_some_and(failure_is_elevated_refusal)
-    }
-
-    /// Number of actionable items in the reclaim report (candidates + conflicts +
-    /// quarantined/awaiting instances).
-    pub fn reclaim_attention_count(&self) -> usize {
-        let quarantined = self
-            .store
-            .reclaim
-            .instances
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.status(),
-                    ReclaimStatus::Quarantined | ReclaimStatus::AwaitingConfirmation
-                )
-            })
-            .count();
-        self.store.reclaim.candidates.len() + self.store.reclaim.conflicts.len() + quarantined
-    }
-
-    /// Records a per-item decision for a candidate (`Delete` or `Keep`).
-    pub fn set_candidate_decision(&mut self, candidate_id: String, action: CandidateAction) {
-        if self.candidate_decisions.get(&candidate_id) == Some(&action) {
-            self.candidate_decisions.remove(&candidate_id);
-        } else {
-            self.candidate_decisions.insert(candidate_id, action);
-        }
-    }
-
-    /// Builds the `ResolveCandidates` payload for all explicitly decided items.
-    pub fn take_candidate_decisions(&mut self) -> Vec<CandidateDecision> {
-        let mut decisions = Vec::new();
-        for (id, action) in std::mem::take(&mut self.candidate_decisions) {
-            decisions.push(CandidateDecision {
-                candidate_id: id,
-                action: action as i32,
-            });
-        }
-        decisions
-    }
-
-    /// Human-readable label for an [`InstanceCondition`].
-    pub fn condition_label(condition: InstanceCondition) -> &'static str {
-        match condition {
-            InstanceCondition::Unknown => t!("state.unknown"),
-            InstanceCondition::Stopped => t!("state.stopped"),
-            InstanceCondition::Starting => t!("state.starting"),
-            InstanceCondition::RunningBasic => t!("state.running_basic"),
-            InstanceCondition::Running => t!("state.running"),
-            InstanceCondition::Stopping => t!("state.stopping"),
-            InstanceCondition::Reclaiming => t!("state.reclaiming"),
-            InstanceCondition::Backoff => t!("state.backoff"),
-            InstanceCondition::GaveUp => t!("state.gave_up"),
-            InstanceCondition::Quarantined => t!("reclaim.quarantined"),
-            InstanceCondition::CutUnconfirmed => t!("state.cut_unconfirmed"),
-            InstanceCondition::Waiting => t!("state.waiting"),
-        }
     }
 }

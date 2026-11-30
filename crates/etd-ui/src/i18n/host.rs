@@ -83,16 +83,16 @@ pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
 }
 fn feature(name: &str) -> &str {
     match name {
-        "no_tun" => t!("editor.no_tun"),
-        "magic_dns" | "windows.magic_dns" => t!("editor.enable_magic_dns"),
-        "peers" => t!("editor.peers"),
-        "listeners" => t!("editor.listeners"),
-        "proxy_cidrs" => t!("editor.proxy_cidrs"),
-        "exit_nodes" => t!("editor.exit_nodes"),
-        "enable_exit_node" => t!("editor.act_as_exit_node"),
-        "socks5_port" => t!("editor.socks5_port"),
-        "port_forwards" => t!("network.port_forwards"),
-        "public_ipv6_provider" => t!("network.public_ipv6_provider"),
+        "no_tun" => t!("UI3-editor.no_tun"),
+        "magic_dns" | "windows.magic_dns" => t!("UI3-editor.enable_magic_dns"),
+        "peers" => t!("UI3-editor.peers"),
+        "listeners" => t!("UI3-editor.listeners"),
+        "proxy_cidrs" => t!("UI3-editor.proxy_cidrs"),
+        "exit_nodes" => t!("UI3-editor.exit_nodes"),
+        "enable_exit_node" => t!("UI3-editor.act_as_exit_node"),
+        "socks5_port" => t!("UI3-editor.socks5_port"),
+        "port_forwards" => t!("UI3-detail.network.port_forwards"),
+        "public_ipv6_provider" => t!("UI3-detail.network.public_ipv6_provider"),
         _ => name,
     }
 }
@@ -159,7 +159,7 @@ pub(crate) fn notice(notice: &Notice) -> Diagnostic {
         notice.message.clone()
     } else {
         t!(
-            "network.coded_detail",
+            "UI3-detail.network.coded_detail",
             code = notice.code,
             message = notice.message
         )

@@ -130,14 +130,14 @@ impl DemoState {
             slider,
             slider_disabled,
             number,
-            last: t!("network.none").into(),
+            last: t!("UI3-detail.network.none").into(),
             context_at: None,
             submenu: false,
             show_hidden: true,
             sort: 0,
             preview: false,
             dialog_open: false,
-            dialog_result: t!("network.none").into(),
+            dialog_result: t!("UI3-detail.network.none").into(),
             tip_open: false,
             nav_selected: 0,
             nav_prev: 0,
@@ -506,7 +506,7 @@ pub(super) fn basic_input_page(
     );
     let toggle_disabled = toggle_button(
         "basic-toggle-disabled",
-        t!("network.disabled"),
+        t!("UI3-detail.network.disabled"),
         true,
         true,
         |_, _, _| {},
@@ -661,7 +661,7 @@ pub(super) fn basic_input_page(
     );
     let radios_disabled = fluent_radio_group(
         "basic-radio-disabled",
-        t!("network.disabled"),
+        t!("UI3-detail.network.disabled"),
         &[t!("sample.option_1"), t!("sample.option_2")],
         0,
         true,
@@ -815,7 +815,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             })
             .collect();
         let open = command(t!("sample.open"), cx);
-        let save = command(t!("editor.save"), cx);
+        let save = command(t!("UI3-editor.save"), cx);
         let entries = vec![
             MenuEntry::Item(
                 MenuItem::new("menu-open", t!("sample.open"))
@@ -824,7 +824,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
                     .on_click(move |e, w, cx| open(e, w, cx)),
             ),
             MenuEntry::Item(
-                MenuItem::new("menu-save", t!("editor.save"))
+                MenuItem::new("menu-save", t!("UI3-editor.save"))
                     .icon("fluent/document.svg")
                     .accelerator("Ctrl+S")
                     .on_click(move |e, w, cx| save(e, w, cx)),
@@ -850,7 +850,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             ),
             MenuEntry::Separator,
             MenuEntry::Item(
-                MenuItem::new("menu-delete", t!("network.delete"))
+                MenuItem::new("menu-delete", t!("UI3-detail.network.delete"))
                     .icon("fluent/delete.svg")
                     .accelerator("Del")
                     .disabled(true),
@@ -964,7 +964,12 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
     };
     let primary = vec![
         button("bar-add", t!("motion.add"), "fluent/add.svg", cx),
-        button("bar-edit", t!("network.edit"), "fluent/edit.svg", cx),
+        button(
+            "bar-edit",
+            t!("UI3-detail.network.edit"),
+            "fluent/edit.svg",
+            cx,
+        ),
         button("bar-copy", t!("sample.copy"), "fluent/copy.svg", cx),
         BarCommand::Separator,
         BarCommand::Button {
@@ -1020,18 +1025,18 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
             t!("sample.save_your_work"),
             div().child(t!("sample.unsaved_changes")).into_any_element(),
             DialogButtons {
-                primary: Some(t!("editor.save")),
+                primary: Some(t!("UI3-editor.save")),
                 secondary: Some(t!("sample.don_t_save")),
-                close: t!("editor.cancel"),
+                close: t!("UI3-editor.cancel"),
                 default: DialogResult::Primary,
             },
             Rc::new(move |result, _, cx| {
                 view.update(cx, |this, cx| {
                     this.demo.dialog_open = false;
                     this.demo.dialog_result = SharedString::from(match result {
-                        DialogResult::Primary => t!("editor.save"),
+                        DialogResult::Primary => t!("UI3-editor.save"),
                         DialogResult::Secondary => t!("sample.don_t_save"),
-                        DialogResult::None => t!("editor.cancel"),
+                        DialogResult::None => t!("UI3-editor.cancel"),
                     });
                     cx.notify();
                 })
@@ -1348,7 +1353,7 @@ fn tab_names() -> [&'static str; 5] {
         t!("sample.document_1"),
         t!("sample.document_2"),
         t!("sample.document_3"),
-        t!("reclaim.notes"),
+        t!("UI3-reclaim.reclaim.notes"),
         t!("sample.draft"),
     ]
 }
@@ -2005,7 +2010,7 @@ impl gpui_kit::Render for RoomPopOut {
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .font_semibold()
-                    .child(t!("editor.peers")),
+                    .child(t!("UI3-editor.peers")),
             )
             .child(crate::kit::layout::scroll_viewer_fill(
                 "popout-peers",
@@ -2040,4 +2045,362 @@ impl Gallery {
         .ok()
         .map(|(handle, _)| handle);
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Specimen {
+    Index,
+    Groups,
+    Footer,
+    Badges,
+    List,
+    Table,
+    Search,
+    Toc,
+    Description,
+    Statistics,
+}
+
+impl Specimen {
+    pub(super) const PAGES: [(Self, &'static str); 9] = [
+        (Self::Groups, "kit-groups"),
+        (Self::Footer, "kit-footer"),
+        (Self::Badges, "kit-badges"),
+        (Self::List, "kit-list"),
+        (Self::Table, "kit-table"),
+        (Self::Search, "kit-search"),
+        (Self::Toc, "kit-toc"),
+        (Self::Description, "kit-description"),
+        (Self::Statistics, "kit-statistics"),
+    ];
+
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Index => t!("kit.shell_data"),
+            Self::Groups => t!("kit.group_headers"),
+            Self::Footer => t!("kit.footer"),
+            Self::Badges => t!("kit.badges"),
+            Self::List => t!("kit.list"),
+            Self::Table => t!("kit.table"),
+            Self::Search => t!("kit.search"),
+            Self::Toc => t!("kit.toc"),
+            Self::Description => t!("kit.description"),
+            Self::Statistics => t!("kit.statistics"),
+        }
+    }
+}
+
+use crate::kit::{
+    description::{description_list, stat_card},
+    list::{ListRow, selectable_list},
+    navigation::{InfoBadge, PaneItem, navigation_pane},
+    search::search_box,
+    table::{Column, DataTable, Row},
+    toc::table_of_contents,
+};
+use gpui_kit::{ListAlignment, ListState, ScrollHandle, StatefulInteractiveElement as _};
+
+const NODES: [(&str, &str, &str); 3] = [
+    ("atlas", "192.0.2.10", "TCP"),
+    ("juniper", "192.0.2.12", "UDP"),
+    ("cedar", "192.0.2.11", "QUIC"),
+];
+
+pub(super) struct KitDemo {
+    table: Entity<DataTable>,
+    query: Entity<InputState>,
+    rows: ListState,
+    selected: Option<usize>,
+    pane_item: usize,
+    anchors: ScrollHandle,
+    pub(super) content_focus: gpui_kit::FocusHandle,
+}
+
+fn demo_table(cx: &mut Context<Gallery>) -> Entity<DataTable> {
+    cx.new(|_| {
+        DataTable::new(
+            "node-table",
+            vec![
+                Column {
+                    label: t!("kit.host").into(),
+                    width: px(200.),
+                },
+                Column {
+                    label: t!("UI3-detail.network.addresses").into(),
+                    width: px(200.),
+                },
+            ],
+            NODES
+                .iter()
+                .map(|&(name, ip, protocol)| Row {
+                    cells: vec![name.into(), ip.into()],
+                    details: Some(format!("{} · {} {ip}", t!("kit.connection"), protocol).into()),
+                })
+                .collect(),
+            px(204.),
+        )
+    })
+}
+
+impl KitDemo {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Gallery>) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_hint")));
+        cx.observe(&query, |_, _, cx| cx.notify()).detach();
+        Self {
+            table: demo_table(cx),
+            query,
+            rows: ListState::new(2, ListAlignment::Top, px(24.)),
+            selected: Some(0),
+            pane_item: 0,
+            anchors: ScrollHandle::default(),
+            content_focus: cx.focus_handle(),
+        }
+    }
+
+    pub(super) fn localize(&mut self, window: &mut Window, cx: &mut Context<Gallery>) {
+        self.table = demo_table(cx);
+        self.query.update(cx, |input, cx| {
+            input.set_placeholder(t!("kit.search_hint"), window, cx)
+        });
+    }
+}
+
+fn specimen_link(id: &'static str, page: Specimen, cx: &Context<Gallery>) -> AnyElement {
+    action_button(
+        id,
+        page.title(),
+        BtnStyle::new(ButtonVariant::Link, Size::Medium),
+        cx.listener(move |view, _, window, cx| {
+            // The activated link disappears. Keep Tab navigation inside the new page.
+            view.kit.content_focus.focus(window, cx);
+            view.page = Page::Kit(page);
+            cx.notify();
+        }),
+    )
+}
+
+fn pane_sample(
+    view: &Gallery,
+    compact: bool,
+    footer_sample: bool,
+    cx: &mut Context<Gallery>,
+) -> AnyElement {
+    use crate::kit::navigation::group_header;
+    let select = index_handler(cx, |this, ix| this.kit.pane_item = ix);
+    let item = |ix, id, label: &'static str, icon, badge, cx: &Context<Gallery>| {
+        let select = select.clone();
+        PaneItem {
+            label: label.into(),
+            icon,
+            selected: view.kit.pane_item == ix,
+            badge,
+        }
+        .render(id, compact, move |window, cx| select(ix, window, cx), cx)
+    };
+    let body = vec![
+        group_header("pane-networks", t!("kit.networks"), compact, cx),
+        item(0, "pane-atlas", "atlas", "fluent/globe.svg", None, cx),
+        item(1, "pane-cedar", "cedar", "fluent/globe.svg", None, cx),
+        group_header("pane-system", t!("kit.system"), compact, cx),
+        item(
+            2,
+            "pane-report",
+            t!("kit.cleanup"),
+            "fluent/broom.svg",
+            Some((InfoBadge::Count(2), t!("kit.pending", count = 2).into())),
+            cx,
+        ),
+    ];
+    let footer = item(
+        3,
+        "pane-settings",
+        t!("gallery.settings"),
+        "fluent/settings.svg",
+        None,
+        cx,
+    );
+    div()
+        .h(px(if footer_sample { 144. } else { 240. }))
+        .w(px(if compact { 48. } else { 264. }))
+        .p_1()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(crate::theme::card_stroke(cx))
+        .child(navigation_pane("sample-pane", body, footer))
+        .into_any_element()
+}
+
+pub(super) fn kit_page(
+    view: &Gallery,
+    page: Specimen,
+    window: &Window,
+    cx: &mut Context<Gallery>,
+) -> Vec<AnyElement> {
+    let content = match page {
+        Specimen::Index => {
+            return Specimen::PAGES
+                .into_iter()
+                .map(|(page, id)| specimen_link(id, page, cx))
+                .collect();
+        }
+        Specimen::Groups | Specimen::Footer => pane_sample(
+            view,
+            window.viewport_size().width < px(720.),
+            page == Specimen::Footer,
+            cx,
+        ),
+        Specimen::Badges => {
+            let mut row = div().flex().flex_row().flex_wrap().gap_4();
+            for (id, badge, label) in [
+                (
+                    "badge-count",
+                    InfoBadge::Count(2),
+                    t!("kit.pending", count = 2),
+                ),
+                (
+                    "badge-dot",
+                    InfoBadge::Dot(Status::Critical),
+                    t!("kit.attention").to_owned(),
+                ),
+                (
+                    "badge-icon",
+                    InfoBadge::Icon("fluent/info.svg"),
+                    t!("gallery.information").to_owned(),
+                ),
+            ] {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .id((gpui_kit::ElementId::from(id), "caption"))
+                                .test_support()
+                                .child(label.clone()),
+                        )
+                        .child(badge.render(id, label.into(), cx)),
+                );
+            }
+            row.into_any_element()
+        }
+        Specimen::List => selectable_list(
+            "nodes-list",
+            Rc::from([
+                ListRow {
+                    title: t!("sample.home").into(),
+                    secondary: "atlas · 192.0.2.10".into(),
+                },
+                ListRow {
+                    title: t!("sample.shared").into(),
+                    secondary: "juniper · 192.0.2.12".into(),
+                },
+            ]),
+            view.kit.selected,
+            &view.kit.rows,
+            px(200.),
+            index_handler(cx, |this, ix| this.kit.selected = Some(ix)),
+        ),
+        Specimen::Table => view.kit.table.clone().into_any_element(),
+        Specimen::Search => {
+            let query = view.kit.query.read(cx).value().to_lowercase();
+            let mut results = div().flex().flex_col().gap_2().child(search_box(
+                "nodes-search",
+                t!("kit.search_hint"),
+                &view.kit.query,
+            ));
+            let mut any = false;
+            for (ix, (name, ip, _)) in NODES
+                .iter()
+                .enumerate()
+                .filter(|(_, (name, ip, _))| name.contains(&query) || ip.contains(&query))
+            {
+                any = true;
+                results = results.child(
+                    div()
+                        .id(("result", ix))
+                        .test_support()
+                        .child(format!("{name} · {ip}")),
+                );
+            }
+            results
+                .children((!any).then(|| t!("kit.no_matches")))
+                .into_any_element()
+        }
+        Specimen::Toc => {
+            let headings = [
+                t!("UI3-detail.network.overview"),
+                t!("UI3-detail.network.nodes"),
+                t!("UI3-detail.network.routes"),
+            ];
+            let mut scroll = div()
+                .id("section-scroll")
+                .test_support()
+                .h(px(140.))
+                .overflow_y_scroll()
+                .track_scroll(&view.kit.anchors);
+            for (ix, title) in headings.iter().enumerate() {
+                scroll = scroll.child(
+                    div()
+                        .id(("anchor", ix))
+                        .test_support()
+                        .min_h(px(140.))
+                        .p_2()
+                        .bg(crate::theme::card_fill(cx))
+                        .child(*title),
+                );
+            }
+            div()
+                .flex()
+                .flex_row()
+                .gap_4()
+                .child(table_of_contents(
+                    "section-links",
+                    t!("kit.toc"),
+                    &headings,
+                    &view.kit.anchors,
+                    cx,
+                ))
+                .child(scroll.flex_1())
+                .into_any_element()
+        }
+        Specimen::Description => description_list(
+            "node-description",
+            [
+                (t!("kit.host").into(), "atlas".into()),
+                (
+                    t!("UI3-detail.network.addresses").into(),
+                    "192.0.2.10".into(),
+                ),
+                (t!("kit.transport").into(), "TCP".into()),
+            ],
+            cx,
+        ),
+        Specimen::Statistics => div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_2()
+            .child(stat_card(
+                "nodes-stat",
+                t!("UI3-detail.network.nodes").into(),
+                "3".into(),
+                cx,
+            ))
+            .child(stat_card(
+                "routes-stat",
+                t!("UI3-detail.network.routes").into(),
+                "2".into(),
+                cx,
+            ))
+            .child(stat_card(
+                "traffic-stat",
+                t!("UI3-detail.network.traffic").into(),
+                t!("UI3-detail.network.mib", value = 42).into(),
+                cx,
+            ))
+            .into_any_element(),
+    };
+    vec![content]
 }

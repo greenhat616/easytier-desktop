@@ -658,7 +658,7 @@ pub(super) fn theme_transitions_page(
         }))
         .child(button(
             "add-delete-delete",
-            t!("network.delete"),
+            t!("UI3-detail.network.delete"),
             cx,
             |this, cx| {
                 if !this.motion.list.is_empty() {
@@ -763,67 +763,29 @@ pub(super) fn theme_transitions_page(
     ]
 }
 
-/// ScalarTransition and Vector3Transition: 300 ms on (0.8,0,0.2,1)
-/// (Microsoft.UI.Xaml.Motion.cs:47, 72; SharedTransitionAnimations.cpp:8-25).
-fn implicit_curve(t: f32) -> f32 {
-    gpui_kit::base::animation::cubic_bezier(0.8, 0., 0.2, 1.)(t)
-}
-
 pub(super) fn implicit_transitions_page(
     view: &Gallery,
     window: &mut Window,
     cx: &mut Context<Gallery>,
 ) -> Vec<AnyElement> {
     let on = view.motion.implicit;
-    let scalar = || Transition::new(Duration::from_millis(300)).ease(implicit_curve);
+    use crate::kit::implicit::{background, scalar};
     let accent = crate::theme::accent_fill(crate::theme::ControlState::Rest, cx);
-    let opacity = transition(
-        "implicit-opacity",
-        if on[0] { 0.2 } else { 1. },
-        scalar(),
-        window,
-        cx,
-    );
-    let x = transition(
+    let opacity = scalar("implicit-opacity", if on[0] { 0.2 } else { 1. }, window, cx);
+    let x = scalar(
         "implicit-translate",
         if on[1] { 200. } else { 0. },
-        scalar(),
         window,
         cx,
     );
-    // BrushTransition: 150 ms, linear (Microsoft.UI.Xaml.Motion.cs:20).
-    let mix = transition(
+    let brush = background(
         "implicit-brush",
-        if on[2] { 1. } else { 0. },
-        Transition::new(Duration::from_millis(150)).ease(|t| t),
+        gpui_kit::rgb(if on[2] { 0xFFFF00 } else { 0x0000FF }).into(),
         window,
         cx,
     );
-    let angle = transition(
-        "implicit-rotate",
-        if on[3] { 90. } else { 0. },
-        scalar(),
-        window,
-        cx,
-    );
-    let scale = transition(
-        "implicit-scale",
-        if on[4] { 2. } else { 1. },
-        scalar(),
-        window,
-        cx,
-    );
-    let brush = {
-        let b = gpui_kit::Hsla::from(gpui_kit::rgb(0x0000FF)).to_rgb();
-        let y = gpui_kit::Hsla::from(gpui_kit::rgb(0xFFFF00)).to_rgb();
-        let lerp = |a: f32, b: f32| a + (b - a) * mix;
-        gpui_kit::Hsla::from(gpui_kit::Rgba {
-            r: lerp(b.r, y.r),
-            g: lerp(b.g, y.g),
-            b: lerp(b.b, y.b),
-            a: 1.,
-        })
-    };
+    let angle = scalar("implicit-rotate", if on[3] { 90. } else { 0. }, window, cx);
+    let scale = scalar("implicit-scale", if on[4] { 2. } else { 1. }, window, cx);
     let toggle = |ix: usize, id: &'static str, label: &'static str, cx: &mut Context<Gallery>| {
         button(id, label, cx, move |this, _| {
             this.motion.implicit[ix] = !this.motion.implicit[ix];

@@ -37,6 +37,7 @@ pub(super) enum Intent {
         explicitly_passwordless: bool,
     },
     SetDesired(InstanceId, Desired),
+    StartRememberedRoom(InstanceId, HostMode),
     StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
     RetireSimpleRoom(RetireSimpleRoom),
@@ -80,7 +81,9 @@ impl Intent {
             Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
                 (OperationKind::Stop, Some(id.clone()))
             }
-            Self::SetDesired(id, _) => (OperationKind::Start, Some(id.clone())),
+            Self::SetDesired(id, _) | Self::StartRememberedRoom(id, _) => {
+                (OperationKind::Start, Some(id.clone()))
+            }
             Self::Remove(id) => (OperationKind::Remove, Some(id.clone())),
             Self::RetireSimpleRoom(plan) => (OperationKind::Remove, Some(plan.previous().clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
@@ -128,6 +131,11 @@ impl Intent {
                 header,
                 instance_id: id.0,
                 desired: desired as i32,
+            }),
+            Self::StartRememberedRoom(id, _) => Request::StartRememberedRoom(SetDesiredRequest {
+                header,
+                instance_id: id.0,
+                desired: Desired::Running as i32,
             }),
             Self::StopOther(id, _) => Request::SetDesired(SetDesiredRequest {
                 header,
@@ -218,6 +226,7 @@ mod tests {
 pub(super) enum Request {
     Apply(Box<ApplyRequest>),
     SetDesired(SetDesiredRequest),
+    StartRememberedRoom(SetDesiredRequest),
     Remove(RemoveInstanceRequest),
     RetryStart(RetryStartRequest),
     RetryReclaim(RetryReclaimRequest),
@@ -250,7 +259,9 @@ impl Request {
         }
         match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
-            Self::SetDesired(request) => client.set_desired(request).await,
+            Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
+                client.set_desired(request).await
+            }
             Self::Remove(request) => client.remove_instance(request).await,
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,

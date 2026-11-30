@@ -230,6 +230,28 @@ impl<'a> Capture<'a> {
         self.save(self.main, state, marker);
     }
 
+    fn scroll_settings_to(&mut self, marker: &'static str) {
+        self.app
+            .update_window(self.main, |_, window, cx| {
+                window.render_frame(cx);
+                let viewport = window.find(("simple-scroll", 4usize)).bounds();
+                let target = window.find(marker).bounds();
+                window.scroll(
+                    ("simple-scroll", 4usize),
+                    gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        px(0.),
+                        viewport.center().y - target.center().y,
+                    )),
+                    cx,
+                );
+                assert!(
+                    window.find(marker).visible(),
+                    "settings marker {marker} not visible"
+                );
+            })
+            .unwrap();
+    }
+
     fn tray_preview(&mut self, name: &str, connected: bool) {
         use etd_app::simple::tray_model::{COPY_IP_ID, DISCONNECT_ID};
         let menu = self.tray.lock().unwrap().clone();
@@ -584,8 +606,91 @@ fn exercise_states(output: Option<&Path>) {
         c.click("simple-stop-others");
         c.page("s1-stop-confirmation", "simple-stop-plan");
         c.click("simple-stop-cancel");
+        let mut cleanup = c.app.update(|cx| c.controller.model.read(cx).store.clone());
+        cleanup
+            .reclaim
+            .candidates
+            .push(etd_contract::v1::Candidate {
+                candidate_id: "pending-cleanup".into(),
+                kind: "tun.interface".into(),
+                identity: "old room adapter".into(),
+                ..Default::default()
+            });
+        c.store(cleanup);
         c.click("simple-settings");
         c.page("s4-settings", "simple-settings-back");
+        // All four switches share their card title as an accessible name;
+        // the visible switch must reserve only track width in the narrow page.
+        c.app
+            .update_window(c.main, |_, window, cx| {
+                window.render_frame(cx);
+                for (switch_id, card_id) in [
+                    ("settings-launch-at-login", "settings-login-card"),
+                    ("settings-reconnect-on-start", "settings-reconnect-card"),
+                    ("simple-disconnect-on-exit", "settings-disconnect-card"),
+                    (
+                        "settings-member-notifications",
+                        "settings-notification-card",
+                    ),
+                ] {
+                    let switch = window.find(switch_id);
+                    let card = window.find(card_id);
+                    assert_eq!(switch.label(), card.label());
+                    assert!(switch.label().is_some_and(|title| !title.is_empty()));
+                    assert!(
+                        switch.bounds().size.width <= px(52.),
+                        "{locale}: {switch_id} uses too much settings-row width: {:?}",
+                        switch.bounds()
+                    );
+                }
+            })
+            .unwrap();
+        c.click("settings-name");
+        c.page("s4-name", "settings-name-input");
+        c.click("simple-settings-back");
+        c.click("settings-servers");
+        c.page("s4-servers", "settings-server-input");
+        c.click("simple-settings-back");
+        c.scroll_settings_to("settings-reconnect-card");
+        c.page("s4-settings-startup", "settings-reconnect-card");
+        c.scroll_settings_to("settings-notification-card");
+        c.page("s4-settings-notifications", "settings-notification-card");
+        c.scroll_settings_to("simple-switch-pro");
+        c.page("s4-settings-appearance", "simple-switch-pro");
+        c.scroll_settings_to("settings-open-logs");
+        c.page("s4-settings-maintenance", "settings-open-logs");
+        c.scroll_settings_to("settings-service");
+        c.click("settings-service");
+        c.page("s4-service", "settings-uninstall-service");
+        c.click("settings-uninstall-service");
+        c.page(
+            "s4-uninstall-confirmation",
+            "settings-uninstall-confirmation",
+        );
+        c.click("settings-cancel-uninstall");
+        let previous = c.app.update(|cx| c.controller.model.read(cx).store.clone());
+        c.app.update(|cx| {
+            c.controller.model.update(cx, |m, cx| {
+                m.service_installed = false;
+                m.host_choice = Some(HostChoice::ElevatedSession);
+                cx.notify();
+            })
+        });
+        c.store(no_host());
+        c.page("s4-service-absent", "settings-install-service");
+        c.app.update(|cx| {
+            c.controller.model.update(cx, |m, cx| {
+                m.service_installed = true;
+                m.host_choice = Some(HostChoice::Service);
+                cx.notify();
+            })
+        });
+        c.store(previous);
+        c.click("simple-settings-back");
+        c.scroll_settings_to("settings-cleanup");
+        c.click("settings-cleanup");
+        c.page("s4-cleanup-report", "simple-settings-back");
+        c.click("simple-settings-back");
         c.click("simple-settings-back");
 
         capture_failures(&mut c);

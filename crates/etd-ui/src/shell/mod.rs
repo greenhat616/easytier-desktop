@@ -5,7 +5,7 @@ use crate::i18n::t;
 pub mod banners;
 pub mod controller;
 mod navigation;
-pub(crate) mod platform;
+pub mod platform;
 
 use crate::pages::{pro, reclaim, simple};
 use etd_app::UserCommand;

@@ -83,6 +83,19 @@ fn onboarding_remembers_session_without_starting_a_host_and_modes_switch_live(
 
     cx.update_window(harness.window, |_, window, cx| {
         window.click("simple-settings", cx);
+        for _ in 0..12 {
+            if window.find("simple-switch-pro").visible() {
+                break;
+            }
+            window.scroll(
+                ("simple-scroll", 4usize),
+                gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                    gpui_kit::px(0.),
+                    gpui_kit::px(-180.),
+                )),
+                cx,
+            );
+        }
         window.click("simple-switch-pro", cx);
         assert!(window.find("nav-instances").visible());
         assert!(window.try_find("simple-shell").is_none());

@@ -182,6 +182,16 @@ one with unknown fields to a unique `.bad` backup before publishing defaults.
 Files with an unsupported version are preserved by current writers. Older theme-only
 binaries do not honor the lock or version check and can overwrite the shared file.
 
+The startup reconnect preference keeps its legacy serialized name
+`reconnect_at_boot` but means reconnect the last selected room when the UI
+opens. `startup_join_action` requires a verified synchronized privileged host
+and an existing stopped instance. The actor rechecks before dispatching
+`SetDesired(Running)` only; a disappeared room is quietly skipped and no
+`Apply` is constructed, even if the room vanishes after the UI selects it.
+It never creates a new room from a secret-free profile. A per-connection host
+may first require one authorization prompt. The service independently restores
+instances left desired Running.
+
 `SimpleView::merge` takes the latest host snapshot and the write-only password
 input; an empty input keeps the host's existing secret. A room rename updates
 both network and display names, but other edits preserve a custom display name.

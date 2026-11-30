@@ -3,6 +3,7 @@
 //! network profiles or production preferences are opened.
 use crate::i18n::t;
 
+mod data_pages;
 mod editor_pages;
 mod motion_pages;
 mod pages;
@@ -80,6 +81,7 @@ enum Page {
     Controls,
     Kit(pages::Specimen),
     Editor(editor_pages::Specimen),
+    Data(data_pages::Specimen),
     Settings,
     BasicInput,
     Menus,
@@ -103,6 +105,7 @@ struct Gallery {
     demo: pages::DemoState,
     kit: pages::KitDemo,
     editor: editor_pages::Demo,
+    data: data_pages::Demo,
     list_selected: usize,
     collapsed: bool,
     closed: [bool; 4],
@@ -131,6 +134,7 @@ impl Gallery {
             demo: pages::DemoState::new(window, cx),
             kit: pages::KitDemo::new(window, cx),
             editor: editor_pages::Demo::new(window, cx),
+            data: data_pages::Demo::new(window, cx),
             list_selected: 1,
             collapsed: false,
             closed: [false; 4],
@@ -196,7 +200,9 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
             view.page == page
                 || matches!(
                     (view.page, page),
-                    (Page::Kit(_), Page::Kit(_)) | (Page::Editor(_), Page::Editor(_))
+                    (Page::Kit(_), Page::Kit(_))
+                        | (Page::Editor(_), Page::Editor(_))
+                        | (Page::Data(_), Page::Data(_))
                 ),
             cx.listener(move |this, _, _, cx| {
                 this.page = page;
@@ -226,6 +232,14 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
         t!("kit.editor_inputs"),
         "fluent/edit.svg",
         "fluent/edit.svg",
+        cx,
+    );
+    let data = nav(
+        Page::Data(data_pages::Specimen::Index),
+        "gallery-nav-data",
+        t!("kit.charts_logs"),
+        "fluent/grid.svg",
+        "fluent/grid.svg",
         cx,
     );
     let settings = nav(
@@ -356,6 +370,7 @@ fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -
         .child(feedback)
         .child(kit)
         .child(editor)
+        .child(data)
         .child(page_transitions)
         .child(theme_transitions)
         .child(implicit)
@@ -727,6 +742,7 @@ impl Render for Gallery {
                     gallery_notifications(self, cx),
                 ],
             ),
+            Page::Data(page) => (page.title(), data_pages::page(self, page, cx)),
             Page::Editor(page) => (page.title(), editor_pages::page(self, page, cx)),
             Page::Kit(page) => (page.title(), pages::kit_page(self, page, window, cx)),
             Page::Settings => (t!("gallery.settings"), pages::settings_page(self, cx)),
@@ -2564,6 +2580,7 @@ mod tests {
                     .unwrap();
             }
 
+            data_pages::capture_screenshots(&mut cx, handle, name, &output);
             editor_pages::capture_screenshots(&mut cx, handle, name, &output);
 
             // Doc#24's pseudo-locale check: every page once with labels

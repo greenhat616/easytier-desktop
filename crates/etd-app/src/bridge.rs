@@ -130,6 +130,12 @@ pub enum UserCommand {
         view: SimpleView,
         password: Option<Secret>,
     },
+    /// App-start reconnect of a verified, existing stopped room. Unlike
+    /// ConnectSimple, this never builds an Apply or creates a room.
+    StartRememberedRoom {
+        host: HostMode,
+        instance: InstanceId,
+    },
     /// Take a new snapshot.
     Refresh,
     /// Also saves the configuration, without its secret, to the profiles.
@@ -716,6 +722,11 @@ impl Actor {
                     password,
                 });
             }
+            UserCommand::StartRememberedRoom { host, instance } => {
+                if crate::ui_prefs::check_startup_room(&self.store, &instance, host).is_ok() {
+                    self.enqueue(Intent::StartRememberedRoom(instance, host));
+                }
+            }
             UserCommand::Refresh => self.request_resync(),
             UserCommand::Apply(draft) => {
                 self.save_profile(draft.instance_id.clone(), draft.spec.clone());
@@ -1202,6 +1213,11 @@ impl Actor {
     }
 
     fn fail_job_with(&mut self, job: Job, error: CallError) {
+        if matches!(job.body, Body::New(Intent::StartRememberedRoom(..))) {
+            self.store.operations.retain(|op| op.request_id != job.id);
+            self.dirty = true;
+            return;
+        }
         let failure = Failure(error);
         let status = match job.body {
             // Never sent, so the outcome is known.
@@ -1218,6 +1234,16 @@ impl Actor {
 
     fn dispatch(&mut self) {
         while self.in_flight.is_none() && !self.queue.is_empty() {
+            // Recheck the actor's current room and host before dispatch;
+            // unlike a manual start, a stale startup attempt is quiet.
+            if let Some(job) = self.queue.pop_front_if(|job| {
+                matches!(&job.body, Body::New(Intent::StartRememberedRoom(id, host))
+                    if crate::ui_prefs::check_startup_room(&self.store, id, *host).is_err())
+            }) {
+                self.store.operations.retain(|op| op.request_id != job.id);
+                self.dirty = true;
+                continue;
+            }
             // Unlike an ordinary queued mutation, a stop confirmation must
             // never wait for a stale/different host to become usable again.
             if let Some(job) = self.queue.pop_front_if(|job| {
@@ -1393,6 +1419,17 @@ impl Actor {
                 // These say the store is behind the host.
                 let outdated = matches!(error, CallError::Conflict { .. });
                 let failure = Failure(error);
+                // SetDesired cannot create. If the room vanished after
+                // dispatch (or the revision changed), discard only this
+                // optional startup attempt, without a manual-join warning.
+                if matches!(&request, Request::StartRememberedRoom(_))
+                    && (outdated || failure.code() == Some(ErrorCode::UnknownInstance))
+                {
+                    self.store.operations.retain(|op| op.request_id != id);
+                    self.retained.remove(&id);
+                    self.request_resync();
+                    return;
+                }
                 // The kernel is down but the stop is not durable: keep the
                 // request for "retry confirm".
                 let keep = failure.code() == Some(ErrorCode::LedgerUnavailable);

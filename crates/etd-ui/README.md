@@ -113,6 +113,10 @@ protected room.
 
 Joining a room sends the room name, local device name, servers and optional password.
 For a new room the app applies the game preset and requests Running together.
+Leaving the password blank when editing keeps the existing password. Pasting an
+invitation with an explicitly empty password creates a separate room if the
+matching selection is protected. After an identity-change refusal, confirming a
+separate room keeps the previous room in the professional list.
 Editing an existing room preserves fields managed by professional mode. The password
 stays in memory. Settings shows service status and offers language, theme, mode and
 disconnect-on-quit preferences. The elevated session always disconnects on quit.

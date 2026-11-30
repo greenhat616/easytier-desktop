@@ -21,6 +21,9 @@ pub(super) enum Intent {
     SimpleApply {
         draft: Box<ApplyDraft>,
         creating: bool,
+        // Both an omitted and an explicitly empty password merge as Keep on edit.
+        // Preserve the distinction until the dispatch snapshot has been checked.
+        explicitly_passwordless: bool,
     },
     SetDesired(InstanceId, Desired),
     StopOther(InstanceId, StopOtherGuard),

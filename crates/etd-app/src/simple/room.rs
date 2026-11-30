@@ -52,31 +52,17 @@ impl RoomDraft {
     }
 
     /// Reuse a selected room only when its current verified host snapshot has
-    /// the identical room name and servers. A different (or unknown) room
-    /// gets a new ID and the actor's create path, never an edit carrying old
-    /// hidden settings or a previous room's password.
+    /// the same room name and servers. An explicitly empty password also
+    /// requires an open room. Otherwise the actor creates a new instance.
     pub fn into_connect(
         self,
         host: HostMode,
         store: &StateStore,
         selected: Option<&InstanceId>,
     ) -> UserCommand {
-        let instance = selected
-            .filter(|id| {
-                store.link == HostLink::Connected
-                    && store.sync == SyncState::Synced
-                    && store.unverified_host.is_none()
-                    && store
-                        .negotiated
-                        .as_ref()
-                        .is_some_and(|n| n.host_mode == host)
-                    && store
-                        .instance(id)
-                        .and_then(|e| e.desired.as_ref()?.spec.as_ref())
-                        .is_some_and(|spec| same_room_identity(spec, &self.view))
-            })
-            .cloned()
-            .unwrap_or_else(new_instance_id);
+        let instance =
+            verified_room_instance(store, host, selected, &self.view, Some(&self.password))
+                .unwrap_or_else(new_instance_id);
         UserCommand::ConnectSimple {
             host,
             instance,
@@ -86,8 +72,41 @@ impl RoomDraft {
     }
 }
 
-pub(crate) fn same_room_identity(spec: &NetworkSpec, view: &SimpleView) -> bool {
-    spec.network_name == view.room_name && spec.peers == view.servers
+/// Select a matching room from the current host. An omitted password keeps
+/// the existing secret. An explicitly open invitation requires an open room.
+pub fn verified_room_instance(
+    store: &StateStore,
+    host: HostMode,
+    selected: Option<&InstanceId>,
+    view: &SimpleView,
+    password: Option<&Secret>,
+) -> Option<InstanceId> {
+    let explicitly_passwordless = password.is_some_and(|p| p.expose().is_empty());
+    selected
+        .filter(|id| {
+            store.link == HostLink::Connected
+                && store.sync == SyncState::Synced
+                && store.unverified_host.is_none()
+                && store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|n| n.host_mode == host)
+                && store
+                    .instance(id)
+                    .and_then(|e| e.desired.as_ref()?.spec.as_ref())
+                    .is_some_and(|spec| can_reuse_room(spec, view, explicitly_passwordless))
+        })
+        .cloned()
+}
+
+pub(crate) fn can_reuse_room(
+    spec: &NetworkSpec,
+    view: &SimpleView,
+    explicitly_passwordless: bool,
+) -> bool {
+    spec.network_name == view.room_name
+        && spec.peers == view.servers
+        && (!explicitly_passwordless || !spec.network_secret_set)
 }
 
 /// The official invitation URL contains the room password. The wrapper has

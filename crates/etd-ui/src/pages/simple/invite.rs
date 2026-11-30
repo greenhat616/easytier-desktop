@@ -68,6 +68,7 @@ impl Target {
         if model.mode != Some(UiMode::Simple)
             || model.simple_settings
             || model.choosing_privilege
+            || store.session_host_exited
             || store.link != HostLink::Connected
             || store.sync != SyncState::Synced
             || store.unverified_host.is_some()

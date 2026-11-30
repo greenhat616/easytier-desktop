@@ -179,8 +179,9 @@ ready room from the synchronized privileged host, using the existing ten-name
 list. Call it inside `UiPreferencesStore::update` to persist only that field.
 
 `RoomDraft::into_connect` reuses a selected ID only when its verified current
-snapshot has the same room name and server list; a new ID uses the preset and
-an empty password explicitly clears the secret. Capture `RoomSwitch::begin`
+snapshot has the same room name and server list. A passwordless invitation also
+requires an open room. If the selected room is protected, the app creates a new
+ID with the game preset and an explicit clear-secret operation. Capture `RoomSwitch::begin`
 before changing the selected ID, then call `finish` inside the atomic
 preferences update when the new simple-created Apply is accepted. It records
 the ownership marker (`simple_owned_instance`; missing in legacy files) and

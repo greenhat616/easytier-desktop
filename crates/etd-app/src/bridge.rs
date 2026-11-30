@@ -22,7 +22,7 @@ use crate::{
     scrub_secret,
     simple::{
         SimpleView,
-        room::{RetireSimpleRoom, same_room_identity},
+        room::{RetireSimpleRoom, can_reuse_room},
         vm::{
             SimpleJoinFailure, StopOtherNetworks, can_control, host_switch_blocked, is_ready,
             privileged_host,
@@ -860,7 +860,14 @@ impl Actor {
             .instance(&join.instance)
             .and_then(|e| e.desired.as_ref()?.spec.as_ref());
         let creating = self.store.instance(&join.instance).is_none();
-        if !creating && existing.is_none_or(|spec| !same_room_identity(spec, &join.view)) {
+        let explicitly_passwordless = join
+            .password
+            .as_ref()
+            .is_some_and(|secret| secret.expose().is_empty());
+        if !creating
+            && existing
+                .is_none_or(|spec| !can_reuse_room(spec, &join.view, explicitly_passwordless))
+        {
             self.record_simple_failure(join.instance, SimpleJoinFailure::RoomIdentityChanged);
             return;
         }
@@ -880,7 +887,11 @@ impl Actor {
             }
         });
         let instance = draft.instance_id.clone();
-        let request = self.enqueue(Intent::SimpleApply { draft, creating });
+        let request = self.enqueue(Intent::SimpleApply {
+            draft,
+            creating,
+            explicitly_passwordless,
+        });
         self.store.simple_create = creating.then_some((instance, request));
         self.dirty = true;
     }
@@ -892,6 +903,7 @@ impl Actor {
         &self,
         draft: &mut ApplyDraft,
         creating: bool,
+        explicitly_passwordless: bool,
     ) -> Result<(), SimpleJoinFailure> {
         use SimpleJoinFailure::{HostOrRoleMismatch, RoomAlreadyActive, RoomIdentityChanged};
         if !can_control(&self.store)
@@ -925,7 +937,7 @@ impl Actor {
             .and_then(|d| d.spec.as_ref())
             .ok_or(RoomIdentityChanged)?;
         let view = SimpleView::from_spec(draft.spec.get());
-        if !same_room_identity(existing, &view) {
+        if !can_reuse_room(existing, &view, explicitly_passwordless) {
             return Err(RoomIdentityChanged);
         }
         let password = match &draft.secret {
@@ -1149,8 +1161,11 @@ impl Actor {
                 Body::New(Intent::SimpleApply {
                     mut draft,
                     creating,
+                    explicitly_passwordless,
                 }) => {
-                    if let Err(reason) = self.revalidate_simple_apply(&mut draft, creating) {
+                    if let Err(reason) =
+                        self.revalidate_simple_apply(&mut draft, creating, explicitly_passwordless)
+                    {
                         self.store.operations.retain(|op| op.request_id != job.id);
                         if self
                             .store

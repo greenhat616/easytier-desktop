@@ -219,12 +219,18 @@ pub(crate) fn render(
         ));
     if show_form {
         content = content.child(super::create::render(view, cx));
-        let password_hint = password_hint
-            .filter(|_| {
-                view.simple_form.preserving_password(fields.as_ref(), cx)
-                    && !fresh_confirmation(&vm)
-            })
-            .or_else(|| recent.map(|_| t!("UI2-lobby.recent_password_hint")));
+        let password_hint = if fresh_confirmation(&vm) {
+            view.simple_form
+                .password
+                .read(cx)
+                .value()
+                .is_empty()
+                .then(|| t!("UI2-lobby.fresh_password_hint"))
+        } else {
+            password_hint
+                .filter(|_| view.simple_form.preserving_password(fields.as_ref(), cx))
+                .or_else(|| recent.map(|_| t!("UI2-lobby.recent_password_hint")))
+        };
         content = content.child(entrance(
             "simple-fields-entrance",
             1,

@@ -7,7 +7,9 @@ use etd_app::{
     SyncState, UserCommand,
     simple::{
         SimpleView,
-        room::{InviteLink, RoomDraft, RoomSwitch, invite_link, remember_connected_room},
+        room::{
+            InviteLink, RoomSwitch, invite_link, remember_connected_room, verified_room_instance,
+        },
     },
     ui_prefs::UiMode,
 };
@@ -228,6 +230,40 @@ impl UiController {
         });
     }
 
+    /// The host reported a different room behind the saved ID. Give up the old
+    /// removal authority before capturing the replacement switch's preconditions.
+    fn relinquish_refused_room(&self, cx: &mut App) -> bool {
+        use etd_app::simple::vm::SimpleJoinFailure::RoomIdentityChanged;
+
+        let model = self.model.read(cx);
+        let Some((refused, RoomIdentityChanged)) = &model.store.simple_join_failure else {
+            return false;
+        };
+        if model.simple_instance.as_ref() != Some(refused) {
+            return false;
+        }
+        let cached = theme::desktop_preferences(cx);
+        let selected = cached.and_then(|p| p.simple_instance);
+        let owned = cached.and_then(|p| p.simple_owned_instance);
+        if selected.is_some_and(|id| id.to_string() != refused.0)
+            || (owned.is_some() && owned != selected)
+        {
+            return false;
+        }
+        let updated = theme::update_room_preferences(
+            |p| {
+                if p.simple_instance != selected || p.simple_owned_instance != owned {
+                    return false;
+                }
+                p.simple_owned_instance = None;
+                true
+            },
+            cx,
+        );
+        // An in-memory gallery can proceed only when it had no removal authority.
+        matches!(updated, Some((true, durable)) if durable || owned.is_none())
+    }
+
     pub(crate) fn join_room(
         &self,
         view: SimpleView,
@@ -242,6 +278,10 @@ impl UiController {
         if model.needs_service_selection() {
             return;
         }
+        if force_fresh && !self.relinquish_refused_room(cx) {
+            return;
+        }
+        let model = self.model.read(cx);
         let store = &model.store;
         if self.rooms.borrow().pending.is_some()
             && !force_fresh
@@ -253,13 +293,15 @@ impl UiController {
             return;
         }
         let selected = model.simple_instance.as_ref().filter(|_| !force_fresh);
-        // A host snapshot decides online reuse. Offline, a matching secret-free
-        // profile identifies the room to the actor, which rechecks at dispatch.
+        // An offline profile identifies the selected room but cannot confirm
+        // it is open. Only the live host can establish that for an invitation.
+        let explicitly_passwordless = password.as_ref().is_some_and(|p| p == &Secret::new(""));
         let offline = selected.filter(|id| {
             matches!(
                 store.link,
                 HostLink::Idle | HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
-            ) && store.unverified_host.is_none()
+            ) && !explicitly_passwordless
+                && store.unverified_host.is_none()
                 && store.profiles.iter().any(|p| {
                     &p.instance_id == *id
                         && p.spec.network_name == view.room_name
@@ -270,26 +312,17 @@ impl UiController {
         // explicitly supplied password for a protected room's invitation.
         let invitation = password
             .as_ref()
-            .filter(|p| **p != Secret::new(""))
+            .filter(|_| !explicitly_passwordless)
             .and_then(|p| invite_link(&view, p).ok());
-        let draft = RoomDraft {
+        let instance = verified_room_instance(store, host, selected, &view, password.as_ref())
+            .or_else(|| offline.cloned())
+            .unwrap_or_else(etd_app::new_instance_id);
+        let command = UserCommand::ConnectSimple {
+            host,
+            instance: instance.clone(),
             view: view.clone(),
-            password: password.clone().unwrap_or_else(|| Secret::new("")),
+            password,
         };
-        let mut command = draft.into_connect(host, store, selected);
-        let UserCommand::ConnectSimple {
-            instance,
-            password: outgoing,
-            ..
-        } = &mut command
-        else {
-            unreachable!()
-        };
-        if let Some(id) = offline {
-            *instance = id.clone();
-        }
-        *outgoing = password;
-        let instance = instance.clone();
         let prefs = theme::desktop_preferences(cx).cloned().unwrap_or_default();
         let room = RoomIdentity {
             host,
@@ -492,6 +525,7 @@ mod tests {
     use super::*;
     use etd_app::{
         InstanceEntry,
+        simple::room::RoomDraft,
         ui_prefs::{UiPreferences, UiPreferencesStore},
     };
     use etd_contract::{
@@ -499,6 +533,188 @@ mod tests {
         VERSION_MAJOR, VERSION_MINOR,
     };
     use gpui_kit::TestAppContext;
+
+    fn stopped_room_store(old: &InstanceId) -> StateStore {
+        let stream = "room-test".to_owned();
+        let mut store = StateStore {
+            link: HostLink::Connected,
+            phase: HostPhase::Serving,
+            sync: SyncState::Synced,
+            negotiated: Some(Negotiated {
+                major: VERSION_MAJOR,
+                minor: VERSION_MINOR,
+                host_mode: HostMode::Service,
+                host_build: String::new(),
+                role: Role::Admin,
+                host_phase: HostPhase::Serving,
+                stream_id: stream.clone(),
+                capabilities: vec![],
+            }),
+            connection_generation: Some(1),
+            cursor: Some(EventCursor {
+                stream_id: stream,
+                seq: 1,
+            }),
+            revision: 4,
+            ..Default::default()
+        };
+        let mut stopped = InstanceEntry::new(old.clone());
+        stopped.desired = Some(DesiredInstance {
+            desired: Desired::Stopped as i32,
+            ..Default::default()
+        });
+        stopped.status = Some(InstanceStatus {
+            state: InstanceState::Stopped as i32,
+            ..Default::default()
+        });
+        store.instances.insert(old.clone(), stopped);
+        store
+    }
+
+    struct TestTray;
+
+    impl etd_app::TrayBackend for TestTray {
+        fn install(&mut self, _: &str, _: &etd_app::TrayMenu) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn set_menu(&mut self, _: &etd_app::TrayMenu) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn set_indicator(
+            &mut self,
+            _: etd_app::TrayIndicator,
+            _: &str,
+        ) -> Result<(), etd_app::TrayError> {
+            Ok(())
+        }
+        fn try_next_event(&mut self) -> Option<etd_app::TrayEvent> {
+            None
+        }
+        fn remove(&mut self) {}
+    }
+
+    #[gpui_kit::test]
+    fn confirmed_identity_change_relinquishes_the_old_room_before_dispatch(
+        cx: &mut TestAppContext,
+    ) {
+        use etd_app::simple::vm::SimpleJoinFailure;
+
+        #[derive(Clone, Copy)]
+        enum Scenario {
+            Accepted,
+            WriteFailed,
+            SelectionChanged,
+            OwnershipChanged,
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for scenario in [
+                Scenario::Accepted,
+                Scenario::WriteFailed,
+                Scenario::SelectionChanged,
+                Scenario::OwnershipChanged,
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("prefs.json");
+                let file = UiPreferencesStore::new(&path);
+                let old = etd_app::new_instance_id();
+                let old_uuid = old.as_str().parse().unwrap();
+                let prefs = UiPreferences {
+                    simple_instance: Some(old_uuid),
+                    simple_owned_instance: Some(old_uuid),
+                    ..Default::default()
+                };
+                file.save(&prefs).unwrap();
+                theme::install_palette(cx);
+                theme::load_preferences(Some(file.clone()), cx);
+                let (commands, received) = async_channel::unbounded();
+                let (_, states) = async_channel::bounded(1);
+                let ctrl = UiController::new_for_window(
+                    etd_app::AppBridge { commands, states },
+                    None,
+                    Box::new(TestTray),
+                    std::sync::Arc::new(crate::composition::PlatformServiceInstaller::with_parts(
+                        None, None, false,
+                    )),
+                    false,
+                    std::rc::Rc::new(|_| {}),
+                    cx,
+                );
+                let mut store = stopped_room_store(&old);
+                store.simple_join_failure =
+                    Some((old.clone(), SimpleJoinFailure::RoomIdentityChanged));
+                ctrl.model.update(cx, |model, _| {
+                    model.mode = Some(UiMode::Simple);
+                    model.simple_instance = Some(old.clone());
+                    model.pick_on_entry = false;
+                    model.store = store.clone();
+                });
+                match scenario {
+                    Scenario::Accepted => {}
+                    Scenario::WriteFailed => {
+                        let lock = path.with_added_extension("lock");
+                        std::fs::remove_file(&lock).unwrap();
+                        std::fs::create_dir(lock).unwrap();
+                    }
+                    Scenario::SelectionChanged => file
+                        .update(|p| {
+                            p.simple_instance =
+                                Some(etd_app::new_instance_id().as_str().parse().unwrap());
+                        })
+                        .unwrap(),
+                    Scenario::OwnershipChanged => {
+                        file.update(|p| p.simple_owned_instance = None).unwrap()
+                    }
+                }
+                let before = file.load().unwrap();
+                let view = SimpleView::new_room("replacement".into(), "computer".into());
+                ctrl.join_room(view, None, true, cx);
+                if !matches!(scenario, Scenario::Accepted) {
+                    assert!(
+                        received.is_empty(),
+                        "a refused ownership change must not send any command"
+                    );
+                    assert_eq!(ctrl.model.read(cx).simple_instance.as_ref(), Some(&old));
+                    assert_eq!(file.load().unwrap(), before);
+                    continue;
+                }
+                let UserCommand::ConnectSimple { instance, .. } = received.try_recv().unwrap()
+                else {
+                    panic!("expected fresh join");
+                };
+                assert_ne!(instance, old);
+                let pending = file.load().unwrap();
+                assert_eq!(pending.simple_instance, Some(old_uuid));
+                assert_eq!(pending.simple_owned_instance, None);
+                let request = RequestId(etd_app::new_instance_id().0);
+                store.simple_create = Some((instance.clone(), request.clone()));
+                store.operations.push(Operation {
+                    request_id: request.clone(),
+                    instance: Some(instance.clone()),
+                    kind: OperationKind::Apply,
+                    status: OperationStatus::Accepted(Receipt {
+                        request_id: request.0,
+                        revision: store.revision,
+                        ..Default::default()
+                    }),
+                });
+                ctrl.apply_store(store, cx);
+                let saved = file.load().unwrap();
+                assert_eq!(
+                    saved.simple_instance,
+                    Some(instance.as_str().parse().unwrap())
+                );
+                assert_eq!(saved.simple_owned_instance, saved.simple_instance);
+                assert!(ctrl.model.read(cx).store.instance(&old).is_some());
+                while let Ok(cmd) = received.try_recv() {
+                    assert!(
+                        matches!(cmd, UserCommand::WatchMembers(_)),
+                        "unexpected command after acceptance"
+                    );
+                }
+            }
+        });
+    }
 
     #[gpui_kit::test]
     fn switch_selection_is_written_before_retirement(cx: &mut TestAppContext) {
@@ -526,40 +742,8 @@ mod tests {
                     std::fs::create_dir(&lock).unwrap();
                 }
                 let mut model = UiModel::new(false);
-                let stream = "room-test".to_owned();
                 model.mode = Some(UiMode::Simple);
-                model.store = StateStore {
-                    link: HostLink::Connected,
-                    phase: HostPhase::Serving,
-                    sync: SyncState::Synced,
-                    negotiated: Some(Negotiated {
-                        major: VERSION_MAJOR,
-                        minor: VERSION_MINOR,
-                        host_mode: HostMode::Service,
-                        host_build: String::new(),
-                        role: Role::Admin,
-                        host_phase: HostPhase::Serving,
-                        stream_id: stream.clone(),
-                        capabilities: vec![],
-                    }),
-                    connection_generation: Some(1),
-                    cursor: Some(EventCursor {
-                        stream_id: stream,
-                        seq: 1,
-                    }),
-                    revision: 4,
-                    ..Default::default()
-                };
-                let mut stopped = InstanceEntry::new(old.clone());
-                stopped.desired = Some(DesiredInstance {
-                    desired: Desired::Stopped as i32,
-                    ..Default::default()
-                });
-                stopped.status = Some(InstanceStatus {
-                    state: InstanceState::Stopped as i32,
-                    ..Default::default()
-                });
-                model.store.instances.insert(old.clone(), stopped);
+                model.store = stopped_room_store(&old);
                 let view = SimpleView::new_room("replacement".into(), "computer".into());
                 let password = Secret::new(etd_app::new_instance_id().0);
                 let draft = RoomDraft {

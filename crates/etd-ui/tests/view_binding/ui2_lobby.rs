@@ -88,6 +88,61 @@ fn paste_preserves_the_form_on_error_and_imports_an_explicit_empty_password(
 }
 
 #[gpui_kit::test]
+fn a_matching_protected_room_distinguishes_a_blank_edit_from_an_open_invitation(
+    cx: &mut TestAppContext,
+) {
+    let harness = harness(cx);
+    let id = etd_app::new_instance_id();
+    let share = RoomShare {
+        room_name: "Board game".into(),
+        servers: vec!["tcp://friends.example:11010".into()],
+        password: Secret::new(""),
+    };
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let mut room = make_entry(
+        id.as_str(),
+        &share.room_name,
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        true,
+    );
+    let spec = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.network_name = share.room_name.clone();
+    spec.peers.clone_from(&share.servers);
+    store.instances.insert(id.clone(), room);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.simple_instance = Some(id.clone());
+            cx.notify();
+        })
+    });
+    harness.push_store(store, cx);
+    harness.drain_commands();
+    cx.update_window(harness.window, |_, w, cx| {
+        assert_eq!(
+            w.find("simple-room").value(),
+            Some(share.room_name.as_str())
+        );
+        w.click("simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(cmd,
+        UserCommand::ConnectSimple { instance, password: None, view, .. }
+        if instance == &id && view.room_name == share.room_name && view.servers == share.servers)));
+    cx.update_window(harness.window, |_, w, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            encode_share_link(&share).unwrap(),
+        ));
+        w.click("simple-paste-invite", cx);
+        w.click("simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().iter().any(|cmd| matches!(cmd,
+        UserCommand::ConnectSimple { instance, password: Some(password), view, .. }
+        if instance != &id && password == &share.password && view.room_name == share.room_name && view.servers == share.servers)));
+}
+
+#[gpui_kit::test]
 fn selecting_a_recent_room_drops_the_password_from_the_previous_draft(cx: &mut TestAppContext) {
     let harness = harness(cx);
     let store = connected_store(&[capability::INSTANCES, capability::TUN]);
@@ -156,8 +211,16 @@ fn a_room_identity_refusal_requires_confirmation_before_creating_a_fresh_id(
     cx.update_window(harness.window, |_, w, cx| {
         assert!(w.try_find("simple-primary").is_none());
         assert!(w.find("simple-confirm-fresh").visible());
+        let hint = w.find("simple-password-hint");
+        assert!(hint.visible());
+        assert!(matches!(
+            hint.label(),
+            Some("The new room will not reuse the old password. Re-enter it if the original room had one."
+                | "新房间不会沿用原来的密码；原房间有密码时请重新输入")
+        ));
         w.click("simple-password", cx);
         w.input(&etd_app::new_instance_id().0, cx);
+        assert!(w.try_find("simple-password-hint").is_none());
         w.click("simple-confirm-fresh", cx);
     })
     .unwrap();
@@ -233,7 +296,7 @@ fn first_connect_guidance_and_invitation_require_an_explicit_copy(cx: &mut TestA
     })
     .unwrap();
     store.connection_generation = Some(2);
-    harness.push_store(store, cx);
+    harness.push_store(store.clone(), cx);
     cx.update_window(harness.window, |_, w, cx| {
         assert!(w.try_find("simple-invite-dialog-primary").is_none());
         assert!(
@@ -242,6 +305,17 @@ fn first_connect_guidance_and_invitation_require_an_explicit_copy(cx: &mut TestA
                 .as_deref()
                 == Some("unchanged after reconnect")
         );
+    })
+    .unwrap();
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("simple-invite-open", cx);
+        assert!(w.find("simple-invite-password").visible());
+    })
+    .unwrap();
+    store.session_host_exited = true;
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.try_find("simple-invite-dialog-primary").is_none());
     })
     .unwrap();
 }

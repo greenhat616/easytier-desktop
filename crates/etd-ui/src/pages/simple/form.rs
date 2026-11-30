@@ -10,7 +10,10 @@ use etd_contract::InstanceId;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, input::InputState},
+    component::{
+        ActiveTheme as _,
+        input::{InputEvent, InputState},
+    },
     div,
 };
 
@@ -18,6 +21,7 @@ use crate::{
     i18n::t,
     kit::{
         controls::settings_expander,
+        theme_transition::{Arrival, arrive},
         ui::{password_input, settings_switch, text_field},
     },
     shell::MainView,
@@ -92,9 +96,16 @@ impl RoomForm {
                 input
             })
         };
+        let password = field("", true, window, cx);
+        cx.subscribe(&password, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             room: field("", false, window, cx),
-            password: field("", true, window, cx),
+            password,
             hostname: field(&defaults.hostname, false, window, cx),
             servers: field(&defaults.servers.join(" "), false, window, cx),
             latency_first: false,
@@ -429,7 +440,7 @@ pub(super) fn fields(
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let form = &view.simple_form;
-    div()
+    let inputs = div()
         .flex()
         .flex_col()
         .gap_3()
@@ -463,6 +474,25 @@ pub(super) fn fields(
                         .child(hint)
                 })),
         )
+        .into_any_element();
+    let inputs = if form.tab_changed.is_some() {
+        arrive(
+            if form.creating {
+                "simple-create-fields"
+            } else {
+                "simple-join-fields"
+            },
+            Arrival::Content,
+            inputs,
+        )
+    } else {
+        inputs
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(inputs)
         .child(options(form, disabled, cx))
         .into_any_element()
 }

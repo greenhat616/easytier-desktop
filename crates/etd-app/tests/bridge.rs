@@ -395,6 +395,25 @@ fn simple_join_preserves_latest_snapshot_including_contract_1_1_rows() {
     app.exit();
 }
 
+fn app_with_passwordless_room() -> App {
+    let mut app = App::start(HostMode::Service);
+    let mut open = view(1, Desired::Stopped, InstanceState::Stopped);
+    open.desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .network_secret_set = false;
+    app.host.set_snapshot(snapshot(
+        1,
+        0,
+        vec![open, view(2, Desired::Running, InstanceState::ReadyFull)],
+    ));
+    app.connect(HostMode::Service);
+    app
+}
+
 fn same_room_join(app: &App) -> UserCommand {
     let selected = InstanceId(id(1));
     let spec = app
@@ -420,14 +439,15 @@ fn same_room_join(app: &App) -> UserCommand {
     command
 }
 
-fn change_room_identity(app: &mut App, change_name: bool) {
-    let mut changed = desired(1, Desired::Stopped);
-    let spec = changed.spec.as_mut().unwrap();
-    if change_name {
-        spec.network_name = "room changed elsewhere".into();
-    } else {
-        spec.peers = vec!["tcp://elsewhere.example:11010".into()];
-    }
+fn change_room(app: &mut App, update: impl FnOnce(&mut NetworkSpec)) {
+    let mut changed = app
+        .last
+        .instance(&InstanceId(id(1)))
+        .unwrap()
+        .desired
+        .clone()
+        .unwrap();
+    update(changed.spec.as_mut().unwrap());
     app.host
         .emit(etd_contract::v1::event::Payload::DesiredChanged(
             DesiredChanged {
@@ -436,17 +456,13 @@ fn change_room_identity(app: &mut App, change_name: bool) {
                 ..Default::default()
             },
         ));
-    app.wait("actor sees changed identity", |_, s| s.revision == 2);
+    app.wait("actor sees room change", |_, s| s.revision == 2);
 }
 
-#[test]
-fn simple_join_refuses_when_the_actor_has_a_different_room_than_the_ui_snapshot() {
-    let mut app = App::connected(
-        HostMode::Service,
-        &[(1, Desired::Stopped, InstanceState::Stopped)],
-    );
+fn assert_stale_join_refused(update: impl FnOnce(&mut NetworkSpec)) {
+    let mut app = app_with_passwordless_room();
     let command = same_room_join(&app);
-    change_room_identity(&mut app, true);
+    change_room(&mut app, update);
     app.send(command);
     app.wait("identity refused", |_, s| {
         s.simple_join_failure == Some((InstanceId(id(1)), SimpleJoinFailure::RoomIdentityChanged))
@@ -457,14 +473,17 @@ fn simple_join_refuses_when_the_actor_has_a_different_room_than_the_ui_snapshot(
 }
 
 #[test]
-fn queued_simple_join_rechecks_server_identity_before_dispatch() {
-    let mut app = App::connected(
-        HostMode::Service,
-        &[
-            (1, Desired::Stopped, InstanceState::Stopped),
-            (2, Desired::Running, InstanceState::ReadyFull),
-        ],
-    );
+fn simple_join_refuses_when_the_actor_has_a_different_room_than_the_ui_snapshot() {
+    assert_stale_join_refused(|spec| spec.network_name = "room changed elsewhere".into());
+}
+
+#[test]
+fn explicitly_passwordless_join_refuses_a_room_that_now_has_a_password() {
+    assert_stale_join_refused(|spec| spec.network_secret_set = true);
+}
+
+fn assert_queued_join_refused(update: impl FnOnce(&mut NetworkSpec)) {
+    let mut app = app_with_passwordless_room();
     let command = same_room_join(&app);
     app.host.script(MutationReply::Hang);
     app.send(stop(2));
@@ -473,7 +492,7 @@ fn queued_simple_join_rechecks_server_identity_before_dispatch() {
     });
     app.send(command);
     app.wait_operation(1, "join queued", |s| matches!(s, OperationStatus::Queued));
-    change_room_identity(&mut app, false);
+    change_room(&mut app, update);
     app.wait("queued identity refused", |_, s| {
         s.simple_join_failure == Some((InstanceId(id(1)), SimpleJoinFailure::RoomIdentityChanged))
     });
@@ -485,6 +504,16 @@ fn queued_simple_join_rechecks_server_identity_before_dispatch() {
     );
     assert!(app.profiles.profiles().is_empty());
     app.exit();
+}
+
+#[test]
+fn queued_simple_join_rechecks_server_identity_before_dispatch() {
+    assert_queued_join_refused(|spec| spec.peers = vec!["tcp://elsewhere.example:11010".into()]);
+}
+
+#[test]
+fn queued_explicitly_passwordless_join_rechecks_protection_before_dispatch() {
+    assert_queued_join_refused(|spec| spec.network_secret_set = true);
 }
 
 fn switch_from_stopped_room(

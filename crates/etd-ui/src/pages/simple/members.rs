@@ -172,7 +172,24 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                 .map_or("", |id| id.as_str())
                 .to_owned()
                 .into();
-            return panel.child(MemberRows { room, nodes }).into_any_element();
+            let show_join_hint = model
+                .empty_members_since
+                .as_ref()
+                .is_some_and(|(id, since)| {
+                    Some(id) == model.simple_instance.as_ref()
+                        && cx
+                            .background_executor()
+                            .now()
+                            .saturating_duration_since(*since)
+                            >= std::time::Duration::from_secs(15)
+                });
+            return panel
+                .child(MemberRows {
+                    room,
+                    nodes,
+                    show_join_hint,
+                })
+                .into_any_element();
         }
         MembersState::Failed(error) => {
             let diagnostic = crate::i18n::host::failure(&error);
@@ -223,6 +240,7 @@ fn ipv4(node: &Node) -> Option<Ipv4Addr> {
 struct MemberRows {
     room: SharedString,
     nodes: Vec<Node>,
+    show_join_hint: bool,
 }
 
 struct MemberRow {
@@ -311,11 +329,18 @@ impl gpui_kit::RenderOnce for MemberRows {
                 .child(t!("members.online", count = count)),
         );
         if motion.rows.is_empty() {
+            let (id, message) = if self.show_join_hint {
+                ("simple-members-join-hint", t!("members.check_room"))
+            } else {
+                ("simple-members-waiting", t!("members.no_peers"))
+            };
             rows = rows.child(
                 div()
+                    .id(id)
+                    .test_support()
                     .text_sm()
                     .text_color(crate::theme::text_secondary(cx))
-                    .child(t!("members.no_peers")),
+                    .child(message),
             );
         }
         for row in &motion.rows {
@@ -430,6 +455,7 @@ mod tests {
             MemberRows {
                 room: "test-room".into(),
                 nodes,
+                show_join_hint: false,
             }
         }
     }

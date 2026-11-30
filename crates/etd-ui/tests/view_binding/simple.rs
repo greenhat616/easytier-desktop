@@ -776,3 +776,76 @@ fn simple_mode_shows_profile_storage_failures_with_the_original_detail(cx: &mut 
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
+    cx: &mut TestAppContext,
+) {
+    let harness = harness(cx);
+    let room = etd_app::new_instance_id();
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::TUN,
+        capability::QUERY_NODES,
+    ]);
+    store.instances.insert(
+        room.clone(),
+        make_entry(
+            room.as_str(),
+            "Friday game",
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        ),
+    );
+    let mut watch = etd_app::WatchedInstance::new(room);
+    watch.nodes = Some(vec![Node {
+        peer_id: 1,
+        is_self: true,
+        ..Default::default()
+    }]);
+    store.watched = Some(watch);
+    harness.push_store(store.clone(), cx);
+    cx.executor().advance_clock(Duration::from_secs(14));
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.find("simple-members-waiting").visible());
+        assert!(w.try_find("simple-members-join-hint").is_none());
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        assert!(w.find("simple-members-join-hint").visible());
+        w.click("simple-open-members", cx);
+    })
+    .unwrap();
+    let popout = harness.controller.members_window().unwrap();
+    cx.update_window(popout, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("simple-members-join-hint").visible());
+    })
+    .unwrap();
+    store
+        .watched
+        .as_mut()
+        .unwrap()
+        .nodes
+        .as_mut()
+        .unwrap()
+        .push(Node {
+            peer_id: 2,
+            ..Default::default()
+        });
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.try_find("simple-members-join-hint").is_none())
+    })
+    .unwrap();
+    store.watched.as_mut().unwrap().nodes = Some(vec![]);
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.find("simple-members-waiting").visible())
+    })
+    .unwrap();
+}

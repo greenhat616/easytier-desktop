@@ -82,6 +82,8 @@ pub struct UiModel {
     pub choosing_privilege: bool,
     pub simple_settings: bool,
     pub simple_instance: Option<InstanceId>,
+    /// First consecutive successful members sample with no other peers, shared by both views.
+    pub(crate) empty_members_since: Option<(InstanceId, std::time::Instant)>,
     /// Resolve the initial simple-mode choice against one synchronized snapshot.
     /// A later deletion must not silently put a different network under simple control.
     pub(crate) pick_on_entry: bool,
@@ -116,6 +118,7 @@ impl UiModel {
             choosing_privilege: false,
             simple_settings: false,
             simple_instance: None,
+            empty_members_since: None,
             pick_on_entry: true,
             service_installed: false,
             language: Default::default(),
@@ -188,6 +191,24 @@ impl UiModel {
                 .negotiated
                 .as_ref()
                 .is_some_and(|n| n.host_mode == HostMode::ElevatedSession)
+    }
+
+    pub(crate) fn observe_empty_members(&mut self, now: std::time::Instant) {
+        use etd_app::simple::vm::{MembersState, SimplePhase};
+        let empty_room = self.simple_instance.as_ref().filter(|_| {
+            if self.mode != Some(etd_app::ui_prefs::UiMode::Simple)
+                || self.store.link != HostLink::Connected
+                || self.store.sync != etd_app::SyncState::Synced
+            {
+                return false;
+            }
+            let vm = self.simple_vm();
+            vm.phase == SimplePhase::Connected
+                && matches!(vm.members, MembersState::Ready(nodes) if nodes.iter().all(|node| node.is_self))
+        });
+        if self.empty_members_since.as_ref().map(|(room, _)| room) != empty_room {
+            self.empty_members_since = empty_room.map(|room| (room.clone(), now));
+        }
     }
 
     pub(crate) fn needs_service_selection(&self) -> bool {

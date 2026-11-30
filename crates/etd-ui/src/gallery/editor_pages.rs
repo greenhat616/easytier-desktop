@@ -52,7 +52,7 @@ impl Specimen {
         match self {
             Self::Index => t!("kit.editor_inputs"),
             Self::Field => t!("kit.field_states"),
-            Self::Secret => t!("editor.network_secret"),
+            Self::Secret => t!("kit.network_secret"),
             Self::Rows => t!("kit.editable_rows"),
             Self::Url => t!("kit.url_composer"),
             Self::Tokens => t!("kit.token_input"),
@@ -142,14 +142,14 @@ impl Demo {
 fn fields(view: &Gallery, cx: &Context<Gallery>) -> Vec<AnyElement> {
     let demo = &view.editor;
     let validity = if demo.required.read(cx).value().trim().is_empty() {
-        FieldState::Invalid(t!("editor.network_name_is_required").into())
+        FieldState::Invalid(t!("kit.network_name_required").into())
     } else {
         FieldState::Editable
     };
     vec![
         field(
             "help-field",
-            t!("editor.hostname"),
+            t!("kit.host"),
             Some(t!("kit.host_help").into()),
             &demo.name,
             FieldState::Editable,
@@ -157,7 +157,7 @@ fn fields(view: &Gallery, cx: &Context<Gallery>) -> Vec<AnyElement> {
         ),
         field(
             "required-field",
-            t!("editor.network_name_label"),
+            t!("kit.network_name"),
             None,
             &demo.required,
             validity,
@@ -165,7 +165,7 @@ fn fields(view: &Gallery, cx: &Context<Gallery>) -> Vec<AnyElement> {
         ),
         field(
             "read-only-field",
-            t!("network.addresses"),
+            t!("kit.addresses"),
             None,
             &demo.read_only,
             FieldState::ReadOnly,
@@ -252,7 +252,7 @@ pub(super) fn page(view: &Gallery, page: Specimen, cx: &mut Context<Gallery>) ->
             let owner = cx.weak_entity();
             demo.secret.render(
                 "secret-policy",
-                t!("editor.secret_caption"),
+                t!("kit.secret_caption"),
                 move |mode: SecretMode, w, c| {
                     let _ = owner.update(c, |this, cx| {
                         this.editor.secret.select(mode, w, cx);
@@ -276,6 +276,43 @@ pub(super) fn page(view: &Gallery, page: Specimen, cx: &mut Context<Gallery>) ->
         Specimen::Code => code_box("code", t!("kit.code_box"), &demo.code, TextStyle::Code, cx),
     };
     vec![div().w_full().child(content).into_any_element()]
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(super) fn capture_screenshots(
+    cx: &mut gpui_kit::HeadlessAppContext,
+    handle: gpui_kit::AnyWindowHandle,
+    name: &str,
+    output: &std::path::Path,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    for (page, id) in Specimen::PAGES {
+        cx.update_window(handle, |_, window, cx| {
+            window.click("gallery-nav-editor", cx);
+            window.render_frame(cx);
+            window.click(id, cx);
+            window.render_frame(cx);
+            if page == Specimen::Suggest {
+                window.click("node-suggest", cx);
+                window.press("down", cx);
+            } else if page == Specimen::Secret {
+                window.click("secret-policy-1", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        if page == Specimen::Suggest {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.find(("node-suggest", 1usize)).visible());
+            })
+            .unwrap();
+        }
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("gallery-{id}-{name}.png")))
+            .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -360,7 +397,7 @@ mod tests {
             let message = (ElementId::from("required-field"), "message");
             assert_eq!(
                 w.find(message.clone()).label(),
-                Some(t!("editor.network_name_is_required"))
+                Some(t!("kit.network_name_required"))
             );
             tab_to(w, "required-field", cx);
             w.input("office", cx);
@@ -377,13 +414,12 @@ mod tests {
             tab_to(w, "secret-policy-1", cx);
             w.press("space", cx);
             w.render_frame(cx);
-            let first = view
-                .read(cx)
-                .editor
-                .secret
-                .replacement()
-                .unwrap()
-                .entity_id();
+            let replacement = view.read(cx).editor.secret.replacement().unwrap();
+            let first = replacement.entity_id();
+            let appearance = replacement.read(cx).presentation();
+            assert_eq!(appearance.placeholder(), t!("kit.enter_new_secret"));
+            assert!(appearance.is_masked());
+            assert!(replacement.read(cx).value().is_empty());
             tab_to(w, "secret-policy-replacement", cx);
             // Protected input does not publish its contents to accessibility.
             w.input("x", cx);
@@ -544,7 +580,7 @@ mod tests {
             }
             for (page, label, inset) in [
                 ("edit-field", t!("kit.version_lock"), 0.),
-                ("edit-secret", t!("editor.replace_secret"), 28.),
+                ("edit-secret", t!("kit.replace_secret"), 28.),
                 ("edit-rows", t!("kit.add_peer"), 44.),
                 ("edit-url", t!("kit.host"), 24.),
                 ("edit-tokens", t!("kit.add_token"), 22.),

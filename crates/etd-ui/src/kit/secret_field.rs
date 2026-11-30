@@ -33,8 +33,13 @@ impl SecretField {
         }
         self.mode = mode;
         // Discard the replacement's undo history and reveal state along with its text.
-        self.replacement = (mode == SecretMode::Set)
-            .then(|| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        self.replacement = (mode == SecretMode::Set).then(|| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(t!("kit.enter_new_secret"))
+            })
+        });
     }
     pub fn render(
         &self,
@@ -53,9 +58,9 @@ impl SecretField {
             id,
             label,
             &[
-                t!("editor.keep_existing"),
-                t!("editor.replace_secret"),
-                t!("editor.clear_secret"),
+                t!("kit.keep_existing"),
+                t!("kit.replace_secret"),
+                t!("kit.clear_secret"),
             ],
             selected,
             false,
@@ -70,7 +75,7 @@ impl SecretField {
             .children(self.replacement.as_ref().map(|input| {
                 Input::new(input)
                     .id(format!("{id}-replacement"))
-                    .aria_label(label)
+                    .aria_label(t!("kit.enter_new_secret"))
                     .content_type(InputContentType::Password)
                     .mask_toggle()
             }))

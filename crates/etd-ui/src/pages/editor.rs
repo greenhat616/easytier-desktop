@@ -79,35 +79,39 @@ impl NetworkEditorState {
             editing_instance: None,
             host_has_secret: false,
             secret_mode: SecretMode::Set,
-            display_name: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.display_name_hint"))),
+            display_name: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(t!("UI3-editor.display_name_hint"))
+            }),
             network_name: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(t!("editor.required_network_name"))
+                InputState::new(window, cx).placeholder(t!("UI3-editor.required_network_name"))
             }),
             network_secret: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(t!("editor.secret_hint"))
+                    .placeholder(t!("UI3-editor.secret_hint"))
                     .masked(true)
             }),
-            hostname: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.optional_hostname"))),
+            hostname: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(t!("UI3-editor.optional_hostname"))
+            }),
             dhcp: true,
             ipv4_cidr: cx.new(|cx| InputState::new(window, cx).placeholder("10.144.144.1/24")),
-            peers: cx.new(|cx| InputState::new(window, cx).placeholder(t!("editor.peers_hint"))),
+            peers: cx
+                .new(|cx| InputState::new(window, cx).placeholder(t!("UI3-editor.peers_hint"))),
             listeners: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.listeners_hint"))),
+                .new(|cx| InputState::new(window, cx).placeholder(t!("UI3-editor.listeners_hint"))),
             no_listener: false,
             proxy_cidrs: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.proxy_hint"))),
+                .new(|cx| InputState::new(window, cx).placeholder(t!("UI3-editor.proxy_hint"))),
             exit_nodes: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(t!("editor.optional_exit_node_ips"))
+                InputState::new(window, cx).placeholder(t!("UI3-editor.optional_exit_node_ips"))
             }),
             enable_exit_node: false,
             no_tun: false,
-            mtu: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.0_kernel_default"))),
+            mtu: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(t!("UI3-editor.0_kernel_default"))
+            }),
             socks5_port: cx
-                .new(|cx| InputState::new(window, cx).placeholder(t!("editor.0_disabled"))),
+                .new(|cx| InputState::new(window, cx).placeholder(t!("UI3-editor.0_disabled"))),
             magic_dns: false,
             public_ipv6_provider: false,
             latency_first: false,
@@ -263,16 +267,16 @@ impl NetworkEditorState {
     ) -> Result<ApplyDraft, String> {
         let network_name = self.network_name.read(cx).value().trim().to_owned();
         if network_name.is_empty() {
-            return Err(t!("editor.network_name_is_required").into());
+            return Err(t!("UI3-editor.network_name_is_required").into());
         }
 
-        let mtu = parse_optional_u32(self.mtu.read(cx).value().as_ref(), t!("editor.mtu"))?;
+        let mtu = parse_optional_u32(self.mtu.read(cx).value().as_ref(), t!("UI3-editor.mtu"))?;
         let socks5_port = parse_optional_u32(
             self.socks5_port.read(cx).value().as_ref(),
-            t!("editor.socks5_port"),
+            t!("UI3-editor.socks5_port"),
         )?;
         if socks5_port > u16::MAX as u32 {
-            return Err(t!("editor.port_out_of_range").into());
+            return Err(t!("UI3-editor.port_out_of_range").into());
         }
 
         let raw_secret = self.network_secret.read(cx).value().to_string();
@@ -288,7 +292,7 @@ impl NetworkEditorState {
             SecretMode::Clear => SecretInput::Clear,
             SecretMode::Set => {
                 if self.editing_instance.is_some() && raw_secret.is_empty() {
-                    return Err(t!("editor.secret_required").into());
+                    return Err(t!("UI3-editor.secret_required").into());
                 }
                 if raw_secret.is_empty() {
                     SecretInput::Clear
@@ -391,7 +395,7 @@ fn parse_optional_u32(raw: &str, label: &str) -> Result<u32, String> {
     }
     trimmed
         .parse::<u32>()
-        .map_err(|_| t!("editor.nonnegative_required", label = label))
+        .map_err(|_| t!("UI3-editor.nonnegative_required", label = label))
 }
 
 /// Renders the Network Config Editor inside [`MainView`].
@@ -405,9 +409,9 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .has_capability(capability::TUN);
     let is_edit = view.editor.editing_instance.is_some();
     let title = if is_edit {
-        t!("editor.edit_network_configuration")
+        t!("UI3-editor.edit_network_configuration")
     } else {
-        t!("editor.new_network_configuration")
+        t!("UI3-editor.new_network_configuration")
     };
 
     let header = render_editor_header(title, is_edit, cx);
@@ -461,7 +465,7 @@ fn render_editor_header(
 
     let cancel_btn = action_button(
         "editor-cancel",
-        t!("editor.cancel"),
+        t!("UI3-editor.cancel"),
         BtnStyle::new(ButtonVariant::Ghost, Size::Small),
         cx.listener(|this, _, window, cx| {
             this.cancel_editor(window, cx);
@@ -469,7 +473,7 @@ fn render_editor_header(
     );
     let save_btn = action_button(
         "editor-submit-save",
-        t!("editor.save"),
+        t!("UI3-editor.save"),
         BtnStyle::new(ButtonVariant::Secondary, Size::Small),
         cx.listener(move |this, _, window, cx| {
             this.submit_editor(save_desired, window, cx);
@@ -477,7 +481,7 @@ fn render_editor_header(
     );
     let start_btn = action_button(
         "editor-submit-start",
-        t!("editor.save_start"),
+        t!("UI3-editor.save_start"),
         BtnStyle::new(ButtonVariant::Primary, Size::Small),
         cx.listener(|this, _, window, cx| {
             this.submit_editor(Desired::Running, window, cx);
@@ -537,26 +541,26 @@ fn render_identity_section(
     let card = crate::theme::card_fill(cx);
 
     let display = text_field(
-        t!("editor.display_name"),
+        t!("UI3-editor.display_name"),
         "editor-display-name",
-        t!("editor.display_name"),
+        t!("UI3-editor.display_name"),
         &editor.display_name,
         false,
         cx,
     );
     let net_name = text_field(
-        t!("editor.network_name"),
+        t!("UI3-editor.network_name"),
         "editor-network-name",
-        t!("editor.network_name_label"),
+        t!("UI3-editor.network_name_label"),
         &editor.network_name,
         false,
         cx,
     );
     let secret = render_secret_block(editor, is_edit, cx);
     let hostname = text_field(
-        t!("editor.hostname"),
+        t!("UI3-editor.hostname"),
         "editor-hostname",
-        t!("editor.hostname"),
+        t!("UI3-editor.hostname"),
         &editor.hostname,
         false,
         cx,
@@ -588,19 +592,19 @@ fn render_secret_block(
     let muted = cx.theme().muted_foreground;
     let secret_hint = if is_edit {
         if editor.host_has_secret {
-            t!("editor.secret_stored")
+            t!("UI3-editor.secret_stored")
         } else {
-            t!("editor.secret_absent")
+            t!("UI3-editor.secret_absent")
         }
     } else {
-        t!("editor.secret_handling")
+        t!("UI3-editor.secret_handling")
     };
 
     let mut mode_btns = Vec::new();
     if is_edit {
         mode_btns.push(action_button(
             "secret-mode-keep",
-            t!("editor.keep_existing"),
+            t!("UI3-editor.keep_existing"),
             BtnStyle::new(
                 if editor.secret_mode == SecretMode::Keep {
                     ButtonVariant::Primary
@@ -620,9 +624,9 @@ fn render_secret_block(
     mode_btns.push(action_button(
         "secret-mode-set",
         if is_edit {
-            t!("editor.replace_secret")
+            t!("UI3-editor.replace_secret")
         } else {
-            t!("editor.set_secret")
+            t!("UI3-editor.set_secret")
         },
         BtnStyle::new(
             if editor.secret_mode == SecretMode::Set {
@@ -641,9 +645,9 @@ fn render_secret_block(
     mode_btns.push(action_button(
         "secret-mode-clear",
         if is_edit {
-            t!("editor.clear_secret")
+            t!("UI3-editor.clear_secret")
         } else {
-            t!("editor.no_secret")
+            t!("UI3-editor.no_secret")
         },
         BtnStyle::new(
             if editor.secret_mode == SecretMode::Clear {
@@ -663,7 +667,7 @@ fn render_secret_block(
 
     let secret_input = password_input(
         "editor-network-secret",
-        t!("editor.network_secret"),
+        t!("UI3-editor.network_secret"),
         &editor.network_secret,
         editor.secret_mode != SecretMode::Set,
     );
@@ -677,7 +681,7 @@ fn render_secret_block(
                 .text_sm()
                 .font_medium()
                 .text_color(fg)
-                .child(t!("editor.secret_caption")),
+                .child(t!("UI3-editor.secret_caption")),
         )
         .child(
             div()
@@ -703,7 +707,7 @@ fn render_addressing_section(
 
     let dhcp_sw = switch_control(
         "editor-dhcp",
-        t!("editor.dhcp"),
+        t!("UI3-editor.dhcp"),
         editor.dhcp,
         cx.listener(|this, checked, _, cx| {
             this.editor.dhcp = *checked;
@@ -711,17 +715,17 @@ fn render_addressing_section(
         }),
     );
     let cidr = text_field(
-        t!("editor.static_ipv4_cidr"),
+        t!("UI3-editor.static_ipv4_cidr"),
         "editor-ipv4-cidr",
-        t!("editor.static_ipv4_cidr"),
+        t!("UI3-editor.static_ipv4_cidr"),
         &editor.ipv4_cidr,
         editor.dhcp,
         cx,
     );
     let peers = text_field(
-        t!("editor.peers"),
+        t!("UI3-editor.peers"),
         "editor-peers",
-        t!("editor.peers"),
+        t!("UI3-editor.peers"),
         &editor.peers,
         false,
         cx,
@@ -749,16 +753,16 @@ fn render_listeners_section(editor: &NetworkEditorState, cx: &mut Context<MainVi
     let muted = cx.theme().muted_foreground;
 
     let listeners_input = text_field(
-        t!("editor.listeners"),
+        t!("UI3-editor.listeners"),
         "editor-listeners",
-        t!("editor.listeners"),
+        t!("UI3-editor.listeners"),
         &editor.listeners,
         editor.no_listener,
         cx,
     );
     let apply_all_btn = action_button(
         "btn-suggested-listeners",
-        t!("editor.use_suggested_11010_set"),
+        t!("UI3-editor.use_suggested_11010_set"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(|this, _, window, cx| {
             this.editor.apply_suggested_listeners(window, cx);
@@ -782,7 +786,7 @@ fn render_listeners_section(editor: &NetworkEditorState, cx: &mut Context<MainVi
 
     let no_listener_sw = switch_control(
         "editor-no-listener",
-        t!("editor.disable_listeners"),
+        t!("UI3-editor.disable_listeners"),
         editor.no_listener,
         cx.listener(|this, checked, _, cx| {
             this.editor.no_listener = *checked;
@@ -811,7 +815,7 @@ fn render_listeners_section(editor: &NetworkEditorState, cx: &mut Context<MainVi
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .child(t!("editor.suggested_listeners")),
+                        .child(t!("UI3-editor.suggested_listeners")),
                 )
                 .child(apply_all_btn),
         )
@@ -830,39 +834,39 @@ fn render_options_section(
     let card = crate::theme::card_fill(cx);
 
     let no_tun_label = if tun_available {
-        t!("editor.no_tun")
+        t!("UI3-editor.no_tun")
     } else {
-        t!("editor.no_tun_required")
+        t!("UI3-editor.no_tun_required")
     };
 
     let proxy = text_field(
-        t!("editor.proxy_cidrs"),
+        t!("UI3-editor.proxy_cidrs"),
         "editor-proxy-cidrs",
-        t!("editor.proxy_cidrs"),
+        t!("UI3-editor.proxy_cidrs"),
         &editor.proxy_cidrs,
         false,
         cx,
     );
     let exits = text_field(
-        t!("editor.exit_nodes"),
+        t!("UI3-editor.exit_nodes"),
         "editor-exit-nodes",
-        t!("editor.exit_nodes"),
+        t!("UI3-editor.exit_nodes"),
         &editor.exit_nodes,
         false,
         cx,
     );
     let mtu = text_field(
-        t!("editor.mtu"),
+        t!("UI3-editor.mtu"),
         "editor-mtu",
-        t!("editor.mtu"),
+        t!("UI3-editor.mtu"),
         &editor.mtu,
         false,
         cx,
     );
     let socks = text_field(
-        t!("editor.socks5_port_label"),
+        t!("UI3-editor.socks5_port_label"),
         "editor-socks5-port",
-        t!("editor.socks5_port_label"),
+        t!("UI3-editor.socks5_port_label"),
         &editor.socks5_port,
         false,
         cx,
@@ -880,7 +884,7 @@ fn render_options_section(
         ),
         switch_control(
             "editor-enable-exit-node",
-            t!("editor.act_as_exit_node"),
+            t!("UI3-editor.act_as_exit_node"),
             editor.enable_exit_node,
             cx.listener(|this, checked, _, cx| {
                 this.editor.enable_exit_node = *checked;
@@ -889,7 +893,7 @@ fn render_options_section(
         ),
         switch_control(
             "editor-magic-dns",
-            t!("editor.enable_magic_dns"),
+            t!("UI3-editor.enable_magic_dns"),
             editor.magic_dns,
             cx.listener(|this, checked, _, cx| {
                 this.editor.magic_dns = *checked;
@@ -898,7 +902,7 @@ fn render_options_section(
         ),
         switch_control(
             "editor-latency-first",
-            t!("editor.latency_first_routing"),
+            t!("UI3-editor.latency_first_routing"),
             editor.latency_first,
             cx.listener(|this, checked, _, cx| {
                 this.editor.latency_first = *checked;
@@ -907,7 +911,7 @@ fn render_options_section(
         ),
         switch_control(
             "editor-private-mode",
-            t!("editor.private_mode"),
+            t!("UI3-editor.private_mode"),
             editor.private_mode,
             cx.listener(|this, checked, _, cx| {
                 this.editor.private_mode = *checked;
@@ -916,7 +920,7 @@ fn render_options_section(
         ),
         switch_control(
             "editor-disable-p2p",
-            t!("editor.disable_p2p_relay_only"),
+            t!("UI3-editor.disable_p2p_relay_only"),
             editor.disable_p2p,
             cx.listener(|this, checked, _, cx| {
                 this.editor.disable_p2p = *checked;

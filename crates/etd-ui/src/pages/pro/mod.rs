@@ -1,0 +1,24 @@
+//! Professional-mode page entry points.
+pub(crate) mod access;
+pub(crate) mod cores;
+pub(crate) mod editor;
+pub(crate) mod host_logs;
+pub(crate) mod logs;
+pub(crate) mod nodes;
+pub(crate) mod overview;
+pub(crate) mod routes;
+pub(crate) mod settings;
+pub(crate) mod traffic;
+
+const _: &[crate::pages::PageRenderer] = &[
+    access::render,
+    cores::render,
+    editor::render,
+    host_logs::render,
+    logs::render,
+    nodes::render,
+    overview::render,
+    routes::render,
+    settings::render,
+    traffic::render,
+];

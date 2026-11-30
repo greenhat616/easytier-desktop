@@ -297,11 +297,11 @@ impl UiController {
         let menu = if m.mode == Some(UiMode::Simple) {
             let tray = tray_model::SimpleTrayModel::derive(&m.store, m.simple_instance.as_ref());
             let status = crate::pages::simple::tray_status(&tray);
-            let ip = tray.ip.as_ref().map(|ip| t!("simple.tray_ip", ip = ip));
+            let ip = tray.ip.as_ref().map(|ip| t!("UI1-ui.tray_ip", ip = ip));
             let menu = tray.menu(
                 &status,
                 ip.as_deref(),
-                t!("simple.disconnect"),
+                t!("UI2-lobby.disconnect"),
                 t!("shell.open_easytier_desktop"),
                 t!("host.exit"),
             );

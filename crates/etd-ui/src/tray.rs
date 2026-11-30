@@ -27,20 +27,20 @@ use crate::assets::app_icons::{TraySize, TrayTheme, TrayVisualState, tray_icon_r
 pub(crate) fn localized_summary(
     counts: etd_app::window_tray::TrayCounts,
 ) -> etd_app::window_tray::TraySummary {
-    let mut parts = vec![t!("tray.running", count = counts.running)];
+    let mut parts = vec![t!("UI3-tray.running", count = counts.running)];
     if counts.connecting != 0 {
-        parts.push(t!("tray.connecting", count = counts.connecting));
+        parts.push(t!("UI3-tray.connecting", count = counts.connecting));
     }
     if counts.failed != 0 {
-        parts.push(t!("tray.failed", count = counts.failed));
+        parts.push(t!("UI3-tray.failed", count = counts.failed));
     }
     if counts.attention != 0 {
-        parts.push(t!("tray.attention", count = counts.attention));
+        parts.push(t!("UI3-tray.attention", count = counts.attention));
     }
     etd_app::window_tray::TraySummary {
         indicator: counts.indicator(),
         tooltip: t!(
-            "tray.tooltip",
+            "UI3-tray.tooltip",
             counts = parts.join(t!("host.list_separator"))
         ),
     }
@@ -170,7 +170,10 @@ fn build_muda_menu(menu: &TrayMenu) -> Result<(Menu, Vec<MenuItem>), TrayError> 
     for entry in &menu.items {
         let item = MenuItem::with_id(MenuId::new(&entry.id), &entry.label, entry.enabled, None);
         muda_menu.append(&item).map_err(|error| {
-            TrayError::Backend(t!("tray.failed_to_build_tray_menu_error", error = error))
+            TrayError::Backend(t!(
+                "UI3-tray.failed_to_build_tray_menu_error",
+                error = error
+            ))
         })?;
         items.push(item);
     }
@@ -199,7 +202,7 @@ pub fn build_indicator_rgba(indicator: TrayIndicator) -> Vec<u8> {
 fn build_indicator_icon(indicator: TrayIndicator, style: TrayStyle) -> Result<Icon, TrayError> {
     let (width, height, rgba) = build_tray_rgba(indicator, style);
     Icon::from_rgba(rgba, width, height)
-        .map_err(|error| TrayError::Backend(t!("tray.icon_error", error = error)))
+        .map_err(|error| TrayError::Backend(t!("UI3-tray.icon_error", error = error)))
 }
 
 fn apply_icon(tray: &TrayIcon, icon: Icon) -> Result<(), TrayError> {
@@ -208,7 +211,10 @@ fn apply_icon(tray: &TrayIcon, icon: Icon) -> Result<(), TrayError> {
     #[cfg(not(target_os = "macos"))]
     let result = tray.set_icon(Some(icon));
     result.map_err(|error| {
-        TrayError::Backend(t!("tray.failed_to_update_tray_icon_error", error = error))
+        TrayError::Backend(t!(
+            "UI3-tray.failed_to_update_tray_icon_error",
+            error = error
+        ))
     })
 }
 
@@ -321,7 +327,9 @@ impl TrayBackend for NativeTrayBackend {
                     *slot = None;
                 }
                 drop(tray);
-                return Err(TrayError::Unavailable(t!("tray.area_unavailable").into()));
+                return Err(TrayError::Unavailable(
+                    t!("UI3-tray.area_unavailable").into(),
+                ));
             }
         }
 
@@ -335,7 +343,7 @@ impl TrayBackend for NativeTrayBackend {
     fn set_indicator(&mut self, indicator: TrayIndicator, tooltip: &str) -> Result<(), TrayError> {
         let Some(tray) = self.tray.as_ref() else {
             return Err(TrayError::Unavailable(
-                t!("tray.tray_icon_is_not_installed").into(),
+                t!("UI3-tray.tray_icon_is_not_installed").into(),
             ));
         };
         let style = resolved_tray_style();
@@ -345,7 +353,10 @@ impl TrayBackend for NativeTrayBackend {
         self.applied_style = Some(style);
         // Per S3 finding #4, treat tooltip update errors as non-fatal backend errors.
         if let Err(error) = tray.set_tooltip(Some(tooltip)) {
-            return Err(TrayError::Backend(t!("tray.tooltip_error", error = error)));
+            return Err(TrayError::Backend(t!(
+                "UI3-tray.tooltip_error",
+                error = error
+            )));
         }
         Ok(())
     }
@@ -353,7 +364,7 @@ impl TrayBackend for NativeTrayBackend {
     fn set_menu(&mut self, menu: &TrayMenu) -> Result<(), TrayError> {
         let Some(tray) = self.tray.as_ref() else {
             return Err(TrayError::Unavailable(
-                t!("tray.tray_icon_is_not_installed").into(),
+                t!("UI3-tray.tray_icon_is_not_installed").into(),
             ));
         };
         let (muda_menu, menu_items) = build_muda_menu(menu)?;

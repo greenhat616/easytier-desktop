@@ -73,6 +73,10 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
         .children(banners::render_preferences_banner(cx))
+        .children(banners::render_profile_error(
+            m.store.profile_error.as_deref(),
+            cx,
+        ))
         .child(frame)
         .into_any_element()
 }

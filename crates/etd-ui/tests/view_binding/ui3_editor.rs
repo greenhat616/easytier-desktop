@@ -250,6 +250,159 @@ fn open_editor_cannot_submit_after_the_host_becomes_read_only(cx: &mut TestAppCo
     }
 }
 
+#[gpui_kit::test]
+fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut TestAppContext) {
+    use etd_app::{HostLink, StateStore};
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    h.push_store(connected_store(&[capability::INSTANCES]), cx);
+    let secret = etd_app::new_instance_id().0;
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.click("editor-network-name", cx);
+        w.input("offline-room", cx);
+        w.click("editor-network-secret", cx);
+        w.input(&secret, cx);
+    })
+    .unwrap();
+    h.push_store(
+        StateStore {
+            link: HostLink::NoHost,
+            ..Default::default()
+        },
+        cx,
+    );
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        assert_eq!(w.find("editor-save-local").label(), Some("Save locally"));
+        assert_eq!(w.find("editor-submit-start").disabled(), Some(true));
+        // The previously painted online action cannot become a local save.
+        h.view
+            .update(cx, |v, cx| v.submit_editor(Desired::Stopped, w, cx));
+        w.click("editor-submit-start", cx);
+        assert!(h.drain_commands().is_empty());
+        w.click("editor-save-local", cx);
+        assert!(
+            h.view
+                .read(cx)
+                .editor
+                .network_secret
+                .read(cx)
+                .value()
+                .is_empty()
+        );
+    })
+    .unwrap();
+    let commands = h.drain_commands();
+    let [UserCommand::SaveProfile { instance_id, spec }] = commands.as_slice() else {
+        panic!("expected one local profile save");
+    };
+    assert!(!instance_id.as_str().is_empty());
+    assert_eq!(spec.get().network_name, "offline-room");
+    assert!(spec.get().network_secret.is_none() && !spec.get().network_secret_set);
+}
+
+#[gpui_kit::test]
+fn offline_saved_profile_can_be_edited_and_deleted_locally(cx: &mut TestAppContext) {
+    use etd_app::{HostLink, Profile};
+    use etd_contract::{NetworkSpec, v1::NetworkFlags};
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES]);
+    store.link = HostLink::Reconnecting { attempt: 1 };
+    let id = etd_app::new_instance_id();
+    store.profiles.push(Profile {
+        instance_id: id.clone(),
+        spec: NetworkSpec {
+            network_name: "offline-room".into(),
+            flags: Some(NetworkFlags {
+                multi_thread: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        updated_at: Default::default(),
+    });
+    h.push_store(store, cx);
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        let edit = gpui_kit::SharedString::from(format!("btn-load-profile-{}", id.0));
+        assert_eq!(w.find(edit.clone()).label(), Some("Edit locally"));
+        w.click(edit, cx);
+        w.click("editor-display-name", cx);
+        w.input("Renamed room", cx);
+        w.click("editor-save-local", cx);
+        w.click(
+            gpui_kit::SharedString::from(format!("btn-delete-profile-{}", id.0)),
+            cx,
+        );
+    })
+    .unwrap();
+    let cmds = h.drain_commands();
+    let [
+        UserCommand::SaveProfile { instance_id, spec },
+        UserCommand::DeleteProfile(deleted),
+    ] = cmds.as_slice()
+    else {
+        panic!("expected local edit and delete only");
+    };
+    assert_eq!(instance_id, &id);
+    assert_eq!(deleted, &id);
+    assert_eq!(spec.get().display_name, "Renamed room");
+    assert_eq!(spec.get().flags.as_ref().unwrap().multi_thread, Some(true));
+    assert!(!spec.get().network_secret_set);
+}
+
+#[gpui_kit::test]
+fn local_save_keeps_the_draft_when_the_background_actor_is_unavailable(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    h.push_store(etd_app::StateStore::default(), cx);
+    let window = h.window;
+    drop(h);
+    cx.update_window(window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.click("editor-network-name", cx);
+        w.input("kept-offline", cx);
+        w.click("editor-save-local", cx);
+        assert!(w.find("network-editor-view").visible());
+        assert_eq!(w.find("editor-network-name").value(), Some("kept-offline"));
+        assert!(w.find("editor-validation-error").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn offline_save_is_replaced_by_a_separate_host_action_on_reconnect(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    h.push_store(etd_app::StateStore::default(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.click("editor-network-name", cx);
+        w.input("draft", cx);
+        assert!(w.find("editor-save-local").visible());
+        assert!(w.try_find("editor-submit-save").is_none());
+    })
+    .unwrap();
+    h.push_store(connected_store(&[capability::INSTANCES]), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-save-local").is_none());
+        assert!(w.find("editor-submit-save").visible());
+        assert_eq!(w.find("editor-network-name").value(), Some("draft"));
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::SaveProfile { .. } | UserCommand::Apply(_)))
+    );
+}
+
 #[test]
 fn icon_asset_source_serves_eye_svg() {
     use gpui_kit::AssetSource as _;

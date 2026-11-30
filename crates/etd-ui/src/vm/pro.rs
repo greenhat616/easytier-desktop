@@ -98,6 +98,59 @@ impl UiModel {
         vm
     }
 
+    /// New profiles and saved-only networks can be written without a host.
+    /// A retained viewer/diagnostic snapshot still prohibits changes.
+    pub(crate) fn can_save_local_profile(&self, editing: Option<&InstanceId>) -> bool {
+        use etd_contract::HostPhase;
+        let store = &self.store;
+        self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
+            && !self.choosing_privilege
+            && !store.session_host_exited
+            && store.unverified_host.is_none()
+            && matches!(
+                store.link,
+                HostLink::Idle
+                    | HostLink::NoHost
+                    | HostLink::Closed
+                    | HostLink::LaunchFailed(_)
+                    | HostLink::Reconnecting { .. }
+            )
+            && matches!(store.phase, HostPhase::Unspecified | HostPhase::Serving)
+            && store.negotiated.as_ref().is_none_or(|n| {
+                matches!(n.role, Role::Control | Role::Admin)
+                    && (store.phase != HostPhase::Unspecified
+                        || matches!(n.host_phase, HostPhase::Unspecified | HostPhase::Serving))
+            })
+            && editing.is_none_or(|id| {
+                self.selected_instance.as_ref() == Some(id)
+                    && store.instance(id).is_none()
+                    && store
+                        .profiles
+                        .iter()
+                        .any(|profile| &profile.instance_id == id)
+                    && !store
+                        .operations
+                        .iter()
+                        .any(|op| op.instance.as_ref() == Some(id) && !op.status.is_finished())
+            })
+    }
+
+    pub(crate) fn can_apply_editor(&self, editing: Option<&InstanceId>) -> bool {
+        self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
+            && !self.choosing_privilege
+            && !self.store.session_host_exited
+            && etd_app::pro::vm::read_only_reason(&self.store).is_none()
+            && editing.is_none_or(|id| {
+                self.selected_instance.as_ref() == Some(id)
+                    && self.has_network(id)
+                    && !self
+                        .store
+                        .operations
+                        .iter()
+                        .any(|op| op.instance.as_ref() == Some(id) && !op.status.is_finished())
+            })
+    }
+
     pub(crate) fn has_network(&self, id: &InstanceId) -> bool {
         self.store.instance(id).is_some()
             || self.store.profiles.iter().any(|p| &p.instance_id == id)

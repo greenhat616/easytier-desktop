@@ -10,7 +10,7 @@ pub mod platform;
 use crate::pages::{pro, reclaim, simple};
 use etd_app::UserCommand;
 use etd_app::ui_prefs::UiMode;
-use etd_contract::{Desired, HostPhase, InstanceId, NetworkSpec, Role, capability};
+use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
@@ -39,7 +39,7 @@ pub struct MainView {
     pub(crate) host_status_open: bool,
     last_page: Option<(Section, Option<InstanceId>)>,
     page_generation: usize,
-    nav_indicator: Option<(usize, usize)>,
+    nav_indicator: Option<navigation::Indicator>,
 }
 
 impl MainView {
@@ -102,12 +102,8 @@ impl MainView {
 
     // An offline draft is editable locally. Applying it needs a current writable host.
     fn can_open_editor(&self, cx: &gpui_kit::App) -> bool {
-        let store = &self.controller.model.read(cx).store;
-        store.phase != HostPhase::DiagnosticOnly
-            && !store
-                .negotiated
-                .as_ref()
-                .is_some_and(|n| n.role == Role::Viewer)
+        let model = self.controller.model.read(cx);
+        model.can_apply_editor(None) || model.can_save_local_profile(None)
     }
 
     pub fn cancel_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -131,8 +127,8 @@ impl MainView {
             self.editor.clear_secret(window, cx);
             return;
         }
-        let store = &self.controller.model.read(cx).store;
-        if store.session_host_exited || etd_app::pro::vm::read_only_reason(store).is_some() {
+        let model = self.controller.model.read(cx);
+        if !model.can_apply_editor(self.editor.editing_instance.as_ref()) {
             return;
         }
         match self.editor.build_draft(desired, window, cx) {
@@ -141,6 +137,42 @@ impl MainView {
                 self.controller
                     .send_command(UserCommand::Apply(Box::new(draft)));
                 self.controller.select_instance(Some(id), cx);
+            }
+            Err(error) => {
+                self.editor.validation_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Commit the user-selected local save. A new connection requires the user
+    /// to click the newly rendered host action before the draft may be applied.
+    pub(crate) fn save_local_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor_is_current(window, cx) {
+            self.editor.clear_secret(window, cx);
+            return;
+        }
+        let model = self.controller.model.read(cx);
+        let editing = self.editor.editing_instance.as_ref();
+        if !model.can_save_local_profile(editing) {
+            return;
+        }
+        let existing = editing
+            .and_then(|id| model.store.profiles.iter().find(|p| &p.instance_id == id))
+            .map(|p| &p.spec);
+        match self.editor.profile_spec(existing, cx) {
+            Ok((instance_id, spec)) => {
+                if !self.controller.try_send_command(UserCommand::SaveProfile {
+                    instance_id: instance_id.clone(),
+                    spec,
+                }) {
+                    self.editor.validation_error = Some(t!("UI3-shell.save_local_failed").into());
+                    cx.notify();
+                    return;
+                }
+                self.editor.clear_secret(window, cx);
+                self.editor.validation_error = None;
+                self.controller.select_instance(Some(instance_id), cx);
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);

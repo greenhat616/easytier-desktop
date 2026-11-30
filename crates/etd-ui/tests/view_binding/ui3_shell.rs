@@ -15,6 +15,92 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[gpui_kit::test]
+fn hosted_mode_switches_handoff_the_selected_room_and_its_watch(cx: &mut TestAppContext) {
+    let harness = super::simple::harness(cx);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::QUERY_NODES,
+        capability::TUN,
+    ]);
+    let other = etd_app::new_instance_id();
+    let room = etd_app::new_instance_id();
+    for (id, name) in [(&other, "Office"), (&room, "Weekend room")] {
+        let entry = make_entry(
+            id.as_str(),
+            name,
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(id.clone(), entry);
+    }
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        // Pro's default is Office. Choosing the other room catches a switch
+        // that leaves the old Pro selection in place.
+        assert_eq!(
+            harness.controller.model.read(cx).selected_instance.as_ref(),
+            Some(&other)
+        );
+        w.click(format!("simple-pick-{}", room.0), cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [UserCommand::WatchMembers(Some(room.clone()))]
+        );
+
+        // Keep the members view visible while opening Settings so the switch
+        // itself must release an active members-only subscription.
+        w.click("simple-open-members", cx);
+        w.click("simple-settings", cx);
+        assert!(harness.controller.members_window().is_some());
+        assert!(harness.drain_commands().is_empty());
+        let viewport = w.find(("simple-scroll", 4usize)).bounds();
+        let target = w.find("simple-switch-pro").bounds();
+        w.scroll(
+            ("simple-scroll", 4usize),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                px(0.),
+                viewport.center().y - target.center().y,
+            )),
+            cx,
+        );
+        assert!(w.find("simple-switch-pro").visible());
+        w.click("simple-switch-pro", cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [
+                UserCommand::WatchMembers(None),
+                UserCommand::Watch(Some(room.clone())),
+            ]
+        );
+        assert!(harness.controller.members_window().is_none());
+        assert_eq!(
+            w.find(format!("btn-select-instance-{}", room.0)).selected(),
+            Some(true)
+        );
+        assert!(w.find("page-overview").visible());
+
+        // Opening Pro Settings leaves Overview and releases its watch. The
+        // Simple control on that page then starts watching the same room.
+        w.click("pro-settings", cx);
+        w.click("pro-simple-mode", cx);
+        assert_eq!(
+            harness.drain_commands(),
+            [
+                UserCommand::Watch(None),
+                UserCommand::WatchMembers(Some(room.clone())),
+            ]
+        );
+        assert!(w.find("simple-lobby").visible());
+        assert_eq!(
+            harness.controller.model.read(cx).simple_instance.as_ref(),
+            Some(&room)
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn pane_and_page_header_share_top_edge_and_banners_are_in_content(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
@@ -107,6 +193,41 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
         assert!(window.find("theme-follow-system").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn inserting_a_network_above_the_selection_keeps_the_indicator_on_its_row(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let selected = make_entry(
+        "selected",
+        "Home",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(selected.id.clone(), selected);
+    harness.push_store(store.clone(), cx);
+    let earlier = make_entry(
+        "earlier",
+        "Archive",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(earlier.id.clone(), earlier);
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, _| {
+        let row = w.find("btn-select-instance-selected");
+        assert_eq!(row.selected(), Some(true));
+        let indicator = w.find("pro-network-indicator").bounds();
+        assert!(indicator.origin.y >= row.bounds().origin.y);
+        assert!(indicator.bottom() <= row.bounds().bottom());
     })
     .unwrap();
 }

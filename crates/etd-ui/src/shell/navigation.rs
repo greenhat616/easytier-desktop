@@ -19,6 +19,29 @@ use gpui_kit::{
     div, px,
 };
 
+pub(super) struct Indicator {
+    id: etd_contract::InstanceId,
+    from: usize,
+    to: usize,
+}
+
+impl Indicator {
+    fn selected(previous: Option<&Self>, networks: &[NetworkRow], to: usize) -> Self {
+        let id = networks[to].id.clone();
+        let from = match previous {
+            // Reordering the same selection moves its marker with the row.
+            Some(prev) if prev.id == id && prev.to != to => to,
+            Some(prev) if prev.id == id => prev.from,
+            Some(prev) => networks
+                .iter()
+                .position(|row| row.id == prev.id)
+                .unwrap_or(to),
+            None => to,
+        };
+        Self { id, from, to }
+    }
+}
+
 fn dot(meaning: StatusDot) -> Status {
     match meaning {
         StatusDot::Idle | StatusDot::Stale => Status::Neutral,
@@ -91,6 +114,9 @@ fn network_item(
             });
         })
         .child(badge);
+    if network.saved_only {
+        button = button.text_color(muted);
+    }
     if selected {
         button = button.bg(hover);
     }
@@ -202,6 +228,8 @@ pub(super) fn pane(
         .networks
         .iter()
         .position(|row| active == Section::Instances && Some(&row.id) == selected.as_ref());
+    view.nav_indicator = selected_index
+        .map(|index| Indicator::selected(view.nav_indicator.as_ref(), &vm.networks, index));
     let mut list = div().relative().flex().flex_col();
     for (index, row) in vm.networks.into_iter().enumerate() {
         list = list.child(network_item(
@@ -211,19 +239,18 @@ pub(super) fn pane(
             cx,
         ));
     }
-    if let Some(index) = selected_index {
-        let (from, to) = view.nav_indicator.unwrap_or((index, index));
-        let from = if to == index { from } else { to };
-        view.nav_indicator = Some((from, index));
+    if let Some(indicator) = &view.nav_indicator {
         list = list.child(nav_selection_indicator(
             "pro-network-indicator",
             0.,
-            if cx.reduce_motion() { index } else { from },
-            index,
+            if cx.reduce_motion() {
+                indicator.to
+            } else {
+                indicator.from
+            },
+            indicator.to,
             cx,
         ));
-    } else {
-        view.nav_indicator = None;
     }
     let mut new_style = BtnStyle::new(ButtonVariant::Ghost, Size::Small)
         .icon("fluent/add.svg")

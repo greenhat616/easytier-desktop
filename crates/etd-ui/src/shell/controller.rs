@@ -291,7 +291,7 @@ impl UiController {
         self.try_send_command(command);
     }
 
-    fn try_send_command(&self, command: UserCommand) -> bool {
+    pub(crate) fn try_send_command(&self, command: UserCommand) -> bool {
         if let Err(error) = self.bridge.commands.try_send(command) {
             tracing::warn!(%error, "failed to send command to background runtime");
             return false;

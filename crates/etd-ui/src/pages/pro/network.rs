@@ -62,7 +62,8 @@ pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         {
             render_profile(
                 &profile,
-                !can_change(model, id),
+                model.can_save_local_profile(Some(id)),
+                can_change(model, id),
                 model.detail_tab,
                 &vm.tabs,
                 cx,
@@ -252,7 +253,7 @@ fn render_header(
                 .child(t!("UI3-detail.network.instance_id", id = id.0)),
         );
     if row.simple {
-        header = header.child(div().text_xs().child(t!("UI2-settings.mode")));
+        header = header.child(div().text_xs().child(t!("UI3-shell.simple_badge")));
     }
     if let Some(reason) = render_card_status_detail(entry, cx) {
         header = header.child(reason);
@@ -413,22 +414,30 @@ fn render_actions(
 #[inline(never)]
 fn render_profile(
     profile: &Profile,
-    read_only: bool,
+    local: bool,
+    host_writable: bool,
     active: DetailTab,
     tabs: &[NetworkTab],
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let id = profile.instance_id.clone();
+    let updated_at = profile.updated_at;
     let target = id.clone();
     let edit = action_button(
         SharedString::from(format!("btn-load-profile-{}", id.0)),
-        t!("UI3-detail.network.edit_apply"),
+        if local {
+            t!("UI3-shell.edit_local")
+        } else {
+            t!("UI3-detail.network.edit_apply")
+        },
         BtnStyle::new(ButtonVariant::Default, Size::XSmall)
             .outline()
-            .disabled(read_only),
+            .disabled(!local && !host_writable),
         cx.listener(move |this, _, w, cx| {
             let model = this.controller.model.read(cx);
-            if let Some(profile) = editable_profile(model, &target) {
+            if let Some(profile) =
+                editable_profile(model, &target, local).filter(|p| p.updated_at == updated_at)
+            {
                 let spec = profile.spec.clone();
                 this.open_edit_editor(target.clone(), &spec, w, cx);
             }
@@ -438,9 +447,11 @@ fn render_profile(
     let delete = action_button(
         SharedString::from(format!("btn-delete-profile-{}", id.0)),
         t!("UI3-detail.network.delete"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::XSmall).disabled(read_only),
+        BtnStyle::new(ButtonVariant::Ghost, Size::XSmall).disabled(!local && !host_writable),
         cx.listener(move |this, _, _, cx| {
-            if editable_profile(this.controller.model.read(cx), &target).is_some() {
+            if editable_profile(this.controller.model.read(cx), &target, local)
+                .is_some_and(|p| p.updated_at == updated_at)
+            {
                 this.controller
                     .send_command(UserCommand::DeleteProfile(target.clone()));
             }
@@ -489,8 +500,21 @@ fn render_profile(
         .into_any_element()
 }
 
-fn editable_profile<'a>(model: &'a UiModel, target: &InstanceId) -> Option<&'a Profile> {
-    if can_change(model, target) && model.store.instance(target).is_none() {
+fn editable_profile<'a>(
+    model: &'a UiModel,
+    target: &InstanceId,
+    local: bool,
+) -> Option<&'a Profile> {
+    let permitted = if local {
+        model.can_save_local_profile(Some(target))
+    } else {
+        can_change(model, target)
+    };
+    if permitted
+        && model.active_section == Section::Instances
+        && !model.simple_settings
+        && model.store.instance(target).is_none()
+    {
         model
             .store
             .profiles

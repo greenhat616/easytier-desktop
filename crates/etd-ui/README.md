@@ -138,7 +138,9 @@ Professional mode lists networks by instance ID in the navigation pane. Selectin
 one opens its overview. The pane also shows saved profiles, the Simple-mode room,
 network status and peer counts when available. At narrow widths, Back returns
 to the list. Host logs and cleanup reports are separate destinations; available
-pages follow the host capabilities and role. The title-bar status opens details
+pages follow the host capabilities and role. With the host offline, Save locally
+writes a secret-free profile on this computer. Reconnecting does not apply it
+to the host. A saved-only profile can also be edited or deleted offline. The title-bar status opens details
 for the current connection. Viewer and diagnostic sessions expose read-only
 controls. Switching modes preserves the running networks and their host.
 

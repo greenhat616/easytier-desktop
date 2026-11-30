@@ -2,6 +2,7 @@ pub mod editor;
 pub mod instances;
 pub(crate) mod onboarding;
 pub(crate) mod pro;
+pub use pro::logs::LogPage;
 pub mod reclaim;
 pub(crate) mod simple;
 

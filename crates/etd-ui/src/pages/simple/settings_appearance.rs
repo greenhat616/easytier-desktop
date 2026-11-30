@@ -3,7 +3,7 @@ use crate::{
     i18n::t,
     kit::{
         controls::{fluent_radio_group, settings_card},
-        ui::{BtnStyle, action_button, settings_switch, theme_menu},
+        ui::{BtnStyle, action_button, settings_card_switch, theme_menu},
     },
     shell::{MainView, platform::DesktopFeature},
 };
@@ -22,7 +22,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let notifications = view
         .controller
         .desktop_supports(DesktopFeature::MemberNotifications);
-    let notice_switch = settings_switch(
+    let notice_switch = settings_card_switch(
         "settings-member-notifications",
         t!("UI2-settings.member_notifications"),
         m.member_notifications,

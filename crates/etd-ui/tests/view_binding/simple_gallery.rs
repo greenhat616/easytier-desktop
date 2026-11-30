@@ -545,6 +545,32 @@ fn exercise_states(output: Option<&Path>) {
         c.store(cleanup);
         c.click("simple-settings");
         c.page("s4-settings", "simple-settings-back");
+        // All four switches share their card title as an accessible name;
+        // the visible switch must reserve only track width in the narrow page.
+        c.app
+            .update_window(c.main, |_, window, cx| {
+                window.render_frame(cx);
+                for (switch_id, card_id) in [
+                    ("settings-launch-at-login", "settings-login-card"),
+                    ("settings-reconnect-on-start", "settings-reconnect-card"),
+                    ("simple-disconnect-on-exit", "settings-disconnect-card"),
+                    (
+                        "settings-member-notifications",
+                        "settings-notification-card",
+                    ),
+                ] {
+                    let switch = window.find(switch_id);
+                    let card = window.find(card_id);
+                    assert_eq!(switch.label(), card.label());
+                    assert!(switch.label().is_some_and(|title| !title.is_empty()));
+                    assert!(
+                        switch.bounds().size.width <= px(52.),
+                        "{locale}: {switch_id} uses too much settings-row width: {:?}",
+                        switch.bounds()
+                    );
+                }
+            })
+            .unwrap();
         c.click("settings-name");
         c.page("s4-name", "settings-name-input");
         c.click("simple-settings-back");

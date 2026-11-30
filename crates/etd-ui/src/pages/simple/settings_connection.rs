@@ -1,7 +1,7 @@
 //! Startup and connection preferences. The session lease always stops on exit.
 use crate::{
     i18n::t,
-    kit::{controls::settings_card, ui::settings_switch},
+    kit::{controls::settings_card, ui::settings_card_switch},
     shell::{MainView, platform::DesktopFeature},
 };
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
@@ -12,7 +12,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let login = view
         .controller
         .desktop_supports(DesktopFeature::LaunchAtLogin);
-    let login_switch = settings_switch(
+    let login_switch = settings_card_switch(
         "settings-launch-at-login",
         t!("UI2-settings.launch_at_login"),
         m.launch_at_login,
@@ -28,7 +28,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         None,
         cx,
     );
-    let reconnect = settings_switch(
+    let reconnect = settings_card_switch(
         "settings-reconnect-on-start",
         t!("UI2-settings.reconnect_on_start"),
         m.reconnect_on_start,
@@ -45,7 +45,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         cx,
     );
     let required = m.session_disconnect_required();
-    let disconnect = settings_switch(
+    let disconnect = settings_card_switch(
         "simple-disconnect-on-exit",
         t!("UI2-settings.disconnect_on_exit"),
         required || m.disconnect_on_exit,

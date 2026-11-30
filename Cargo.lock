@@ -2477,6 +2477,7 @@ name = "etd-host-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "etd-contract",
  "etd-core-api",
  "etd-ipc",
@@ -2502,6 +2503,7 @@ dependencies = [
  "tonic-prost-build",
  "tracing",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]

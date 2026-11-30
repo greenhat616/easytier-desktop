@@ -1,3 +1,4 @@
+pub mod chart;
 pub mod code_box;
 pub mod connected;
 pub mod controls;
@@ -10,6 +11,7 @@ pub mod implicit;
 pub mod infobar;
 pub mod layout;
 pub mod list;
+pub mod log_view;
 pub mod menus;
 pub mod motion;
 pub mod navigation;

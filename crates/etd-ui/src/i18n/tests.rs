@@ -169,6 +169,7 @@ fn cleanup_summary_limits_its_claim_to_the_ledger_that_was_checked() {
                 omitted,
                 own_ledger_only,
                 left_in_place: Default::default(),
+                firewall_fallback: None,
             }),
         };
         let diagnostic = cleanup::failure(&error);
@@ -204,6 +205,7 @@ fn completed_cleanup_distinguishes_shared_drivers_from_unproven_items() {
     });
     let diagnostic = cleanup::done(&CleanupDone {
         left_in_place: LeftInPlace { items, omitted: 2 },
+        firewall_fallback: None,
     });
     assert!(
         diagnostic
@@ -223,6 +225,84 @@ fn completed_cleanup_distinguishes_shared_drivers_from_unproven_items() {
     let details = diagnostic.details.unwrap();
     assert_eq!(details.lines().count(), MAX_DETAILS + 1);
     assert!(details.ends_with(&t!("session.more_items", count = 3)));
+}
+
+#[test]
+fn powershell_cleanup_distinguishes_failure_modes_and_retains_report_details() {
+    use etd_app::{
+        cleanup_report::{Cause, CauseClass, CleanupReport},
+        launcher_session::{CleanupDone, CleanupError},
+    };
+    let fallback =
+        "Firewall rules were handled through PowerShell on this Windows version: worker details";
+    let fallback_detail = t!("sweep.powershell_used", description = "worker details");
+    let done = cleanup::done(&CleanupDone {
+        firewall_fallback: Some(fallback.into()),
+        ..Default::default()
+    });
+    assert_eq!(done.details.as_deref(), Some(fallback_detail.as_str()));
+    assert!(!done.summary.contains(fallback));
+    assert!(cleanup::done(&CleanupDone::default()).details.is_none());
+
+    for (reason, detail, key) in [
+        (
+            "fw_powershell_failed",
+            "the host ended PowerShell while this firewall operation ran",
+            "sweep.powershell_stopped",
+        ),
+        (
+            "fw_powershell_failed",
+            "pwsh.exe is not started: directory verification failed",
+            "sweep.powershell_verification",
+        ),
+        (
+            "fw_powershell_failed",
+            "access denied",
+            "sweep.powershell_failed",
+        ),
+        (
+            "fw_timeout",
+            "PowerShell did not answer in time",
+            "sweep.powershell_timeout",
+        ),
+        ("fw_timeout", "no answer", "sweep.timeout"),
+    ] {
+        // Text in the rule name cannot turn an ordinary failure into a
+        // verification failure, or a native timeout into a PowerShell timeout.
+        let raw = format!(
+            r#"sweep failed: Windows sweep class firewall failed: {reason} rule="PowerShell: X is not started: Y": {detail}"#
+        );
+        let notice = host::notice(&etd_contract::v1::Notice {
+            code: "reclaim.note".into(),
+            message: raw.clone(),
+            ..Default::default()
+        });
+        assert_eq!(notice.summary, label(key));
+        assert_eq!(notice.details.as_deref(), Some(raw.as_str()));
+
+        let error = CleanupError::Failed {
+            code: 1,
+            report: Some(CleanupReport {
+                causes: vec![Cause {
+                    class: CauseClass::SweepUnverified,
+                    text: raw.clone(),
+                    component: Some("firewall".into()),
+                    reason: Some(reason.into()),
+                    windows_build: None,
+                    subject: None,
+                }],
+                omitted: 0,
+                own_ledger_only: false,
+                left_in_place: Default::default(),
+                firewall_fallback: Some(fallback.into()),
+            }),
+        };
+        let diagnostic = cleanup::failure(&error);
+        assert_eq!(diagnostic.summary, label(key));
+        let details = diagnostic.details.unwrap();
+        assert!(details.contains(&raw));
+        assert_eq!(details.lines().last(), Some(fallback_detail.as_str()));
+    }
 }
 
 #[test]

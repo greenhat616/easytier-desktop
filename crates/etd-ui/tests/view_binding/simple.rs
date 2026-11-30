@@ -799,11 +799,19 @@ fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
         ),
     );
     let mut watch = etd_app::WatchedInstance::new(room);
-    watch.nodes = Some(vec![Node {
-        peer_id: 1,
-        is_self: true,
-        ..Default::default()
-    }]);
+    watch.nodes = Some(vec![
+        Node {
+            peer_id: 1,
+            is_self: true,
+            ipv4_cidr: "192.0.2.1/24".into(),
+            ..Default::default()
+        },
+        Node {
+            peer_id: 3,
+            hostname: "public-relay".into(),
+            ..Default::default()
+        },
+    ]);
     store.watched = Some(watch);
     harness.push_store(store.clone(), cx);
     cx.executor().advance_clock(Duration::from_secs(14));
@@ -817,6 +825,13 @@ fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
     harness.push_store(store.clone(), cx);
     cx.update_window(harness.window, |_, w, cx| {
         assert!(w.find("simple-members-join-hint").visible());
+        assert!(w.find("simple-member-3").visible());
+        assert!(
+            w.find("simple-members-count")
+                .label()
+                .unwrap()
+                .contains('0')
+        );
         w.click("simple-open-members", cx);
     })
     .unwrap();
@@ -835,11 +850,18 @@ fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
         .unwrap()
         .push(Node {
             peer_id: 2,
+            ipv4_cidr: "192.0.2.2/24".into(),
             ..Default::default()
         });
     harness.push_store(store.clone(), cx);
     cx.update_window(harness.window, |_, w, _| {
-        assert!(w.try_find("simple-members-join-hint").is_none())
+        assert!(w.try_find("simple-members-join-hint").is_none());
+        assert!(
+            w.find("simple-members-count")
+                .label()
+                .unwrap()
+                .contains('1')
+        );
     })
     .unwrap();
     store.watched.as_mut().unwrap().nodes = Some(vec![]);

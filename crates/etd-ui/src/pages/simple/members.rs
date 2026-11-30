@@ -1,5 +1,5 @@
 //! The room's member list, shared by the lobby and its optional floating window.
-use std::{collections::BTreeSet, net::Ipv4Addr, rc::Rc, time::Instant};
+use std::{collections::BTreeSet, rc::Rc, time::Instant};
 
 use etd_app::simple::vm::MembersState;
 use etd_contract::v1::{ManagementAccess, Node};
@@ -20,6 +20,7 @@ use crate::{
         theme_transition::{self, Arrival, DELETE_FADE, Move, leaving_opacity},
         ui::{FluentInfoBar, InfoSeverity},
     },
+    vm::model::other_member_ipv4,
 };
 
 pub(crate) fn open(controller: UiController, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
@@ -232,10 +233,6 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn ipv4(node: &Node) -> Option<Ipv4Addr> {
-    node.ipv4_cidr.split('/').next()?.parse().ok()
-}
-
 #[derive(IntoElement)]
 struct MemberRows {
     room: SharedString,
@@ -317,18 +314,22 @@ impl gpui_kit::RenderOnce for MemberRows {
             |_, _| MemberMotion::new(),
         );
         self.nodes.retain(|node| !node.is_self);
-        let count = self.nodes.len();
+        let count = self.nodes.iter().filter_map(other_member_ipv4).count();
         let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
         motion.update(cx, |motion, _| motion.update(self.nodes, now, reduced));
         let motion = motion.read(cx);
+        let heading = t!("members.online", count = count);
         let mut rows = div().w_full().min_w_0().flex().flex_col().gap_2().child(
             div()
+                .id("simple-members-count")
+                .test_support()
+                .aria_label(heading.clone())
                 .text_base()
                 .font_semibold()
-                .child(t!("members.online", count = count)),
+                .child(heading),
         );
-        if motion.rows.is_empty() {
+        if count == 0 {
             let (id, message) = if self.show_join_hint {
                 ("simple-members-join-hint", t!("members.check_room"))
             } else {
@@ -373,8 +374,8 @@ fn member_row(node: &Node, cx: &App) -> AnyElement {
     } else {
         node.hostname.clone()
     };
-    let address =
-        ipv4(node).map_or_else(|| t!("members.no_address").to_owned(), |ip| ip.to_string());
+    let address = other_member_ipv4(node)
+        .map_or_else(|| t!("members.no_address").to_owned(), |ip| ip.to_string());
     let mut metrics = Vec::new();
     if node.latency_us != 0 {
         metrics.push(t!(

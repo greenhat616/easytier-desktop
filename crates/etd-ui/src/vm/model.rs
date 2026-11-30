@@ -14,6 +14,14 @@ use etd_contract::{
     v1::{CandidateAction, ReclaimStatus},
 };
 
+/// Room peers with an assigned virtual IPv4 contribute to the other-members count.
+pub(crate) fn other_member_ipv4(node: &etd_contract::v1::Node) -> Option<std::net::Ipv4Addr> {
+    if node.is_self {
+        return None;
+    }
+    node.ipv4_cidr.split('/').next()?.parse().ok()
+}
+
 /// Top-level workspace section shown in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
@@ -204,7 +212,7 @@ impl UiModel {
             }
             let vm = self.simple_vm();
             vm.phase == SimplePhase::Connected
-                && matches!(vm.members, MembersState::Ready(nodes) if nodes.iter().all(|node| node.is_self))
+                && matches!(vm.members, MembersState::Ready(nodes) if nodes.iter().all(|node| other_member_ipv4(node).is_none()))
         });
         if self.empty_members_since.as_ref().map(|(room, _)| room) != empty_room {
             self.empty_members_since = empty_room.map(|room| (room.clone(), now));

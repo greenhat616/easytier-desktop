@@ -13,6 +13,8 @@
 //!   `disconnected`), taskbar light/dark ink, and 16 vs 24 px by DPI.
 //! - Must be created and dropped on the GPUI main thread.
 
+use crate::i18n::t;
+
 use std::sync::{Mutex, OnceLock};
 
 use async_channel::{Receiver, Sender};
@@ -21,6 +23,28 @@ use muda::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::assets::app_icons::{TraySize, TrayTheme, TrayVisualState, tray_icon_rgba};
+
+pub(crate) fn localized_summary(
+    counts: etd_app::window_tray::TrayCounts,
+) -> etd_app::window_tray::TraySummary {
+    let mut parts = vec![t!("tray.running", count = counts.running)];
+    if counts.connecting != 0 {
+        parts.push(t!("tray.connecting", count = counts.connecting));
+    }
+    if counts.failed != 0 {
+        parts.push(t!("tray.failed", count = counts.failed));
+    }
+    if counts.attention != 0 {
+        parts.push(t!("tray.attention", count = counts.attention));
+    }
+    etd_app::window_tray::TraySummary {
+        indicator: counts.indicator(),
+        tooltip: t!(
+            "tray.tooltip",
+            counts = parts.join(t!("host.list_separator"))
+        ),
+    }
+}
 
 /// Combined taskbar theme + DPI size selection for the tray icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,9 +169,9 @@ fn build_muda_menu(menu: &TrayMenu) -> Result<(Menu, Vec<MenuItem>), TrayError> 
     let mut items = Vec::with_capacity(menu.items.len());
     for entry in &menu.items {
         let item = MenuItem::with_id(MenuId::new(&entry.id), &entry.label, entry.enabled, None);
-        muda_menu
-            .append(&item)
-            .map_err(|error| TrayError::Backend(format!("failed to build tray menu: {error}")))?;
+        muda_menu.append(&item).map_err(|error| {
+            TrayError::Backend(t!("tray.failed_to_build_tray_menu_error", error = error))
+        })?;
         items.push(item);
     }
     Ok((muda_menu, items))
@@ -175,7 +199,7 @@ pub fn build_indicator_rgba(indicator: TrayIndicator) -> Vec<u8> {
 fn build_indicator_icon(indicator: TrayIndicator, style: TrayStyle) -> Result<Icon, TrayError> {
     let (width, height, rgba) = build_tray_rgba(indicator, style);
     Icon::from_rgba(rgba, width, height)
-        .map_err(|error| TrayError::Backend(format!("failed to construct tray icon: {error}")))
+        .map_err(|error| TrayError::Backend(t!("tray.icon_error", error = error)))
 }
 
 fn apply_icon(tray: &TrayIcon, icon: Icon) -> Result<(), TrayError> {
@@ -183,7 +207,9 @@ fn apply_icon(tray: &TrayIcon, icon: Icon) -> Result<(), TrayError> {
     let result = tray.set_icon_templated(Some(icon));
     #[cfg(not(target_os = "macos"))]
     let result = tray.set_icon(Some(icon));
-    result.map_err(|error| TrayError::Backend(format!("failed to update tray icon: {error}")))
+    result.map_err(|error| {
+        TrayError::Backend(t!("tray.failed_to_update_tray_icon_error", error = error))
+    })
 }
 
 /// Real OS tray backend driven by [`etd_app::window_tray::TrayDriver`].
@@ -295,9 +321,7 @@ impl TrayBackend for NativeTrayBackend {
                     *slot = None;
                 }
                 drop(tray);
-                return Err(TrayError::Unavailable(
-                    "Windows notification area is unavailable on this desktop".into(),
-                ));
+                return Err(TrayError::Unavailable(t!("tray.area_unavailable").into()));
             }
         }
 
@@ -310,7 +334,9 @@ impl TrayBackend for NativeTrayBackend {
 
     fn set_indicator(&mut self, indicator: TrayIndicator, tooltip: &str) -> Result<(), TrayError> {
         let Some(tray) = self.tray.as_ref() else {
-            return Err(TrayError::Unavailable("tray icon is not installed".into()));
+            return Err(TrayError::Unavailable(
+                t!("tray.tray_icon_is_not_installed").into(),
+            ));
         };
         let style = resolved_tray_style();
         let icon = build_indicator_icon(indicator, style)?;
@@ -319,16 +345,16 @@ impl TrayBackend for NativeTrayBackend {
         self.applied_style = Some(style);
         // Per S3 finding #4, treat tooltip update errors as non-fatal backend errors.
         if let Err(error) = tray.set_tooltip(Some(tooltip)) {
-            return Err(TrayError::Backend(format!(
-                "failed to update tray tooltip: {error}"
-            )));
+            return Err(TrayError::Backend(t!("tray.tooltip_error", error = error)));
         }
         Ok(())
     }
 
     fn set_menu(&mut self, menu: &TrayMenu) -> Result<(), TrayError> {
         let Some(tray) = self.tray.as_ref() else {
-            return Err(TrayError::Unavailable("tray icon is not installed".into()));
+            return Err(TrayError::Unavailable(
+                t!("tray.tray_icon_is_not_installed").into(),
+            ));
         };
         let (muda_menu, menu_items) = build_muda_menu(menu)?;
         tray.set_menu(Some(Box::new(muda_menu)));
@@ -362,6 +388,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tooltip_uses_all_nonzero_counts_and_their_indicator() {
+        use etd_app::window_tray::TrayCounts;
+        let idle = localized_summary(TrayCounts::default());
+        assert_eq!(idle.tooltip, "EasyTier Desktop: 0 running");
+        let active = localized_summary(TrayCounts {
+            running: 1,
+            connecting: 2,
+            failed: 3,
+            attention: 4,
+        });
+        assert_eq!(
+            active.tooltip,
+            "EasyTier Desktop: 1 running, 2 connecting, 3 failed, 4 need attention"
+        );
+        assert_eq!(active.indicator, TrayIndicator::Error);
+    }
+
+    #[test]
     fn indicator_icons_have_expected_size_and_distinct_triad_states() {
         for theme in [TrayTheme::Light, TrayTheme::Dark] {
             for size in [TraySize::Px16, TraySize::Px24] {
@@ -383,6 +427,10 @@ mod tests {
                 assert_ne!(attention, idle);
                 // Idle and Error both map to Triad's disconnected hollow-ring glyph.
                 assert_eq!(idle, error);
+                assert_eq!(
+                    build_tray_rgba(TrayIndicator::Connecting, style).2,
+                    attention
+                );
             }
         }
         assert_eq!(

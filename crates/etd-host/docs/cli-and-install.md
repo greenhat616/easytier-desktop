@@ -398,7 +398,17 @@ an installation it did not make.
 `reclaim` opens the ledger under the singleton lock (plus the maintenance lock in
 service mode) and runs `reclaim_all`: scope `Instances`, or `Everything` with
 `--purge` (which first commits a `PurgeAll`). It prints the report and fails with
-"reclaim incomplete" if anything remains. `--all` is the required explicit switch
+"reclaim incomplete" if anything remains. Without `--purge` it judges only what
+its ledger owns or can prove (in every mode, topic#51 msg#2302): an object the
+sweep found by our product prefix or a shared name alone (a `wintun` or
+`WinDivert` service, upstream EasyTier's MagicDNS key, a prefixed interface, rule
+or profile no record and no derived name points at) is printed as "left in place
+… found, not proven ours" and stays in the Reclaim Report for an administrator;
+it does not fail the command. `--purge` stays strict, except for what it never
+deletes: shared driver services, and upstream EasyTier's MagicDNS key when no
+record of ours names it (topic#51 msg#2306), are listed and left in place. A
+failed reclaim prints each blocker on its own `blocking:` line (open record,
+candidate, conflict, unclosed generation, failed sweep). `--all` is the required explicit switch
 for `--purge` (`reclaim --all --purge`, as the uninstaller calls it); without
 `--purge` it changes nothing, and every instance is reclaimed either way.
 
@@ -414,6 +424,48 @@ anything is removed, every `<SID>\cores` passes the same driver-reference check 
 service's uninstall; a reference, or a check that cannot decide, keeps every root
 and fails. `--all-users` is refused with any other mode. `remove-core` is not
 available for the session mode.
+
+`--result-nonce <32 lower-case hex>` (elevated-session mode, not with `--purge`) is
+how the app's Clean Up learns why a clean-up stopped; a UAC start cannot carry output
+back (topic#51 msg#2333, msg#2337, msg#2338). After the reclaim, whatever its outcome, the
+host writes one JSON document to `%ProgramData%\EasyTierDesk.results\<SID>.json` for the
+invoking user's SID. It contains:
+
+- version 1 and the nonce;
+- the exit code it is about to return;
+- the causes: each blocker of an incomplete reclaim, classed as `open_record`,
+  `candidate`, `conflict`, `generation` or `sweep_unverified`, the last with the sweep
+  part, the firewall reason code, the Windows build and the rule when the note names
+  them; or the refusal or error;
+- the "left in place" items, each with its standing (not proven ours, shared driver,
+  pre-existing driver);
+- counts of causes and items left out to fit (`omitted`, `left_omitted`).
+- `firewall_fallback`, only when firewall rules went through the PowerShell fallback: which
+  shell and why. It is optional within version 1, so a file without it is unchanged.
+
+Nothing else goes in: no credentials or observations. With `--all-users` it holds other
+users' SIDs, instance ids and paths, readable by the invoking administrator's
+unelevated token, who could read all of it elevated anyway.
+
+The directory is created like a session root: owner Administrators, a protected DACL
+granting only SYSTEM and Administrators. An existing one that does not conform, which
+any user can create under `%ProgramData%`, is never written into; the result is then
+not written and the app falls back to the exit code. Each file is deleted and created
+in place with `CREATE_NEW` and its whole descriptor: owner Administrators, a protected
+DACL of SYSTEM full, Administrators full and that SID `FILE_GENERIC_READ`. The
+descriptor is read back and checked before any content is written, so a write cut
+short leaves a conforming file the app fails to parse. The app reads it by full path
+(the default traverse privilege; no directory listing):
+
+- the path comes from HKLM;
+- the file is opened read-only without following a reparse point;
+- on the handle, it must be a regular file owned by SYSTEM or Administrators;
+- reads stop at 64 KiB + 1, and anything longer is rejected.
+
+The document is parsed with unknown fields rejected and a closed class set. Its causes
+are used only when its nonce is this run's and its exit code equals the real one, which
+alone decides success, refusal or failure. A purge removes the directory with the
+session roots; one that is not ours is left untouched.
 
 `remove-core <version>` runs `ReclaimEngine::reclaim_core` for the kernel's SHA-256,
 requires no candidates, conflicts or open core-binary records, clears the selected

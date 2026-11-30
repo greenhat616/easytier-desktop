@@ -1,6 +1,8 @@
-//! Gallery pages for the WinUI-style controls in [`crate::views::controls`]:
+//! Gallery pages for the WinUI-style controls in [`crate::kit::controls`]:
 //! a Settings page laid out like WinUI Gallery's own, and Basic input.
 //! All state is in memory; nothing reaches a host or the product's settings.
+
+use crate::i18n::t;
 
 use std::rc::Rc;
 
@@ -18,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::{Gallery, Page, section};
-use crate::views::{
+use crate::kit::{
     controls::{
         combo_box, dropdown_button, fluent_checkbox, fluent_radio_group, fluent_slider, flyout,
         flyout_item, number_box, settings_card, settings_expander, settings_expander_item,
@@ -128,19 +130,19 @@ impl DemoState {
             slider,
             slider_disabled,
             number,
-            last: "None".into(),
+            last: t!("network.none").into(),
             context_at: None,
             submenu: false,
             show_hidden: true,
             sort: 0,
             preview: false,
             dialog_open: false,
-            dialog_result: "None".into(),
+            dialog_result: t!("network.none").into(),
             tip_open: false,
             nav_selected: 0,
             nav_prev: 0,
             nav_expanded: true,
-            crumbs: CRUMBS.len(),
+            crumbs: breadcrumb_labels().len(),
             selector: 0,
             tabs: vec![0, 1, 2],
             tab_selected: 0,
@@ -186,10 +188,27 @@ impl Gallery {
     }
 }
 
-const APP_THEMES: &[&str] = &["Use system setting", "Light", "Dark"];
-const NAV_STYLES: &[&str] = &["Left", "Top"];
-const COLORS: &[&str] = &["Blue", "Green", "Red", "Yellow"];
-const SPLIT_COLORS: &[&str] = &["Red", "Green", "Blue"];
+fn app_themes() -> [&'static str; 3] {
+    [
+        t!("sample.use_system_setting"),
+        t!("theme.light"),
+        t!("theme.dark"),
+    ]
+}
+fn nav_styles() -> [&'static str; 2] {
+    [t!("motion.left"), t!("motion.top")]
+}
+fn colors() -> [&'static str; 4] {
+    [
+        t!("sample.blue"),
+        t!("sample.green"),
+        t!("sample.red"),
+        t!("sample.yellow"),
+    ]
+}
+fn split_colors() -> [&'static str; 3] {
+    [t!("sample.red"), t!("sample.green"), t!("sample.blue")]
+}
 
 /// BodyStrongTextBlockStyle (14/20 SemiBold) group header, spaced as WinUI
 /// Gallery's settings page (margin 1,30,0,6); cards are 4 px apart.
@@ -253,7 +272,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let app_theme = combo_box(
         "settings-app-theme",
         None,
-        APP_THEMES,
+        &app_themes(),
         demo.app_theme,
         demo.popup == Some(Popup::AppTheme),
         200.,
@@ -265,7 +284,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let nav_style = combo_box(
         "settings-nav-style",
         None,
-        NAV_STYLES,
+        &nav_styles(),
         demo.nav_style,
         demo.popup == Some(Popup::NavStyle),
         120.,
@@ -276,7 +295,11 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     );
     let sound_switch = settings_switch(
         "settings-sound-switch",
-        if demo.sound { "On" } else { "Off" },
+        if demo.sound {
+            t!("sample.on")
+        } else {
+            t!("sample.off")
+        },
         demo.sound,
         false,
         cx.listener(|this, on: &bool, _, cx| {
@@ -286,7 +309,11 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     );
     let spatial_switch = settings_switch(
         "settings-spatial-switch",
-        if demo.spatial { "On" } else { "Off" },
+        if demo.spatial {
+            t!("sample.on")
+        } else {
+            t!("sample.off")
+        },
         demo.spatial,
         !demo.sound,
         cx.listener(|this, on: &bool, _, cx| {
@@ -297,8 +324,8 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let sound = settings_expander(
         "settings-sound",
         Some("fluent/speaker-2.svg"),
-        "Sound",
-        Some("Controls provide audible feedback"),
+        t!("sample.sound"),
+        Some(t!("sample.sound_hint")),
         Some(sound_switch),
         demo.expanded[0],
         Rc::new(cx.listener(|this, _, _, cx| {
@@ -307,8 +334,8 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         })),
         vec![settings_expander_item(
             "settings-spatial",
-            "Spatial audio",
-            Some("Available when sound is on"),
+            t!("sample.spatial_audio"),
+            Some(t!("sample.available_when_sound_is_on")),
             Some(spatial_switch),
             cx,
         )],
@@ -320,7 +347,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         .gap(px(8.))
         .child(action_button(
             "settings-clear-recents",
-            "Clear recents",
+            t!("sample.clear_recents"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             cx.listener(|this, _, _, cx| {
                 this.clicks += 1;
@@ -329,7 +356,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         ))
         .child(action_button(
             "settings-remove-favorites",
-            "Remove favorites",
+            t!("sample.remove_favorites"),
             {
                 let mut style = BtnStyle::new(ButtonVariant::Default, Size::Medium);
                 style.disabled = true;
@@ -341,8 +368,8 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let about = settings_expander(
         "settings-about",
         Some("fluent/info.svg"),
-        "Fluent gallery",
-        Some("EasyTier Desktop component specimens"),
+        t!("gallery.fluent_gallery"),
+        Some(t!("sample.about_description")),
         Some(
             div()
                 .text_size(px(14.))
@@ -359,15 +386,15 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         vec![
             settings_expander_item(
                 "settings-about-renderer",
-                "Renderer",
-                Some("GPUI with gpui-kit 0.11"),
+                t!("sample.renderer"),
+                Some(t!("sample.gpui_with_gpui_kit_0_11")),
                 None,
                 cx,
             ),
             settings_expander_item(
                 "settings-about-data",
-                "Data",
-                Some("Session only; no host, profile or preference file is opened"),
+                t!("sample.data"),
+                Some(t!("sample.session_description")),
                 None,
                 cx,
             ),
@@ -377,8 +404,8 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let open_basic = settings_card(
         "settings-open-basic-input",
         Some("fluent/grid.svg"),
-        "Basic input",
-        Some("A clickable SettingsCard: opens the Basic input page"),
+        t!("gallery.basic_input"),
+        Some(t!("sample.basic_input_link")),
         None,
         Some(Rc::new(cx.listener(|this, _, _, cx| {
             this.page = Page::BasicInput;
@@ -399,13 +426,13 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .max_w(px(1000.))
             .flex()
             .flex_col()
-            .child(group_header("Appearance & behavior", cx))
+            .child(group_header(t!("sample.appearance_behavior"), cx))
             .child(cards(vec![
                 settings_card(
                     "settings-app-theme-card",
                     Some("fluent/color.svg"),
-                    "App theme",
-                    Some("Select which app theme to display"),
+                    t!("sample.app_theme"),
+                    Some(t!("sample.theme_hint")),
                     Some(app_theme),
                     None,
                     cx,
@@ -413,7 +440,7 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
                 settings_card(
                     "settings-nav-style-card",
                     Some("fluent/panel-left.svg"),
-                    "Navigation style",
+                    t!("sample.navigation_style"),
                     None,
                     Some(nav_style),
                     None,
@@ -423,14 +450,14 @@ pub(super) fn settings_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
                 settings_card(
                     "settings-manage",
                     Some("fluent/grid.svg"),
-                    "Manage samples",
-                    Some("Clear your recent or favorite samples"),
+                    t!("sample.manage_samples"),
+                    Some(t!("sample.clear_samples_hint")),
                     Some(manage),
                     None,
                     cx,
                 ),
             ]))
-            .child(group_header("About", cx))
+            .child(group_header(t!("sample.about"), cx))
             .child(cards(vec![about, open_basic]))
             .into_any_element(),
     ]
@@ -465,7 +492,11 @@ pub(super) fn basic_input_page(
     // Buttons with a toggle or a drop-down.
     let toggle = toggle_button(
         "basic-toggle",
-        if demo.toggled { "On" } else { "Off" },
+        if demo.toggled {
+            t!("sample.on")
+        } else {
+            t!("sample.off")
+        },
         demo.toggled,
         false,
         cx.listener(|this, _, _, cx| {
@@ -475,15 +506,25 @@ pub(super) fn basic_input_page(
     );
     let toggle_disabled = toggle_button(
         "basic-toggle-disabled",
-        "Disabled",
+        t!("network.disabled"),
         true,
         true,
         |_, _, _| {},
     );
-    let mail = ["Send", "Reply", "Reply all"];
+    let mail = [
+        t!("sample.send"),
+        t!("sample.reply"),
+        t!("sample.reply_all"),
+    ];
     let dropdown_menu = Some({
         let pick = select(cx, |d, ix| {
-            d.last = SharedString::from(["Send", "Reply", "Reply all"][ix])
+            d.last = SharedString::from(
+                [
+                    t!("sample.send"),
+                    t!("sample.reply"),
+                    t!("sample.reply_all"),
+                ][ix],
+            )
         });
         let pick = Rc::new(pick);
         let items = mail
@@ -511,7 +552,7 @@ pub(super) fn basic_input_page(
     });
     let dropdown = dropdown_button(
         "basic-dropdown",
-        "Email",
+        t!("sample.email"),
         demo.popup == Some(Popup::DropDown),
         popup_toggle(Popup::DropDown, cx),
         dropdown_menu,
@@ -519,7 +560,7 @@ pub(super) fn basic_input_page(
     );
     let split_menu = Some({
         let pick = Rc::new(select(cx, |d, ix| d.split_color = ix));
-        let items = SPLIT_COLORS
+        let items = split_colors()
             .iter()
             .enumerate()
             .map(|(ix, label)| {
@@ -544,11 +585,13 @@ pub(super) fn basic_input_page(
     });
     let split = split_button(
         "basic-split",
-        "Apply color",
+        t!("sample.apply_color"),
         demo.popup == Some(Popup::Split),
         cx.listener(|this, _, _, cx| {
-            this.demo.last =
-                SharedString::from(format!("Applied {}", SPLIT_COLORS[this.demo.split_color]));
+            this.demo.last = SharedString::from(t!(
+                "sample.applied",
+                color = split_colors()[this.demo.split_color]
+            ));
             cx.notify();
         }),
         popup_toggle(Popup::Split, cx),
@@ -559,7 +602,7 @@ pub(super) fn basic_input_page(
     // CheckBox, two-state and three-state, plus disabled.
     let two_state = fluent_checkbox(
         "basic-check-two",
-        "Two-state CheckBox",
+        t!("sample.two_state_checkbox"),
         demo.checks[0],
         false,
         cx.listener(|this, next: &CheckboxState, _, cx| {
@@ -570,7 +613,7 @@ pub(super) fn basic_input_page(
     );
     let three_state = fluent_checkbox(
         "basic-check-three",
-        "Three-state CheckBox",
+        t!("sample.three_state_checkbox"),
         demo.checks[1],
         false,
         cx.listener(|this, _: &CheckboxState, _, cx| {
@@ -586,13 +629,17 @@ pub(super) fn basic_input_page(
     let checks_disabled: Vec<AnyElement> = [
         (
             "basic-check-d0",
-            "Disabled unchecked",
+            t!("sample.disabled_unchecked"),
             CheckboxState::Unchecked,
         ),
-        ("basic-check-d1", "Disabled checked", CheckboxState::Checked),
+        (
+            "basic-check-d1",
+            t!("sample.disabled_checked"),
+            CheckboxState::Checked,
+        ),
         (
             "basic-check-d2",
-            "Disabled indeterminate",
+            t!("sample.disabled_indeterminate"),
             CheckboxState::Indeterminate,
         ),
     ]
@@ -602,8 +649,8 @@ pub(super) fn basic_input_page(
 
     let radios = fluent_radio_group(
         "basic-radio",
-        "Background",
-        &["Green", "Yellow", "White"],
+        t!("sample.background"),
+        &[t!("sample.green"), t!("sample.yellow"), t!("sample.white")],
         demo.radio,
         false,
         cx.listener(|this, ix: &usize, _, cx| {
@@ -614,8 +661,8 @@ pub(super) fn basic_input_page(
     );
     let radios_disabled = fluent_radio_group(
         "basic-radio-disabled",
-        "Disabled",
-        &["Option 1", "Option 2"],
+        t!("network.disabled"),
+        &[t!("sample.option_1"), t!("sample.option_2")],
         0,
         true,
         |_, _, _| {},
@@ -624,8 +671,8 @@ pub(super) fn basic_input_page(
 
     let combo = combo_box(
         "basic-combo",
-        Some("Colors"),
-        COLORS,
+        Some(t!("sample.colors")),
+        &colors(),
         demo.combo,
         demo.popup == Some(Popup::Combo),
         200.,
@@ -636,10 +683,17 @@ pub(super) fn basic_input_page(
     );
 
     let slider_value = demo.slider.read(cx).value().end();
-    let slider = fluent_slider("basic-slider", "Slider", &demo.slider, false, window, cx);
+    let slider = fluent_slider(
+        "basic-slider",
+        t!("sample.slider"),
+        &demo.slider,
+        false,
+        window,
+        cx,
+    );
     let slider_disabled = fluent_slider(
         "basic-slider-disabled",
-        "Disabled slider",
+        t!("sample.disabled_slider"),
         &demo.slider_disabled,
         true,
         window,
@@ -649,7 +703,7 @@ pub(super) fn basic_input_page(
     let number_state = demo.number.clone();
     let number = number_box(
         "basic-number",
-        "Enter an integer",
+        t!("sample.enter_an_integer"),
         &demo.number,
         move |delta, window, cx| {
             let current = number_state
@@ -666,25 +720,29 @@ pub(super) fn basic_input_page(
 
     vec![
         section(
-            "ToggleButton · DropDownButton · SplitButton",
+            t!("sample.button_types"),
             [
                 row(vec![toggle, toggle_disabled, dropdown, split]),
                 note(
-                    SharedString::from(format!("Last command: {}", demo.last)),
+                    SharedString::from(t!("sample.last_command", command = demo.last)),
                     cx,
                 ),
             ],
             cx,
         ),
         section(
-            "CheckBox",
+            t!("sample.checkbox"),
             [row(vec![two_state, three_state]), row(checks_disabled)],
             cx,
         ),
-        section("RadioButtons", [row(vec![radios, radios_disabled])], cx),
-        section("ComboBox", [combo], cx),
         section(
-            "Slider",
+            t!("sample.radiobuttons"),
+            [row(vec![radios, radios_disabled])],
+            cx,
+        ),
+        section(t!("sample.combobox"), [combo], cx),
+        section(
+            t!("sample.slider"),
             [
                 row(vec![
                     slider,
@@ -700,7 +758,7 @@ pub(super) fn basic_input_page(
             ],
             cx,
         ),
-        section("NumberBox", [number], cx),
+        section(t!("sample.numberbox"), [number], cx),
     ]
 }
 
@@ -714,7 +772,13 @@ fn command(label: &'static str, cx: &mut Context<Gallery>) -> MenuHandler {
     }))
 }
 
-const SORTS: [&str; 3] = ["Name", "Date modified", "Size"];
+fn sorts() -> [&'static str; 3] {
+    [
+        t!("sample.name"),
+        t!("sample.date_modified"),
+        t!("sample.size"),
+    ]
+}
 
 #[inline(never)]
 pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyElement> {
@@ -723,13 +787,16 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(crate::theme::text_secondary(cx))
-        .child(SharedString::from(format!("Last command: {}", demo.last)))
+        .child(SharedString::from(t!(
+            "sample.last_command",
+            command = demo.last
+        )))
         .into_any_element();
 
     // MenuFlyout from a button: icons, accelerators, a toggle item, a
     // submenu of radio items, separators and a disabled item.
     let menu = Some({
-        let sort_items = SORTS
+        let sort_items = sorts()
             .iter()
             .enumerate()
             .map(|(ix, label)| {
@@ -738,7 +805,8 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
                         .check(MenuCheck::Radio(ix == demo.sort))
                         .on_click(cx.listener(move |this, _: &gpui_kit::ClickEvent, _, cx| {
                             this.demo.sort = ix;
-                            this.demo.last = SharedString::from(format!("Sort by {}", SORTS[ix]));
+                            this.demo.last =
+                                SharedString::from(t!("sample.sort_by", order = sorts()[ix]));
                             this.demo.popup = None;
                             this.demo.submenu = false;
                             cx.notify();
@@ -746,34 +814,34 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
                 )
             })
             .collect();
-        let open = command("Open", cx);
-        let save = command("Save", cx);
+        let open = command(t!("sample.open"), cx);
+        let save = command(t!("editor.save"), cx);
         let entries = vec![
             MenuEntry::Item(
-                MenuItem::new("menu-open", "Open")
+                MenuItem::new("menu-open", t!("sample.open"))
                     .icon("fluent/folder.svg")
                     .accelerator("Ctrl+O")
                     .on_click(move |e, w, cx| open(e, w, cx)),
             ),
             MenuEntry::Item(
-                MenuItem::new("menu-save", "Save")
+                MenuItem::new("menu-save", t!("editor.save"))
                     .icon("fluent/document.svg")
                     .accelerator("Ctrl+S")
                     .on_click(move |e, w, cx| save(e, w, cx)),
             ),
             MenuEntry::Separator,
             MenuEntry::Item(
-                MenuItem::new("menu-hidden", "Show hidden items")
+                MenuItem::new("menu-hidden", t!("sample.show_hidden_items"))
                     .check(MenuCheck::Toggle(demo.show_hidden))
                     .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                         this.demo.show_hidden = !this.demo.show_hidden;
-                        this.demo.last = "Toggle hidden items".into();
+                        this.demo.last = t!("sample.toggle_hidden_items").into();
                         this.demo.popup = None;
                         cx.notify();
                     })),
             ),
             MenuEntry::Item(
-                MenuItem::new("menu-sort", "Sort by")
+                MenuItem::new("menu-sort", t!("sample.sort_by_label"))
                     .submenu(demo.submenu, sort_items)
                     .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                         this.demo.submenu = !this.demo.submenu;
@@ -782,7 +850,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             ),
             MenuEntry::Separator,
             MenuEntry::Item(
-                MenuItem::new("menu-delete", "Delete")
+                MenuItem::new("menu-delete", t!("network.delete"))
                     .icon("fluent/delete.svg")
                     .accelerator("Del")
                     .disabled(true),
@@ -799,7 +867,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
     });
     let menu_button = dropdown_button(
         "menu-button",
-        "Options",
+        t!("sample.options"),
         demo.popup == Some(Popup::Menu),
         popup_toggle(Popup::Menu, cx),
         menu,
@@ -808,26 +876,26 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
 
     // Context menu: the same MenuFlyout, opened at the pointer.
     let context = demo.context_at.map(|at| {
-        let cut = command("Cut", cx);
-        let copy = command("Copy", cx);
-        let paste = command("Paste", cx);
+        let cut = command(t!("sample.cut"), cx);
+        let copy = command(t!("sample.copy"), cx);
+        let paste = command(t!("sample.paste"), cx);
         menu_flyout(
             "context-menu",
             demo.popup == Some(Popup::Context),
             vec![
                 MenuEntry::Item(
-                    MenuItem::new("context-cut", "Cut")
+                    MenuItem::new("context-cut", t!("sample.cut"))
                         .accelerator("Ctrl+X")
                         .on_click(move |e, w, cx| cut(e, w, cx)),
                 ),
                 MenuEntry::Item(
-                    MenuItem::new("context-copy", "Copy")
+                    MenuItem::new("context-copy", t!("sample.copy"))
                         .icon("fluent/copy.svg")
                         .accelerator("Ctrl+C")
                         .on_click(move |e, w, cx| copy(e, w, cx)),
                 ),
                 MenuEntry::Item(
-                    MenuItem::new("context-paste", "Paste")
+                    MenuItem::new("context-paste", t!("sample.paste"))
                         .accelerator("Ctrl+V")
                         .on_click(move |e, w, cx| paste(e, w, cx)),
                 ),
@@ -851,7 +919,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(crate::theme::text_secondary(cx))
-        .child("Right-click here")
+        .child(t!("sample.right_click_here"))
         .on_mouse_down(
             gpui_kit::MouseButton::Right,
             cx.listener(|this, e: &gpui_kit::MouseDownEvent, _, cx| {
@@ -864,19 +932,19 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
 
     // CommandBar: primary commands, a toggle and the overflow menu.
     let overflow = Some({
-        let settings = command("Settings", cx);
-        let refresh = command("Refresh", cx);
+        let settings = command(t!("gallery.settings"), cx);
+        let refresh = command(t!("host.refresh"), cx);
         menu_flyout(
             "bar-overflow",
             demo.popup == Some(Popup::Overflow),
             vec![
                 MenuEntry::Item(
-                    MenuItem::new("bar-settings", "Settings")
+                    MenuItem::new("bar-settings", t!("gallery.settings"))
                         .icon("fluent/settings.svg")
                         .on_click(move |e, w, cx| settings(e, w, cx)),
                 ),
                 MenuEntry::Item(
-                    MenuItem::new("bar-refresh", "Refresh")
+                    MenuItem::new("bar-refresh", t!("host.refresh"))
                         .icon("fluent/arrow-clockwise.svg")
                         .accelerator("F5")
                         .on_click(move |e, w, cx| refresh(e, w, cx)),
@@ -895,18 +963,18 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         on_click: command(label, cx),
     };
     let primary = vec![
-        button("bar-add", "Add", "fluent/add.svg", cx),
-        button("bar-edit", "Edit", "fluent/edit.svg", cx),
-        button("bar-copy", "Copy", "fluent/copy.svg", cx),
+        button("bar-add", t!("motion.add"), "fluent/add.svg", cx),
+        button("bar-edit", t!("network.edit"), "fluent/edit.svg", cx),
+        button("bar-copy", t!("sample.copy"), "fluent/copy.svg", cx),
         BarCommand::Separator,
         BarCommand::Button {
             id: "bar-preview",
-            label: "Preview",
+            label: t!("sample.preview"),
             icon: "fluent/eye.svg",
             toggled: Some(demo.preview),
             on_click: Rc::new(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                 this.demo.preview = !this.demo.preview;
-                this.demo.last = "Toggle preview".into();
+                this.demo.last = t!("sample.toggle_preview").into();
                 cx.notify();
             })),
         },
@@ -921,9 +989,13 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
     );
 
     vec![
-        section("MenuFlyout", [menu_button, note], cx),
-        section("Context menu", std::iter::once(target).chain(context), cx),
-        section("CommandBar", [bar], cx),
+        section(t!("sample.menuflyout"), [menu_button, note], cx),
+        section(
+            t!("sample.context_menu"),
+            std::iter::once(target).chain(context),
+            cx,
+        ),
+        section(t!("sample.commandbar"), [bar], cx),
     ]
 }
 
@@ -945,23 +1017,21 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
         content_dialog(
             "dialog",
             demo.dialog_open,
-            "Save your work?",
-            div()
-                .child("You have unsaved changes to this profile. Save them before closing?")
-                .into_any_element(),
+            t!("sample.save_your_work"),
+            div().child(t!("sample.unsaved_changes")).into_any_element(),
             DialogButtons {
-                primary: Some("Save"),
-                secondary: Some("Don't save"),
-                close: "Cancel",
+                primary: Some(t!("editor.save")),
+                secondary: Some(t!("sample.don_t_save")),
+                close: t!("editor.cancel"),
                 default: DialogResult::Primary,
             },
             Rc::new(move |result, _, cx| {
                 view.update(cx, |this, cx| {
                     this.demo.dialog_open = false;
                     this.demo.dialog_result = SharedString::from(match result {
-                        DialogResult::Primary => "Save",
-                        DialogResult::Secondary => "Don't save",
-                        DialogResult::None => "Cancel",
+                        DialogResult::Primary => t!("editor.save"),
+                        DialogResult::Secondary => t!("sample.don_t_save"),
+                        DialogResult::None => t!("editor.cancel"),
                     });
                     cx.notify();
                 })
@@ -971,7 +1041,7 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
     });
     let open_dialog = action_button(
         "dialog-open",
-        "Show dialog",
+        t!("sample.show_dialog"),
         BtnStyle::new(ButtonVariant::Default, Size::Medium),
         cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
             this.demo.dialog_open = true;
@@ -979,7 +1049,7 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
         }),
     );
     let dialog_note = note(
-        SharedString::from(format!("Dialog result: {}", demo.dialog_result)),
+        SharedString::from(t!("sample.dialog_result", result = demo.dialog_result)),
         cx,
     );
 
@@ -987,7 +1057,7 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
     let flyout = Some({
         let confirm = cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
             this.demo.popup = None;
-            this.demo.last = "Cleared recents".into();
+            this.demo.last = t!("sample.recents_cleared").into();
             cx.notify();
         });
         flyout_panel(
@@ -998,10 +1068,10 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
                 .flex_col()
                 .gap(px(12.))
                 .items_start()
-                .child("Recent samples will be removed. Continue?")
+                .child(t!("sample.clear_confirmation"))
                 .child(action_button(
                     "flyout-confirm",
-                    "Clear recents",
+                    t!("sample.clear_recents"),
                     BtnStyle::new(ButtonVariant::Default, Size::Medium),
                     confirm,
                 ))
@@ -1016,7 +1086,7 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
         .items_start()
         .child(action_button(
             "flyout-open",
-            "Clear recents…",
+            t!("sample.clear_recents_label"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             popup_toggle(Popup::Flyout, cx),
         ))
@@ -1032,11 +1102,11 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
         });
         teaching_tip(
             "tip",
-            "Pin your favorite samples",
-            "Pinned samples appear first on the home page.",
+            t!("sample.pin_your_favorite_samples"),
+            t!("sample.pin_hint"),
             Some(action_button(
                 "tip-action",
-                "Got it",
+                t!("sample.got_it"),
                 BtnStyle::new(ButtonVariant::Primary, Size::Medium),
                 got_it,
             )),
@@ -1056,7 +1126,7 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
         .items_start()
         .child(action_button(
             "tip-target",
-            "Show tip",
+            t!("sample.show_tip"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                 this.demo.tip_open = !this.demo.tip_open;
@@ -1068,27 +1138,52 @@ pub(super) fn dialogs_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<Any
 
     vec![
         section(
-            "ContentDialog",
+            t!("sample.contentdialog"),
             std::iter::once(div().flex().child(open_dialog).into_any_element())
                 .chain(std::iter::once(dialog_note))
                 .chain(dialog),
             cx,
         ),
-        section("Flyout", [flyout_button], cx),
-        section("TeachingTip", [tip_target], cx),
+        section(t!("sample.flyout"), [flyout_button], cx),
+        section(t!("sample.teachingtip"), [tip_target], cx),
     ]
 }
 
-const NAV_ITEMS: [(&str, &str, Option<&str>, usize); 6] = [
-    ("Home", "fluent/globe.svg", None, 0),
-    ("Collections", "fluent/grid.svg", Some("group"), 0),
-    ("Recent", "fluent/document.svg", Some("child"), 1),
-    ("Favorites", "fluent/folder.svg", Some("child"), 1),
-    ("People", "fluent/person.svg", None, 0),
-    ("Settings", "fluent/settings.svg", None, 0),
-];
-const CRUMBS: [&str; 4] = ["Home", "Documents", "Design", "Specs"];
-const SELECTOR: [&str; 3] = ["Recent", "Shared", "Favorites"];
+fn nav_items() -> [(&'static str, &'static str, Option<&'static str>, usize); 6] {
+    [
+        (t!("sample.home"), "fluent/globe.svg", None, 0),
+        (
+            t!("sample.collections"),
+            "fluent/grid.svg",
+            Some("group"),
+            0,
+        ),
+        (t!("sample.recent"), "fluent/document.svg", Some("child"), 1),
+        (
+            t!("sample.favorites"),
+            "fluent/folder.svg",
+            Some("child"),
+            1,
+        ),
+        (t!("sample.people"), "fluent/person.svg", None, 0),
+        (t!("gallery.settings"), "fluent/settings.svg", None, 0),
+    ]
+}
+fn breadcrumb_labels() -> [&'static str; 4] {
+    [
+        t!("sample.home"),
+        t!("sample.documents"),
+        t!("sample.design"),
+        t!("sample.specs"),
+    ]
+}
+fn selector() -> [&'static str; 3] {
+    [
+        t!("sample.recent"),
+        t!("sample.shared"),
+        t!("sample.favorites"),
+    ]
+}
 
 #[inline(never)]
 pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyElement> {
@@ -1097,8 +1192,10 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
     // NavigationView pane with an expandable group.
     // Where an item sits among those shown; a hidden child's indicator
     // stays on its group, as in WinUI.
+    let navigation = nav_items();
+    let documents = tab_names();
     let shown = |item: usize| {
-        let hidden = |i: usize| NAV_ITEMS[i].2 == Some("child") && !demo.nav_expanded;
+        let hidden = |i: usize| navigation[i].2 == Some("child") && !demo.nav_expanded;
         if hidden(item) {
             1
         } else {
@@ -1112,7 +1209,7 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
         .py(px(4.))
         .flex()
         .flex_col();
-    for (ix, (label, icon, kind, depth)) in NAV_ITEMS.iter().enumerate() {
+    for (ix, (label, icon, kind, depth)) in navigation.iter().enumerate() {
         if kind == &Some("child") && !demo.nav_expanded {
             continue;
         }
@@ -1159,32 +1256,32 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
             div()
                 .text_size(px(14.))
                 .line_height(px(20.))
-                .child(SharedString::from(format!(
-                    "Selected: {}",
-                    NAV_ITEMS[demo.nav_selected].0
+                .child(SharedString::from(t!(
+                    "sample.selected",
+                    name = navigation[demo.nav_selected].0
                 ))),
         )
         .into_any_element();
 
     let crumbs = breadcrumb_bar(
         "crumbs",
-        &CRUMBS[..demo.crumbs],
+        &breadcrumb_labels()[..demo.crumbs],
         index_handler(cx, |this, ix| this.demo.crumbs = ix + 1),
         cx,
     );
     let reset_crumbs = action_button(
         "crumbs-reset",
-        "Reset path",
+        t!("sample.reset_path"),
         BtnStyle::new(ButtonVariant::Default, Size::Medium),
         cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
-            this.demo.crumbs = CRUMBS.len();
+            this.demo.crumbs = breadcrumb_labels().len();
             cx.notify();
         }),
     );
 
     let selector = selector_bar(
         "selector",
-        &SELECTOR,
+        &selector(),
         demo.selector,
         index_handler(cx, |this, ix| this.demo.selector = ix),
         cx,
@@ -1194,13 +1291,16 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
         .tabs
         .iter()
         .map(|n| Tab {
-            label: TAB_NAMES[n % TAB_NAMES.len()],
+            label: documents[n % documents.len()],
             icon: "fluent/document.svg",
         })
         .collect();
     let content = SharedString::from(match demo.tabs.get(demo.tab_selected) {
-        Some(n) => format!("Contents of {}", TAB_NAMES[n % TAB_NAMES.len()]),
-        None => "No open documents".to_owned(),
+        Some(n) => t!(
+            "sample.contents_of",
+            document = documents[n % documents.len()]
+        ),
+        None => t!("sample.no_open_documents").to_owned(),
     });
     let tab_view = tab_view(
         "tabs",
@@ -1232,18 +1332,26 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
     );
 
     vec![
-        section("NavigationView", [nav], cx),
+        section(t!("sample.navigationview"), [nav], cx),
         section(
-            "BreadcrumbBar",
+            t!("sample.breadcrumbbar"),
             [crumbs, div().flex().child(reset_crumbs).into_any_element()],
             cx,
         ),
-        section("SelectorBar", [selector], cx),
-        section("TabView", [tab_view], cx),
+        section(t!("sample.selectorbar"), [selector], cx),
+        section(t!("sample.tabview"), [tab_view], cx),
     ]
 }
 
-const TAB_NAMES: [&str; 5] = ["Document 1", "Document 2", "Document 3", "Notes", "Draft"];
+fn tab_names() -> [&'static str; 5] {
+    [
+        t!("sample.document_1"),
+        t!("sample.document_2"),
+        t!("sample.document_3"),
+        t!("reclaim.notes"),
+        t!("sample.draft"),
+    ]
+}
 
 /// An index callback that updates the gallery's demo state and redraws.
 fn index_handler(
@@ -1297,7 +1405,7 @@ pub(super) fn layout_page(
 ) -> Vec<AnyElement> {
     let demo = &view.demo;
     let fg = cx.theme().foreground;
-    let toggle = |ix: usize, cx: &mut Context<Gallery>| -> crate::views::controls::Handler {
+    let toggle = |ix: usize, cx: &mut Context<Gallery>| -> crate::kit::controls::Handler {
         Rc::new(cx.listener(move |this, _, _, cx| {
             this.demo.layout_open[ix] = !this.demo.layout_open[ix];
             cx.notify();
@@ -1310,21 +1418,23 @@ pub(super) fn layout_page(
         .w(px(480.))
         .child(expander(
             "layout-expander",
-            "This text is in the header",
-            div().child("This is in the content").into_any_element(),
+            t!("sample.expander_header"),
+            div()
+                .child(t!("sample.this_is_in_the_content"))
+                .into_any_element(),
             demo.layout_open[0],
             toggle(0, cx),
             cx,
         ))
         .child(expander(
             "layout-expander-2",
-            "Expander with a longer body",
+            t!("sample.expander_with_a_longer_body"),
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child("The content grows with what it holds.")
-                .child("Closed, only the header shows.")
+                .child(t!("sample.expander_body"))
+                .child(t!("sample.closed_only_the_header_shows"))
                 .into_any_element(),
             demo.layout_open[1],
             toggle(1, cx),
@@ -1348,8 +1458,8 @@ pub(super) fn layout_page(
     let stack = stack.children(SAMPLE_FILLS.map(square));
     let orientation = fluent_radio_group(
         "layout-orientation",
-        "Orientation",
-        &["Horizontal", "Vertical"],
+        t!("sample.orientation"),
+        &[t!("sample.horizontal"), t!("sample.vertical")],
         if demo.stack_horizontal { 0 } else { 1 },
         false,
         cx.listener(|this, ix: &usize, _, cx| {
@@ -1360,33 +1470,34 @@ pub(super) fn layout_page(
     );
     let stack_slider = fluent_slider(
         "layout-stack-spacing",
-        "Spacing",
+        t!("sample.spacing"),
         &demo.stack_spacing,
         false,
         window,
         cx,
     );
-    let stack_row = div()
-        .flex()
-        .flex_row()
-        .gap(px(48.))
-        .child(div().w(px(240.)).child(stack))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .w(px(240.))
-                .child(orientation)
-                .child(headed("Spacing", stack_slider))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
-                        .child(SharedString::from(format!("Spacing: {stack_spacing:.0}"))),
-                ),
-        )
-        .into_any_element();
+    let stack_row =
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(48.))
+            .child(div().w(px(240.)).child(stack))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .w(px(240.))
+                    .child(orientation)
+                    .child(headed(t!("sample.spacing"), stack_slider))
+                    .child(div().text_size(px(14.)).line_height(px(20.)).child(
+                        SharedString::from(t!(
+                            "sample.spacing_stack_spacing_0",
+                            stack_spacing = format!("{stack_spacing:.0}")
+                        )),
+                    )),
+            )
+            .into_any_element();
 
     let col = demo.grid_columns.read(cx).value().end();
     let row = demo.grid_rows.read(cx).value().end();
@@ -1419,7 +1530,7 @@ pub(super) fn layout_page(
         .child(cell(Some(SAMPLE_FILLS[3])));
     let col_slider = fluent_slider(
         "layout-grid-columns",
-        "ColumnSpacing",
+        t!("sample.columnspacing"),
         &demo.grid_columns,
         false,
         window,
@@ -1427,7 +1538,7 @@ pub(super) fn layout_page(
     );
     let row_slider = fluent_slider(
         "layout-grid-rows",
-        "RowSpacing",
+        t!("sample.rowspacing"),
         &demo.grid_rows,
         false,
         window,
@@ -1444,8 +1555,8 @@ pub(super) fn layout_page(
                 .flex_col()
                 .gap(px(12.))
                 .w(px(240.))
-                .child(headed("ColumnSpacing", col_slider))
-                .child(headed("RowSpacing", row_slider)),
+                .child(headed(t!("sample.columnspacing"), col_slider))
+                .child(headed(t!("sample.rowspacing"), row_slider)),
         )
         .into_any_element();
 
@@ -1455,7 +1566,7 @@ pub(super) fn layout_page(
             .text_size(px(14.))
             .line_height(px(20.))
             .text_color(fg)
-            .child(SharedString::from(format!("Item {n}")))
+            .child(SharedString::from(t!("sample.item_n", n = n)))
     });
     let scroller = div()
         .w(px(320.))
@@ -1477,10 +1588,10 @@ pub(super) fn layout_page(
         .into_any_element();
 
     vec![
-        section("Expander", [expanders], cx),
-        section("StackPanel", [stack_row], cx),
-        section("Grid", [grid_row], cx),
-        section("ScrollViewer", [scroller], cx),
+        section(t!("sample.expander"), [expanders], cx),
+        section(t!("sample.stackpanel"), [stack_row], cx),
+        section(t!("sample.grid"), [grid_row], cx),
+        section(t!("sample.scrollviewer"), [scroller], cx),
     ]
 }
 
@@ -1496,31 +1607,31 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         .child(status_badge(
             "badge-success",
             Status::Success,
-            "18 ms · Direct",
+            t!("sample.18_ms_direct"),
             cx,
         ))
         .child(status_badge(
             "badge-caution",
             Status::Caution,
-            "Relayed",
+            t!("sample.relayed"),
             cx,
         ))
         .child(status_badge(
             "badge-critical",
             Status::Critical,
-            "Offline",
+            t!("sample.offline"),
             cx,
         ))
         .child(status_badge(
             "badge-info",
             Status::Informational,
-            "Connecting",
+            t!("host.connecting"),
             cx,
         ))
         .child(status_badge(
             "badge-neutral",
             Status::Neutral,
-            "Stopped",
+            t!("state.stopped"),
             cx,
         ))
         .into_any_element();
@@ -1531,7 +1642,7 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         .child(status_badge(
             "badge-long",
             Status::Success,
-            "42 ms · Direct via relay-eu-west-1",
+            t!("sample.42_ms_direct_via_relay_eu_west"),
             cx,
         ))
         .into_any_element();
@@ -1550,8 +1661,8 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         )
         .child(copy_button(
             "copy-ip",
-            "Copy IP address",
-            "Copied",
+            t!("sample.copy_ip_address"),
+            t!("sample.copied"),
             "10.144.144.3",
         ))
         .into_any_element();
@@ -1559,9 +1670,7 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let hint = div()
         .id("tooltip-target")
         .test_support()
-        .tooltip(fluent_tooltip(
-            "Peers exchange traffic directly when they can, and through a relay when they cannot.",
-        ))
+        .tooltip(fluent_tooltip(t!("sample.connection_type_hint")))
         .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
         .flex()
         .flex_row()
@@ -1570,7 +1679,7 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(fg)
-        .child("Connection type")
+        .child(t!("sample.connection_type"))
         .child(
             gpui_kit::component::Icon::default()
                 .path("fluent/info.svg")
@@ -1584,7 +1693,7 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(crate::theme::text_secondary(cx))
-            .child(crate::views::pseudo::t(text))
+            .child(text)
             .into_any_element()
     };
     let bars = div()
@@ -1592,34 +1701,34 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(caption("Creating virtual adapter (step 1 of 2)", cx))
+        .child(caption(t!("sample.adapter_step"), cx))
         .child(progress_bar(
             "progress-determinate",
-            "Creating virtual adapter",
+            t!("sample.creating_virtual_adapter"),
             Some(0.4),
             ProgressState::Running,
             cx,
         ))
-        .child(caption("Connecting", cx))
+        .child(caption(t!("host.connecting"), cx))
         .child(progress_bar(
             "progress-indeterminate",
-            "Connecting",
+            t!("host.connecting"),
             None,
             ProgressState::Running,
             cx,
         ))
-        .child(caption("Paused", cx))
+        .child(caption(t!("sample.paused"), cx))
         .child(progress_bar(
             "progress-paused",
-            "Paused",
+            t!("sample.paused"),
             Some(0.6),
             ProgressState::Paused,
             cx,
         ))
-        .child(caption("Failed", cx))
+        .child(caption(t!("sample.failed"), cx))
         .child(progress_bar(
             "progress-error",
-            "Failed",
+            t!("sample.failed"),
             Some(0.8),
             ProgressState::Error,
             cx,
@@ -1629,14 +1738,14 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     let empty = empty_state(
         "empty-networks",
         "fluent/globe.svg",
-        "No networks yet",
-        "Create a network or join one with a share link.",
+        t!("sample.no_networks_yet"),
+        t!("sample.empty_networks_hint"),
         Some(action_button(
             "empty-create",
-            "Create network",
+            t!("sample.create_network"),
             BtnStyle::new(ButtonVariant::Primary, Size::Medium),
             cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
-                this.demo.last = "Create network".into();
+                this.demo.last = t!("sample.create_network").into();
                 cx.notify();
             }),
         )),
@@ -1653,13 +1762,11 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(fg)
-                .child(crate::views::pseudo::t(
-                    "Keeps one room's status above other windows, even while the main window is hidden.",
-                )),
+                .child(t!("sample.popout_hint")),
         )
         .child(action_button(
             "popout-open",
-            "Pop out",
+            t!("sample.pop_out"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| this.open_popout(cx)),
         ))
@@ -1667,17 +1774,17 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
 
     let cards = selection_cards(
         "mode-cards",
-        "How do you want to use EasyTier?",
+        t!("sample.how_do_you_want_to_use_easytier"),
         &[
             CardChoice {
                 icon: "fluent/people-community.svg",
-                title: "Simple",
-                description: "Join or create a room with friends. Settings stay out of the way.",
+                title: t!("sample.simple"),
+                description: t!("sample.simple_description"),
             },
             CardChoice {
                 icon: "fluent/developer-board.svg",
-                title: "Professional",
-                description: "Manage several networks, peers, routes and access rules.",
+                title: t!("sample.professional"),
+                description: t!("sample.professional_description"),
             },
         ],
         view.demo.mode_choice,
@@ -1695,13 +1802,13 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
     );
 
     vec![
-        section("Status badge", [badges, narrow], cx),
-        section("Copy button", [ip_row], cx),
-        section("ToolTip", [hint], cx),
-        section("ProgressBar", [bars], cx),
-        section("Empty state", [empty], cx),
-        section("Selection cards", [cards], cx),
-        section("Pop-out window", [popout], cx),
+        section(t!("sample.status_badge"), [badges, narrow], cx),
+        section(t!("sample.copy_button"), [ip_row], cx),
+        section(t!("sample.tooltip"), [hint], cx),
+        section(t!("sample.progressbar"), [bars], cx),
+        section(t!("sample.empty_state"), [empty], cx),
+        section(t!("sample.selection_cards"), [cards], cx),
+        section(t!("sample.pop_out_window"), [popout], cx),
     ]
 }
 
@@ -1710,61 +1817,68 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
 pub(super) struct RoomPopOut;
 
 /// Demo peers: name, virtual address, status, latency text.
-const PEERS: [(&str, &str, Status, &str); 9] = [
-    (
-        "alice-desktop",
-        "10.144.144.4",
-        Status::Success,
-        "12 ms · Direct",
-    ),
-    (
-        "bob-laptop",
-        "10.144.144.5",
-        Status::Success,
-        "18 ms · Direct",
-    ),
-    (
-        "carol-nas",
-        "10.144.144.6",
-        Status::Caution,
-        "64 ms · Relayed",
-    ),
-    (
-        "dave-steamdeck",
-        "10.144.144.7",
-        Status::Success,
-        "23 ms · Direct",
-    ),
-    (
-        "erin-phone",
-        "10.144.144.8",
-        Status::Caution,
-        "97 ms · Relayed",
-    ),
-    (
-        "frank-server-in-the-basement",
-        "10.144.144.9",
-        Status::Success,
-        "5 ms · Direct",
-    ),
-    (
-        "grace-tablet",
-        "10.144.144.10",
-        Status::Informational,
-        "Connecting",
-    ),
-    ("heidi-pc", "10.144.144.11", Status::Critical, "Offline"),
-    (
-        "ivan-mini",
-        "10.144.144.12",
-        Status::Success,
-        "31 ms · Direct",
-    ),
-];
+fn peers() -> [(&'static str, &'static str, Status, &'static str); 9] {
+    [
+        (
+            "alice-desktop",
+            "10.144.144.4",
+            Status::Success,
+            t!("sample.12_ms_direct"),
+        ),
+        (
+            "bob-laptop",
+            "10.144.144.5",
+            Status::Success,
+            t!("sample.18_ms_direct"),
+        ),
+        (
+            "carol-nas",
+            "10.144.144.6",
+            Status::Caution,
+            t!("sample.64_ms_relayed"),
+        ),
+        (
+            "dave-steamdeck",
+            "10.144.144.7",
+            Status::Success,
+            t!("sample.23_ms_direct"),
+        ),
+        (
+            "erin-phone",
+            "10.144.144.8",
+            Status::Caution,
+            t!("sample.97_ms_relayed"),
+        ),
+        (
+            "frank-server-in-the-basement",
+            "10.144.144.9",
+            Status::Success,
+            t!("sample.5_ms_direct"),
+        ),
+        (
+            "grace-tablet",
+            "10.144.144.10",
+            Status::Informational,
+            t!("host.connecting"),
+        ),
+        (
+            "heidi-pc",
+            "10.144.144.11",
+            Status::Critical,
+            t!("sample.offline"),
+        ),
+        (
+            "ivan-mini",
+            "10.144.144.12",
+            Status::Success,
+            t!("sample.31_ms_direct"),
+        ),
+    ]
+}
 
 impl gpui_kit::Render for RoomPopOut {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::views::popout;
+        use crate::kit::popout;
         let fg = cx.theme().foreground;
         let secondary = crate::theme::text_secondary(cx);
         let header = div()
@@ -1787,12 +1901,12 @@ impl gpui_kit::Render for RoomPopOut {
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_semibold()
-                            .child(crate::views::pseudo::t("Weekend LAN")),
+                            .child(t!("motion.weekend_lan")),
                     )
                     .child(status_badge(
                         "popout-badge",
                         Status::Success,
-                        "Connected",
+                        t!("sample.connected"),
                         cx,
                     )),
             )
@@ -1811,13 +1925,13 @@ impl gpui_kit::Render for RoomPopOut {
                     )
                     .child(copy_button(
                         "popout-copy",
-                        "Copy IP address",
-                        "Copied",
+                        t!("sample.copy_ip_address"),
+                        t!("sample.copied"),
                         "10.144.144.3",
                     )),
             );
         let mut rows = div().flex().flex_col().pb(px(4.));
-        for (ix, (name, ip, status, latency)) in PEERS.into_iter().enumerate() {
+        for (ix, (name, ip, status, latency)) in peers().into_iter().enumerate() {
             let row = div()
                 .w_full()
                 .flex()
@@ -1835,7 +1949,7 @@ impl gpui_kit::Render for RoomPopOut {
                                 .truncate()
                                 .text_size(px(14.))
                                 .line_height(px(20.))
-                                .child(crate::views::pseudo::t(name)),
+                                .child(name),
                         )
                         .child(
                             div()
@@ -1855,12 +1969,17 @@ impl gpui_kit::Render for RoomPopOut {
                 .into_any_element();
             rows = rows.child(popout::list_view_item(
                 SharedString::from(format!("popout-peer-{ix}")),
-                format!("{name}, {ip}, {latency}"),
+                t!(
+                    "sample.peer_summary",
+                    name = name,
+                    ip = ip,
+                    latency = latency
+                ),
                 row,
                 cx,
             ));
         }
-        div()
+        crate::i18n::root()
             .id("popout-root")
             .test_support()
             .size_full()
@@ -1871,8 +1990,8 @@ impl gpui_kit::Render for RoomPopOut {
             .child(popout::title_bar(
                 "popout-title",
                 "fluent/people-community.svg",
-                "Weekend LAN",
-                "Close",
+                t!("motion.weekend_lan"),
+                t!("control.close"),
                 Rc::new(|_, window, _| window.remove_window()),
                 window,
                 cx,
@@ -1886,9 +2005,9 @@ impl gpui_kit::Render for RoomPopOut {
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .font_semibold()
-                    .child(crate::views::pseudo::t("Peers")),
+                    .child(t!("editor.peers")),
             )
-            .child(crate::views::layout::scroll_viewer_fill(
+            .child(crate::kit::layout::scroll_viewer_fill(
                 "popout-peers",
                 rows.into_any_element(),
                 window,
@@ -1907,15 +2026,15 @@ impl Gallery {
         {
             return;
         }
-        let options = crate::views::popout::window_options(
-            "Weekend LAN",
+        let options = crate::kit::popout::window_options(
+            t!("motion.weekend_lan"),
             px(420.),
             px(520.),
             gpui_kit::size(px(320.), px(240.)),
             cx,
         );
         self.demo.popout = gpui_kit::open_window(options, cx, |window, cx| {
-            crate::views::popout::pin(window);
+            crate::kit::popout::pin(window);
             cx.new(|_| RoomPopOut)
         })
         .ok()

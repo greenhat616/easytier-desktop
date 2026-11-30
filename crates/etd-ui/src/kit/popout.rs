@@ -12,8 +12,7 @@ use gpui_kit::{
     div, px, size,
 };
 
-use crate::views::controls::Handler;
-use crate::views::pseudo::t;
+use crate::kit::controls::Handler;
 
 /// TitleBarCompactHeight.
 pub const TITLE_BAR_HEIGHT: Pixels = px(32.);
@@ -112,7 +111,7 @@ pub fn title_bar(
         .id(SharedString::from(format!("{id}-close")))
         .test_support()
         .role(Role::Button)
-        .aria_label(t(close_label))
+        .aria_label(close_label)
         .window_control_area(WindowControlArea::Close)
         .flex_shrink_0()
         .w(CAPTION_BUTTON_WIDTH)
@@ -165,7 +164,7 @@ pub fn title_bar(
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(fg)
-                        .child(t(title)),
+                        .child(title.into()),
                 ),
         )
         .child(close)
@@ -175,7 +174,7 @@ pub fn title_bar(
 /// The pop-out's surface: `SolidBackgroundFillColorBase`, as WinUI uses
 /// for a window without Mica.
 pub fn surface(cx: &App) -> gpui_kit::Hsla {
-    crate::views::dialogs::solid_base(cx)
+    crate::kit::dialogs::solid_base(cx)
 }
 
 /// One ListView row (ListViewItem_themeresources.xaml): at least 40 px tall
@@ -195,7 +194,7 @@ pub fn list_view_item(
         .id(id)
         .test_support()
         .role(Role::ListItem)
-        .aria_label(label.into())
+        .aria_label(label)
         .mx(px(4.))
         .my(px(2.))
         .min_h(px(40.))

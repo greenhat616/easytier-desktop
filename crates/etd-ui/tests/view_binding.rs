@@ -132,13 +132,14 @@ impl FakeInstaller {
 }
 
 impl ServiceInstaller for FakeInstaller {
-    fn command_preview(&self) -> String {
-        "etd-host install --allow-user S-1-5-21-test".into()
-    }
-
-    fn install(&self) -> Result<(), String> {
+    fn install(&self) -> Result<(), etd_ui::i18n::Diagnostic> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.result.clone()
+        self.result
+            .clone()
+            .map_err(|reason| etd_ui::i18n::Diagnostic {
+                summary: "Installation failed".into(),
+                details: Some(reason),
+            })
     }
 }
 
@@ -444,20 +445,41 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
     ] {
         store.instances.insert(entry.id.clone(), entry);
     }
-    harness.push_store(store, cx);
+    harness.push_store(store.clone(), cx);
     let _ = harness.drain_commands();
 
     cx.update_window(harness.window, |_, window, cx| {
         // WAITING, GAVE_UP, and CutUnconfirmed states are all distinctly rendered.
-        assert_eq!(window.find("state-waiting-wait").label(), Some("WAITING"));
+        assert_eq!(
+            window.find("state-waiting-wait").label(),
+            Some("Waiting to start")
+        );
+        let mut waiting = window.within("waiting-detail-wait");
+        assert!(waiting.find_all("infobar-details-text").is_empty());
+        waiting.click("infobar-details-toggle", cx);
+        window.render_frame(cx);
         assert!(
             window
-                .find("waiting-detail-wait")
+                .within("waiting-detail-wait")
+                .find("infobar-details-text")
                 .label()
                 .unwrap()
                 .contains("Magic DNS")
         );
-        assert_eq!(window.find("state-gave-up-gave").label(), Some("GAVE_UP"));
+        window
+            .within("waiting-detail-wait")
+            .click("infobar-details-toggle", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("waiting-detail-wait")
+                .find_all("infobar-details-text")
+                .is_empty()
+        );
+        assert_eq!(
+            window.find("state-gave-up-gave").label(),
+            Some("Stopped retrying")
+        );
         assert_eq!(
             window.find("state-cut-unconfirmed-cut").label(),
             Some("Cut, unconfirmed")
@@ -482,6 +504,23 @@ fn instance_list_waiting_gave_up_and_cut_unconfirmed_bindings(cx: &mut TestAppCo
         instance: InstanceId("run".into()),
         desired: Desired::Stopped,
     }));
+    let waiting = store.instances.get_mut(&InstanceId("wait".into())).unwrap();
+    waiting.notice.as_mut().unwrap().message.clear();
+    waiting.status.as_mut().unwrap().message = "original status reason".into();
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        let mut waiting = window.within("waiting-detail-wait");
+        waiting.click("infobar-details-toggle", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .within("waiting-detail-wait")
+                .find("infobar-details-text")
+                .label(),
+            Some("original status reason")
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -748,6 +787,101 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         })
         .expect("expected Apply on clear");
     assert_eq!(clear_draft.secret, SecretInput::Clear);
+}
+
+#[gpui_kit::test]
+fn elevated_session_choice_and_recovery_keep_their_actions(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, installs) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |model, _| {
+            model.ui_elevation = Some(etd_app::launcher_session::UiElevation::Limited);
+        });
+    });
+    harness.push_store(
+        StateStore {
+            link: HostLink::NoHost,
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-choice-install-service").visible());
+        window.click("btn-choice-elevated-session", cx);
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .contains(&UserCommand::Connect(HostMode::ElevatedSession))
+    );
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+
+    harness.push_store(
+        StateStore {
+            link: HostLink::LaunchFailed(LaunchFailure {
+                mode: Some(HostMode::ElevatedSession),
+                kind: LaunchFailureKind::OtherUsersLeftovers,
+                message: "original host diagnostic".into(),
+            }),
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-failed-cleanup-all").visible());
+        let banner = window.find("banner-launch-failed");
+        assert!(!banner.label().unwrap().contains("original host diagnostic"));
+        assert!(window.try_find("infobar-details-text").is_none());
+        window.click("infobar-details-toggle", cx);
+        assert_eq!(
+            window.find("infobar-details-text").label(),
+            Some("original host diagnostic")
+        );
+    })
+    .unwrap();
+    harness.push_store(
+        StateStore {
+            session_host_exited: true,
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-session-cleanup").visible());
+        window.click("btn-session-reconnect", cx);
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .contains(&UserCommand::Connect(HostMode::ElevatedSession))
+    );
+}
+
+#[gpui_kit::test]
+fn reclaim_sweep_shows_the_host_reason_when_details_are_opened(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::RECLAIM]);
+    let reason =
+        "sweep failed: indeterminate: Windows sweep class firewall failed: fw_timeout: test detail";
+    store.reclaim.notes.push(Notice {
+        code: "reclaim.note".into(),
+        message: reason.into(),
+        ..Default::default()
+    });
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("nav-reclaim", cx);
+        assert!(window.find("reclaim-notes-section").visible());
+        assert!(window.try_find("infobar-details-text").is_none());
+        window.click("infobar-details-toggle", cx);
+        assert_eq!(window.find("infobar-details-text").label(), Some(reason));
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

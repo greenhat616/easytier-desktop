@@ -4,6 +4,8 @@
 //! Each section and row uses `#[inline(never)]` helpers returning [`AnyElement`]
 //! to keep Windows debug stack frames small.
 
+use crate::i18n::t;
+
 use std::collections::BTreeMap;
 
 use etd_app::UserCommand;
@@ -21,10 +23,8 @@ use gpui_kit::{
     div,
 };
 
-use crate::views::{
-    MainView,
-    ui::{BtnStyle, action_button},
-};
+use crate::kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button};
+use crate::shell::MainView;
 
 #[inline(never)]
 pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
@@ -46,7 +46,7 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
 
     let refresh_btn = action_button(
         "btn-reclaim-refresh",
-        "Refresh Snapshot",
+        t!("reclaim.refresh_snapshot"),
         BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
         cx.listener(|this, _, _, _| {
             this.controller.send_command(UserCommand::Refresh);
@@ -58,12 +58,7 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
         .flex_row()
         .items_center()
         .justify_between()
-        .child(
-            div()
-                .text_lg()
-                .font_semibold()
-                .child("System Side-Effect Reclaim Report"),
-        )
+        .child(div().text_lg().font_semibold().child(t!("reclaim.title")))
         .child(refresh_btn);
 
     let mut sections: Vec<AnyElement> = Vec::new();
@@ -79,14 +74,14 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
             div()
                 .id("reclaim-clean")
                 .test_support()
-                .aria_label("All system resources are clean")
+                .aria_label(t!("reclaim.all_system_resources_are_clean"))
                 .p_4()
                 .rounded_md()
                 .border_1()
                 .border_color(border)
                 .text_sm()
                 .text_color(muted)
-                .child("No pending residues, candidates, or conflicts reported by the host.")
+                .child(t!("reclaim.clean_detail"))
                 .into_any_element(),
         );
     } else {
@@ -121,7 +116,7 @@ pub fn render_reclaim_view(view: &MainView, cx: &mut Context<MainView>) -> AnyEl
     div()
         .id("reclaim-report-view")
         .test_support()
-        .aria_label("Reclaim Report")
+        .aria_label(t!("shell.reclaim_report"))
         .flex()
         .flex_col()
         .gap_4()
@@ -150,7 +145,7 @@ fn render_reclaim_instances(
             div()
                 .text_sm()
                 .font_semibold()
-                .child("Instance Reclaim Records"),
+                .child(t!("reclaim.instance_reclaim_records")),
         )
         .children(cards)
         .into_any_element()
@@ -160,20 +155,18 @@ fn render_reclaim_instances(
 fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainView>) -> AnyElement {
     let border = crate::theme::card_stroke(cx);
     let card = crate::theme::card_fill(cx);
-    let muted = cx.theme().muted_foreground;
-    let fg = cx.theme().foreground;
 
     let status_label = match item.status() {
-        ReclaimStatus::Clean => "Clean",
-        ReclaimStatus::InProgress => "In Progress",
-        ReclaimStatus::Quarantined => "Quarantined",
-        ReclaimStatus::AwaitingConfirmation => "Awaiting Confirmation",
-        _ => "Unspecified",
+        ReclaimStatus::Clean => t!("reclaim.clean"),
+        ReclaimStatus::InProgress => t!("reclaim.in_progress"),
+        ReclaimStatus::Quarantined => t!("reclaim.quarantined"),
+        ReclaimStatus::AwaitingConfirmation => t!("reclaim.awaiting_confirmation"),
+        _ => t!("network.unspecified"),
     };
     let inst_id = InstanceId(item.instance_id.clone());
     let retry_btn = action_button(
         SharedString::from(format!("btn-reclaim-retry-{}", item.instance_id)),
-        "Retry Reclaim",
+        t!("reclaim.retry_reclaim"),
         BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
         cx.listener(move |this, _, _, _| {
             this.controller
@@ -187,9 +180,11 @@ fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainVie
             item.instance_id
         )))
         .test_support()
-        .aria_label(SharedString::from(format!(
-            "{} epoch {} ({status_label})",
-            item.instance_id, item.epoch
+        .aria_label(SharedString::from(t!(
+            "reclaim.instance_epoch",
+            instance = item.instance_id,
+            epoch = item.epoch,
+            status_label = status_label
         )))
         .flex()
         .flex_col()
@@ -205,28 +200,40 @@ fn render_reclaim_instance_card(item: &InstanceReclaim, cx: &mut Context<MainVie
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .child(div().text_sm().font_medium().child(format!(
-                    "{} · epoch {} ({status_label})",
-                    item.instance_id, item.epoch
+                .child(div().text_sm().font_medium().child(t!(
+                    "reclaim.instance_heading",
+                    instance = item.instance_id,
+                    epoch = item.epoch,
+                    status_label = status_label
                 )))
                 .child(retry_btn),
         );
 
     if !item.reason.is_empty() {
-        card = card.child(div().text_xs().text_color(muted).child(item.reason.clone()));
+        card = card.child(
+            FluentInfoBar::new(
+                "reclaim-instance-reason",
+                InfoSeverity::Informational,
+                t!("reclaim.instance_note"),
+            )
+            .details(Some(item.reason.clone()))
+            .status()
+            .render(cx),
+        );
     }
-    for residue in &item.residues {
-        card = card.child(div().text_xs().text_color(fg).child(format!(
-            "• [{}] {} — failures: {}, error: {}",
-            residue.kind,
-            residue.identity,
-            residue.failures,
-            if residue.last_error.is_empty() {
-                "none"
-            } else {
-                &residue.last_error
-            }
-        )));
+    for (index, residue) in item.residues.iter().enumerate() {
+        let summary = t!(
+            "reclaim.residue",
+            kind = residue.kind,
+            identity = residue.identity,
+            failures = residue.failures
+        );
+        card = card.child(
+            FluentInfoBar::new(("reclaim-residue", index), InfoSeverity::Warning, summary)
+                .details(Some(residue.last_error.clone()))
+                .status()
+                .render(cx),
+        );
     }
     card.into_any_element()
 }
@@ -259,20 +266,22 @@ fn render_reclaim_candidates(
             div()
                 .text_sm()
                 .font_semibold()
-                .child("Candidates Awaiting Per-Item Confirmation"),
+                .child(t!("reclaim.candidate_heading")),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(muted)
-                .child("Candidates are never deleted automatically. Review each item individually and mark Delete (ours) or Keep (not ours)."),
+                .child(t!("reclaim.candidate_help")),
         );
 
     if !is_admin {
-        section =
-            section.child(div().text_xs().text_color(warning).child(
-                "Administrator role is required by the host to submit candidate resolutions.",
-            ));
+        section = section.child(
+            div()
+                .text_xs()
+                .text_color(warning)
+                .child(t!("reclaim.admin_required")),
+        );
     }
 
     section.children(rows).into_any_element()
@@ -287,25 +296,26 @@ fn render_candidate_row(
 ) -> AnyElement {
     let border = crate::theme::card_stroke(cx);
     let card = crate::theme::card_fill(cx);
-    let muted = cx.theme().muted_foreground;
 
     let cid = candidate.candidate_id.clone();
     let cid_del = cid.clone();
     let cid_keep = cid.clone();
     let origin = match candidate.origin() {
-        CandidateOrigin::NoCredential => "No creation credential",
-        CandidateOrigin::LedgerLost => "Ledger lost (repair index)",
-        CandidateOrigin::PrefixMatch => "Prefix match only",
-        _ => "Unknown origin",
+        CandidateOrigin::NoCredential => t!("reclaim.no_creation_credential"),
+        CandidateOrigin::LedgerLost => t!("reclaim.ledger_lost_repair_index"),
+        CandidateOrigin::PrefixMatch => t!("reclaim.prefix_match_only"),
+        _ => t!("reclaim.unknown_origin"),
     };
-    let summary = format!(
-        "[{}] {} ({origin}) — {}",
-        candidate.kind, candidate.identity, candidate.detail
+    let summary = t!(
+        "reclaim.candidate_summary",
+        kind = candidate.kind,
+        identity = candidate.identity,
+        origin = origin
     );
 
     let del_btn = action_button(
         SharedString::from(format!("candidate-delete-{cid}")),
-        "Delete (Ours)",
+        t!("reclaim.delete_ours"),
         BtnStyle::new(
             if chosen == Some(CandidateAction::Delete) {
                 ButtonVariant::Danger
@@ -325,7 +335,7 @@ fn render_candidate_row(
 
     let keep_btn = action_button(
         SharedString::from(format!("candidate-keep-{cid}")),
-        "Keep (Not Ours)",
+        t!("reclaim.keep_not_ours"),
         BtnStyle::new(
             if chosen == Some(CandidateAction::Keep) {
                 ButtonVariant::Primary
@@ -363,16 +373,26 @@ fn render_candidate_row(
                 .flex()
                 .flex_col()
                 .gap_1()
+                .child(div().text_sm().font_medium().child(t!(
+                    "network.coded_detail",
+                    code = candidate.kind,
+                    message = candidate.identity
+                )))
                 .child(
-                    div()
-                        .text_sm()
-                        .font_medium()
-                        .child(format!("[{}] {}", candidate.kind, candidate.identity)),
-                )
-                .child(div().text_xs().text_color(muted).child(format!(
-                    "Origin: {origin} | Instance: {} (epoch {}) | {}",
-                    candidate.instance_id, candidate.epoch, candidate.detail
-                ))),
+                    FluentInfoBar::new(
+                        "candidate-origin",
+                        InfoSeverity::Informational,
+                        t!(
+                            "reclaim.candidate_origin",
+                            origin = origin,
+                            instance = candidate.instance_id,
+                            epoch = candidate.epoch
+                        ),
+                    )
+                    .details(Some(candidate.detail.clone()))
+                    .status()
+                    .render(cx),
+                ),
         )
         .child(
             div()
@@ -408,7 +428,7 @@ fn render_reclaim_conflicts(
             div()
                 .text_sm()
                 .font_semibold()
-                .child("Identity Conflicts (Never Deleted)"),
+                .child(t!("reclaim.conflicts_heading")),
         )
         .children(rows)
         .into_any_element()
@@ -424,13 +444,16 @@ fn render_conflict_row(
     let warning = cx.theme().warning;
     let cid = conflict.conflict_id.clone();
     let cid_keep = cid.clone();
-    let summary = format!(
-        "[{}] {} — expected {}, found {}",
-        conflict.kind, conflict.identity, conflict.expected, conflict.found
+    let summary = t!(
+        "reclaim.conflict_summary",
+        kind = conflict.kind,
+        identity = conflict.identity,
+        expected = conflict.expected,
+        found = conflict.found
     );
     let keep_btn = action_button(
         SharedString::from(format!("conflict-keep-{cid}")),
-        "Keep & Release Record",
+        t!("reclaim.keep_release_record"),
         BtnStyle::new(
             if chosen == Some(CandidateAction::Keep) {
                 ButtonVariant::Primary
@@ -476,7 +499,7 @@ fn render_submit_bar(
     let muted = cx.theme().muted_foreground;
     let btn = action_button(
         "btn-submit-candidate-decisions",
-        SharedString::from(format!("Confirm & Apply ({decided_count})")),
+        SharedString::from(t!("reclaim.apply_count", decided_count = decided_count)),
         BtnStyle::new(ButtonVariant::Primary, Size::Small)
             .disabled(!can_resolve || decided_count == 0),
         cx.listener(|this, _, _, cx| {
@@ -501,7 +524,11 @@ fn render_submit_bar(
             div()
                 .text_xs()
                 .text_color(muted)
-                .child(format!("{decided_count} item(s) marked for confirmation")),
+                .child(if decided_count == 1 {
+                    t!("reclaim.decision_single").to_owned()
+                } else {
+                    t!("reclaim.decision_count", decided_count = decided_count)
+                }),
         )
         .child(btn)
         .into_any_element()
@@ -509,23 +536,29 @@ fn render_submit_bar(
 
 #[inline(never)]
 fn render_notes_section(notes: &[Notice], cx: &Context<MainView>) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
     let rows: Vec<AnyElement> = notes
         .iter()
-        .map(|note| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("[{}] {}", note.code, note.message))
-                .into_any_element()
+        .enumerate()
+        .map(|(index, note)| {
+            let diagnostic = crate::i18n::host::notice(note);
+            let severity = if crate::i18n::host::failed_sweep(note).is_some() {
+                InfoSeverity::Warning
+            } else {
+                InfoSeverity::Informational
+            };
+            FluentInfoBar::new(("reclaim-note", index), severity, diagnostic.summary)
+                .details(diagnostic.details)
+                .status()
+                .render(cx)
         })
         .collect();
     div()
         .id("reclaim-notes-section")
+        .test_support()
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_sm().font_semibold().child("Notes"))
+        .child(div().text_sm().font_semibold().child(t!("reclaim.notes")))
         .children(rows)
         .into_any_element()
 }

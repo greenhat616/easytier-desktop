@@ -1,9 +1,14 @@
 //! Reactive GPUI UI model wrapping [`etd_app::StateStore`] plus view-only
 //! selection/navigation state. Never holds a network secret.
 
+use crate::i18n::t;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use etd_app::{HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind, StateStore};
+use etd_app::{
+    HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind, StateStore,
+    launcher_session::{HostChoice, UiElevation},
+};
 use etd_contract::{
     CandidateDecision, HostMode, InstanceId, QueryKind, capability,
     v1::{CandidateAction, ReclaimStatus},
@@ -53,7 +58,16 @@ impl DetailTab {
 pub enum InstallStatus {
     InProgress,
     Succeeded,
-    Failed(String),
+    Failed(crate::i18n::Diagnostic),
+}
+
+/// Typed result of the session cleanup, localized when displayed.
+#[derive(Debug, Clone)]
+pub enum CleanupStatus {
+    InProgress,
+    Finished(
+        Result<etd_app::launcher_session::CleanupDone, etd_app::launcher_session::CleanupError>,
+    ),
 }
 
 /// Shared UI state owned as a GPUI [`gpui_kit::Entity`].
@@ -72,11 +86,16 @@ pub struct UiModel {
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
-    pub install_command_preview: String,
+    /// This UI's token, where the elevated session form exists (Windows).
+    pub ui_elevation: Option<UiElevation>,
+    /// The first-run "install the service / ask each time" choice, once made.
+    pub host_choice: Option<HostChoice>,
+    /// Progress of "clean up leftovers" of the elevated session.
+    pub cleanup_status: Option<CleanupStatus>,
 }
 
 impl UiModel {
-    pub fn new(is_elevated: bool, install_command_preview: String) -> Self {
+    pub fn new(is_elevated: bool) -> Self {
         Self {
             store: StateStore::default(),
             is_elevated,
@@ -87,7 +106,9 @@ impl UiModel {
             detail_tab: DetailTab::Overview,
             candidate_decisions: BTreeMap::new(),
             install_status: None,
-            install_command_preview,
+            ui_elevation: None,
+            host_choice: None,
+            cleanup_status: None,
         }
     }
 
@@ -142,6 +163,15 @@ impl UiModel {
             .filter(|entry| entry.needs_stop_confirm())
             .map(|entry| (entry.id.clone(), entry.display_name().to_owned()))
             .collect()
+    }
+
+    /// The elevated session form can be offered: Windows, an administrator
+    /// account (elevated or not), no service in use.
+    pub fn session_form_available(&self) -> bool {
+        matches!(
+            self.ui_elevation,
+            Some(UiElevation::Limited | UiElevation::Elevated)
+        )
     }
 
     /// Whether the current launch failure indicates the system service is not installed.
@@ -215,18 +245,18 @@ impl UiModel {
     /// Human-readable label for an [`InstanceCondition`].
     pub fn condition_label(condition: InstanceCondition) -> &'static str {
         match condition {
-            InstanceCondition::Unknown => "Unknown",
-            InstanceCondition::Stopped => "Stopped",
-            InstanceCondition::Starting => "Starting",
-            InstanceCondition::RunningBasic => "Running (Basic)",
-            InstanceCondition::Running => "Running",
-            InstanceCondition::Stopping => "Stopping",
-            InstanceCondition::Reclaiming => "Reclaiming",
-            InstanceCondition::Backoff => "Backoff",
-            InstanceCondition::GaveUp => "GAVE_UP",
-            InstanceCondition::Quarantined => "Quarantined",
-            InstanceCondition::CutUnconfirmed => "Cut, unconfirmed",
-            InstanceCondition::Waiting => "WAITING",
+            InstanceCondition::Unknown => t!("state.unknown"),
+            InstanceCondition::Stopped => t!("state.stopped"),
+            InstanceCondition::Starting => t!("state.starting"),
+            InstanceCondition::RunningBasic => t!("state.running_basic"),
+            InstanceCondition::Running => t!("state.running"),
+            InstanceCondition::Stopping => t!("state.stopping"),
+            InstanceCondition::Reclaiming => t!("state.reclaiming"),
+            InstanceCondition::Backoff => t!("state.backoff"),
+            InstanceCondition::GaveUp => t!("state.gave_up"),
+            InstanceCondition::Quarantined => t!("reclaim.quarantined"),
+            InstanceCondition::CutUnconfirmed => t!("state.cut_unconfirmed"),
+            InstanceCondition::Waiting => t!("state.waiting"),
         }
     }
 }

@@ -12,8 +12,8 @@ use gpui_kit::{
     deferred, div, px,
 };
 
+use crate::kit::ui::keyboard_focus;
 use crate::theme;
-use crate::views::ui::keyboard_focus;
 
 /// How long the pointer rests before a ToolTip opens: twice
 /// SPI_GETMOUSEHOVERTIME, whose default is 400 ms
@@ -118,12 +118,7 @@ pub fn status_badge(
         .line_height(px(16.))
         .text_color(cx.theme().foreground)
         .child(div().flex_shrink_0().size(px(8.)).rounded_full().bg(dot))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(crate::views::pseudo::t(text)),
-        )
+        .child(div().min_w_0().truncate().child(text))
         .into_any_element()
 }
 
@@ -244,7 +239,7 @@ impl RenderOnce for CopyButton {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(fg)
-                        .child(crate::views::pseudo::t(self.copied.clone())),
+                        .child(self.copied.clone()),
                 ),
             )
             .with_priority(3)

@@ -14,9 +14,9 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::kit::controls::Handler;
+use crate::kit::ui::keyboard_focus;
 use crate::theme;
-use crate::views::controls::Handler;
-use crate::views::ui::keyboard_focus;
 
 /// `ControlStrongFillColorDefault` (#72000000 / #8BFFFFFF): the scroll bar
 /// thumb (ScrollBarThumbFill, ScrollBarPanningThumbBackground).
@@ -101,12 +101,7 @@ pub fn expander(
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(fg)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(crate::views::pseudo::t(header)),
-        )
+        .child(div().flex_1().min_w_0().child(header))
         .child(chevron);
     head = if expanded {
         head.rounded_t(px(4.))
@@ -124,7 +119,7 @@ pub fn expander(
         .flex()
         .flex_col()
         .child(head)
-        .child(crate::views::motion::expander_content(
+        .child(crate::kit::motion::expander_content(
             format!("{id}-content-motion"),
             expanded,
             div()

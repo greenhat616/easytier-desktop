@@ -32,9 +32,189 @@ ever executed as code.
 
 System queries and changes use native APIs only (IP Helper, CfgMgr, WFP, registry, SCM,
 ToolHelp, and FirewallAPI.dll's flat functions for firewall rules); no host form starts a
-helper process or uses COM (doc#17, ES2N). Firewall cleanup runs on Windows builds the
-gate has passed on (20348, 26100, 26200) and on any other build whose read-only self-check
-passes; otherwise it reports "firewall cleanup not supported on this Windows build".
+helper process or uses COM (doc#17, ES2N). There is one exception, in the system
+service on Windows builds whose firewall rules that layout does not read: the
+PowerShell fallback below.
+
+**Firewall rules and the Windows build (doc#27).** Rules are read through a hand-written
+layout of `FW_RULE` at binary version 2.27; no SDK header declares it. On the builds the
+gate has passed on (20348, 26100, 26200) it is used as it is. On any other build it is
+judged first, read-only:
+
+- The host starts its own image as `etd-host fw-selfcheck` (a hidden command) and reads
+  one line from it. A layout that does not fit can fault or damage the heap, so the host
+  never reads through it before a verdict. The child runs without a window, with a fixed
+  environment, in a job that ends it with the host, for at most 10 s.
+- The child reads every rule and counts: rules with a status [MS-FASP] does not list,
+  rules with a usable status (OK, or partially ignored: Windows ships such rules), usable
+  rules whose id, direction and strings read, and readable rules whose direction, name,
+  group and application agree with the registry value of the same id
+  (`FirewallPolicy\FirewallRules`). The layout is accepted unless more than a tenth of
+  the statuses are unlisted, fewer than nine tenths of the usable rules read, fewer than
+  20 readable rules (or all of them, if fewer) have a comparable registry value, or fewer
+  than nine tenths of those agree. Rules of a package or a user carry no weight: anybody
+  can add them.
+- Only a verdict is remembered, for the life of the process: accepted, or not readable
+  (also when the child faults). A stopped firewall service, a timeout, a killed child or
+  a verdict about another FirewallAPI.dll version than the one loaded is answered as
+  such and asked again on the next call. Nothing is written to disk.
+- The child never has the host's rights. It is started under a restricted copy of the
+  host's own token: `BUILTIN\Administrators` deny-only, no privileges, Medium
+  integrity. Reading the rule store needs no more. So whatever file is started, it
+  runs with no more rights than the user who could have put it there. What that user
+  can still do is make the check of their own host say something false; rules are
+  still deleted only by their recorded id.
+- Only SYSTEM and Administrators can open the child process, and nothing below High
+  integrity can read or write it, so the user's other processes cannot make it print a
+  result of their own. (A host without administrator rights cannot set that on the
+  process.) This covers the process and its first thread. The threads the child starts
+  later take their access list from its token, which names the user, and stay open to
+  the user's processes: on Windows Server 2022 and 2025 the child does not start
+  (STATUS_DLL_INIT_FAILED) under any default access list that takes rights from the
+  user. A process of the same user can therefore still make the child print a result of
+  its own. That gains a wrong verdict about the user's own machine and nothing else.
+- A host that another account started does not run the check. After a UAC prompt
+  answered with another administrator's password the host is that administrator, and
+  the child would be that account in a folder the person at the desktop may write. The
+  host compares its own user with the user of the process that started it (for a UAC
+  start, the process that asked), by SID, without looking up an account name. It reads
+  that once, when it starts, and keeps it, so a user interface closed later changes
+  nothing. If the process could not be opened then, the check is never run. The result is
+  `fw_check_interrupted`. The service is exempt.
+- As a second line, the child is started from the file the host itself runs from. In the portable
+  layout the image is in a folder the user can write, and the path the host was started
+  with may run through a junction the user can point elsewhere; a file put in its place
+  would otherwise be started with the host's administrator token. For each start the
+  host opens its running image by the name the kernel has for it, takes that file's
+  final path (no link or junction left in it), opens the path without write or delete
+  sharing, and requires the same volume and file id as the running image. It keeps
+  that handle until the child exists, so the file cannot be renamed, deleted or
+  rewritten in between and no folder above it can be renamed. The handle is not kept
+  longer: an upgrade renames a running image. This cannot be complete: a running image
+  that is not held can be renamed between asking for its name and opening it, which is
+  why the child has no rights worth taking.
+
+On every listing and deletion, whatever the build: a rule that could be ours (its id is
+on record, its name starts with `EasyTier `, or its group is EasyTier; a package's or a
+user's rule only by a recorded id) whose status is not usable or whose fields do not
+read stops the operation. A foreign one is skipped. A recorded rule that the list does
+not hold is absent only if the registry does not hold it either. A deletion passes the
+id on record, not a string read from the rule.
+
+Every firewall error starts with its cause, `fw_<reason> build=<n> rule="<name>": ...`,
+and the app words what the user sees from it:
+
+| Reason | Meaning | Remembered |
+|---|---|---|
+| `fw_unavailable` | The layout does not read this build's rules (by the counts, or the child faulted) and there is no PowerShell this host may use instead (the message says why), FirewallAPI.dll lacks a function, or the build is not 64-bit Windows 10/11. Never from the status of a call | For the life of the process |
+| `fw_service_stopped` | The firewall service cannot be reached | No |
+| `fw_check_interrupted` | The self-check gave no verdict (timeout, killed child, start failure, image not verified, nothing to judge by) | No |
+| `fw_timeout` | A call outlived its bound; its outcome is unknown | No |
+| `fw_list_incomplete` | The rule list cannot be trusted to hold every rule of ours | No |
+| `fw_rule_damaged` | A rule that could be ours cannot be read | No |
+| `fw_rule_changed` | The rule is not the one on record; not deleted | No |
+| `fw_still_present` | The rule is still there after its deletion | No |
+| `fw_powershell_failed` | The PowerShell fallback could not be started, ended early or answered with an error | No |
+
+While cleanup is unavailable the host refuses to start a network whose plan has
+firewall rules, so it never creates a rule it could not remove.
+
+**The PowerShell fallback (doc#27 section 4; human ruling, topic#51 msg#2390).** In the
+system service, a build whose layout the child reported unreadable is not left without
+cleanup. Listing and deleting firewall rules then go through the firewall cmdlets
+(`Get-NetFirewallRule`, `Remove-NetFirewallRule`) of a PowerShell the host starts. No
+build known today needs it.
+
+- *When.* Only after a verdict the child returned, or a crash of the child. A timeout, a
+  stopped service, a missing function or any other missing evidence never leads to
+  PowerShell. Product code has no switch that forces the fallback.
+- *Not under a user's token.* The elevated session host never starts PowerShell; there
+  the build stays without cleanup (`fw_unavailable`, which says so). The ruling allowed
+  both host forms on one condition (doc#27 section 5.2): a shell that, with the user's
+  known folders redirected, writes or loads anything in them is not used under a user's
+  token unless a tested switch stops it. Measured on Windows Server 2022 and 2025, both
+  shells do, and nothing stops them:
+  - pwsh 7 reads `powershell.config.json` from the user's Documents. An execution
+    policy in that file outranks the `-ExecutionPolicy` argument, and a transcription
+    policy in it makes pwsh write a transcript, as administrator, into any directory the
+    file names. It also creates `Microsoft\PowerShell` in the user's Local AppData.
+  - Windows PowerShell 5.1 creates `Microsoft\Windows\PowerShell` in the user's Local
+    AppData (through a junction too) and looks for its start-up profile data there;
+    signature checks create a `LocalLow` directory beside it. It reads
+    `HKCU\Software\Microsoft\.NETFramework`.
+  - Both honour COM classes registered in HKCU. The signature policy stops such a class
+    from loading an unsigned DLL; a Microsoft-signed DLL it names is loaded.
+
+  Windows answers "where is Documents" from the user's registry hive, so neither the
+  process environment nor an argument changes any of this.
+- *Which PowerShell.* `<Program Files>\PowerShell\<N>\pwsh.exe` with the highest number
+  `N`, then `System32\WindowsPowerShell\v1.0\powershell.exe`. Both roots are read from
+  the machine (`ProgramFilesDir` in HKLM, the system directory), never from the
+  environment. Nothing is searched: no `PATH`, no app alias, no Store copy, no per-user
+  copy. The file, its folder and every folder above must be plain (no link or junction),
+  owned by SYSTEM, Administrators or TrustedInstaller, and not changeable by anybody
+  else; folders above the executable's own may allow others to add a file or a folder
+  (every user may at a drive's root), nothing more. The path must resolve to itself. A
+  candidate that fails is skipped with its reason.
+- *Checked again at every start.* The same checks run each time a shell is started, and
+  then also cover what it is made of: for pwsh every file and folder of its installation
+  (runtime, modules, its machine-wide `powershell.config.json`), for Windows PowerShell
+  the entries of its folder, for both every module of the in-box module folder in
+  System32, the only other folder on the module path. If anything there is a link or
+  could be changed by a non-administrator, nothing is started. What Windows itself
+  protects (the .NET Framework, System32, HKLM, the SYSTEM account's profile) is trusted
+  as System32 is.
+- *How it is started.* Without a window, with `-NoLogo -NoProfile -NonInteractive
+  -OutputFormat Text -ExecutionPolicy <policy> -EncodedCommand` and one constant script;
+  in a job that ends it with the host; with only its three pipes inherited; with an
+  environment built from nothing (system paths, module path of the in-box modules only,
+  temporary files in `Windows\SystemTemp` or else the SYSTEM profile's own folder and
+  never in `Windows\Temp`, where every user may create files,
+  telemetry and update check off, profilers off); with process mitigations: no extension
+  points, no remote or low-integrity images, System32 preferred. Windows PowerShell runs
+  with `AllSigned` and loads Microsoft-signed images only. pwsh 7 cannot run that way:
+  under `AllSigned` it does not import its own modules, and under the signature policy
+  it does not start on Windows Server 2022; it runs with `RemoteSigned` and without that
+  policy. The script turns module autoloading off and imports `NetSecurity` by its
+  absolute System32 path. Requests and answers are single JSON lines; nothing from a
+  request is ever part of script text.
+- *Who decides.* The host, as on the native path. The script returns every rule as it
+  is; the host decides what is ours, what is usable and what is absent, and reads the
+  registry (`FirewallPolicy\FirewallRules`) itself for "absent" and for the rules of a
+  package or a user. A deletion names the recorded id, and the script checks name,
+  group, program and direction again in the same step before it removes the rule.
+- *Lifetime.* One shell serves the requests of one operation and ends three seconds
+  after the last one. A whole operation (a listing, or a deletion with the listings
+  before and after it) has 15 s from the moment it was asked for: no step starts after
+  that, and one that reaches it is ended and answered `fw_timeout`, outcome unknown.
+  Checking and starting the shell count against the same 15 s. That is about three times
+  the slowest first request measured (5.2 s); a machine slower than that fails with
+  `fw_timeout` before anything is deleted, and the next reclaim tries again. The
+  caller waits 3 s longer, which with the self-check stays under the 30 s a client
+  waits for the host. A host that is shutting down or handing its lock on gives a
+  request in flight two seconds, then ends the job the shells run in and waits until no
+  process of it is left; if that cannot be confirmed it keeps its lock, as for a native
+  call still in flight. Ending the shells never waits for one that is being started:
+  that one is created suspended and is ended before it runs. An operation that was
+  under way then asks nothing more of a shell and starts none.
+
+*The risk, in plain words (doc#27 section 5.3).* PowerShell runs with the rights of the
+host: here, as SYSTEM. What it reads then belongs to the machine: its own files, the
+in-box modules, HKLM, and SYSTEM's own registry hive and profile. Changing any of those
+takes an administrator, who needs no help to become SYSTEM. So in the service the
+fallback adds no way for a user without administrator rights to gain them. What it does
+add is a large program running as SYSTEM where otherwise a few calls into one DLL
+would: machine-wide PowerShell settings and policies now reach the host, and a fault in
+PowerShell or in a module it loads is a fault in a SYSTEM process.
+
+The risk the ruling weighed (a program running as the signed-in user, without
+administrator rights, gaining them through an elevated PowerShell; of the kind accepted
+for the kernel's own firewall call in topic#51 msg#2182) is the reason the elevated
+session host does not use the fallback: the measurements above are that risk, seen.
+
+The user can see that the fallback is active: `etd-host doctor` prints `Firewall
+cleanup: PowerShell fallback (<shell>, <path>): <why the native path is not used>` and
+what that means on the next line, and a reclaim that used it says so in its report.
 
 **Host form.** Derived from the host's own token, never configured: a SYSTEM token is
 the system service; any other elevated token is the elevated session (doc#13), whose
@@ -219,7 +399,7 @@ a developer machine.
 
 | Platform | Test files | Workflow |
 | --- | --- | --- |
-| Windows | `windows_reclaim.rs`: volatile boot marker, network profile and signature cleanup, registry + NRPT + Magic DNS recovery, firewall reclaim and same-name conflict, real wintun after a kill (`ETD_O1_CORE`, the bundled v2.7.1 release kernel from `cargo xtask fetch-cores`). `windows_fence.rs`: WFP fence as LocalSystem (scheduled task) with a second local account as the denied client, and the elevated session fence as the runner's administrator (non-persistent filters, restricted Medium copy refused while the listener is up). `windows_session_inputs.rs` (feature `ci-test-fixtures`): a planted personal module, a poisoned module analysis cache and HKCU .NET profiler settings (event 1022 for a worker-like control, none for the workers) do not reach the workers of an elevated host that is not SYSTEM, whose environment holds only the explicit variables | `.github/workflows/o1-windows.yml` (also clippy and unprivileged lib tests) |
+| Windows | `windows_reclaim.rs`: volatile boot marker, network profile and signature cleanup, registry + NRPT + Magic DNS recovery, firewall reclaim and same-name conflict, real wintun after a kill (`ETD_O1_CORE`, the bundled v2.7.1 release kernel from `cargo xtask fetch-cores`). `windows_fence.rs`: WFP fence as LocalSystem (scheduled task) with a second local account as the denied client, and the elevated session fence as the runner's administrator (non-persistent filters, restricted Medium copy refused while the listener is up). `windows_fw_fallback.rs` (feature `ci-test-fixtures`, `.github/workflows/windows-fw-fallback.yml`): the PowerShell fallback with pwsh 7 and Windows PowerShell on Server 2022 and 2025: rows equal to the native rows, deletion by id with the credential checks, names and paths outside ASCII, the fixed paths, idle end, the time one operation has and shutdown, the system service (as LocalSystem) after a verdict and after a crash, no shell under a user's token, and under Process Monitor what each shell does there with the user's known folders redirected and under HKCU COM plants. `windows_session_inputs.rs` (feature `ci-test-fixtures`): a planted personal module, a poisoned module analysis cache and HKCU .NET profiler settings (event 1022 for a worker-like control, none for the workers) do not reach the workers of an elevated host that is not SYSTEM, whose environment holds only the explicit variables | `.github/workflows/o1-windows.yml` (also clippy and unprivileged lib tests) |
 | Linux | `linux_reclaim.rs`: real link, route and resolve1, plus runs without resolved and without a system bus. `linux_fence.rs`: fence survives host death, second account, kernel-store image check | `.github/workflows/o2-linux.yml`; it also parses Debian 12 and Fedora 44 `nft` output with the lib's ignored fixture tests and checks the pinned kernel's TUN capability as root, with `CAP_NET_ADMIN`, and without |
 | macOS | `macos_reclaim.rs` (utun ownership, verify-only reclaim, unnamed utun records), `macos_fence.rs` (PF fence, host death, second account), `macos_resolver.rs` (rejected Magic DNS keeps foreign resolvers), lib test `missing_image_preserves_foreign_identity` | `.github/workflows/o3-macos.yml` (also the `etd-host` install roundtrip) |
 | all | `service/**` through `etd-host`'s `install_roundtrip` | `.github/workflows/ci.yml` job `privileged-install`; job `check` runs the unprivileged tests on all three systems |

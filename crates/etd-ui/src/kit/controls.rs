@@ -8,6 +8,8 @@
 //! [`super::ui`], each builder is `#[inline(never)]` and returns an
 //! [`AnyElement`] so debug stack frames stay small.
 
+use crate::i18n::t;
+
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
@@ -26,9 +28,9 @@ use gpui_kit::{
     deferred, div, point, px, relative,
 };
 
+use crate::kit::motion::{PopupKind, PopupMotion};
+use crate::kit::ui::{BtnStyle, action_button, keyboard_focus};
 use crate::theme::{self, ControlState};
-use crate::views::motion::{PopupKind, PopupMotion};
-use crate::views::ui::{BtnStyle, action_button, keyboard_focus};
 
 pub type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -45,7 +47,7 @@ fn body(text: impl Into<SharedString>) -> gpui_kit::Div {
     div()
         .text_size(px(14.))
         .line_height(px(20.))
-        .child(crate::views::pseudo::t(text))
+        .child(text.into())
 }
 
 /// CaptionTextBlockStyle 12/16 in `TextFillColorSecondary`.
@@ -54,7 +56,7 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(theme::text_secondary(cx))
-        .child(crate::views::pseudo::t(text))
+        .child(text.into())
 }
 
 /// Header icon, title and description shared by SettingsCard and the
@@ -240,9 +242,9 @@ pub fn settings_expander(
         .test_support()
         .role(Role::Button)
         .aria_label(SharedString::from(if expanded {
-            format!("Collapse {header}")
+            t!("control.collapse_header", header = header)
         } else {
-            format!("Expand {header}")
+            t!("control.expand_header", header = header)
         }))
         .aria_expanded(expanded)
         .group(group)
@@ -290,7 +292,7 @@ pub fn settings_expander(
         .flex()
         .flex_col()
         .child(head)
-        .child(crate::views::motion::expander_content(
+        .child(crate::kit::motion::expander_content(
             format!("{id}-content-motion"),
             expanded,
             div()
@@ -951,7 +953,10 @@ pub fn split_button(
                 .child({
                     let more_id = SharedString::from(format!("{id}-more"));
                     let more = part(more_id.clone())
-                        .aria_label(SharedString::from(format!("More {label} options")))
+                        .aria_label(SharedString::from(t!(
+                            "control.more_label_options",
+                            label = label
+                        )))
                         .aria_expanded(open)
                         .w(px(35.))
                         .on_click(on_secondary)
@@ -974,7 +979,7 @@ pub fn split_button(
 pub fn combo_box(
     id: &'static str,
     header: Option<&'static str>,
-    options: &'static [&'static str],
+    options: &[&'static str],
     selected: usize,
     open: bool,
     width: f32,
@@ -1166,10 +1171,10 @@ pub fn number_box(
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
-    let spin = |dir: f64, glyph: &'static str, label: &'static str| {
+    let spin = |dir: f64, suffix: &str, glyph: &'static str, label: &'static str| {
         let on_step = on_step.clone();
         div()
-            .id(SharedString::from(format!("{id}-{label}")))
+            .id(SharedString::from(format!("{id}-{suffix}")))
             .test_support()
             .role(Role::Button)
             .aria_label(SharedString::from(label))
@@ -1192,8 +1197,18 @@ pub fn number_box(
         .flex_row()
         .items_center()
         .gap(px(4.))
-        .child(spin(1., "fluent/chevron-up.svg", "Increase"))
-        .child(spin(-1., "fluent/chevron-down.svg", "Decrease"))
+        .child(spin(
+            1.,
+            "Increase",
+            "fluent/chevron-up.svg",
+            t!("control.increase"),
+        ))
+        .child(spin(
+            -1.,
+            "Decrease",
+            "fluent/chevron-down.svg",
+            t!("control.decrease"),
+        ))
         .into_any_element();
     let keys = on_step.clone();
     div()

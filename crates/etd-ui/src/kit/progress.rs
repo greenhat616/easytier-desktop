@@ -14,8 +14,8 @@ use gpui_kit::{
 };
 
 use crate::theme::{self, ControlState};
-use crate::views::pseudo::t;
-use crate::views::ui::keyboard_focus;
+
+use crate::kit::ui::keyboard_focus;
 
 /// What a [`progress_bar`]'s indicator is showing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,7 +69,7 @@ pub fn progress_bar(
         .id(id.clone())
         .test_support()
         .role(Role::ProgressIndicator)
-        .aria_label(t(label))
+        .aria_label(label)
         .relative()
         .w_full()
         .h(px(3.))
@@ -149,13 +149,13 @@ pub fn empty_state(
             div()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child(t(title)),
+                .child(title.into()),
         )
         .child(
             div()
                 .max_w(px(360.))
                 .text_color(secondary)
-                .child(t(message)),
+                .child(message.into()),
         )
         .children(action.map(|a| div().mt(px(8.)).child(a)))
         .into_any_element()
@@ -205,7 +205,7 @@ pub fn selection_cards(
             .id(SharedString::from(format!("{id}-{ix}")))
             .test_support()
             .role(Role::RadioButton)
-            .aria_label(t(choice.title))
+            .aria_label(choice.title)
             .aria_selected(chosen)
             .relative()
             .w(px(240.))
@@ -237,14 +237,14 @@ pub fn selection_cards(
                             .line_height(px(20.))
                             .font_semibold()
                             .text_color(fg)
-                            .child(t(choice.title)),
+                            .child(choice.title),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(secondary)
-                            .child(t(choice.description)),
+                            .child(choice.description),
                     ),
             )
             .children(chosen.then(|| {
@@ -270,7 +270,7 @@ pub fn selection_cards(
         .id(id)
         .test_support()
         .role(Role::RadioGroup)
-        .aria_label(t(label))
+        .aria_label(label)
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             let next = match event.keystroke.key.as_str() {
                 "right" | "down" => (selected + 1) % count,

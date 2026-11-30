@@ -81,14 +81,15 @@ no "Open log folder" entry in the UI yet.
 | `main.rs` | Binary entry point, wiring described above. |
 | `logging` (binary) | Rotated log file and panic hook (above). |
 | `composition` | Production services; elevation-aware launcher (an elevated UI refuses to start a user host and offers the service instead); platform service installer. |
-| `controller` | `UiController`: applies `WindowAction`s, pumps tray events, runs the exit gate. When GPUI quits without our exit command (logoff or shutdown; on macOS also Quit from the Dock), its quit hook runs the gate with `ExitReason::SessionEnd`, blocking under the gate's deadlines because the process ends right after. |
-| `model` | `UiModel`; detail tabs Nodes / Routes / Traffic are gated on host capabilities. |
-| `editor` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
-| `views/mod.rs` | `MainView`, sidebar, section switch. |
-| `views/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
-| `views/instances.rs` | Instance list and detail panel (Overview plus capability-gated pages). |
-| `views/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
-| `views/ui.rs` | Small `#[inline(never)]` element builders and the appearance menu. |
+| `shell/controller.rs` | `UiController`: applies `WindowAction`s, pumps tray events, runs the exit gate. When GPUI quits without our exit command (logoff or shutdown; on macOS also Quit from the Dock), its quit hook runs the gate with `ExitReason::SessionEnd`, blocking under the gate's deadlines because the process ends right after. |
+| `vm/model.rs` | `UiModel`; detail tabs Nodes / Routes / Traffic are gated on host capabilities. |
+| `pages/editor.rs` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
+| `shell/mod.rs` | `MainView`, sidebar, section switch. |
+| `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
+| `pages/instances.rs` | Instance list and detail panel (Overview plus capability-gated pages). |
+| `pages/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
+| `kit/` | Fluent controls, InfoBars, menus, layout and motion shared with the gallery. |
+| `i18n/` | Language detection, root font fallback, translated host errors and notices, and pseudo-locale preview. |
 | `theme` / `preferences` | Fluent theme and the persisted theme choice (below). |
 | `assets` | `FluentAssets` (embedded Fluent UI icons composed with `gpui-kit`) and `app_icons` (embedded Triad tray and X11 window PNGs). |
 | `tray` | `NativeTrayBackend`, rendering the Triad tray icon per state (`connected`, `connecting`, `disconnected`), taskbar theme (`light`/`dark`), and DPI (`16`/`24`). |
@@ -96,15 +97,31 @@ no "Open log folder" entry in the UI yet.
 The `#[inline(never)]` helpers returning `AnyElement` are deliberate: unoptimised debug
 builds otherwise overflow the 1 MiB main-thread stack on Windows.
 
+### Languages and the component gallery
+
+The desktop and gallery use the same `rust-i18n` locale as `gpui-component`.
+Simplified Chinese system locales select `zh-CN`. Other system locales select
+English. The Chinese root text style adds Microsoft YaHei UI on Windows,
+PingFang SC on macOS and Noto Sans CJK SC on Linux after the theme font.
+
+The YAML catalogs in `locales/` use stable keys and named substitutions. The
+gallery accepts `--locale=en` and `--locale=zh-CN` for preview, for example
+`cargo run --locked -p etd-ui --example gallery -- --locale=zh-CN`.
+Its pseudo-locale switch expands English labels by 40 percent. Catalog tests
+compare source keys and substitutions in both languages, and a headless view
+test checks expanded navigation labels against their rendered width.
+
 ### Fluent theme
 
 `assets/fluent-theme.json` is a `gpui-kit` theme set with two profiles, "EasyTier Fluent
 Light" and "EasyTier Fluent Dark", embedded at compile time. `src/theme.rs` installs both
 and reapplies the matching one whenever the mode or the system style changes. The user
 picks Follow system / Light / Dark in the sidebar's appearance menu; the change applies
-live. `src/preferences.rs` stores that choice as `ui-preferences.json` (for example
-`{"theme": "follow-system"}`) beside `profiles.toml`, written atomically. It contains no
-host or network data; an unreadable file falls back to Follow system.
+live. The shared `etd_app::ui_prefs::UiPreferencesStore` updates the theme field in
+`ui-preferences.json` beside `profiles.toml`. The desktop also reads the saved language.
+For a damaged preferences file, the app offers a reset that preserves the original
+under a unique `.bad` name. A newer file version stays intact.
+
 
 ### Icons
 
@@ -149,7 +166,7 @@ a secret, reclaim per-item confirmation, the reconnecting banner, the not-instal
 elevated-refusal flows, trayless fallback and exit gate order, the session-end exit,
 hide to tray and restore,
 the icon asset source, and rendering every view on a 768 KiB stack (the Windows
-stack-overflow guard). Unit tests in `src/theme.rs`, `src/preferences.rs`,
+stack-overflow guard). Unit tests in `src/theme.rs`,
 `src/assets.rs` and `src/tray.rs` cover accent contrast, Mica fallback, font choice,
 preference round trips and indicator icons; those in `src/logging.rs` (binary target)
 cover size rotation, the kept count, appending to an existing file, the panic record and

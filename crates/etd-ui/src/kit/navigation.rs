@@ -3,6 +3,8 @@
 //! the NavigationView, BreadcrumbBar, SelectorBar and TabView theme
 //! resources and templates in microsoft-ui-xaml, cited where used.
 
+use crate::i18n::t;
+
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -13,8 +15,8 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::kit::ui::keyboard_focus;
 use crate::theme::{self, ControlState};
-use crate::views::ui::keyboard_focus;
 
 pub type IndexHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -93,13 +95,7 @@ pub fn nav_view_item(
                 .justify_center()
                 .children(icon.map(|i| glyph(i, 16., fg))),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .ms(px(4.), cx)
-                .child(crate::views::pseudo::t(label)),
-        );
+        .child(div().flex_1().min_w_0().ms(px(4.), cx).child(label));
     if let Some(open) = expanded {
         item = item
             .aria_expanded(open)
@@ -228,7 +224,7 @@ pub fn breadcrumb_bar(
                     .aria_label(SharedString::from(*label))
                     .px(px(1.))
                     .py(px(3.))
-                    .child(crate::views::pseudo::t(*label)),
+                    .child(*label),
             );
             continue;
         }
@@ -244,7 +240,7 @@ pub fn breadcrumb_bar(
             .hover(move |s| s.text_color(hover))
             .active(move |s| s.text_color(pressed))
             .on_click(move |_, window, cx| on_click(ix, window, cx))
-            .child(crate::views::pseudo::t(*label));
+            .child(*label);
         bar = bar
             .child(keyboard_focus(item_id, move |focus| {
                 crumb.track_focus(focus).into_any_element()
@@ -304,7 +300,7 @@ pub fn selector_bar(
             .hover(move |s| s.text_color(hover))
             .active(move |s| s.text_color(pressed))
             .on_click(move |_, window, cx| on_select(ix, window, cx))
-            .child(crate::views::pseudo::t(*label))
+            .child(*label)
             .children(is_selected.then(|| {
                 div()
                     .absolute()
@@ -356,7 +352,7 @@ pub fn tab_view(
     let fg = cx.theme().foreground;
     let hover = theme::winui_brush(cx, 0x0000000A, 0xFFFFFF0F);
     let pressed = theme::winui_brush(cx, 0xFFFFFFB3, 0x3A3A3A73);
-    let tertiary = crate::views::dialogs::solid_tertiary(cx);
+    let tertiary = crate::kit::dialogs::solid_tertiary(cx);
     let stroke = theme::card_stroke(cx);
     let subtle = theme::subtle_fill_secondary(cx);
     let subtle_pressed = theme::subtle_fill_tertiary(cx);
@@ -408,12 +404,15 @@ pub fn tab_view(
         let close_id = SharedString::from(format!("{id}-{ix}-close"));
         let on_select = on_select.clone();
         let on_close = on_close.clone();
-        let close = small_button(close_id.clone(), "Close tab", "fluent/dismiss.svg").on_click(
-            move |_, window, cx| {
-                cx.stop_propagation();
-                on_close(ix, window, cx)
-            },
-        );
+        let close = small_button(
+            close_id.clone(),
+            t!("control.close_tab"),
+            "fluent/dismiss.svg",
+        )
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_close(ix, window, cx)
+        });
         let mut header = div()
             .id(tab_id.clone())
             .test_support()
@@ -435,13 +434,7 @@ pub fn tab_view(
             .text_color(fg)
             .on_click(move |_, window, cx| on_select(ix, window, cx))
             .child(div().me(px(10.), cx).child(glyph(tab.icon, 16., fg)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(crate::views::pseudo::t(tab.label)),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(tab.label))
             .child(div().ms(px(4.), cx).child(close));
         header = if is_selected {
             header
@@ -461,7 +454,7 @@ pub fn tab_view(
         }));
     }
     let add_id = SharedString::from(format!("{id}-add"));
-    let add = small_button(add_id.clone(), "Add tab", "fluent/add.svg")
+    let add = small_button(add_id.clone(), t!("control.add_tab"), "fluent/add.svg")
         .on_click(move |_, window, cx| on_add(window, cx));
     strip = strip
         .child(
@@ -513,10 +506,10 @@ pub fn tab_view(
 mod tests {
     use gpui_kit::{Hsla, TestAppContext, component::ActiveTheme as _};
 
+    use crate::kit::dialogs;
+    use crate::kit::feedback::{Status, status_colors};
+    use crate::kit::progress::{ProgressState, indicator_color};
     use crate::theme::{self, ControlState, contrast};
-    use crate::views::dialogs;
-    use crate::views::feedback::{Status, status_colors};
-    use crate::views::progress::{ProgressState, indicator_color};
 
     /// `top` composited over the opaque `bottom`, as 0xRRGGBB.
     fn over(top: Hsla, bottom: Hsla) -> u32 {
@@ -581,7 +574,7 @@ mod tests {
                     );
                     assert!(
                         contrast(
-                            over(crate::views::layout::scroll_thumb(cx), surface),
+                            over(crate::kit::layout::scroll_thumb(cx), surface),
                             over(surface, surface)
                         ) >= 3.,
                         "scroll bar thumb {mode:?}"

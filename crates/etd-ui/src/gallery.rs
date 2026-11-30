@@ -1,18 +1,20 @@
 //! Interactive, host-free specimen view of the same Fluent wrappers used
 //! by the desktop. All activation is in-memory; no bridge, tray, services,
 //! network profiles or production preferences are opened.
+use crate::i18n::t;
+
 mod motion_pages;
 mod pages;
 
 use crate::{
     assets::FluentAssets,
-    preferences::ThemePreference,
-    theme,
-    views::ui::{
+    kit::ui::{
         BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
         list_choice_button, list_selection_surface, password_input, progress_ring, text_field,
         theme_menu,
     },
+    preferences::ThemePreference,
+    theme,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
@@ -43,6 +45,9 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             gpui_kit::init(cx);
+            let locale =
+                std::env::args().find_map(|arg| arg.strip_prefix("--locale=").map(str::to_owned));
+            crate::i18n::init(locale.as_deref());
             theme::init_gallery(preference, cx);
             let (handle, _) = gpui_kit::open_window(
                 WindowOptions {
@@ -52,7 +57,7 @@ pub fn run() {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("EasyTier · Fluent gallery".into()),
+                        title: Some(t!("gallery.easytier_fluent_gallery").into()),
                         ..Default::default()
                     }),
                     window_background: theme::window_background(cx),
@@ -103,12 +108,14 @@ struct Gallery {
 
 impl Gallery {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let normal = cx.new(|cx| InputState::new(window, cx).placeholder("Type here"));
-        let filled = cx.new(|cx| InputState::new(window, cx).placeholder("Filled"));
-        filled.update(cx, |input, cx| input.set_value("Example value", window, cx));
+        let normal = cx.new(|cx| InputState::new(window, cx).placeholder(t!("gallery.type_here")));
+        let filled = cx.new(|cx| InputState::new(window, cx).placeholder(t!("gallery.filled")));
+        filled.update(cx, |input, cx| {
+            input.set_value(t!("gallery.example_value"), window, cx)
+        });
         let secret = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Demo only")
+                .placeholder(t!("gallery.demo_only"))
                 .masked(true)
         });
         secret.update(cx, |input, cx| input.set_value("example", window, cx));
@@ -128,13 +135,13 @@ impl Gallery {
 }
 
 #[inline(never)]
-fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
+fn gallery_sidebar(view: &Gallery, window: &Window, cx: &mut Context<Gallery>) -> AnyElement {
     let toggle = action_button(
         "gallery-collapse",
         if view.collapsed {
-            "Expand gallery navigation"
+            t!("gallery.expand_gallery_navigation")
         } else {
-            "Collapse gallery navigation"
+            t!("gallery.collapse_gallery_navigation")
         },
         BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
             .icon("fluent/navigation.svg")
@@ -154,14 +161,26 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
             div()
                 .font_semibold()
                 .text_size(px(14.))
-                .child("Fluent gallery")
+                .child(t!("gallery.fluent_gallery"))
         }));
-    let nav = |page: Page,
-               id: &'static str,
-               label: &'static str,
-               icon: &'static str,
-               filled: &'static str,
-               cx: &mut Context<Gallery>| {
+    // The icon, gap and sidebar/button insets take 72 px. Measure all
+    // translated labels before choosing the expanded width so changing
+    // pages never shifts the content, including in the pseudo-locale.
+    let mut sidebar_width = px(220.);
+    let mut nav_style = window.text_style();
+    nav_style.font_family = cx.theme().font_family.clone();
+    nav_style.font_weight = gpui_kit::FontWeight::SEMIBOLD;
+    let mut nav = |page: Page,
+                   id: &'static str,
+                   label: &'static str,
+                   icon: &'static str,
+                   filled: &'static str,
+                   cx: &mut Context<Gallery>| {
+        let run = nav_style.to_run(label.len());
+        let line = window
+            .text_system()
+            .shape_line(label.into(), px(14.), &[run], None);
+        sidebar_width = sidebar_width.max(line.width.ceil() + px(72.));
         FluentNavItem::new(
             id,
             label,
@@ -177,7 +196,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let first = nav(
         Page::Controls,
         "gallery-nav-controls",
-        "Controls",
+        t!("gallery.controls"),
         "fluent/globe.svg",
         "fluent/globe-filled.svg",
         cx,
@@ -185,7 +204,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let settings = nav(
         Page::Settings,
         "gallery-nav-settings",
-        "Settings",
+        t!("gallery.settings"),
         "fluent/settings.svg",
         "fluent/settings.svg",
         cx,
@@ -193,7 +212,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let basic = nav(
         Page::BasicInput,
         "gallery-nav-basic-input",
-        "Basic input",
+        t!("gallery.basic_input"),
         "fluent/checkmark-circle.svg",
         "fluent/checkmark-circle-filled.svg",
         cx,
@@ -201,7 +220,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let menus = nav(
         Page::Menus,
         "gallery-nav-menus",
-        "Menus & toolbars",
+        t!("gallery.menus_toolbars"),
         "fluent/more-horizontal.svg",
         "fluent/more-horizontal.svg",
         cx,
@@ -209,7 +228,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let dialogs = nav(
         Page::Dialogs,
         "gallery-nav-dialogs",
-        "Dialogs & flyouts",
+        t!("gallery.dialogs_flyouts"),
         "fluent/chat.svg",
         "fluent/chat.svg",
         cx,
@@ -217,7 +236,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let navigation = nav(
         Page::Navigation,
         "gallery-nav-navigation",
-        "Navigation",
+        t!("gallery.navigation"),
         "fluent/navigation.svg",
         "fluent/navigation.svg",
         cx,
@@ -225,7 +244,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let layout = nav(
         Page::Layout,
         "gallery-nav-layout",
-        "Layout",
+        t!("gallery.layout"),
         "fluent/grid.svg",
         "fluent/grid.svg",
         cx,
@@ -233,7 +252,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let feedback = nav(
         Page::Feedback,
         "gallery-nav-feedback",
-        "Status & info",
+        t!("gallery.status_info"),
         "fluent/info.svg",
         "fluent/info.svg",
         cx,
@@ -241,7 +260,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let page_transitions = nav(
         Page::Transitions,
         "gallery-nav-page-transitions",
-        "Page transitions",
+        t!("gallery.page_transitions"),
         "fluent/arrow-right.svg",
         "fluent/arrow-right.svg",
         cx,
@@ -249,7 +268,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let theme_transitions = nav(
         Page::ThemeTransitions,
         "gallery-nav-theme-transitions",
-        "Theme transitions",
+        t!("gallery.theme_transitions"),
         "fluent/arrow-sync.svg",
         "fluent/arrow-sync.svg",
         cx,
@@ -257,7 +276,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let implicit = nav(
         Page::Implicit,
         "gallery-nav-implicit",
-        "Implicit transitions",
+        t!("gallery.implicit_transitions"),
         "fluent/arrow-clockwise.svg",
         "fluent/arrow-clockwise.svg",
         cx,
@@ -265,7 +284,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let parallax = nav(
         Page::Parallax,
         "gallery-nav-parallax",
-        "ParallaxView",
+        t!("gallery.parallaxview"),
         "fluent/grid.svg",
         "fluent/grid.svg",
         cx,
@@ -273,7 +292,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let connected = nav(
         Page::Connected,
         "gallery-nav-connected",
-        "Connected animation",
+        t!("gallery.connected_animation"),
         "fluent/link.svg",
         "fluent/link.svg",
         cx,
@@ -281,7 +300,7 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let composition = nav(
         Page::Composition,
         "gallery-nav-composition",
-        "Composition",
+        t!("gallery.composition"),
         "fluent/color.svg",
         "fluent/color.svg",
         cx,
@@ -289,13 +308,13 @@ fn gallery_sidebar(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let easing = nav(
         Page::Easing,
         "gallery-nav-easing",
-        "Easing functions",
+        t!("gallery.easing_functions"),
         "fluent/play.svg",
         "fluent/play.svg",
         cx,
     );
     let mut sidebar = Sidebar::new("gallery-sidebar")
-        .w(px(220.))
+        .w(sidebar_width)
         .h_full()
         .bg(theme::chrome_fill(cx, cx.theme().sidebar))
         .border_0()
@@ -332,12 +351,7 @@ fn section(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .font_semibold()
-                .text_size(px(20.))
-                .child(crate::views::pseudo::t(title)),
-        )
+        .child(div().font_semibold().text_size(px(20.)).child(title))
         .child(
             div()
                 .flex()
@@ -356,13 +370,23 @@ fn section(
 #[inline(never)]
 fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
     let variants = [
-        ("accent", "Accent", ButtonVariant::Primary, None),
-        ("standard", "Standard", ButtonVariant::Default, None),
-        ("subtle", "Subtle", ButtonVariant::Ghost, None),
-        ("hyperlink", "Hyperlink", ButtonVariant::Link, None),
+        ("accent", t!("gallery.accent"), ButtonVariant::Primary, None),
+        (
+            "standard",
+            t!("gallery.standard"),
+            ButtonVariant::Default,
+            None,
+        ),
+        ("subtle", t!("gallery.subtle"), ButtonVariant::Ghost, None),
+        (
+            "hyperlink",
+            t!("gallery.hyperlink"),
+            ButtonVariant::Link,
+            None,
+        ),
         (
             "icon",
-            "With icon",
+            t!("gallery.with_icon"),
             ButtonVariant::Default,
             Some("fluent/add.svg"),
         ),
@@ -370,10 +394,10 @@ fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
     let mut columns = Vec::new();
     for (key, label, variant, icon) in variants {
         let mut cells = Vec::new();
-        for (name, disabled, loading) in [
-            ("Rest", false, false),
-            ("Disabled", true, false),
-            ("Loading", false, true),
+        for (state, name, disabled, loading) in [
+            ("Rest", t!("gallery.rest"), false, false),
+            ("Disabled", t!("network.disabled"), true, false),
+            ("Loading", t!("gallery.loading"), false, true),
         ] {
             let mut style = BtnStyle::new(variant, Size::Medium)
                 .disabled(disabled)
@@ -382,7 +406,7 @@ fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
                 style = style.icon(icon);
             }
             cells.push(action_button(
-                SharedString::from(format!("gallery-{key}-{name}")),
+                SharedString::from(format!("gallery-{key}-{state}")),
                 name,
                 style,
                 cx.listener(|this, _, _, cx| {
@@ -398,18 +422,13 @@ fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
                 .items_start()
                 .flex_1()
                 .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .child(crate::views::pseudo::t(label)),
-                )
+                .child(div().text_sm().font_semibold().child(label))
                 .children(cells)
                 .into_any_element(),
         );
     }
     section(
-        "Buttons · live rest / hover / press / keyboard focus",
+        t!("gallery.button_states"),
         [div()
             .flex_row_dir(cx)
             .flex_wrap()
@@ -423,7 +442,7 @@ fn gallery_buttons(cx: &mut Context<Gallery>) -> AnyElement {
 #[inline(never)]
 fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let mut switches = Vec::new();
-    for (index, label) in ["Off / interactive", "On / interactive"]
+    for (index, label) in [t!("gallery.off_interactive"), t!("gallery.on_interactive")]
         .into_iter()
         .enumerate()
     {
@@ -440,14 +459,14 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     }
     switches.push(fluent_switch(
         "gallery-switch-disabled-off",
-        "Disabled off",
+        t!("gallery.disabled_off"),
         false,
         true,
         |_, _, _| {},
     ));
     switches.push(fluent_switch(
         "gallery-switch-disabled-on",
-        "Disabled on",
+        t!("gallery.disabled_on"),
         true,
         true,
         |_, _, _| {},
@@ -457,7 +476,7 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .flex_col()
         .gap_3()
         .flex_1()
-        .child(div().font_semibold().child("Toggle switches"))
+        .child(div().font_semibold().child(t!("gallery.toggle_switches")))
         .children(switches);
     let input_panel = div()
         .flex()
@@ -466,30 +485,30 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .flex_1()
         .min_w_0()
         .child(text_field(
-            "Text box",
+            t!("gallery.text_box"),
             "gallery-input",
-            "Editable text box",
+            t!("gallery.editable_text_box"),
             &view.inputs[0],
             false,
             cx,
         ))
         .child(text_field(
-            "Disabled text box",
+            t!("gallery.disabled_text_box"),
             "gallery-disabled-input",
-            "Disabled text box",
+            t!("gallery.disabled_text_box"),
             &view.inputs[1],
             true,
             cx,
         ))
-        .child(div().text_sm().child("Masked input"))
+        .child(div().text_sm().child(t!("gallery.masked_input")))
         .child(password_input(
             "gallery-password",
-            "Demo masked text box",
+            t!("gallery.demo_masked_text_box"),
             &view.inputs[2],
             false,
         ));
     section(
-        "Inputs",
+        t!("gallery.inputs"),
         [div()
             .flex_row_dir(cx)
             .gap_4()
@@ -503,9 +522,12 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
 #[inline(never)]
 fn gallery_lists(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
     let mut rows = Vec::new();
-    for (ix, title) in ["Example instance", "Selected instance"]
-        .into_iter()
-        .enumerate()
+    for (ix, title) in [
+        t!("gallery.example_instance"),
+        t!("gallery.selected_instance"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let selected = view.list_selected == ix;
         let (fill, border) = list_selection_surface(selected, cx);
@@ -539,22 +561,22 @@ fn gallery_lists(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
         .gap_3()
         .child(progress_ring(
             "gallery-progress-small",
-            "Busy small",
+            t!("gallery.busy_small"),
             Size::Small,
         ))
         .child(progress_ring(
             "gallery-progress-medium",
-            "Busy medium",
+            t!("gallery.busy_medium"),
             Size::Medium,
         ))
         .child(progress_ring(
             "gallery-progress-large",
-            "Busy large",
+            t!("gallery.busy_large"),
             Size::Large,
         ))
-        .child(div().text_sm().child("Indeterminate · 12 / 16 / 20"));
+        .child(div().text_sm().child(t!("gallery.ring_sizes")));
     section(
-        "List selection & progress",
+        t!("gallery.list_selection_progress"),
         [
             div()
                 .flex_row_dir(cx)
@@ -572,20 +594,24 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
     let mut rows = Vec::new();
     for (ix, (title, severity, message)) in [
         (
-            "Information",
+            t!("gallery.information"),
             InfoSeverity::Informational,
-            "An update is available.",
+            t!("gallery.an_update_is_available"),
         ),
-        ("Success", InfoSeverity::Success, "Your changes were saved."),
         (
-            "Warning",
+            t!("gallery.success"),
+            InfoSeverity::Success,
+            t!("gallery.your_changes_were_saved"),
+        ),
+        (
+            t!("host.warning"),
             InfoSeverity::Warning,
-            "A resource may be unavailable.",
+            t!("gallery.a_resource_may_be_unavailable"),
         ),
         (
-            "Error",
+            t!("gallery.error"),
             InfoSeverity::Error,
-            "An action could not complete.",
+            t!("gallery.an_action_could_not_complete"),
         ),
     ]
     .into_iter()
@@ -597,10 +623,13 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
             message,
         )
         .title(title)
+        .details(
+            (severity == InfoSeverity::Error).then(|| t!("gallery.sample_error_detail").to_owned()),
+        )
         .render(cx);
         let action = action_button(
             SharedString::from(format!("gallery-info-action-{ix}")),
-            "Details",
+            t!("gallery.details"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             cx.listener(|this, _, _, cx| {
                 this.clicks += 1;
@@ -609,7 +638,7 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
         );
         let close = action_button(
             SharedString::from(format!("gallery-info-close-{ix}")),
-            "Dismiss notification",
+            t!("gallery.dismiss_notification"),
             BtnStyle::new(ButtonVariant::Ghost, Size::Size(px(38.)))
                 .icon("fluent/dismiss.svg")
                 .icon_only(),
@@ -621,7 +650,7 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
         let decorated = if view.closed[ix] {
             action_button(
                 SharedString::from(format!("gallery-info-reopen-{ix}")),
-                "Restore InfoBar",
+                t!("gallery.restore_infobar"),
                 BtnStyle::new(ButtonVariant::Default, Size::Medium),
                 cx.listener(move |this, _, _, cx| {
                     this.closed[ix] = false;
@@ -648,20 +677,20 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
                 .into_any_element(),
         );
     }
-    section("InfoBars · persistent / action + dismiss", rows, cx)
+    section(t!("gallery.info_bars"), rows, cx)
 }
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = gallery_sidebar(self, cx);
+        let sidebar = gallery_sidebar(self, window, cx);
         let (title, body): (&str, Vec<AnyElement>) = match self.page {
             Page::Controls => (
-                "Component gallery",
+                t!("gallery.component_gallery"),
                 vec![
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Hover or hold an enabled sample, or press Tab then Space/Enter. Appearance is session-only. No host is used.")
+                        .child(t!("gallery.introduction"))
                         .into_any_element(),
                     gallery_buttons(cx),
                     gallery_inputs(self, cx),
@@ -669,40 +698,46 @@ impl Render for Gallery {
                     gallery_notifications(self, cx),
                 ],
             ),
-            Page::Settings => ("Settings", pages::settings_page(self, cx)),
-            Page::BasicInput => ("Basic input", pages::basic_input_page(self, window, cx)),
-            Page::Menus => ("Menus & toolbars", pages::menus_page(self, cx)),
-            Page::Dialogs => ("Dialogs & flyouts", pages::dialogs_page(self, cx)),
-            Page::Navigation => ("Navigation", pages::navigation_page(self, cx)),
-            Page::Layout => ("Layout", pages::layout_page(self, window, cx)),
-            Page::Feedback => ("Status & info", pages::feedback_page(self, cx)),
+            Page::Settings => (t!("gallery.settings"), pages::settings_page(self, cx)),
+            Page::BasicInput => (
+                t!("gallery.basic_input"),
+                pages::basic_input_page(self, window, cx),
+            ),
+            Page::Menus => (t!("gallery.menus_toolbars"), pages::menus_page(self, cx)),
+            Page::Dialogs => (t!("gallery.dialogs_flyouts"), pages::dialogs_page(self, cx)),
+            Page::Navigation => (t!("gallery.navigation"), pages::navigation_page(self, cx)),
+            Page::Layout => (t!("gallery.layout"), pages::layout_page(self, window, cx)),
+            Page::Feedback => (t!("gallery.status_info"), pages::feedback_page(self, cx)),
             Page::Transitions => (
-                "Page transitions",
+                t!("gallery.page_transitions"),
                 motion_pages::page_transitions_page(self, cx),
             ),
             Page::ThemeTransitions => (
-                "Theme transitions",
+                t!("gallery.theme_transitions"),
                 motion_pages::theme_transitions_page(self, window, cx),
             ),
             Page::Implicit => (
-                "Implicit transitions",
+                t!("gallery.implicit_transitions"),
                 motion_pages::implicit_transitions_page(self, window, cx),
             ),
-            Page::Parallax => ("ParallaxView", motion_pages::parallax_page(window, cx)),
+            Page::Parallax => (
+                t!("gallery.parallaxview"),
+                motion_pages::parallax_page(window, cx),
+            ),
             Page::Connected => (
-                "Connected animation",
+                t!("gallery.connected_animation"),
                 motion_pages::connected_page(self, cx),
             ),
             Page::Composition => (
-                "Composition",
+                t!("gallery.composition"),
                 motion_pages::composition_page(self, window, cx),
             ),
             Page::Easing => (
-                "Easing functions",
+                t!("gallery.easing_functions"),
                 motion_pages::easing_page(self, window, cx),
             ),
         };
-        div()
+        crate::i18n::root()
             .id("gallery-root")
             .test_support()
             .size_full()
@@ -725,12 +760,7 @@ impl Render for Gallery {
                             .items_center()
                             .justify_between()
                             .px(px(24.))
-                            .child(
-                                div()
-                                    .font_semibold()
-                                    .text_size(px(24.))
-                                    .child(crate::views::pseudo::t(title)),
-                            )
+                            .child(div().font_semibold().text_size(px(24.)).child(title))
                             .child(
                                 div()
                                     .flex()
@@ -738,14 +768,31 @@ impl Render for Gallery {
                                     .items_center()
                                     .gap(px(24.))
                                     // Doc#24's +40 % pseudo-locale check.
-                                    .child(crate::views::ui::fluent_switch(
+                                    .child(crate::kit::ui::fluent_switch(
                                         "gallery-pseudo",
-                                        "Pseudo-locale",
+                                        t!("gallery.pseudo_locale"),
                                         self.pseudo,
                                         false,
-                                        cx.listener(|this, on: &bool, _, cx| {
+                                        cx.listener(|this, on: &bool, window, cx| {
                                             this.pseudo = *on;
-                                            crate::views::pseudo::set(*on);
+                                            crate::i18n::pseudo::set(*on);
+                                            for (input, hint) in this.inputs.iter().zip([
+                                                t!("gallery.type_here"),
+                                                t!("gallery.filled"),
+                                                t!("gallery.demo_only"),
+                                            ]) {
+                                                input.update(cx, |input, cx| {
+                                                    input.set_placeholder(hint, window, cx)
+                                                });
+                                            }
+                                            // Only the disabled sample is ours to replace. Preserve editable user input.
+                                            this.inputs[1].update(cx, |input, cx| {
+                                                input.set_value(
+                                                    t!("gallery.example_value"),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
                                             cx.notify();
                                         }),
                                     ))
@@ -753,7 +800,7 @@ impl Render for Gallery {
                                         div()
                                             .text_sm()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child(format!("Local actions: {}", self.clicks)),
+                                            .child(t!("gallery.actions", count = self.clicks)),
                                     ),
                             ),
                     )
@@ -784,6 +831,71 @@ impl Render for Gallery {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+
+    #[gpui_kit::test]
+    fn expanded_navigation_labels_fit_their_rendered_bounds(cx: &mut TestAppContext) {
+        let (window, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Gallery::new(window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("gallery-pseudo", cx);
+            window.render_frame(cx);
+            for (id, english) in [
+                ("gallery-nav-settings", "Settings"),
+                ("gallery-nav-menus", "Menus & toolbars"),
+                ("gallery-nav-navigation", "Navigation"),
+            ] {
+                let node = window.find(id);
+                let label = node.label().unwrap();
+                assert!(
+                    label.chars().count() * 10 >= english.len() * 14,
+                    "{id}: {label}"
+                );
+                let available = window.within(id).find("nav-label").bounds().size.width;
+                let mut style = window.text_style();
+                style.font_family = cx.theme().font_family.clone();
+                let run = style.to_run(label.len());
+                let line =
+                    window
+                        .text_system()
+                        .shape_line(label.to_owned().into(), px(14.), &[run], None);
+                assert!(
+                    line.width <= available + px(1.),
+                    "{label}: {:?} in {available:?}",
+                    line.width
+                );
+            }
+            for (id, sample) in [
+                ("gallery-input", t!("gallery.type_here")),
+                ("gallery-disabled-input", t!("gallery.example_value")),
+            ] {
+                let field = window.find(id);
+                let text = if id == "gallery-input" {
+                    field.placeholder()
+                } else {
+                    field.value()
+                };
+                assert_eq!(text, Some(sample));
+                let run = window.text_style().to_run(sample.len());
+                let width = window
+                    .text_system()
+                    .shape_line(sample.into(), px(14.), &[run], None)
+                    .width;
+                assert!(
+                    width + px(24.) <= field.bounds().size.width,
+                    "{id}: {sample}"
+                );
+            }
+            window.click("gallery-pseudo", cx);
+        })
+        .unwrap();
+    }
 
     /// "Pop out" opens one always-on-top, resizable room window with its
     /// own title bar and a scrolling peer list; a second press brings the same one forward, and its close
@@ -1804,17 +1916,19 @@ mod tests {
         use gpui_kit::{
             HeadlessAppContext,
             platform::{current_headless_renderer, current_platform},
-            test::{TestAppContextExt as _, TestEventExt as _},
+            test::TestEventExt as _,
         };
         use std::{path::PathBuf, sync::Arc, time::Duration};
         let output = PathBuf::from(
             std::env::var_os("GALLERY_SCREENSHOT_DIR").expect("GALLERY_SCREENSHOT_DIR"),
         );
         std::fs::create_dir_all(&output).unwrap();
-        for (name, preference) in [
-            ("light", ThemePreference::Light),
-            ("dark", ThemePreference::Dark),
+        for (name, preference, locale) in [
+            ("zh-CN", ThemePreference::Light, "zh-CN"),
+            ("light", ThemePreference::Light, "en"),
+            ("dark", ThemePreference::Dark, "en"),
         ] {
+            crate::i18n::init(Some(locale));
             let mut cx = HeadlessAppContext::with_platform(
                 current_platform(true).text_system(),
                 Arc::new(FluentAssets),
@@ -1844,6 +1958,13 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 theme::set_preference(preference, window, cx);
                 window.render_frame(cx);
+                assert_eq!(&*gpui_kit::component::locale(), locale);
+                let settings = if locale == "zh-CN" {
+                    "设置"
+                } else {
+                    "Settings"
+                };
+                assert_eq!(window.find("gallery-nav-settings").label(), Some(settings));
             })
             .unwrap();
             cx.advance_clock(Duration::from_millis(350));
@@ -1853,6 +1974,9 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-{name}.png")))
                 .unwrap();
+            if locale == "zh-CN" {
+                continue;
+            }
             cx.update_window(handle, |_, window, cx| {
                 let center = window.find("gallery-accent-Rest").bounds().center();
                 window.pointer_move(center, None, cx);

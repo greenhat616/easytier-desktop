@@ -8,8 +8,15 @@
 //! The user host outlives the launcher on purpose: it ends through its lease,
 //! not when the UI drops a handle. Installing the service needs elevation and
 //! is not done here: [`LaunchError::NotInstalled`] lets the UI offer it. The
-//! elevated session form is not part of the first release.
-use crate::{HostLauncher, HostTarget, LaunchError};
+//! elevated session form (Windows) is added with
+//! [`LocalHostLauncher::with_session`]; see [`crate::launcher_session`].
+use crate::{
+    HostLauncher, HostTarget, LaunchError, SessionRefusal,
+    launcher_session::{
+        HostChoice, HostChoiceFile, SESSION_HOST_ARGS, SessionParts, StartedProcess, on_own_thread,
+        refusal_of, start_elevated,
+    },
+};
 use async_trait::async_trait;
 use etd_contract::HostMode;
 use etd_ipc::{
@@ -24,7 +31,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::Mutex,
+    sync::{Mutex, watch},
     time::{Instant, sleep, timeout},
 };
 
@@ -243,6 +250,7 @@ pub struct LocalHostLauncher {
     /// The user host this launcher started. The lock also serializes
     /// `ensure`, so two callers cannot start two hosts.
     child: Mutex<Option<Box<dyn SpawnedHost>>>,
+    session: Option<Arc<SessionLauncher>>,
 }
 
 impl LocalHostLauncher {
@@ -271,7 +279,20 @@ impl LocalHostLauncher {
             spawner,
             timings,
             child: Mutex::new(None),
+            session: None,
         }
+    }
+
+    /// Also offer the elevated session form.
+    pub fn with_session(mut self, parts: SessionParts) -> Self {
+        self.session = Some(Arc::new(SessionLauncher {
+            parts,
+            connectors: self.connectors.clone(),
+            timings: self.timings,
+            child: Mutex::new(None),
+            pending: std::sync::Mutex::new(None),
+        }));
+        self
     }
 
     async fn reach(&self, endpoint: &Endpoint, expectation: &ServerExpectation) -> Reach {
@@ -369,6 +390,189 @@ impl LocalHostLauncher {
     }
 }
 
+impl LocalHostLauncher {
+    /// doc#13 #choose: the service whenever it is installed (never a session
+    /// host beside it), else the session launch: see [`SessionLauncher`].
+    async fn ensure_session(&self) -> Result<HostTarget, LaunchError> {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(LaunchError::Unsupported(HostMode::ElevatedSession))?;
+        if let Some(service) = &self.service
+            && installed(&service.program)?
+        {
+            return self.ensure_service().await;
+        }
+        outcome(session.join_or_start()).await
+    }
+}
+
+type LaunchOutcome = Result<HostTarget, LaunchError>;
+
+/// Starts and finds the elevated session host.
+///
+/// A launch runs as its own task, not in the caller's future: the UAC
+/// consent call blocks until the user answers and cannot be cancelled, so a
+/// Connect or probe that the bridge abandons must not lose the answer or
+/// free the way for a second prompt. Every `ensure(ElevatedSession)` and
+/// `probe` while a launch is pending waits for that same launch and gets its
+/// outcome; only a Connect after it resolved starts a new one.
+struct SessionLauncher {
+    parts: SessionParts,
+    connectors: Arc<dyn ConnectorFactory>,
+    timings: LauncherTimings,
+    /// The session host started last. Only launch tasks touch it, one at a
+    /// time.
+    child: Mutex<Option<Box<dyn StartedProcess>>>,
+    /// The launch in progress: its outcome once it resolved.
+    pending: std::sync::Mutex<Option<watch::Receiver<Option<LaunchOutcome>>>>,
+}
+
+impl SessionLauncher {
+    /// The launch still in progress, if any.
+    fn pending(&self) -> Option<watch::Receiver<Option<LaunchOutcome>>> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.as_ref().filter(|rx| in_progress(rx)).cloned()
+    }
+
+    /// Joins the launch in progress, or starts one.
+    fn join_or_start(self: &Arc<Self>) -> watch::Receiver<Option<LaunchOutcome>> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rx) = pending.as_ref().filter(|rx| in_progress(rx)) {
+            return rx.clone();
+        }
+        let (tx, rx) = watch::channel(None);
+        let launcher = self.clone();
+        tokio::spawn(async move {
+            let outcome = launcher.launch().await;
+            tx.send_replace(Some(outcome));
+        });
+        *pending = Some(rx.clone());
+        rx
+    }
+
+    async fn reach(&self) -> SessionReach {
+        let config = &self.parts.config;
+        let connector = self.connectors.connector(&config.expectation);
+        match timeout(self.timings.connect, connector.connect(&config.endpoint)).await {
+            Ok(Ok(_)) => SessionReach::Verified,
+            Ok(Err(error)) if no_such_pipe(&error) => SessionReach::Absent,
+            Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
+                SessionReach::Occupied
+            }
+            Ok(Err(error)) => SessionReach::Unverified(error.to_string()),
+            Err(_) => {
+                SessionReach::Unverified(format!("no answer within {:?}", self.timings.connect))
+            }
+        }
+    }
+
+    /// A running session host, else start one: one UAC prompt from an
+    /// unelevated administrator, a direct start from an elevated UI,
+    /// `Unsupported` for a standard account.
+    async fn launch(&self) -> LaunchOutcome {
+        let config = &self.parts.config;
+        let mut child = self.child.lock().await;
+        match self.reach().await {
+            SessionReach::Verified => return Ok(config.target()),
+            SessionReach::Occupied => return Err(occupied()),
+            // Fail closed: something may be there, so no second host.
+            SessionReach::Unverified(reason) => return Err(unverified(&reason)),
+            SessionReach::Absent => {}
+        }
+        let running = match child.as_mut() {
+            Some(process) => process.exit_code().map_err(launch_io)?.is_none(),
+            None => false,
+        };
+        if !running {
+            let (starter, program) = (self.parts.starter.clone(), config.program.clone());
+            let started = on_own_thread("etd-session-start", move || {
+                start_elevated(starter.as_ref(), &program, &SESSION_HOST_ARGS)
+            })
+            .await??;
+            *child = Some(started);
+        }
+        let deadline = Instant::now() + self.timings.startup;
+        let mut last_unverified = None;
+        loop {
+            sleep(self.timings.poll).await;
+            let exit = match child.as_mut() {
+                Some(process) => process.exit_code().map_err(launch_io)?,
+                None => None,
+            };
+            match self.reach().await {
+                SessionReach::Verified => return Ok(config.target()),
+                SessionReach::Occupied => return Err(occupied()),
+                // Our host may be busy accepting: keep waiting, and report
+                // it if it never verifies.
+                SessionReach::Unverified(reason) => last_unverified = Some(reason),
+                SessionReach::Absent => {}
+            }
+            if let Some(code) = exit {
+                *child = None;
+                return Err(match refusal_of(code) {
+                    Some(refusal) => LaunchError::SessionRefused(refusal),
+                    None => LaunchError::Spawn(format!(
+                        "the host exited during start-up (exit code {code})"
+                    )),
+                });
+            }
+            if Instant::now() >= deadline {
+                // Not killed: it may be reclaiming an earlier run's leftovers.
+                return Err(last_unverified.map_or(LaunchError::Timeout, |r| unverified(&r)));
+            }
+        }
+    }
+}
+
+/// What answers on the session pipe. Only "no such pipe" counts as absent.
+enum SessionReach {
+    Verified,
+    Absent,
+    /// Something answered that is not this user's elevated host.
+    Occupied,
+    /// Something may be there but could not be verified (busy, no answer in
+    /// time, any other error).
+    Unverified(String),
+}
+
+/// `ERROR_FILE_NOT_FOUND` from opening the pipe (or a plain `NotFound`
+/// without an OS code).
+fn no_such_pipe(error: &io::Error) -> bool {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    match error.raw_os_error() {
+        Some(code) => code == ERROR_FILE_NOT_FOUND,
+        None => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+fn in_progress(rx: &watch::Receiver<Option<LaunchOutcome>>) -> bool {
+    // A closed channel without an outcome is a launch task that was torn
+    // down (runtime shutdown): not in progress.
+    rx.borrow().is_none() && rx.has_changed().is_ok()
+}
+
+async fn outcome(mut rx: watch::Receiver<Option<LaunchOutcome>>) -> LaunchOutcome {
+    match rx.wait_for(Option::is_some).await {
+        Ok(done) => done
+            .clone()
+            .unwrap_or_else(|| Err(LaunchError::Io("no launch outcome".into()))),
+        Err(_) => Err(LaunchError::Io(
+            "the session host launch was interrupted".into(),
+        )),
+    }
+}
+
+fn occupied() -> LaunchError {
+    LaunchError::SessionRefused(SessionRefusal::EndpointOccupied)
+}
+
+fn unverified(reason: &str) -> LaunchError {
+    LaunchError::Io(format!(
+        "the session host's endpoint could not be verified, so no host was started: {reason}"
+    ))
+}
+
 fn refused(reason: &str) -> LaunchError {
     LaunchError::Io(format!(
         "the host endpoint failed verification or refused access: {reason}"
@@ -385,8 +589,8 @@ fn installed(program: &Path) -> Result<bool, LaunchError> {
 
 #[async_trait]
 impl HostLauncher for LocalHostLauncher {
-    /// The service when it answers or is installed, else a user host that is
-    /// already running.
+    /// The service when it answers or is installed, else a session host or a
+    /// user host that is already running. Never starts anything.
     async fn probe(&self) -> Result<Option<HostTarget>, LaunchError> {
         if let Some(service) = &self.service {
             match self.reach(&service.endpoint, &service.expectation).await {
@@ -397,6 +601,29 @@ impl HostLauncher for LocalHostLauncher {
                         return Ok(Some(service.target()));
                     }
                 }
+            }
+        }
+        if let Some(session) = &self.session {
+            // A launch in progress (a UAC prompt may be open): its outcome.
+            if let Some(pending) = session.pending() {
+                return outcome(pending).await.map(Some);
+            }
+            let chosen = session.parts.choice.as_ref().and_then(HostChoiceFile::load)
+                == Some(HostChoice::ElevatedSession);
+            let problem = match session.reach().await {
+                SessionReach::Verified => return Ok(Some(session.parts.config.target())),
+                SessionReach::Absent => None,
+                SessionReach::Occupied => Some(occupied()),
+                SessionReach::Unverified(reason) => Some(unverified(&reason)),
+            };
+            if let Some(error) = problem {
+                // Fail closed for the user's chosen form; otherwise a same-user
+                // process holding the session pipe must not hide the service
+                // or user host.
+                if chosen {
+                    return Err(error);
+                }
+                tracing::warn!(%error, "the elevated session pipe is unusable; probing on");
             }
         }
         if let Some(user) = &self.user {
@@ -413,6 +640,7 @@ impl HostLauncher for LocalHostLauncher {
         match want {
             HostMode::Service => self.ensure_service().await,
             HostMode::User => self.ensure_user().await,
+            HostMode::ElevatedSession => self.ensure_session().await,
             other => Err(LaunchError::Unsupported(other)),
         }
     }

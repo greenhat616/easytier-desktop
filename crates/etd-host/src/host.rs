@@ -47,6 +47,8 @@ use serving::policy;
 #[cfg(windows)]
 use serving::valid_sid;
 pub(crate) use serving::{LayoutLock, serve_with_deps_and};
+#[path = "cleanup_result.rs"]
+pub(crate) mod cleanup_result;
 #[path = "session.rs"]
 mod session;
 #[path = "upgrade.rs"]
@@ -54,6 +56,12 @@ pub(crate) mod upgrade;
 // Used by main.rs; tests that include this file do not.
 #[cfg_attr(test, allow(unused_imports))]
 pub(crate) use session::SessionRefusal;
+/// The process exit code of a failed command: a session refusal's own code
+/// (3 to 6), otherwise 1.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn exit_status(error: &anyhow::Error) -> u8 {
+    SessionRefusal::find(error).map_or(1, |refusal| refusal.exit_code())
+}
 /// See [`serving::RUNTIME_SHUTDOWN`].
 pub(crate) const RUNTIME_SHUTDOWN: std::time::Duration = serving::RUNTIME_SHUTDOWN;
 /// See [`serving::stop_worst_case`].
@@ -374,17 +382,111 @@ impl HostExit {
 }
 
 /// Whether this host can clean up firewall rules (Windows: a listed build
-/// or a passed self-check; elsewhere there are none to clean up).
+/// or a passed self-check; elsewhere there are none to clean up). `Err`:
+/// what the user is told when a network with firewall rules is not started;
+/// the technical reason goes to the log.
 fn firewall_cleanup_supported() -> Result<(), String> {
     #[cfg(windows)]
     {
         etd_sysfx_os::windows::firewall_cleanup_supported()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                tracing::warn!(stage = "firewall.launch_refused", %error, "a launch with firewall rules is refused");
+                match error {
+                    etd_sysfx_os::OsError::Os { message, .. } => firewall_refusal(&message),
+                    other => other.to_string(),
+                }
+            })
     }
     #[cfg(not(windows))]
     {
         Ok(())
+    }
+}
+
+/// The cause a firewall error's message starts with and the Windows build
+/// it names: `fw_<reason> build=<digits> ...: <details>` (etd-sysfx-os,
+/// `windows::firewall_cleanup_supported`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_cause(message: &str) -> Option<(&str, Option<&str>)> {
+    fn word(w: &str) -> &str {
+        w.trim_end_matches(':')
+    }
+    let reason = message
+        .split_whitespace()
+        .map(word)
+        .find(|w| w.starts_with("fw_"))
+        .filter(|w| w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))?;
+    let build = message
+        .split_whitespace()
+        .find_map(|w| word(w).strip_prefix("build="))
+        .filter(|b| !b.is_empty() && b.bytes().all(|b| b.is_ascii_digit()));
+    Some((reason, build))
+}
+
+/// What a firewall error says after its reason code, `build=` and
+/// `rule="…"`: the first line of `<details>` in
+/// `fw_<reason> build=<n> rule="<name>": <details>`. The same matching as
+/// etd-app `cleanup_report::firewall_details` (no crate both may share; each
+/// side has its test).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_details<'a>(message: &'a str, reason: &str) -> Option<&'a str> {
+    let rest = &message[message.find(reason)? + reason.len()..];
+    // A rule name is quoted and may hold ": ".
+    let rest = match rest.find("rule=\"") {
+        Some(at) => {
+            let name = &rest[at + "rule=\"".len()..];
+            &name[name.find('"')? + 1..]
+        }
+        None => rest,
+    };
+    let details = rest.split_once(": ")?.1.lines().next()?.trim();
+    (!details.is_empty()).then_some(details)
+}
+
+/// Why a network that needs firewall rules was not started, for the user
+/// (doc#27 section 8). An error without a known cause is shown as it is.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_refusal(message: &str) -> String {
+    match firewall_cause(message) {
+        Some(("fw_unavailable", build)) => format!(
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version{}, so it wasn't started.",
+            build.map(|b| format!(" (build {b})")).unwrap_or_default()
+        ),
+        Some(("fw_service_stopped", _)) => "The Windows Defender Firewall service isn't running, \
+             so this network's firewall rules can't be managed. Start that service and try again."
+            .into(),
+        Some(("fw_check_interrupted", _)) => {
+            "The check of Windows Firewall was interrupted. Try again.".into()
+        }
+        // In the PowerShell fallback a request may have been carried out
+        // before the time ran out: say what is not known.
+        Some(("fw_timeout", _))
+            if firewall_details(message, "fw_timeout")
+                .is_some_and(|d| d.contains("PowerShell")) =>
+        {
+            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
+             they were changed. Try again; the next attempt checks again."
+                .into()
+        }
+        Some(("fw_timeout", _)) => "Windows Firewall didn't answer in time. Try again.".into(),
+        Some(("fw_powershell_failed", _)) => {
+            let details = firewall_details(message, "fw_powershell_failed").unwrap_or_default();
+            if details.contains("the host ended PowerShell") {
+                "PowerShell was stopped while it was managing firewall rules, so it isn't known \
+                 whether they were changed. Try again."
+                    .into()
+            } else if let Some((_, why)) = details.split_once(" is not started: ") {
+                format!(
+                    "PowerShell wasn't used to manage firewall rules because it failed \
+                     EasyTier's safety check of its files: {why}."
+                )
+            } else {
+                format!("Firewall rules couldn't be managed through PowerShell: {details}")
+            }
+        }
+        _ => message.to_owned(),
     }
 }
 
@@ -584,43 +686,41 @@ pub fn doctor() -> Result<()> {
         }
     }
     // The first call may take a few seconds: an unlisted build is
-    // self-checked (read-only) on the firewall thread.
+    // self-checked (read-only) in a child process.
     #[cfg(windows)]
-    {
-        let elevated = NativeServiceManager.entry_is_elevated().unwrap_or(false);
-        println!(
-            "{}",
-            firewall_cleanup_line(
-                etd_sysfx_os::windows::firewall_cleanup_supported(),
-                elevated
-            )
-        );
-    }
+    println!(
+        "{}",
+        firewall_cleanup_line(etd_sysfx_os::windows::firewall_cleanup_supported())
+    );
     Ok(())
 }
 
-/// Doctor's firewall cleanup line (ruling msg#1980): accepted as listed or
-/// self-checked, not supported with its reason, or undetermined. The
-/// self-check of an unlisted build opens the policy store, which an
-/// unelevated doctor may be refused; the line then says so.
+/// Doctor's firewall cleanup line (doc#27 section 8): supported, as a listed
+/// build or by the self-check with its counts; the PowerShell fallback,
+/// with the shell and the reason the native path is not used, and its risk
+/// on a second line; not available, when the rule layout does not read
+/// this build and there is no fallback; or undetermined, when the question
+/// could not be answered this time (a stopped service, an interrupted
+/// check). The self-check is read-only and needs no administrator rights.
 #[cfg(windows)]
-fn firewall_cleanup_line(support: Result<&str, etd_sysfx_os::OsError>, elevated: bool) -> String {
-    use etd_sysfx_os::{OsError, windows::FIREWALL_UNSUPPORTED_BUILD};
+fn firewall_cleanup_line(support: Result<String, etd_sysfx_os::OsError>) -> String {
+    use etd_sysfx_os::OsError;
     match support {
-        Ok(accepted_by) => format!("Firewall cleanup: supported ({accepted_by})"),
-        Err(OsError::Os { message, .. }) if message.starts_with(FIREWALL_UNSUPPORTED_BUILD) => {
-            let reason = message[FIREWALL_UNSUPPORTED_BUILD.len()..].trim_start_matches([':', ' ']);
-            let mut line = "Firewall cleanup: not supported on this Windows build".to_owned();
-            if !reason.is_empty() {
-                line = format!("{line}: {reason}");
-            }
-            if !elevated && reason.contains("self-check failed") {
-                line.push_str(
-                    " (doctor ran without administrator rights; run it elevated for the host's answer)",
-                );
-            }
-            line
+        Ok(accepted_by)
+            if accepted_by.starts_with(etd_sysfx_os::windows::FIREWALL_FALLBACK_PREFIX) =>
+        {
+            format!(
+                "Firewall cleanup: {accepted_by}
+{FIREWALL_FALLBACK_RISK}"
+            )
         }
+        Ok(accepted_by) => format!("Firewall cleanup: supported ({accepted_by})"),
+        Err(OsError::Os { message, .. })
+            if matches!(firewall_cause(&message), Some(("fw_unavailable", _))) =>
+        {
+            format!("Firewall cleanup: not available: {message}")
+        }
+        Err(OsError::Os { message, .. }) => format!("Firewall cleanup: undetermined: {message}"),
         Err(error) => format!("Firewall cleanup: undetermined: {error}"),
     }
 }
@@ -990,6 +1090,14 @@ async fn reclaim_with(
     for item in &left {
         let line = left_in_place(item, observer).await;
         println!("  {line}");
+        cleanup_result::record_left_in_place(
+            match item.standing {
+                Standing::NotProvenOurs => cleanup_result::LeftStanding::NotProvenOurs,
+                Standing::SharedDriver => cleanup_result::LeftStanding::SharedDriver,
+                Standing::PreexistingDriver => cleanup_result::LeftStanding::PreexistingDriver,
+            },
+            &line,
+        );
     }
     // Their records close: the drivers stay, never ours to delete. A
     // swept driver has no record (nothing to close; found again next time
@@ -1031,17 +1139,93 @@ fn image_path(observation: Option<&Observation>) -> Option<String> {
         .and_then(|v| v["image_path"].as_str().map(str::to_owned))
 }
 
-/// A shared driver service a purge leaves in place: a candidate (ours to
-/// list, never to delete), or a conflict (it already existed or belongs to
-/// other software).
+/// What a reclaim leaves in place and lists: in a purge, a shared driver
+/// service, as a candidate (ours to list, never to delete) or a conflict (it
+/// already existed or belongs to other software); outside a purge, an object
+/// the sweep found that this ledger cannot prove its own.
 #[derive(Debug, Clone, PartialEq)]
 struct LeftInPlace {
     /// Candidate or conflict id of its record, for closing it (KEEP);
-    /// `None` for a driver the sweep found without a record.
+    /// `None` for an object the sweep found without a record.
     record: Option<String>,
+    kind: EffectKind,
     key: ObjectKey,
     observation: Option<Observation>,
-    preexisting: bool,
+    standing: Standing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// A shared driver service of ours (a purge).
+    SharedDriver,
+    /// A shared driver service that already existed or belongs to other
+    /// software (a purge).
+    PreexistingDriver,
+    /// Swept outside a purge by our product prefix or a shared name only:
+    /// possibly another installation's or other software's.
+    NotProvenOurs,
+}
+
+/// A swept object only our product prefix, or a name other software shares
+/// (`wintun`, `WinDivert`, upstream EasyTier's MagicDNS key), points at: no
+/// record of this ledger names it and no name was derived from this
+/// installation, so it may be another installation's or other software's.
+/// Program firewall rules are excluded: the sweep finds them only under this
+/// root's own kernel store, which proves them ours.
+fn not_proven_ours(candidate: &Candidate) -> bool {
+    candidate.source == CandidateSource::Swept(etd_sysfx::FoundBy::PrefixOnly)
+        && candidate.kind != EffectKind::WinProgramFirewallRule
+}
+
+/// Upstream EasyTier's MagicDNS recovery key, found by the sweep with no
+/// record of ours naming it (an open record would have located it). Like a
+/// swept shared driver, a purge lists it and leaves it in place: we never
+/// delete it, so waiting on it could never end (topic#51 msg#2306). Our own
+/// MagicDNS record (a planned record) is handled as before.
+fn swept_magic_dns(candidate: &Candidate) -> bool {
+    candidate.kind == EffectKind::WinMagicDnsRecovery
+        && candidate.scope.is_none()
+        && matches!(candidate.source, CandidateSource::Swept(_))
+}
+
+/// How a candidate was found, as a person reads it.
+fn source_text(source: &CandidateSource) -> String {
+    match source {
+        CandidateSource::PlannedRecord { effect } => {
+            format!(
+                "recorded as {}, present without a matching identity",
+                effect.0
+            )
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::ExclusiveContainer) => {
+            "in this product's own container, not removed".into()
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::DerivedName { instance }) => {
+            format!("named for this installation's instance {}", instance.0)
+        }
+        CandidateSource::Swept(etd_sysfx::FoundBy::PrefixOnly) => {
+            "found by the product prefix".into()
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// An object as a person reads it in the CLI output.
+fn object_text(key: &ObjectKey) -> String {
+    match key {
+        ObjectKey::Service { name } => format!("service {name}"),
+        ObjectKey::Registry { key, value: None } => format!("registry key {key}"),
+        ObjectKey::Registry {
+            key,
+            value: Some(value),
+        } => format!("registry value {key}\\{value}"),
+        ObjectKey::Rule { name, .. } => format!("firewall rule {name}"),
+        ObjectKey::NetworkProfile { profile_name } => format!("network profile {profile_name}"),
+        ObjectKey::Interface {
+            name: Some(name), ..
+        } => format!("interface {name}"),
+        other => format!("{other:?}"),
+    }
 }
 
 /// What to tell about a shared driver left in place. The image path comes
@@ -1050,6 +1234,13 @@ struct LeftInPlace {
 /// its file (topic#40 msg#1390).
 async fn left_in_place(item: &LeftInPlace, observer: &dyn SystemObserver) -> String {
     let (key, observation) = (&item.key, item.observation.as_ref());
+    if item.standing == Standing::NotProvenOurs {
+        return format!(
+            "left in place: {} {}; found, not proven ours (another installation or other software)",
+            item.kind,
+            object_text(key)
+        );
+    }
     let name = match key {
         ObjectKey::Service { name } => name.clone(),
         other => format!("{other:?}"),
@@ -1076,7 +1267,7 @@ async fn left_in_place(item: &LeftInPlace, observer: &dyn SystemObserver) -> Str
             Err(_) => "unknown (query timed out)".into(),
         },
     };
-    if item.preexisting {
+    if item.standing == Standing::PreexistingDriver {
         format!(
             "left in place: pre-existing shared driver service {name} image {image}; it belongs to other software"
         )
@@ -1096,9 +1287,12 @@ const IMAGE_LOOKUP_DEADLINE: std::time::Duration = std::time::Duration::from_sec
 /// services (Product scope): we never delete one, so a candidate (ruling
 /// topic#40 msg#1279) and a conflict, a driver that already existed or
 /// belongs to other software (msg#1453), are listed and their records
-/// closed. Any other candidate, any other conflict, any other open record,
-/// an unclosed generation or a failed sweep still blocks, so ownership data
-/// stays for a retry.
+/// closed. Outside a purge only what this ledger owns or can prove is judged
+/// (the ES ownership rule, topic#51 msg#2302): a swept object
+/// [`not_proven_ours`] is listed and left in place, and stays in the Reclaim
+/// Report for an administrator. Any other candidate, any other conflict, any
+/// other open record, an unclosed generation or a failed sweep still blocks,
+/// so ownership data stays for a retry.
 fn reclaim_outcome(
     report: &ReclaimReport,
     open: &[Effect],
@@ -1108,46 +1302,105 @@ fn reclaim_outcome(
     let (shared, candidates): (Vec<_>, Vec<_>) = report.candidates.iter().partition(|c| {
         purge && (shared_driver(c.kind, c.scope.as_ref()) || swept_shared_driver(c))
     });
+    let (unproven, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|c| {
+        if purge {
+            swept_magic_dns(c)
+        } else {
+            not_proven_ours(c)
+        }
+    });
     let (preexisting, conflicts): (Vec<_>, Vec<_>) = report.conflicts.iter().partition(|c| {
         purge
             && record(&c.effect).is_some_and(|e| {
                 e.state == EffectState::Conflict && shared_driver(e.kind, Some(&e.scope))
             })
     });
-    let open_blocking = open.iter().any(|e| {
+    let open_blocking = open.iter().filter(|e| {
         !(purge
             && matches!(e.state, EffectState::Candidate | EffectState::Conflict)
             && shared_driver(e.kind, Some(&e.scope)))
     });
-    ensure!(
-        !open_blocking
-            && candidates.is_empty()
-            && conflicts.is_empty()
-            && report
+    // Each blocker, one line each, in the style of "left in place" (an
+    // administrator running the CLI sees why, msg#2306).
+    use cleanup_result::{Cause, CauseClass, ReclaimIncomplete};
+    let blocking: Vec<Cause> = open_blocking
+        .map(|e| {
+            Cause::new(
+                CauseClass::OpenRecord,
+                format!(
+                    "open record {} {} {} ({:?})",
+                    e.id.0,
+                    e.kind,
+                    object_text(&e.key),
+                    e.state
+                ),
+            )
+        })
+        .chain(candidates.iter().map(|c| {
+            Cause::new(
+                CauseClass::Candidate,
+                format!(
+                    "candidate {} {}; {}",
+                    c.kind,
+                    object_text(&c.key),
+                    source_text(&c.source)
+                ),
+            )
+        }))
+        .chain(conflicts.iter().map(|c| {
+            Cause::new(
+                CauseClass::Conflict,
+                format!(
+                    "conflict {} {}; the name now belongs to another object (record {})",
+                    c.kind,
+                    object_text(&c.key),
+                    c.effect.0
+                ),
+            )
+        }))
+        .chain(
+            report
                 .generations
                 .iter()
-                .all(|item| item.outcome == GenerationOutcome::Closed)
-            && !report
+                .filter(|g| g.outcome != GenerationOutcome::Closed)
+                .map(|g| {
+                    Cause::new(
+                        CauseClass::Generation,
+                        format!(
+                            "generation {} epoch {} not closed ({:?})",
+                            g.instance.0, g.epoch.0, g.outcome
+                        ),
+                    )
+                }),
+        )
+        .chain(
+            report
                 .notes
                 .iter()
-                .any(|note| note.starts_with("sweep failed:")),
-        "reclaim incomplete; keeping ownership data for retry"
-    );
+                .filter(|note| note.starts_with("sweep failed:"))
+                .map(|note| Cause::sweep(note)),
+        )
+        .collect();
+    if !blocking.is_empty() {
+        return Err(ReclaimIncomplete { blockers: blocking }.into());
+    }
     let mut left: Vec<LeftInPlace> = preexisting
         .iter()
         .map(|c| LeftInPlace {
             record: Some(c.id.clone()),
+            kind: c.kind,
             key: c.key.clone(),
             observation: record(&c.effect).and_then(|e| e.observation.clone()),
-            preexisting: true,
+            standing: Standing::PreexistingDriver,
         })
         .collect();
     for c in shared {
         let item = LeftInPlace {
             record: matches!(c.source, CandidateSource::PlannedRecord { .. }).then(|| c.id.clone()),
+            kind: c.kind,
             key: c.key.clone(),
             observation: c.observation.clone(),
-            preexisting: false,
+            standing: Standing::SharedDriver,
         };
         // A swept driver that a record already names is told once (service
         // names are case-insensitive).
@@ -1157,6 +1410,14 @@ fn reclaim_outcome(
         }
         left.push(item);
     }
+    // No record: nothing is closed; the next sweep finds them again.
+    left.extend(unproven.into_iter().map(|c| LeftInPlace {
+        record: None,
+        kind: c.kind,
+        key: c.key.clone(),
+        observation: c.observation.clone(),
+        standing: Standing::NotProvenOurs,
+    }));
     Ok(left)
 }
 
@@ -1192,7 +1453,27 @@ fn print_report(report: &ReclaimReport) {
     for note in &report.notes {
         println!("  {note}");
     }
+    #[cfg(windows)]
+    if let Some(fallback) = etd_sysfx_os::windows::firewall_fallback_active() {
+        println!("  {}", firewall_fallback_note(&fallback));
+    }
 }
+
+/// What a reclaim says when firewall rules went through the PowerShell
+/// fallback (doc#27 section 8): which shell, and why not the native path.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_fallback_note(fallback: &str) -> String {
+    format!("Firewall rules were handled through PowerShell on this Windows version: {fallback}")
+}
+
+/// What the PowerShell fallback means, for whoever reads doctor (doc#27
+/// section 5.3, human ruling msg#2390; the full text, and why the elevated
+/// session host does not use it, is in etd-sysfx-os/docs/platforms.md).
+#[cfg_attr(not(windows), allow(dead_code))]
+const FIREWALL_FALLBACK_RISK: &str = "  Windows Firewall rules are listed and removed through PowerShell on this Windows \
+     version, in the system service only. PowerShell then runs as SYSTEM: whoever can change \
+     PowerShell's own files or the machine-wide settings it reads, which takes an \
+     administrator, decides what it does.";
 
 pub async fn reclaim(mode: HostMode, _all: bool, purge: bool, all_users: bool) -> Result<()> {
     ensure!(
@@ -1537,51 +1818,170 @@ pub async fn remove_core(mode: HostMode, version: &str) -> Result<()> {
     resources.close().await
 }
 
+#[cfg(test)]
+mod firewall_text_tests {
+    use super::*;
+
+    #[test]
+    fn a_firewall_error_names_its_cause_and_build() {
+        assert_eq!(
+            firewall_cause("fw_unavailable build=26300: the rules cannot be read"),
+            Some(("fw_unavailable", Some("26300")))
+        );
+        // As a sweep reports it, behind other words.
+        assert_eq!(
+            firewall_cause(
+                "Windows sweep class firewall failed: Windows error -1: fw_rule_damaged \
+                 rule=\"EasyTier build=7\": status"
+            ),
+            Some(("fw_rule_damaged", None))
+        );
+        assert_eq!(
+            firewall_cause("fw_timeout: a firewall call exceeded 10s"),
+            Some(("fw_timeout", None))
+        );
+        for none in ["", "FWOpenPolicyStore failed", "fw_Bad: x", "fw_1: x"] {
+            assert_eq!(firewall_cause(none), None, "{none}");
+        }
+    }
+
+    /// doc#27 section 8: what a refused launch says.
+    #[test]
+    fn a_refused_launch_says_what_the_user_can_do() {
+        assert_eq!(
+            firewall_refusal("fw_unavailable build=26300: T=400 X=90"),
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version (build 26300), so it wasn't started."
+        );
+        assert_eq!(
+            firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
+            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+             this Windows version, so it wasn't started."
+        );
+        assert_eq!(
+            firewall_refusal("fw_powershell_failed build=26300: the shell ended (exit 1)"),
+            "Firewall rules couldn't be managed through PowerShell: the shell ended (exit 1)"
+        );
+        assert_eq!(
+            firewall_refusal("fw_service_stopped: FWOpenPolicyStore failed (status 1722)"),
+            "The Windows Defender Firewall service isn't running, so this network's firewall \
+             rules can't be managed. Start that service and try again."
+        );
+        assert_eq!(
+            firewall_refusal("fw_check_interrupted build=26300: the check did not finish"),
+            "The check of Windows Firewall was interrupted. Try again."
+        );
+        assert_eq!(
+            firewall_refusal("fw_timeout: a firewall call exceeded 20s"),
+            "Windows Firewall didn't answer in time. Try again."
+        );
+        // The PowerShell fallback: what happened, in plain words.
+        assert_eq!(
+            firewall_refusal(
+                "fw_timeout: the time for this firewall operation was used up; nothing more was asked of PowerShell"
+            ),
+            "PowerShell didn't finish managing firewall rules in time, so it isn't known whether \
+             they were changed. Try again; the next attempt checks again."
+        );
+        assert_eq!(
+            firewall_refusal(
+                "fw_powershell_failed rule=\"EasyTier a: b\": the host ended PowerShell while this firewall operation ran; nothing more was asked of it"
+            ),
+            "PowerShell was stopped while it was managing firewall rules, so it isn't known \
+             whether they were changed. Try again."
+        );
+        assert_eq!(
+            firewall_refusal(
+                r"fw_powershell_failed: C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write"
+            ),
+            "PowerShell wasn't used to manage firewall rules because it failed EasyTier's safety \
+             check of its files: C:\\Program Files\\PowerShell\\7 is not protected from \
+             non-administrators: Users may write."
+        );
+        assert_eq!(
+            firewall_details(
+                "fw_rule_changed rule=\"x: y\": name differs\nmore",
+                "fw_rule_changed"
+            ),
+            Some("name differs")
+        );
+        // No technical detail in any of them.
+        for message in [
+            "fw_unavailable build=26300: status 0xc0000005",
+            "fw_service_stopped: status 1722",
+            "fw_check_interrupted build=1: status 0x1",
+            "fw_timeout: 10s",
+        ] {
+            let text = firewall_refusal(message);
+            assert!(!text.contains("status") && !text.contains("fw_"), "{text}");
+        }
+        // An unknown cause is shown as it is.
+        assert_eq!(
+            firewall_refusal("the firewall thread is shut down"),
+            "the firewall thread is shut down"
+        );
+    }
+}
+
 #[cfg(all(test, windows))]
 mod doctor_tests {
     use super::*;
-    use etd_sysfx_os::{OsError, windows::FIREWALL_UNSUPPORTED_BUILD};
+    use etd_sysfx_os::OsError;
 
     #[test]
     fn the_firewall_cleanup_line_says_how_the_build_was_accepted_or_why_not() {
-        let unsupported = |reason: &str| {
+        let failed = |message: &str| {
             Err(OsError::Os {
-                code: 50,
-                message: format!("{FIREWALL_UNSUPPORTED_BUILD}: {reason}"),
+                code: -1,
+                message: message.into(),
             })
         };
         assert_eq!(
-            firewall_cleanup_line(Ok("listed"), false),
+            firewall_cleanup_line(Ok("listed".into())),
             "Firewall cleanup: supported (listed)"
         );
         assert_eq!(
-            firewall_cleanup_line(Ok("self-checked"), true),
-            "Firewall cleanup: supported (self-checked)"
+            firewall_cleanup_line(Ok("self-checked: T=412 X=0 U=410 R=410 C=398 A=398".into())),
+            "Firewall cleanup: supported (self-checked: T=412 X=0 U=410 R=410 C=398 A=398)"
         );
+        // The fallback is named with its shell and its reason, and the risk
+        // follows on a line of its own.
+        let fallback = r"PowerShell fallback (pwsh 7.5.2, C:\Program Files\PowerShell\pwsh.exe): the firewall rules of this Windows build cannot be read reliably: too few";
+        let line = firewall_cleanup_line(Ok(fallback.into()));
+        let mut lines = line.lines();
         assert_eq!(
-            firewall_cleanup_line(unsupported("6.1.7601"), false),
-            "Firewall cleanup: not supported on this Windows build: 6.1.7601"
+            lines.next(),
+            Some(format!("Firewall cleanup: {fallback}").as_str())
         );
-        let failed = "10.0.19045 is not listed and its self-check failed: FWOpenPolicyStore";
-        assert_eq!(
-            firewall_cleanup_line(unsupported(failed), true),
-            format!("Firewall cleanup: not supported on this Windows build: {failed}")
-        );
-        assert!(firewall_cleanup_line(unsupported(failed), false).ends_with(
-            "(doctor ran without administrator rights; run it elevated for the host's answer)"
-        ));
-        let other = firewall_cleanup_line(
-            Err(OsError::Os {
-                code: 1460,
-                message: "firewall call timed out".into(),
-            }),
-            true,
-        );
+        let risk = lines.next().unwrap();
         assert!(
-            other.starts_with("Firewall cleanup: undetermined: "),
-            "{other}"
+            risk.starts_with("  ") && risk.contains("runs as SYSTEM"),
+            "{risk}"
         );
-        assert!(other.contains("firewall call timed out"), "{other}");
+        assert_eq!(lines.next(), None);
+        assert_eq!(
+            firewall_fallback_note(fallback),
+            format!(
+                "Firewall rules were handled through PowerShell on this Windows version: {fallback}"
+            )
+        );
+        let unreadable = "fw_unavailable build=26300: the rules read disagree with the registry";
+        assert_eq!(
+            firewall_cleanup_line(failed(unreadable)),
+            format!("Firewall cleanup: not available: {unreadable}")
+        );
+        // What may pass is undetermined, never "not available".
+        for passing in [
+            "fw_service_stopped: FWOpenPolicyStore failed (status 1722)",
+            "fw_check_interrupted build=26300: the check did not finish within 10 s",
+            "fw_timeout: a firewall call exceeded 20s; its outcome is indeterminate",
+            "the firewall thread is shut down",
+        ] {
+            assert_eq!(
+                firewall_cleanup_line(failed(passing)),
+                format!("Firewall cleanup: undetermined: {passing}")
+            );
+        }
     }
 }
 
@@ -1740,7 +2140,7 @@ mod reclaim_outcome_tests {
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].key, driver("wintun"));
         assert_eq!(left[0].record.as_deref(), Some("1"));
-        assert!(!left[0].preexisting);
+        assert_eq!(left[0].standing, Standing::SharedDriver);
     }
 
     /// An observer that only answers driver lookups, as told (`None`:
@@ -1780,9 +2180,14 @@ mod reclaim_outcome_tests {
     fn item(observation: Option<Observation>, preexisting: bool) -> LeftInPlace {
         LeftInPlace {
             record: Some("1".into()),
+            kind: EffectKind::Driver,
             key: driver("wintun"),
             observation,
-            preexisting,
+            standing: if preexisting {
+                Standing::PreexistingDriver
+            } else {
+                Standing::SharedDriver
+            },
         }
     }
 
@@ -1868,7 +2273,7 @@ mod reclaim_outcome_tests {
             Some("c7"),
             "closed through its conflict id"
         );
-        assert!(left[0].preexisting);
+        assert_eq!(left[0].standing, Standing::PreexistingDriver);
         let unused = Drivers(Some(Err(ObserveError::Os {
             code: 1,
             message: "not asked".into(),
@@ -1993,9 +2398,237 @@ mod reclaim_outcome_tests {
         let left = reclaim_outcome(&both, std::slice::from_ref(&held), true).unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].record.as_deref(), Some("c7"));
-        // Only the shared names, only in a purge.
+        // Only the shared names, in a purge.
         assert!(reclaim_outcome(&report(vec![swept("tap0901")]), &[], true).is_err());
-        assert!(reclaim_outcome(&report(vec![swept("wintun")]), &[], false).is_err());
+    }
+
+    fn swept_by(origin: etd_sysfx::FoundBy, kind: EffectKind, key: ObjectKey) -> Candidate {
+        Candidate {
+            id: format!("swept-{key:?}"),
+            kind,
+            key,
+            scope: None,
+            observation: None,
+            source: CandidateSource::Swept(origin),
+        }
+    }
+
+    fn magic_dns() -> ObjectKey {
+        ObjectKey::Registry {
+            key: r"HKLM\SOFTWARE\EasyTier\MagicDNS".into(),
+            value: None,
+        }
+    }
+
+    /// The smoke test's step 4 (topic#51 msg#2290): a session clean-up on a
+    /// machine with other software's wintun service and upstream EasyTier's
+    /// MagicDNS key. Outside a purge, what only our prefix or a shared name
+    /// points at is listed, left in place and does not block (msg#2302).
+    #[tokio::test]
+    async fn outside_a_purge_objects_not_proven_ours_are_listed_and_do_not_block() {
+        use etd_sysfx::FoundBy;
+        let prefixed_rule = ObjectKey::Rule {
+            name: "EasyTier etd0a1b2c3d - Inbound".into(),
+            group: Some("EasyTier".into()),
+        };
+        let found = report(vec![
+            swept_by(FoundBy::PrefixOnly, EffectKind::Driver, driver("wintun")),
+            swept_by(
+                FoundBy::PrefixOnly,
+                EffectKind::WinMagicDnsRecovery,
+                magic_dns(),
+            ),
+            swept_by(
+                FoundBy::PrefixOnly,
+                EffectKind::WinFirewallRule,
+                prefixed_rule,
+            ),
+        ]);
+        let left = reclaim_outcome(&found, &[], false).unwrap();
+        assert_eq!(left.len(), 3);
+        assert!(
+            left.iter()
+                .all(|item| item.standing == Standing::NotProvenOurs && item.record.is_none())
+        );
+        let unused = Drivers(Some(Err(ObserveError::Os {
+            code: 1,
+            message: "not asked".into(),
+        })));
+        assert_eq!(
+            left_in_place(&left[0], &unused).await,
+            format!(
+                "left in place: {} service wintun; found, not proven ours (another installation or other software)",
+                EffectKind::Driver
+            )
+        );
+        let magic = left_in_place(&left[1], &unused).await;
+        assert!(
+            magic.contains(r"registry key HKLM\SOFTWARE\EasyTier\MagicDNS")
+                && magic.contains("not proven ours"),
+            "{magic}"
+        );
+
+        // A purge stays strict: a non-driver object found by prefix blocks.
+        assert!(reclaim_outcome(&found, &[], true).is_err());
+    }
+
+    #[test]
+    fn outside_a_purge_what_this_ledger_owns_or_can_prove_still_blocks() {
+        use etd_sysfx::FoundBy;
+        let instance = etd_contract::InstanceId::from("a");
+        let registry = ObjectKey::Registry {
+            key: r"HKLM\SYSTEM\x\{guid}".into(),
+            value: Some("v".into()),
+        };
+        // A name derived from this installation's key and repair index.
+        let derived = swept_by(
+            FoundBy::DerivedName { instance },
+            EffectKind::WinRegistryValue,
+            registry,
+        );
+        assert!(reclaim_outcome(&report(vec![derived]), &[], false).is_err());
+        // An exclusive-container object that could not be removed.
+        let fence = swept_by(
+            FoundBy::ExclusiveContainer,
+            EffectKind::WinFenceFilter,
+            ObjectKey::Service {
+                name: "filter".into(),
+            },
+        );
+        assert!(reclaim_outcome(&report(vec![fence]), &[], false).is_err());
+        // A program rule under this root's own kernel store.
+        let program_rule = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinProgramFirewallRule,
+            ObjectKey::Rule {
+                name: r"EasyTier C:\cores\x\easytier-core.exe (Inbound)".into(),
+                group: Some("EasyTier".into()),
+            },
+        );
+        assert!(reclaim_outcome(&report(vec![program_rule]), &[], false).is_err());
+        // A failed sweep.
+        let mut failed = report(Vec::new());
+        failed.notes.push("sweep failed: indeterminate".into());
+        assert!(reclaim_outcome(&failed, &[], false).is_err());
+    }
+
+    /// A purge (the MSI uninstall, a service install draining session
+    /// roots) on the smoke machine: upstream EasyTier's MagicDNS key, with no
+    /// record of ours, is listed and left in place like a swept shared
+    /// driver; a same-prefix interface (tier3's fixture tunnel) and our own
+    /// recorded MagicDNS key still block (topic#51 msg#2306).
+    #[test]
+    fn a_purge_leaves_an_unrecorded_magic_dns_key_but_not_a_prefixed_interface() {
+        use etd_sysfx::FoundBy;
+        let magic = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinMagicDnsRecovery,
+            magic_dns(),
+        );
+        let wintun = swept_by(FoundBy::PrefixOnly, EffectKind::Driver, driver("wintun"));
+        let left = reclaim_outcome(&report(vec![magic.clone(), wintun]), &[], true).unwrap();
+        assert_eq!(left.len(), 2);
+        let magic_left = left.iter().find(|item| item.key == magic_dns()).unwrap();
+        assert_eq!(magic_left.standing, Standing::NotProvenOurs);
+        assert_eq!(magic_left.record, None);
+
+        let tunnel = swept_by(
+            FoundBy::PrefixOnly,
+            EffectKind::WinTunAdapter,
+            ObjectKey::Interface {
+                name: Some("etd-fixture".into()),
+                guid: None,
+            },
+        );
+        let error = reclaim_outcome(&report(vec![magic, tunnel]), &[], true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("reclaim incomplete"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "blocking: candidate {} interface etd-fixture; found by the product prefix",
+                EffectKind::WinTunAdapter
+            )),
+            "{error}"
+        );
+        assert!(!error.contains("MagicDNS"), "{error}");
+
+        // Our own MagicDNS record, present without its identity.
+        let scope = EffectScope::Instance {
+            instance: etd_contract::InstanceId::from("a"),
+            epoch: etd_sysfx::Epoch(1),
+        };
+        let ours = candidate(
+            "9",
+            EffectKind::WinMagicDnsRecovery,
+            magic_dns(),
+            scope.clone(),
+        );
+        let held = record("9", EffectKind::WinMagicDnsRecovery, magic_dns(), scope);
+        let error = reclaim_outcome(&report(vec![ours]), &[held], true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(
+                r"blocking: open record 9 {} registry key HKLM\SOFTWARE\EasyTier\MagicDNS (Candidate)",
+                EffectKind::WinMagicDnsRecovery
+            )) && error.contains(&format!(
+                r"blocking: candidate {} registry key HKLM\SOFTWARE\EasyTier\MagicDNS; recorded as 9",
+                EffectKind::WinMagicDnsRecovery
+            )),
+            "{error}"
+        );
+    }
+
+    /// A failed reclaim names every blocker, one line each.
+    #[test]
+    fn a_failed_reclaim_names_each_blocker() {
+        let mut blocked = report(vec![swept_by(
+            etd_sysfx::FoundBy::ExclusiveContainer,
+            EffectKind::WinFenceFilter,
+            ObjectKey::Service {
+                name: "filter".into(),
+            },
+        )]);
+        blocked.conflicts.push(Conflict {
+            id: "c3".into(),
+            effect: EffectId("3".into()),
+            kind: EffectKind::WinFirewallRule,
+            key: ObjectKey::Rule {
+                name: "EasyTier etd0a1b2c3d - Inbound".into(),
+                group: None,
+            },
+            expected: None,
+            found: None,
+        });
+        blocked.generations.push(etd_sysfx::GenerationReport {
+            instance: etd_contract::InstanceId::from("a"),
+            epoch: etd_sysfx::Epoch(4),
+            outcome: GenerationOutcome::Pending,
+            residues: Vec::new(),
+        });
+        blocked.notes.push("sweep failed: indeterminate".into());
+        let error = reclaim_outcome(&blocked, &[], false)
+            .unwrap_err()
+            .to_string();
+        let lines: Vec<&str> = error.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "reclaim incomplete; keeping ownership data for retry",
+                &format!(
+                    "  blocking: candidate {} service filter; in this product's own container, not removed",
+                    EffectKind::WinFenceFilter
+                ),
+                &format!(
+                    "  blocking: conflict {} firewall rule EasyTier etd0a1b2c3d - Inbound; the name now belongs to another object (record 3)",
+                    EffectKind::WinFirewallRule
+                ),
+                "  blocking: generation a epoch 4 not closed (Pending)",
+                "  blocking: sweep failed: indeterminate",
+            ],
+            "{error}"
+        );
     }
 }
 

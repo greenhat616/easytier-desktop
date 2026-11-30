@@ -11,7 +11,11 @@ mod net;
 mod reg;
 mod scm;
 
-pub(super) use fw::{SHUTDOWN_WAIT, UNSUPPORTED_BUILD, quiesce, shutdown};
+pub(super) use fw::{
+    FALLBACK_PREFIX, SHUTDOWN_WAIT,
+    check::{child as firewall_selfcheck_child, note_starter},
+    fallback_active as firewall_fallback_active, quiesce, shutdown,
+};
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row
 /// instead of failing the whole query.
@@ -31,16 +35,23 @@ fn setting(request: &Value, key: &str) -> Result<SettingValue, WinError> {
 
 /// One management request, answered with the rows the worker printed.
 pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
+    // CI fixtures: a request that names a shell goes through the fallback.
+    #[cfg(feature = "ci-test-fixtures")]
+    if request.get("shell").is_some() {
+        return fw::ci_fallback(request);
+    }
     let sweep = Sweep(request["sweep"].as_bool() == Some(true));
     let one = |v: Value| Ok(vec![v]);
     match field(request, "op")? {
-        "firewall" => fw::rows(
-            request["name"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned),
-            sweep,
-        ),
+        "firewall" => {
+            let text = |key: &str| {
+                request[key]
+                    .as_str()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            };
+            fw::rows(text("name"), text("recorded"))
+        }
         "nrpt" => reg::nrpt(sweep),
         "profiles" => reg::profiles(sweep),
         "registry_rows" => reg::interface_values(sweep),
@@ -83,10 +94,11 @@ pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
     }
 }
 
-/// Whether this Windows build is one firewall cleanup supports.
-/// How it was accepted: "listed" or "self-checked".
-pub(super) fn firewall_supported() -> Result<&'static str, WinError> {
-    fw::supported().map(fw::Acceptance::as_str)
+/// Whether firewall cleanup is available on this Windows build, and how the
+/// build was accepted: "listed", "self-checked: " and the counts, or
+/// [`FALLBACK_PREFIX`], the shell and why the native path is not used.
+pub(super) fn firewall_supported() -> Result<String, WinError> {
+    fw::supported().map(|acceptance| acceptance.to_string())
 }
 
 /// Host start: decide firewall support (and self-check an unlisted build)

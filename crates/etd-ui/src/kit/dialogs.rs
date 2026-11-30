@@ -2,6 +2,8 @@
 //! Values come from ContentDialog_themeresources, FlyoutPresenter_themeresources
 //! and TeachingTip_themeresources in microsoft-ui-xaml, cited where used.
 
+use crate::i18n::t;
+
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -16,12 +18,12 @@ use gpui_kit::{
     deferred, div, point, px, rgba,
 };
 
-use crate::theme;
-use crate::views::controls::{
+use crate::kit::controls::{
     DismissHandler, flyout_keys, flyout_surface, light_dismiss_layer, popup_focus,
 };
-use crate::views::motion::{PopupKind, PopupMotion};
-use crate::views::ui::{BtnStyle, action_button, keyboard_focus};
+use crate::kit::motion::{PopupKind, PopupMotion};
+use crate::kit::ui::{BtnStyle, action_button, keyboard_focus};
+use crate::theme;
 
 /// Which ContentDialog button the user chose.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,7 +216,7 @@ impl RenderOnce for ContentDialog {
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_semibold()
-                            .child(crate::views::pseudo::t(self.title)),
+                            .child(self.title),
                     )
                     .child(
                         div()
@@ -355,7 +357,7 @@ pub fn teaching_tip(
         .id(close_id.clone())
         .test_support()
         .role(Role::Button)
-        .aria_label(SharedString::from("Close"))
+        .aria_label(SharedString::from(t!("control.close")))
         .size(px(40.))
         .rounded(px(4.))
         .flex()
@@ -441,7 +443,7 @@ pub fn teaching_tip(
                 .me(px(28.), cx)
                 .flex()
                 .flex_col()
-                .child(div().font_semibold().child(crate::views::pseudo::t(title)))
+                .child(div().font_semibold().child(title))
                 .child(div().child(subtitle)),
         )
         .children(action.map(|a| div().mt(px(12.)).child(a)));

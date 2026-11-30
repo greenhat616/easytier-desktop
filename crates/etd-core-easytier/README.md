@@ -37,6 +37,12 @@ crates and this adapter serve both.
 
 ### Identify and profiles
 
+The two exact 2.7.1 profiles expose the verified contract 1.1 configuration
+rows. Static IPv6, manual routes, mapped listeners, UPnP, TCP/symmetric
+hole-punching controls and port whitelists remain unadvertised pending runner
+proof of their effects. The adapter refuses any active unadvertised row instead
+of rendering it as an older default. No UI controls are enabled by this change.
+
 `identify` runs the binary with `--version` from its bundle directory, with an empty
 environment and a fixed system `PATH`, a 10 s timeout and a 4 KiB output limit, and
 parses forms such as `easytier-core 2.7.1-c97f36b8-20261124`,

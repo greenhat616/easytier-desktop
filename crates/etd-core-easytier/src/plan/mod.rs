@@ -55,6 +55,8 @@ pub fn plan_launch(ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
 pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, CoreError> {
     let inputs = &ctx.inputs;
     let profile = resolve_profile(ctx)?;
+    let mut features = classify::configuration(&inputs.spec, profile);
+    classify::enforce(&features)?;
     check_guard(
         inputs.privilege,
         inputs.guard,
@@ -70,7 +72,7 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
     }
 
     let settings = spec::Settings::from_spec(&inputs.spec)?;
-    let features = classify::classify(&settings, platform, inputs.privilege);
+    features.extend(classify::classify(&settings, platform, inputs.privilege));
     classify::enforce(&features)?;
     if !settings.no_tun && settings.ipv4 == spec::Ipv4Mode::None {
         // Upstream creates the TUN only once it has an address
@@ -87,6 +89,7 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
         &inputs.runtime_dir,
         inputs.management,
         inputs.guard,
+        !etd_contract::configuration_secrets(&inputs.spec).is_empty(),
     );
     let config = PlannedFile {
         path: inputs.runtime_dir.join(command::CONFIG_FILE),

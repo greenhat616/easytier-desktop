@@ -62,6 +62,12 @@ impl Fixture {
         Self::with_allow_list_sink(None).await
     }
     pub async fn with_allow_list_sink(sink: Option<Arc<dyn AllowListSink>>) -> Self {
+        Self::with_core_store(sink, Arc::new(FakeCoreStore::default())).await
+    }
+    pub async fn with_core_store(
+        sink: Option<Arc<dyn AllowListSink>>,
+        store: Arc<FakeCoreStore>,
+    ) -> Self {
         let ledger = Arc::new(MemoryLedger::default());
         ledger
             .commit(
@@ -96,7 +102,6 @@ impl Fixture {
             },
         );
         let capabilities = vec![capability::INSTANCES.into(), capability::RECLAIM.into()];
-        let store = Arc::new(FakeCoreStore::default());
         let service = if let Some(sink) = sink {
             ContractService::with_allow_list_sink(
                 HostMode::Service,

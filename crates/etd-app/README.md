@@ -140,6 +140,12 @@ server fields, and reject oversized payloads, unsupported endpoints, userinfo,
 and room names longer than 256 Unicode characters or containing control or bidi
 formatting characters.
 
+Contract 1.1 profiles keep the full non-secret configuration and use schema
+version 2 only if an extended row is active. Secure-mode sources and managed
+credential metadata survive a round trip; public/private keys and credential
+secrets never enter the profile library or the state store. A simple-mode edit
+declares the rows it carries through from the latest complete snapshot.
+
 ## Testing
 
 ```sh

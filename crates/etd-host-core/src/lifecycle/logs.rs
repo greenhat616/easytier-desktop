@@ -1,12 +1,139 @@
 //! Bounded log buffers (kernel stdout / stderr per instance, host notices)
 //! with live following for `StreamLogs`.
 use crate::api::LogStream;
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
+};
 use etd_contract::LogLine;
 use futures_util::StreamExt;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
+use x25519_dalek::{PublicKey, StaticSecret};
+
+/// Values and their known kernel representations. It deliberately has no Debug.
+/// Keep patterns grouped by the generation, not by the number of secrets.
+#[derive(Clone, Default)]
+pub(crate) struct Secrets {
+    current: Vec<Vec<u8>>,
+    previous: Vec<Vec<u8>>,
+    pub(crate) key_material: bool,
+}
+
+impl Secrets {
+    pub(crate) fn remember(&mut self, spec: &etd_contract::NetworkSpec) {
+        let mut next = Vec::new();
+        if let Some(secret) = &spec.network_secret {
+            next.push(secret.as_bytes().to_vec());
+        }
+        let keys = etd_contract::configuration_secrets(spec);
+        self.key_material = !keys.is_empty();
+        for key in keys {
+            next.push(key.as_bytes().to_vec());
+            next.push(key.trim().as_bytes().to_vec());
+            for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+                if let Ok(bytes) = engine.decode(key.trim())
+                    && let Ok(raw) = <[u8; 32]>::try_from(bytes)
+                {
+                    key_patterns(&mut next, raw);
+                    // Applying this to a supplied public key as well is conservative:
+                    // the private/credential sources are all 32-byte X25519 material.
+                    key_patterns(
+                        &mut next,
+                        PublicKey::from(&StaticSecret::from(raw)).to_bytes(),
+                    );
+                    break;
+                }
+            }
+        }
+        for uri in spec
+            .peers
+            .iter()
+            .chain(&spec.listeners)
+            .chain(&spec.mapped_listeners)
+        {
+            if let Some((_, rest)) = uri.split_once("://") {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                if let Some((userinfo, _)) = authority.rsplit_once('@') {
+                    next.push(userinfo.as_bytes().to_vec());
+                    next.extend(userinfo.split(':').map(|part| part.as_bytes().to_vec()));
+                }
+            }
+        }
+        next.retain(|p| !p.is_empty());
+        next.sort();
+        next.dedup();
+        if next != self.current {
+            self.previous = std::mem::replace(&mut self.current, next);
+        }
+    }
+
+    pub(crate) fn patterns(&self) -> Vec<&[u8]> {
+        let mut all: Vec<_> = self
+            .current
+            .iter()
+            .chain(&self.previous)
+            .map(Vec::as_slice)
+            .collect();
+        // Match the longest representation before a shorter substring.
+        all.sort_by_key(|pattern| std::cmp::Reverse(pattern.len()));
+        all
+    }
+
+    pub(crate) fn redact(&self, text: &str) -> String {
+        String::from_utf8_lossy(&redact_bytes(text.as_bytes(), &self.patterns())).into_owned()
+    }
+
+    pub(crate) fn redact_query(&self, query: &mut etd_contract::v1::QueryResponse) {
+        use etd_contract::v1::query_response::Result;
+        let redact = |value: &mut String| *value = self.redact(value);
+        match &mut query.result {
+            Some(Result::Nodes(nodes)) => {
+                for node in &mut nodes.nodes {
+                    redact(&mut node.hostname);
+                    redact(&mut node.ipv4_cidr);
+                    redact(&mut node.ipv6_cidr);
+                    redact(&mut node.version);
+                    redact(&mut node.nat_type);
+                    node.tunnels.iter_mut().for_each(redact);
+                }
+            }
+            Some(Result::Routes(routes)) => {
+                for route in &mut routes.routes {
+                    redact(&mut route.hostname);
+                    redact(&mut route.ipv4_cidr);
+                    route.proxy_cidrs.iter_mut().for_each(redact);
+                }
+            }
+            Some(Result::Traffic(_)) | None => {}
+        }
+    }
+}
+
+fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
+    patterns.push(raw.to_vec());
+    patterns.push(String::from_utf8_lossy(&raw).into_owned().into_bytes());
+    for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+        patterns.push(engine.encode(raw).into_bytes());
+    }
+    patterns.push(
+        raw.iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            .into_bytes(),
+    );
+    patterns.push(
+        raw.iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<String>()
+            .into_bytes(),
+    );
+    patterns.push(format!("{raw:?}").into_bytes());
+    patterns.push(format!("{raw:x?}").into_bytes());
+    patterns.push(format!("{raw:X?}").into_bytes());
+}
 
 pub(crate) struct LogBook {
     capacity: usize,
@@ -74,7 +201,7 @@ pub(crate) struct LineBuffer {
 
 impl LineBuffer {
     /// Complete lines of `bytes` together with what came before, redacted.
-    pub(crate) fn push(&mut self, bytes: &[u8], secrets: &[String]) -> Vec<String> {
+    pub(crate) fn push(&mut self, bytes: &[u8], secrets: &[impl AsRef<[u8]>]) -> Vec<String> {
         self.partial.extend_from_slice(bytes);
         let mut lines = Vec::new();
         while let Some(end) = self.partial.iter().position(|b| *b == b'\n') {
@@ -85,7 +212,7 @@ impl LineBuffer {
             self.partial = redact_bytes(&self.partial, secrets);
             let keep = secrets
                 .iter()
-                .map(|s| s.len())
+                .map(|s| s.as_ref().len())
                 .max()
                 .unwrap_or(0)
                 .saturating_sub(1);
@@ -101,12 +228,12 @@ impl LineBuffer {
     }
 
     /// What is left once the stream ended, redacted.
-    pub(crate) fn finish(&mut self, secrets: &[String]) -> Option<String> {
+    pub(crate) fn finish(&mut self, secrets: &[impl AsRef<[u8]>]) -> Option<String> {
         text(&std::mem::take(&mut self.partial), secrets)
     }
 }
 
-fn text(bytes: &[u8], secrets: &[String]) -> Option<String> {
+fn text(bytes: &[u8], secrets: &[impl AsRef<[u8]>]) -> Option<String> {
     let s = String::from_utf8_lossy(&redact_bytes(bytes, secrets)).into_owned();
     let s = s.trim_end_matches('\r');
     (!s.is_empty()).then(|| s.to_string())
@@ -115,13 +242,9 @@ fn text(bytes: &[u8], secrets: &[String]) -> Option<String> {
 const REDACTED: &str = "<redacted>";
 
 /// Every exact occurrence of a secret replaced.
-fn redact_bytes(bytes: &[u8], secrets: &[String]) -> Vec<u8> {
+fn redact_bytes(bytes: &[u8], secrets: &[impl AsRef<[u8]>]) -> Vec<u8> {
     let mut out = bytes.to_vec();
-    for s in secrets
-        .iter()
-        .map(String::as_bytes)
-        .filter(|s| !s.is_empty())
-    {
+    for s in secrets.iter().map(AsRef::as_ref).filter(|s| !s.is_empty()) {
         if !out.windows(s.len()).any(|w| w == s) {
             continue;
         }
@@ -142,18 +265,44 @@ fn redact_bytes(bytes: &[u8], secrets: &[String]) -> Vec<u8> {
 }
 
 /// Every exact occurrence of a secret replaced.
-pub(crate) fn redact(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_string();
-    for s in secrets.iter().filter(|s| !s.is_empty()) {
-        if out.contains(s.as_str()) {
-            out = out.replace(s.as_str(), REDACTED);
-        }
-    }
-    out
+#[cfg(test)]
+fn redact(text: &str, secrets: &[String]) -> String {
+    String::from_utf8_lossy(&redact_bytes(text.as_bytes(), secrets)).into_owned()
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_key_representations_and_derived_public_are_redacted() {
+        use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
+        // In-memory synthetic input, not a configured network key or fixture.
+        let raw = std::array::from_fn(|i| (i + 37) as u8);
+        let spec = etd_contract::NetworkSpec {
+            secure_mode: Some(SecureMode {
+                key_source: Some(KeySource::OwnKeys(OwnKeys {
+                    private_key: Some(STANDARD.encode(raw)),
+                    ..Default::default()
+                })),
+            }),
+            ..Default::default()
+        };
+        let mut secrets = Secrets::default();
+        secrets.remember(&spec);
+        assert!(secrets.key_material);
+        let mut representations = Vec::new();
+        key_patterns(&mut representations, raw);
+        key_patterns(
+            &mut representations,
+            PublicKey::from(&StaticSecret::from(raw)).to_bytes(),
+        );
+        for repr in representations {
+            let mut line = Vec::from(b"prefix ");
+            line.extend(repr);
+            line.extend(b" suffix");
+            assert!(redact_bytes(&line, &secrets.patterns()) == b"prefix <redacted> suffix");
+        }
+    }
 
     #[test]
     fn lines_span_chunks_and_secrets_are_redacted() {

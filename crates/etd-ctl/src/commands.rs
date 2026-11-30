@@ -139,7 +139,7 @@ async fn connected(client: &GrpcHostClient, wait: Duration) -> Result<Negotiated
     }
 }
 
-fn read_spec(args: &ApplyArgs) -> Result<etd_contract::NetworkSpec, CtlError> {
+fn read_spec(args: &ApplyArgs) -> Result<spec::ParsedSpec, CtlError> {
     // A generated instance id would make the replay a different request.
     if args.replay.request_id.is_some() && args.instance.is_none() {
         return Err(CtlError::Input(
@@ -156,7 +156,7 @@ fn read_spec(args: &ApplyArgs) -> Result<etd_contract::NetworkSpec, CtlError> {
     };
     let text = text.map_err(|error| CtlError::Input(format!("cannot read {name}: {error}")))?;
     // Editors on Windows like to start UTF-8 files with a byte order mark.
-    spec::parse(text.strip_prefix('\u{feff}').unwrap_or(&text))
+    spec::parse_with_capabilities(text.strip_prefix('\u{feff}').unwrap_or(&text))
         .map_err(|error| CtlError::Input(format!("{name}: {error}")))
 }
 
@@ -227,11 +227,7 @@ impl Ctl {
         ))
     }
 
-    async fn apply(
-        &self,
-        args: ApplyArgs,
-        spec: etd_contract::NetworkSpec,
-    ) -> Result<(), CtlError> {
+    async fn apply(&self, args: ApplyArgs, parsed: spec::ParsedSpec) -> Result<(), CtlError> {
         let desired = match (args.start, args.stop) {
             (true, _) => Desired::Running,
             (_, true) => Desired::Stopped,
@@ -239,21 +235,33 @@ impl Ctl {
         };
         let instance_id = args.instance.unwrap_or_else(|| new_request_id().0);
         let flag = format!("--instance {instance_id}");
-        let secret = spec.network_secret.clone().unwrap_or_default();
+        let spec = parsed.spec;
+        let secrets: Vec<String> = spec
+            .network_secret
+            .iter()
+            .map(String::as_str)
+            .chain(etd_contract::configuration_secrets(&spec))
+            .filter(|secret| !secret.is_empty())
+            .map(str::to_owned)
+            .collect();
         let header = self.header(args.replay).await?;
         let request = ApplyRequest {
             header: Some(header.clone()),
             instance_id: instance_id.clone(),
             spec: Some(spec),
             desired: desired as i32,
-            understood_config_capabilities: Vec::new(),
+            understood_config_capabilities: parsed.understood,
         };
         let receipt = self
             .mutate(&header, &instance_id, Some(&flag), || {
                 self.client.apply(request.clone())
             })
             .await
-            .map_err(|error| error.scrubbed(&secret))?;
+            .map_err(|error| {
+                secrets
+                    .iter()
+                    .fold(error, |error, secret| error.scrubbed(secret))
+            })?;
         output::receipt(&receipt, &instance_id, self.json)
     }
 

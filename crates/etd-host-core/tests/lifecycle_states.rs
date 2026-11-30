@@ -348,6 +348,87 @@ async fn kernel_output_never_carries_the_secret() {
 }
 
 #[tokio::test]
+async fn key_bearing_generation_never_retains_raw_output_or_derived_keys() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use etd_contract::{
+        capability,
+        v1::{OwnKeys, SecureMode, secure_mode::KeySource},
+    };
+    use futures_util::StreamExt;
+    use x25519_dalek::{PublicKey, StaticSecret};
+    let raw = std::array::from_fn(|i| (i * 3 + 7) as u8);
+    let private = STANDARD.encode(raw);
+    let public = STANDARD.encode(PublicKey::from(&StaticSecret::from(raw)).to_bytes());
+    let world = World::new();
+    world
+        .driver
+        .set_config_capabilities(&[capability::CONFIG_SECURE_MODE]);
+    world
+        .engine
+        .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {
+            events: vec![
+                ProcessEvent::Stdout(private.as_bytes()[..12].to_vec()),
+                ProcessEvent::Stdout(format!("{}\n", &private[12..]).into_bytes()),
+                ProcessEvent::Stderr(format!("{public}\n").into_bytes()),
+            ],
+            ..Default::default()
+        }));
+    let mut h = world.start();
+    h.wait_serving().await;
+    let mut spec = spec("net");
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: Some(private.clone()),
+            ..Default::default()
+        })),
+    });
+    h.apply("a", spec, Desired::Running).await;
+    h.wait_state("a", S::ReadyFull).await;
+    world
+        .driver
+        .push_event(etd_core_api::CoreEventKind::ListenerFailed {
+            url: "tcp://0.0.0.0:11010".into(),
+            message: format!("encoded public key {public}"),
+        });
+    h.clients(1).await;
+    h.idle(
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_secs(3),
+    )
+    .await;
+    let desired = h.snapshot().instances[0]
+        .desired
+        .as_ref()
+        .unwrap()
+        .spec
+        .clone()
+        .unwrap();
+    let Some(KeySource::OwnKeys(keys)) = desired.secure_mode.unwrap().key_source else {
+        panic!("secure row lost")
+    };
+    assert!(keys.private_key.is_none() && keys.public_key.is_none());
+    assert!(keys.private_key_set && keys.public_key_set);
+    h.set_desired("a", Desired::Stopped).await.unwrap();
+    h.wait_state("a", S::Stopped).await;
+    let lines: Vec<_> = h.logs("a").await.unwrap().collect().await;
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.text.contains(&private) && !line.text.contains(&public))
+    );
+    assert!(lines.iter().all(
+        |line| line.source != etd_contract::v1::LogSource::CoreStdout as i32
+            && line.source != etd_contract::v1::LogSource::CoreStderr as i32
+    ));
+    h.settle_sync();
+    assert!(
+        h.log
+            .iter()
+            .any(|event| format!("{:?}", event.payload).contains("encoded public key <redacted>"))
+    );
+}
+
+#[tokio::test]
 async fn applied_only_with_a_creation_credential() {
     let world = World::new();
     world.behave(KernelBehaviour {

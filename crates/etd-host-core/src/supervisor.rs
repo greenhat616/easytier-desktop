@@ -295,9 +295,8 @@ pub(crate) struct Supervisor {
     waiting: bool,
     shutdown: Option<oneshot::Sender<()>>,
     stopping_for_exit: bool,
-    /// Network secrets of the launched generations, redacted from every
-    /// kernel-derived text.
-    secrets: Vec<String>,
+    /// Secret representations of the two most recent launched generations.
+    secrets: logs::Secrets,
 }
 
 /// Wall-clock milliseconds of a monotonic instant.
@@ -534,7 +533,7 @@ impl Supervisor {
             waiting: false,
             shutdown: None,
             stopping_for_exit: false,
-            secrets: Vec::new(),
+            secrets: logs::Secrets::default(),
         };
         if let Some(state) = state {
             s.set_state(state, message);
@@ -586,7 +585,7 @@ impl Supervisor {
     }
 
     fn notice(&self, level: NoticeLevel, code: &str, message: impl Into<String>) {
-        let message = logs::redact(&message.into(), &self.secrets);
+        let message = self.secrets.redact(&message.into());
         self.report(Report::Notice(view::notice(
             level,
             code,
@@ -598,14 +597,7 @@ impl Supervisor {
     /// Remember a launched generation's network secret for redaction (the
     /// previous one too: its kernel may still be writing).
     fn remember_secret(&mut self, spec: &etd_contract::NetworkSpec) {
-        if let Some(s) = spec.network_secret.as_ref().filter(|s| !s.is_empty())
-            && !self.secrets.contains(s)
-        {
-            self.secrets.push(s.clone());
-            if self.secrets.len() > 2 {
-                self.secrets.remove(0);
-            }
-        }
+        self.secrets.remember(spec);
     }
 
     /// Move along an edge of the instance state machine and publish.
@@ -623,7 +615,7 @@ impl Supervisor {
             self.status.state_since_unix_ms = self.ctx.deps.clock.wall_now().as_millisecond();
         }
         self.status.set_state(to);
-        self.status.message = logs::redact(&message.into(), &self.secrets);
+        self.status.message = self.secrets.redact(&message.into());
         if !machine::is_live(to) {
             self.status.management = ManagementAccess::Unspecified as i32;
             if to != InstanceState::Backoff {
@@ -640,7 +632,7 @@ impl Supervisor {
         self.logs.push(LogLine {
             at_unix_ms: self.ctx.deps.clock.wall_now().as_millisecond(),
             source: source as i32,
-            text: logs::redact(&text, &self.secrets),
+            text: self.secrets.redact(&text),
             instance_id: self.id.to_string(),
             epoch: epoch.0,
         });
@@ -2161,10 +2153,10 @@ impl Supervisor {
         match result {
             Ok((session, info)) => {
                 if let Some(name) = info.interface_name {
-                    self.status.interface_name = name;
+                    self.status.interface_name = self.secrets.redact(&name);
                 }
                 if let Some(cidr) = info.ipv4_cidr {
-                    self.status.addresses = vec![cidr];
+                    self.status.addresses = vec![self.secrets.redact(&cidr)];
                 }
                 live.session = Some(session);
                 let presence = *self.presence.borrow();
@@ -2173,7 +2165,7 @@ impl Supervisor {
             }
             Err(e) => {
                 live.attach_after = self.now() + poller::SUBSCRIBED_INTERVAL;
-                tracing::debug!(instance = %self.id, error = %e, "management not ready");
+                tracing::debug!(instance = %self.id, error = %self.secrets.redact(&e.to_string()), "management not ready");
             }
         }
     }
@@ -2181,11 +2173,14 @@ impl Supervisor {
     fn on_core_event(&mut self, epoch: Epoch, kind: CoreEventKind) {
         match kind {
             CoreEventKind::InterfaceReady { name } => {
-                self.status.interface_name = name;
+                self.status.interface_name = self.secrets.redact(&name);
                 self.publish();
             }
             CoreEventKind::AddressChanged { ipv4_cidr } => {
-                self.status.addresses = ipv4_cidr.into_iter().collect();
+                self.status.addresses = ipv4_cidr
+                    .into_iter()
+                    .map(|cidr| self.secrets.redact(&cidr))
+                    .collect();
                 self.publish();
             }
             CoreEventKind::ListenerFailed { url, message } => self.notice(
@@ -2200,11 +2195,17 @@ impl Supervisor {
     /// Kernel output: complete lines only, so a secret split across chunks
     /// is redacted as a whole.
     fn output(&mut self, live: &mut Live, source: v1::LogSource, bytes: &[u8]) {
+        // Raw kernel output is not a stable structured interface. For a
+        // key-bearing generation, unknown encodings cannot be proved safe.
+        // The typed status, management data and host notices remain available.
+        if self.secrets.key_material {
+            return;
+        }
         let buffer = match source {
             v1::LogSource::CoreStderr => &mut live.stderr,
             _ => &mut live.stdout,
         };
-        for line in buffer.push(bytes, &self.secrets) {
+        for line in buffer.push(bytes, &self.secrets.patterns()) {
             self.log(source, live.epoch, line);
         }
     }
@@ -2225,8 +2226,14 @@ impl Supervisor {
             }
         }
         for (source, rest) in [
-            (v1::LogSource::CoreStdout, live.stdout.finish(&self.secrets)),
-            (v1::LogSource::CoreStderr, live.stderr.finish(&self.secrets)),
+            (
+                v1::LogSource::CoreStdout,
+                live.stdout.finish(&self.secrets.patterns()),
+            ),
+            (
+                v1::LogSource::CoreStderr,
+                live.stderr.finish(&self.secrets.patterns()),
+            ),
         ] {
             if let Some(line) = rest {
                 self.log(source, live.epoch, line);
@@ -2745,11 +2752,17 @@ impl Supervisor {
                     Some(session) => {
                         let id = self.id.clone();
                         let clock = self.ctx.deps.clock.clone();
+                        let secrets = self.secrets.clone();
                         tokio::spawn(async move {
                             let r = session.query(kind).await.map_err(|e| {
-                                error(ErrorCode::ManagementUnavailable, e.to_string(), id.as_str())
+                                error(
+                                    ErrorCode::ManagementUnavailable,
+                                    secrets.redact(&e.to_string()),
+                                    id.as_str(),
+                                )
                             });
                             let r = r.map(|mut q| {
+                                secrets.redact_query(&mut q);
                                 if q.at_unix_ms == 0 {
                                     q.at_unix_ms = clock.wall_now().as_millisecond();
                                 }

@@ -35,8 +35,13 @@ async fn assert_rejected(
         .await
         .unwrap_err();
     let detail = ErrorDetail::decode(error.details()).unwrap();
-    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
-    assert_eq!(detail.features, expected_features);
+    if expected_features.is_empty() {
+        assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+        assert!(detail.features.is_empty());
+    } else {
+        assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+        assert_eq!(detail.features, expected_features);
+    }
     // Even invalid, secret-shaped input is never reflected in the status.
     assert!(!detail.message.contains(synthetic_value));
     assert!(!String::from_utf8_lossy(error.details()).contains(synthetic_value));
@@ -116,8 +121,8 @@ async fn credential_join_is_rejected_before_planning() {
         },
         vec![],
         &[
-            capability::CONFIG_SECURE_MODE,
             capability::CONFIG_CREDENTIAL,
+            capability::CONFIG_SECURE_MODE,
         ],
         &synthetic,
     )
@@ -150,8 +155,238 @@ async fn marker_only_is_rejected_without_reflecting_unknown_names() {
     assert_rejected(
         NetworkSpec::default(),
         vec![capability::CONFIG_MANUAL_ROUTES.into(), synthetic.clone()],
-        &[capability::CONFIG_MANUAL_ROUTES],
+        &[],
         &synthetic,
     )
     .await;
+}
+
+#[tokio::test]
+async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilities() {
+    use etd_core_api::{AdapterProfile, CoreDescriptor};
+    use etd_host_core::core_store::{CoreUsage, VerifiedCore};
+    use etd_testkit::fakes::store::FakeCoreStore;
+    use std::sync::Arc;
+
+    let store = Arc::new(FakeCoreStore::new(
+        Some("profiled".into()),
+        vec![VerifiedCore {
+            binary: "fake".into(),
+            descriptor: CoreDescriptor {
+                version: "profiled".into(),
+                proto_revision: "fake".into(),
+            },
+            sha256: [3; 32],
+            usage: CoreUsage::Profiled(AdapterProfile {
+                id: "fake".into(),
+                deny_all_verified: false,
+            }),
+        }],
+    ));
+    store.set_config_capabilities("profiled", &[capability::CONFIG_STUN_SERVERS]);
+    let mut fixture = Fixture::with_core_store(None, store.clone()).await;
+    let welcome = fixture
+        .service
+        .handshake(request(
+            Hello {
+                major: etd_contract::VERSION_MAJOR,
+                minor: etd_contract::VERSION_MINOR,
+                ..Default::default()
+            },
+            Role::Control,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        welcome
+            .capabilities
+            .iter()
+            .any(|row| row == capability::CONFIG_STUN_SERVERS)
+    );
+    let cores = fixture
+        .service
+        .list_cores(request(ListCoresRequest {}, Role::Admin))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        cores.cores[0].config_capabilities,
+        [capability::CONFIG_STUN_SERVERS]
+    );
+    let plans = fixture.start_commands();
+    let mut body = ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: "create-extended".into(),
+            expected_revision: 1,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec {
+            stun_servers: Some(StringList::default()),
+            ..Default::default()
+        }),
+        desired: Desired::Stopped as i32,
+        understood_config_capabilities: vec![capability::CONFIG_STUN_SERVERS.into()],
+    };
+    let receipt = fixture
+        .service
+        .apply(request(body.clone(), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(plans.load(Ordering::SeqCst), 1);
+    body.understood_config_capabilities
+        .push(capability::CONFIG_STUN_SERVERS.into());
+    store.set_config_capabilities("profiled", &[]);
+    let replay = fixture
+        .service
+        .apply(request(body, Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replay, receipt);
+    let before = fixture.ledger.desired().await.unwrap();
+    let rejected = fixture
+        .service
+        .set_desired(request(
+            SetDesiredRequest {
+                header: Some(MutationHeader {
+                    request_id: "resume-extended".into(),
+                    expected_revision: before.0,
+                }),
+                instance_id: INSTANCE.into(),
+                desired: Desired::Running as i32,
+            },
+            Role::Control,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(code(rejected), ErrorCode::FeatureRejected);
+    let rejected = fixture
+        .service
+        .select_core(request(
+            SelectCoreRequest {
+                header: Some(MutationHeader {
+                    request_id: "select-incompatible".into(),
+                    expected_revision: before.0,
+                }),
+                version: "profiled".into(),
+            },
+            Role::Admin,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(code(rejected), ErrorCode::FeatureRejected);
+    assert_eq!(fixture.ledger.desired().await.unwrap(), before);
+    let mut clear = ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: "clear-extended".into(),
+            expected_revision: before.0,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec::default()),
+        desired: Desired::Stopped as i32,
+        ..Default::default()
+    };
+    let error = fixture
+        .service
+        .apply(request(clear.clone(), Role::Control))
+        .await
+        .unwrap_err();
+    assert_eq!(code(error), ErrorCode::FeatureRejected);
+    assert_eq!(fixture.ledger.desired().await.unwrap(), before);
+    clear.understood_config_capabilities = vec![capability::CONFIG_STUN_SERVERS.into()];
+    fixture
+        .service
+        .apply(request(clear, Role::Control))
+        .await
+        .unwrap();
+    let stored = fixture.ledger.desired().await.unwrap().1;
+    assert!(stored[0].spec.as_ref().unwrap().stun_servers.is_none());
+}
+
+#[tokio::test]
+async fn redacted_extended_edit_preserves_write_only_material() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use etd_core_api::{AdapterProfile, CoreDescriptor};
+    use etd_host_core::core_store::{CoreUsage, VerifiedCore};
+    use etd_testkit::fakes::store::FakeCoreStore;
+    use std::sync::Arc;
+    let store = Arc::new(FakeCoreStore::new(
+        Some("profiled".into()),
+        vec![VerifiedCore {
+            binary: "fake".into(),
+            descriptor: CoreDescriptor {
+                version: "profiled".into(),
+                proto_revision: "fake".into(),
+            },
+            sha256: [3; 32],
+            usage: CoreUsage::Profiled(AdapterProfile {
+                id: "fake".into(),
+                deny_all_verified: false,
+            }),
+        }],
+    ));
+    let rows = [
+        capability::CONFIG_SECURE_MODE,
+        capability::CONFIG_MANAGED_CREDENTIALS,
+    ];
+    store.set_config_capabilities("profiled", &rows);
+    let mut fixture = Fixture::with_core_store(None, store).await;
+    fixture.start_commands();
+    let spec = NetworkSpec {
+        network_name: "room".into(),
+        network_secret: Some(uuid::Uuid::new_v4().to_string()),
+        secure_mode: Some(SecureMode {
+            key_source: Some(secure_mode::KeySource::OwnKeys(OwnKeys {
+                private_key: Some(
+                    STANDARD.encode(std::array::from_fn::<_, 32, _>(|i| i as u8 + 1)),
+                ),
+                ..Default::default()
+            })),
+        }),
+        managed_credentials: Some(ManagedCredentials {
+            values: vec![ManagedCredential {
+                credential_id: "entry".into(),
+                credential_secret: Some(
+                    STANDARD.encode(std::array::from_fn::<_, 32, _>(|i| i as u8 + 32)),
+                ),
+                ..Default::default()
+            }],
+        }),
+        ..Default::default()
+    };
+    let apply = |request_id: &str, revision, spec| ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: request_id.into(),
+            expected_revision: revision,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(spec),
+        desired: Desired::Stopped as i32,
+        understood_config_capabilities: rows.iter().map(|row| (*row).into()).collect(),
+    };
+    let response = fixture
+        .service
+        .apply(request(apply("create", 1, spec.clone()), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut edit = spec.clone();
+    edit.network_secret = None;
+    edit.network_secret_set = true;
+    etd_contract::redact_config_secrets(&mut edit);
+    edit.hostname = "new-computer".into();
+    fixture
+        .service
+        .apply(request(
+            apply("edit", response.receipt.unwrap().revision, edit),
+            Role::Control,
+        ))
+        .await
+        .unwrap();
+    let (_, desired) = fixture.ledger.desired().await.unwrap();
+    let mut expected = spec;
+    expected.hostname = "new-computer".into();
+    assert!(desired[0].spec.as_ref() == Some(&expected));
 }

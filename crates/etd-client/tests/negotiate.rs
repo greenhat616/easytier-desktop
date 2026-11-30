@@ -106,6 +106,21 @@ async fn features_follow_the_capability_list_and_not_the_version() {
 }
 
 #[tokio::test]
+async fn active_config_is_not_sent_to_a_host_without_the_row() {
+    use etd_contract::v1::StringList;
+    let host = ScriptedHost::start();
+    host.set_capabilities(&[capability::INSTANCES]);
+    let client = connected(&host).await;
+    let mut request = apply("extended", 0);
+    request.spec.as_mut().unwrap().stun_servers = Some(StringList::default());
+    request.understood_config_capabilities = vec![capability::CONFIG_STUN_SERVERS.into()];
+    assert!(
+        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_STUN_SERVERS)
+    );
+    assert!(host.calls().iter().all(|call| call.method != "Apply"));
+}
+
+#[tokio::test]
 async fn each_capability_opens_exactly_its_own_calls() {
     let table: [(&str, &[&str]); 11] = [
         (

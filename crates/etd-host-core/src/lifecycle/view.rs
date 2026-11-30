@@ -208,6 +208,7 @@ pub fn redact_spec(mut spec: NetworkSpec) -> NetworkSpec {
         .as_deref()
         .is_some_and(|s| !s.is_empty());
     spec.network_secret = None;
+    etd_contract::redact_config_secrets(&mut spec);
     spec
 }
 

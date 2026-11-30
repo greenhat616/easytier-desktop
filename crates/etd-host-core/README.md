@@ -90,7 +90,7 @@ Frozen items (see `src/lib.rs`) are marked (F).
 | `lifecycle/machine` | Allowed state edges. |
 | `lifecycle/plan` | Planning a generation, guard choice, replay of a committed generation. |
 | `lifecycle/view` | Publisher of gap-free events and the `HostView`; secret redaction. |
-| `lifecycle/logs` | Bounded per-instance and host log books; line-based redaction. |
+| `lifecycle/logs` | Bounded per-instance and host log books; secret representation and URI-userinfo redaction. Unstructured kernel output is not retained for key-bearing generations. |
 | `supervisor` | Per-instance state machine: launch, readiness, stop, cut, reclaim, backoff, quarantine. |
 | `boot` | Startup self-check and re-sweep. |
 | `fence_seq` | Management-port fence install and verification. |

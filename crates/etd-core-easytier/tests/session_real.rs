@@ -18,6 +18,16 @@ use tokio::process::Command;
 #[tokio::test]
 #[ignore = "requires ETD_EASYTIER_CORE pointing to the pinned native kernel"]
 async fn real_kernel_identify_launch_ready_query() {
+    launch_ready_query(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires ETD_EASYTIER_CORE pointing to the pinned native kernel"]
+async fn real_kernel_secure_mode_and_static_credential() {
+    launch_ready_query(true).await;
+}
+
+async fn launch_ready_query(secure: bool) {
     let binary = PathBuf::from(
         std::env::var_os("ETD_EASYTIER_CORE")
             .expect("set ETD_EASYTIER_CORE to the pinned native binary"),
@@ -35,6 +45,40 @@ async fn real_kernel_identify_launch_ready_query() {
     spec.peers.clear();
     spec.no_listener = true;
     spec.no_tun = true;
+    if secure {
+        use easytier_core::config::normalize_secure_mode_config;
+        use easytier_proto::common::SecureModeConfig;
+        use etd_contract::v1::{
+            ManagedCredential, ManagedCredentials, OwnKeys, SecureMode, secure_mode::KeySource,
+        };
+        // Fresh ephemeral test-only material; never print it or the generated TOML.
+        let keys = || {
+            normalize_secure_mode_config(SecureModeConfig {
+                enabled: true,
+                local_private_key: None,
+                local_public_key: None,
+            })
+            .unwrap()
+        };
+        let node = keys();
+        let managed = keys();
+        spec.secure_mode = Some(SecureMode {
+            key_source: Some(KeySource::OwnKeys(OwnKeys {
+                private_key: node.local_private_key,
+                public_key: node.local_public_key,
+                ..Default::default()
+            })),
+        });
+        spec.managed_credentials = Some(ManagedCredentials {
+            values: vec![ManagedCredential {
+                credential_id: "runner-test".into(),
+                credential_secret: managed.local_private_key,
+                expiry_unix: 4_102_444_800,
+                reusable: Some(true),
+                ..Default::default()
+            }],
+        });
+    }
     let mut ctx = fixtures::user_ctx(spec);
     ctx.inputs.runtime_dir = temp.path().to_owned();
     ctx.inputs.management = management;
@@ -43,18 +87,42 @@ async fn real_kernel_identify_launch_ready_query() {
     ctx.inputs.core.proto_revision = descriptor.proto_revision.clone();
     ctx.inputs.core.profile = Some(profile.id);
     let plan = driver.plan_launch(&ctx).unwrap();
+    if secure {
+        assert!(
+            plan.command
+                .args
+                .windows(2)
+                .any(|args| args[0] == "--file-log-level" && args[1] == "off")
+        );
+    }
     for file in plan.files {
         std::fs::write(file.path, file.contents).unwrap();
     }
+    let mut args = plan.command.args;
+    if secure {
+        let level = args
+            .iter()
+            .position(|arg| arg == "--console-log-level")
+            .unwrap();
+        args[level + 1] = "debug".into();
+    }
     let mut command = Command::new(plan.command.executable);
     command
-        .args(plan.command.args)
+        .args(args)
         .current_dir(temp.path())
         .env_clear()
         .envs(plan.command.env)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(if secure {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if secure {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .kill_on_drop(true);
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
@@ -64,6 +132,22 @@ async fn real_kernel_identify_launch_ready_query() {
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     drop(port);
     let mut child = command.spawn().unwrap();
+    // Capture output in memory on the disposable runner, never in CI logs.
+    let captured = if secure {
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        Some(tokio::spawn(async move {
+            let mut out_sink = tokio::io::sink();
+            let mut err_sink = tokio::io::sink();
+            let (out, err) = tokio::join!(
+                tokio::io::copy(&mut stdout, &mut out_sink),
+                tokio::io::copy(&mut stderr, &mut err_sink)
+            );
+            out.unwrap() + err.unwrap()
+        }))
+    } else {
+        None
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     let session = loop {
         assert!(
@@ -104,4 +188,17 @@ async fn real_kernel_identify_launch_ready_query() {
     session.poll_events(None).await.unwrap();
     drop(session);
     child.kill().await.unwrap();
+    if let Some(captured) = captured {
+        assert!(captured.await.unwrap() > 0, "debug stream was empty");
+        for entry in std::fs::read_dir(temp.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_string_lossy().contains("easytier.log") {
+                assert_eq!(
+                    entry.metadata().unwrap().len(),
+                    0,
+                    "raw file logging must remain off"
+                );
+            }
+        }
+    }
 }

@@ -5,6 +5,7 @@
 //! whether its deny-all management configuration has been verified. A kernel
 //! that matches no profile runs lifecycle-only on a user host and is refused
 //! on a privileged one.
+use etd_contract::capability;
 use etd_core_api::{AdapterProfile, CoreDescriptor};
 
 /// What this crate knows about one kernel build.
@@ -79,6 +80,40 @@ pub fn find(core: &CoreDescriptor) -> Option<&'static Profile> {
 /// Profile by its persisted id.
 pub fn by_id(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|profile| profile.id == id)
+}
+
+/// The released and source-built 2.7.1 profiles share their configuration
+/// schema. Keep configuration rows with unproven platform/router effects
+/// absent until their runner tests demonstrate owned-object cleanup.
+/// Caller must first match an exact profile; lifecycle-only cores get none.
+pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
+    if !profile.is_some_and(|profile| {
+        *profile == EASYTIER_2_7_1_C97F36B || *profile == EASYTIER_2_7_1_0D9C52B
+    }) {
+        return &[];
+    }
+    &[
+        capability::CONFIG_SECURE_MODE,
+        capability::CONFIG_CREDENTIAL,
+        capability::CONFIG_DHCP_IPV4_CIDR,
+        capability::CONFIG_DEFAULT_PROTOCOL,
+        capability::CONFIG_STUN_SERVERS,
+        capability::CONFIG_P2P_POLICY,
+        capability::CONFIG_DISABLE_RELAY_DATA,
+        capability::CONFIG_PREFER_PEER_RELAY,
+        capability::CONFIG_RELAY_NETWORK_WHITELIST,
+        capability::CONFIG_FOREIGN_RELAY_CONTROLS,
+        capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
+        capability::CONFIG_MULTI_THREAD_COUNT,
+        capability::CONFIG_ENCRYPTION_ALGORITHM,
+        capability::CONFIG_DISABLE_KCP_INPUT,
+        capability::CONFIG_DISABLE_QUIC_INPUT,
+        capability::CONFIG_UDP_FEC,
+        capability::CONFIG_PROXY_NETWORK_MAPPING,
+        capability::CONFIG_MANAGED_CREDENTIALS,
+        // IPv6, manual routes, mapped listeners, UPnP, hole-punching
+        // controls and port whitelists are implemented but proof-gated.
+    ]
 }
 
 #[cfg(test)]

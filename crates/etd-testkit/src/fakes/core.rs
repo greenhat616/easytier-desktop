@@ -32,6 +32,7 @@ pub const MAGIC_DNS_CLAIM: &str = "magic-dns";
 struct State {
     descriptor: CoreDescriptor,
     profile: Option<AdapterProfile>,
+    config_capabilities: Vec<&'static str>,
     interface_kind: EffectKind,
     minimum_uptime: Duration,
     plan_error: Option<CoreError>,
@@ -71,6 +72,7 @@ impl FakeCoreDriver {
                     id: "9.9.9-fake".into(),
                     deny_all_verified: true,
                 }),
+                config_capabilities: Vec::new(),
                 interface_kind: EffectKind::LinuxTun,
                 minimum_uptime: Duration::ZERO,
                 plan_error: None,
@@ -102,6 +104,10 @@ impl FakeCoreDriver {
 
     pub fn profile_of(&self) -> Option<AdapterProfile> {
         self.st().profile.clone()
+    }
+
+    pub fn set_config_capabilities(&self, rows: &[&'static str]) {
+        self.st().config_capabilities = rows.to_vec();
     }
 
     pub fn set_deny_all_verified(&self, verified: bool) {
@@ -196,12 +202,33 @@ impl CoreDriver for FakeCoreDriver {
             .flatten()
     }
 
+    fn config_capabilities(
+        &self,
+        core: &CoreDescriptor,
+        _privilege: etd_core_api::Privilege,
+    ) -> Vec<&'static str> {
+        let st = self.st();
+        if core == &st.descriptor && st.profile.is_some() {
+            st.config_capabilities.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         let mut st = self.st();
         if let Some(e) = &st.plan_error {
             return Err(e.clone());
         }
         let inputs = &ctx.inputs;
+        for row in etd_contract::configured_capabilities(&inputs.spec) {
+            if st.profile.is_none() || !st.config_capabilities.contains(&row) {
+                return Err(CoreError::FeatureRejected {
+                    feature: row.into(),
+                    reason: "fake profile does not support this row".into(),
+                });
+            }
+        }
         if !guard_ok(inputs.guard, st.profile.as_ref()) {
             return Err(CoreError::GuardUnavailable(inputs.guard));
         }

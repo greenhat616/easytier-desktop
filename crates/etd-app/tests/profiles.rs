@@ -2,7 +2,7 @@
 //! the original.
 use etd_app::profiles_toml::{PROFILE_SCHEMA_VERSION, TomlProfileStore};
 use etd_app::{Profile, ProfileError, ProfileStore};
-use etd_contract::v1::{NetworkFlags, PortForward, TransportProtocol, network_spec::Ipv4};
+use etd_contract::v1::{self, NetworkFlags, PortForward, TransportProtocol, network_spec::Ipv4};
 use etd_contract::{InstanceId, NetworkSpec};
 use proptest::prelude::*;
 use std::{fs, path::Path};
@@ -136,6 +136,67 @@ fn the_secret_is_never_written_or_read() {
 }
 
 #[test]
+fn version_two_preserves_extended_rows_but_never_key_material() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let mut spec = full_spec();
+    let marker = "synthetic-profile-value".to_owned();
+    spec.secure_mode = Some(v1::SecureMode {
+        key_source: Some(v1::secure_mode::KeySource::OwnKeys(v1::OwnKeys {
+            private_key: Some(marker.clone()),
+            public_key: Some(marker.clone()),
+            private_key_set: true,
+            public_key_set: true,
+        })),
+    });
+    spec.managed_credentials = Some(v1::ManagedCredentials {
+        values: vec![v1::ManagedCredential {
+            credential_id: "credential-id".into(),
+            credential_secret: Some(marker.clone()),
+            secret_set: true,
+            expiry_unix: 123456,
+            reusable: Some(true),
+            ..Default::default()
+        }],
+    });
+    spec.dhcp_ipv4_cidr = Some("10.0.0.0/24".into());
+    spec.ipv6_cidr = Some("fd00::2/64".into());
+    spec.stun_servers = Some(v1::StringList::default());
+    spec.relay_network_whitelist = Some(v1::StringList::default());
+    spec.proxy_networks = Some(v1::ProxyNetworks {
+        values: vec![v1::ProxyNetwork {
+            cidr: "10.0.0.0/24".into(),
+            mapped_cidr: Some("10.1.0.0/24".into()),
+        }],
+    });
+    spec.manual_routes = Some(v1::StringList::default());
+    spec.tcp_whitelist = vec!["8080".into()];
+    spec.flags.as_mut().unwrap().foreign_relay_bps_limit = Some(0);
+    spec.flags.as_mut().unwrap().instance_recv_bps_limit = Some(u64::MAX - 1);
+    store.save(&[profile("a", spec.clone())]).unwrap();
+    let text = fs::read_to_string(store.path()).unwrap();
+    assert!(text.starts_with("version = 2\n"));
+    assert!(!text.contains(&marker));
+    assert!(!text.contains("private_key"));
+    assert!(!text.contains("credential_secret"));
+    let expected = spec.secure_mode.as_mut().unwrap();
+    expected.key_source = Some(v1::secure_mode::KeySource::OwnKeys(v1::OwnKeys::default()));
+    for entry in &mut spec.managed_credentials.as_mut().unwrap().values {
+        entry.credential_secret = None;
+        entry.secret_set = false;
+    }
+    assert_eq!(store.load().unwrap()[0].spec, spec);
+    // A version-1 reader rejects this at the version gate, before decoding
+    // or replacing the file. A legacy-only save returns to version 1.
+    store.save(&[profile("a", full_spec())]).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 1\n")
+    );
+}
+
+#[test]
 fn errors_do_not_quote_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(dir.path());
@@ -186,7 +247,7 @@ fn the_old_layout_migrates() {
 
     store.save(&migrated).unwrap();
     let rewritten = fs::read_to_string(store.path()).unwrap();
-    assert!(rewritten.starts_with(&format!("version = {PROFILE_SCHEMA_VERSION}\n")));
+    assert!(rewritten.starts_with("version = 1\n"));
     assert!(!rewritten.contains("legacy-secret"));
     assert_eq!(store.load().unwrap(), migrated);
 }
@@ -202,7 +263,7 @@ fn an_empty_file_is_an_empty_library() {
 /// What this build cannot read completely, it does not overwrite.
 #[test]
 fn unreadable_files_are_kept_as_they_are() {
-    let newer = "version = 2\n[[profile]]\nfuture = true\n";
+    let newer = "version = 3\n[[profile]]\nfuture = true\n";
     let broken = "version = 1\n[[profile\n";
     let unrelated = "[settings]\ntheme = \"dark\"\n";
     let twice = "version = 1\n\
@@ -234,7 +295,7 @@ fn unreadable_files_are_kept_as_they_are() {
                     matches!(
                         error,
                         ProfileError::UnsupportedVersion {
-                            found: 2,
+                            found: 3,
                             supported: PROFILE_SCHEMA_VERSION
                         }
                     ),

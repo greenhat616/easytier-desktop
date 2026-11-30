@@ -27,6 +27,13 @@ impl CoreDriver for EasyTierDriver {
     fn profile(&self, core: &CoreDescriptor) -> Option<AdapterProfile> {
         profiles::profile_for(core)
     }
+    fn config_capabilities(
+        &self,
+        core: &CoreDescriptor,
+        _privilege: Privilege,
+    ) -> Vec<&'static str> {
+        profiles::config_capabilities(profiles::find(core)).to_vec()
+    }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         plan::plan_launch(ctx)
     }

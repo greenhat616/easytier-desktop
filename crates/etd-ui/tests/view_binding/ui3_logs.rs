@@ -1,4 +1,7 @@
 //! The professional log pages with an in-memory store and GPUI's test clipboard.
+#[path = "ui3_logs/gallery.rs"]
+mod gallery;
+
 use super::harness::connected_store;
 use etd_app::{
     StateStore,
@@ -11,8 +14,9 @@ use etd_contract::{
 };
 use etd_ui::{UiModel, pages::LogPage};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render,
-    TestAppContext, Window, WindowBounds, WindowOptions, px, size, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement,
+    ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions,
+    component::ActiveTheme as _, div, px, size, test::TestWindowExt as _,
 };
 
 struct PageWindow {
@@ -21,8 +25,13 @@ struct PageWindow {
 }
 
 impl Render for PageWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        LogPage::new(self.model.clone(), self.target.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p_4()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(LogPage::new(self.model.clone(), self.target.clone()))
     }
 }
 

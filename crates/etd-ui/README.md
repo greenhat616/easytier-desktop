@@ -124,7 +124,10 @@ service status, installation and confirmed removal, and a link to pending cleanu
 The elevated session always disconnects on quit. Opt-in startup reconnect opens the
 remembered host if needed and joins only the existing verified stopped room. The
 service independently restores rooms left running. The desktop adapter reads back
-login startup after each change. Unavailable controls explain the cause. The MSI
+login startup after each change, including overrides in Windows startup settings.
+Member notifications use the lobby's assigned-IPv4 count and stay quiet while the
+main window is visible and focused. Settings refreshes desktop availability on
+open and on return to the window. Unavailable controls explain the cause. The MSI
 registers the Windows toast identity on its Start menu shortcut. Previews and UI
 tests use an injected platform.
 

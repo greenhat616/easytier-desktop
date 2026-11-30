@@ -14,7 +14,7 @@ use etd_ui::{
     ServiceInstaller,
     i18n::Diagnostic,
     model::SettingsPage,
-    shell::platform::{DesktopFeature, DesktopPlatform},
+    shell::platform::{DesktopFeature, DesktopPlatform, LoginState},
 };
 use gpui_kit::{
     App, AppContext as _, ScrollDelta, TestAppContext, Window, point, px, test::TestWindowExt as _,
@@ -148,21 +148,36 @@ fn settings_subpages_share_lobby_fields_and_unavailable_platform_controls(cx: &m
 
 #[derive(Default)]
 struct FakeDesktop {
+    after_refresh: Option<Arc<FakeDesktop>>,
+    disabled_by_windows: AtomicBool,
     login: AtomicBool,
     login_writes: AtomicUsize,
     reveals: AtomicUsize,
 }
 impl DesktopPlatform for FakeDesktop {
+    fn refreshed(&self) -> Option<Arc<dyn DesktopPlatform>> {
+        self.after_refresh
+            .clone()
+            .map(|d| d as Arc<dyn DesktopPlatform>)
+    }
     fn supports(&self, _: DesktopFeature) -> bool {
-        true
+        self.after_refresh.is_none()
     }
     fn launch_at_login(&self) -> Result<bool, Diagnostic> {
         Ok(self.login.load(Ordering::SeqCst))
     }
     fn set_launch_at_login(&self, enabled: bool) -> Result<(), Diagnostic> {
+        self.disabled_by_windows.store(false, Ordering::SeqCst);
         self.login.store(enabled, Ordering::SeqCst);
         self.login_writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn login_state(&self) -> Result<LoginState, Diagnostic> {
+        if self.disabled_by_windows.load(Ordering::SeqCst) {
+            Ok(LoginState::DisabledByWindows)
+        } else {
+            self.launch_at_login().map(Into::into)
+        }
     }
     fn reveal_folder(&self, _path: &Path) -> Result<(), Diagnostic> {
         self.reveals.fetch_add(1, Ordering::SeqCst);
@@ -174,18 +189,38 @@ impl DesktopPlatform for FakeDesktop {
 fn fake_desktop_controls_commit_only_the_confirmed_value(cx: &mut TestAppContext) {
     let (installer, _) = FakeInstaller::ok();
     let h = settings_harness(cx, installer);
-    let desktop = Arc::new(FakeDesktop::default());
-    cx.update(|cx| h.controller.set_desktop_platform(desktop.clone(), cx));
+    let desktop = Arc::new(FakeDesktop {
+        disabled_by_windows: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let unavailable = Arc::new(FakeDesktop {
+        after_refresh: Some(desktop.clone()),
+        ..Default::default()
+    });
+    cx.update(|cx| h.controller.set_desktop_platform(unavailable, cx));
     cx.run_until_parked();
     cx.update_window(h.window, |_, window, cx| {
         window.click("simple-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let model = h.controller.model.read(cx);
+        assert!(model.login_disabled_by_windows);
+        assert!(!model.launch_at_login);
+    });
+    cx.update_window(h.window, |_, window, cx| {
         scroll_to(window, "settings-launch-at-login", cx);
         window.click("settings-launch-at-login", cx);
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(desktop.login_writes.load(Ordering::SeqCst), 1);
-    cx.update(|cx| assert!(h.controller.model.read(cx).launch_at_login));
+    cx.update(|cx| {
+        let model = h.controller.model.read(cx);
+        assert!(model.launch_at_login);
+        assert!(!model.login_disabled_by_windows);
+    });
     cx.update_window(h.window, |_, window, cx| {
         scroll_to(window, "settings-member-notifications", cx);
         window.click("settings-member-notifications", cx);

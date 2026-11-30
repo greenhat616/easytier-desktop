@@ -2,13 +2,20 @@
 //! run on a worker, leaving only cached availability queries on the UI thread.
 use crate::i18n::{Diagnostic, t};
 use etd_sysfx_os::desktop::{self, DesktopError, UnavailableReason};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 pub use desktop::{DesktopFeature, LoginState};
 
 /// Blocking operations are called off the UI thread. The support query is
 /// cheap and reports whether controls can be used on this desktop.
 pub trait DesktopPlatform: Send + Sync {
+    /// Return a newly probed adapter on a worker. Test and preview ports keep their injection.
+    fn refreshed(&self) -> Option<Arc<dyn DesktopPlatform>> {
+        None
+    }
     fn supports(&self, feature: DesktopFeature) -> bool;
     fn unavailable_hint(&self, _: DesktopFeature) -> &'static str {
         t!("UI2-settings.platform_unavailable")
@@ -53,6 +60,7 @@ impl DesktopPlatform for UnavailableDesktop {
 
 pub(crate) struct NativeDesktop {
     unavailable: Vec<(DesktopFeature, DesktopError)>,
+    toast_failure: OnceLock<DesktopError>,
 }
 
 impl NativeDesktop {
@@ -62,7 +70,22 @@ impl NativeDesktop {
             .into_iter()
             .filter_map(|feature| desktop::availability(feature).err().map(|e| (feature, e)))
             .collect();
-        Self { unavailable }
+        Self {
+            unavailable,
+            toast_failure: OnceLock::new(),
+        }
+    }
+
+    fn unavailable(&self, feature: DesktopFeature) -> Option<&DesktopError> {
+        if feature == DesktopFeature::MemberNotifications
+            && let Some(error) = self.toast_failure.get()
+        {
+            return Some(error);
+        }
+        self.unavailable
+            .iter()
+            .find(|(f, _)| *f == feature)
+            .map(|(_, error)| error)
     }
 }
 
@@ -97,20 +120,23 @@ fn diagnostic(error: DesktopError) -> Diagnostic {
 }
 
 impl DesktopPlatform for NativeDesktop {
+    fn refreshed(&self) -> Option<Arc<dyn DesktopPlatform>> {
+        Some(Arc::new(Self::detect()))
+    }
     fn supports(&self, feature: DesktopFeature) -> bool {
-        !self.unavailable.iter().any(|(f, _)| *f == feature)
+        self.unavailable(feature).is_none()
     }
     fn unavailable_hint(&self, feature: DesktopFeature) -> &'static str {
-        self.unavailable
-            .iter()
-            .find(|(f, _)| *f == feature)
-            .map_or_else(
-                || t!("UI2-settings.platform_unavailable"),
-                |(_, e)| reason(e),
-            )
+        self.unavailable(feature)
+            .map_or_else(|| t!("UI2-settings.platform_unavailable"), reason)
     }
     fn show_toast(&self, title: &str, body: &str) -> Result<(), Diagnostic> {
-        desktop::show_toast(title, body).map_err(diagnostic)
+        desktop::show_toast(title, body).map_err(|error| {
+            if let DesktopError::Unavailable(cause) = error {
+                let _ = self.toast_failure.set(DesktopError::Unavailable(cause));
+            }
+            diagnostic(error)
+        })
     }
     fn launch_at_login(&self) -> Result<bool, Diagnostic> {
         desktop::launch_at_login().map_err(diagnostic)

@@ -223,6 +223,9 @@ impl UiController {
     }
 
     pub(crate) fn simple_settings(&self, open: bool, cx: &mut App) {
+        if open {
+            self.refresh_desktop(cx);
+        }
         self.model.update(cx, |m, cx| {
             m.simple_settings = open;
             m.settings_page = crate::model::SettingsPage::Root;

@@ -5,5 +5,5 @@ pub use crate::kit::{
     connected, controls, dialogs, easing, feedback, layout, menus, motion, navigation,
     page_transition, popout, progress, theme_transition, ui,
 };
-pub use crate::pages::{instances, reclaim};
+pub use crate::pages::reclaim;
 pub use crate::shell::{MainView, banners};

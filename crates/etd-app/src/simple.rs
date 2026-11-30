@@ -3,13 +3,13 @@
 pub mod tray_model;
 pub mod vm;
 
-use crate::{Secret, SecretInput};
+use crate::{ApplyDraft, Secret, SecretFreeSpec, SecretInput};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use etd_contract::{
-    NetworkSpec,
+    Desired, InstanceId, NetworkSpec,
     v1::{NetworkFlags, network_spec::Ipv4},
 };
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
@@ -59,7 +59,7 @@ impl SimpleView {
     /// Merge into the latest full, redacted host snapshot spec. Only visible
     /// fields change; an empty password means keep the host's secret. The
     /// snapshot has presence hints, not write-only key material or credentials.
-    /// Pass the returned spec and separate password input to `ApplyDraft`.
+    /// Use `apply_draft` when sending an edit to the host.
     pub fn merge(
         &self,
         existing: &NetworkSpec,
@@ -73,6 +73,7 @@ impl SimpleView {
         spec.hostname.clone_from(&self.hostname);
         spec.peers.clone_from(&self.servers);
         spec.network_secret = None;
+        etd_contract::redact_config_secrets(&mut spec);
         if spec.flags.is_some() || self.latency_first || self.disable_p2p || self.private_mode {
             let flags = spec.flags.get_or_insert_with(NetworkFlags::default);
             flags.latency_first = self.latency_first;
@@ -90,6 +91,25 @@ impl SimpleView {
     /// Existing instances must use `merge`, not this method.
     pub fn create_spec(&self, password: Option<Secret>) -> (NetworkSpec, SecretInput) {
         self.merge(&online_preset(), password)
+    }
+
+    /// Build an edit from the latest full snapshot. Only this constructor
+    /// declares the extended rows it actually carried through; a legacy
+    /// editor or incomplete source must not claim them.
+    pub fn apply_draft(
+        &self,
+        instance_id: InstanceId,
+        existing: &NetworkSpec,
+        password: Option<Secret>,
+        desired: Desired,
+    ) -> ApplyDraft {
+        let (spec, secret) = self.merge(existing, password);
+        ApplyDraft {
+            instance_id,
+            spec: SecretFreeSpec::from_preserved_spec(spec),
+            secret,
+            desired,
+        }
     }
 }
 
@@ -415,12 +435,12 @@ fn decode_game(input: &str) -> Result<RoomShare, ShareError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ApplyDraft, SecretFreeSpec, StateStore, reducer::apply_snapshot};
+    use crate::{StateStore, reducer::apply_snapshot};
     use etd_contract::v1::{
         CredentialJoin, InstanceView, ManagedCredential, ManagedCredentials, OwnKeys, PortForward,
         ProxyNetwork, ProxyNetworks, SecureMode, StringList, secure_mode::KeySource,
     };
-    use etd_contract::{Desired, DesiredInstance, HostSnapshot, InstanceId};
+    use etd_contract::{DesiredInstance, HostSnapshot};
     use flate2::read::ZlibDecoder;
     use proptest::prelude::*;
 
@@ -679,6 +699,10 @@ mod tests {
     proptest! {
         #[test]
         fn merging_keeps_every_hidden_field(old in spec(), edits in spec()) {
+            let mut old = old;
+            let mut edits = edits;
+            etd_contract::redact_config_secrets(&mut old);
+            etd_contract::redact_config_secrets(&mut edits);
             let id = InstanceId("existing".into());
             let mut store = StateStore::default();
             apply_snapshot(&mut store, HostSnapshot {
@@ -708,16 +732,11 @@ mod tests {
                 prop_assert!(merged.flags.is_none());
             }
 
-            // The bridge's Apply wrapper strips the output-only legacy password
-            // hint, but otherwise must retain the complete merged message.
-            let draft = ApplyDraft {
-                instance_id: id,
-                spec: SecretFreeSpec::new(merged.clone()),
-                secret,
-                desired: Desired::Running,
-            };
+            // The real edit constructor strips output-only hints, but
+            // otherwise must retain the full merged message.
+            let draft = view.apply_draft(id, snapshot_spec, None, Desired::Running);
             let mut expected = merged.clone();
-            expected.network_secret_set = false;
+            etd_contract::clear_secret_hints(&mut expected);
             prop_assert_eq!(draft.spec.get(), &expected);
 
             // Restore only displayed fields. The entire remaining message must

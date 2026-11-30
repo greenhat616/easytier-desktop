@@ -14,6 +14,9 @@ use etd_core_api::CoreError;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+mod extended;
+use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
+
 /// Listener port upstream's CLI expands by default (tcp/udp 11010, then
 /// +1..+3 per scheme). Not applied here: an empty listener list means no
 /// listeners, so the instance only dials out and hole-punches, because the
@@ -170,6 +173,7 @@ pub struct Settings {
     pub flags: NetworkFlags,
     /// Upstream `CompressionAlgoPb` name.
     pub compression: Option<&'static str>,
+    extra: ExtraSettings,
 }
 
 impl Settings {
@@ -242,6 +246,7 @@ impl Settings {
             mtu => return Err(invalid(format!("mtu: {mtu} is out of range"))),
         };
         let hostname = Some(spec.hostname.clone()).filter(|name| !name.is_empty());
+        let extra = ExtraSettings::from_spec(spec, ipv4, &listeners, &flags)?;
         Ok(Self {
             network_name: spec.network_name.clone(),
             network_secret: spec.network_secret.clone().filter(|s| !s.is_empty()),
@@ -260,6 +265,7 @@ impl Settings {
             public_ipv6_provider: spec.public_ipv6_provider,
             flags,
             compression,
+            extra,
         })
     }
 
@@ -349,7 +355,7 @@ struct Toml<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     ipv4: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    dhcp: Option<bool>,
+    dhcp: Option<DhcpValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ipv6_public_addr_provider: Option<bool>,
     listeners: Vec<&'a str>,
@@ -361,10 +367,12 @@ struct Toml<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     peer: Vec<Peer<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    proxy_network: Vec<ProxyNetwork>,
+    proxy_network: Vec<Proxy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     port_forward: Vec<PortForwardToml>,
     flags: Flags<'a>,
+    #[serde(flatten)]
+    extra: &'a ExtraSettings,
 }
 
 #[derive(Serialize)]
@@ -377,11 +385,6 @@ struct Identity<'a> {
 #[derive(Serialize)]
 struct Peer<'a> {
     uri: &'a str,
-}
-
-#[derive(Serialize)]
-struct ProxyNetwork {
-    cidr: String,
 }
 
 #[derive(Serialize)]
@@ -418,6 +421,8 @@ struct Flags<'a> {
     private_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     data_compress_algo: Option<&'static str>,
+    #[serde(flatten)]
+    extra: &'a ExtraFlags,
 }
 
 /// The kernel configuration for one generation.
@@ -436,7 +441,13 @@ pub fn render_toml(
             Ipv4Mode::Static { addr, len } => Some(format!("{addr}/{len}")),
             _ => None,
         },
-        dhcp: (settings.ipv4 == Ipv4Mode::Dhcp).then_some(true),
+        dhcp: (settings.ipv4 == Ipv4Mode::Dhcp).then(|| {
+            settings
+                .extra
+                .dhcp_seed
+                .clone()
+                .map_or(DhcpValue::Enabled(true), DhcpValue::Seed)
+        }),
         ipv6_public_addr_provider: settings.public_ipv6_provider.then_some(true),
         listeners: settings.listeners.iter().map(|l| l.uri.as_str()).collect(),
         exit_nodes: settings
@@ -456,13 +467,14 @@ pub fn render_toml(
             .iter()
             .map(|p| Peer { uri: &p.uri })
             .collect(),
-        proxy_network: settings
-            .proxy_cidrs
-            .iter()
-            .map(|net| ProxyNetwork {
-                cidr: net.to_string(),
-            })
-            .collect(),
+        proxy_network: settings.extra.proxies.clone().unwrap_or_else(|| {
+            settings
+                .proxy_cidrs
+                .iter()
+                .copied()
+                .map(Proxy::legacy)
+                .collect()
+        }),
         port_forward: settings
             .port_forwards
             .iter()
@@ -493,7 +505,10 @@ pub fn render_toml(
             accept_dns: settings.magic_dns,
             private_mode: flags.private_mode,
             data_compress_algo: settings.compression,
+            extra: &settings.extra.flags,
         },
+        extra: &settings.extra,
     };
-    toml::to_string(&doc).map_err(|error| CoreError::InvalidSpec(format!("toml: {error}")))
+    toml::to_string(&doc)
+        .map_err(|_| CoreError::InvalidSpec("cannot encode network configuration".into()))
 }

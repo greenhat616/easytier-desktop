@@ -6,6 +6,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let descriptor =
         std::path::PathBuf::from(std::env::var("OUT_DIR")?).join("host_descriptor.bin");
     prost_build::Config::new()
+        .skip_debug([
+            ".etd.v1.NetworkSpec",
+            ".etd.v1.OwnKeys",
+            ".etd.v1.CredentialJoin",
+            ".etd.v1.ManagedCredential",
+        ])
         .file_descriptor_set_path(descriptor)
         .compile_protos(&protos, &["proto"])?;
     Ok(())

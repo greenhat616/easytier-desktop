@@ -14,7 +14,7 @@ with default bodies.
 
 | Item | Purpose |
 | --- | --- |
-| `CoreDriver` | `identify(binary)`, `profile(core)`, `plan_launch(ctx)`, `attach(endpoint, core)` |
+| `CoreDriver` | `identify(binary)`, `profile(core)`, `config_capabilities(core, privilege)` (empty by default), `plan_launch(ctx)`, `attach(endpoint, core)` |
 | `CoreSession` | `wait_ready(deadline)` (full readiness), `query(QueryKind)`, `poll_events(since)` |
 | `CoreDescriptor` | What a binary reports: kernel `version` and upstream `proto_revision` |
 | `AdapterProfile` | One kernel build paired with the adapter's knowledge of it (`id`, `deny_all_verified`: only then may a privileged host fall back to deny-all after a fence failure; otherwise the instance gives up) |

@@ -5,10 +5,12 @@
 //! order. Duplicates are dropped; anything that would leave a hole (a gap,
 //! another host run, an explicit resync request) marks the store stale and
 //! asks for a new snapshot instead of guessing.
-use crate::{HostLink, InstanceEntry, NOTICE_LIMIT, NoticeEntry, StateStore, SyncState};
+use crate::{
+    HostLink, InstanceCondition, InstanceEntry, NOTICE_LIMIT, NoticeEntry, StateStore, SyncState,
+};
 use etd_client::ConnectionState;
 use etd_contract::v1::event::Payload;
-use etd_contract::{DesiredInstance, Event, HostSnapshot, InstanceId};
+use etd_contract::{Desired, DesiredInstance, Event, HostSnapshot, InstanceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResyncCause {
@@ -32,10 +34,11 @@ pub enum Reduced {
 
 fn sanitized(mut instance: DesiredInstance) -> DesiredInstance {
     // The host redacts already; the store must not depend on that.
-    if let Some(spec) = instance.spec.as_mut()
-        && let Some(secret) = spec.network_secret.take()
-    {
-        spec.network_secret_set |= !secret.is_empty();
+    if let Some(spec) = instance.spec.as_mut() {
+        if let Some(secret) = spec.network_secret.take() {
+            spec.network_secret_set |= !secret.is_empty();
+        }
+        etd_contract::redact_config_secrets(spec);
     }
     instance
 }
@@ -47,9 +50,26 @@ fn entry<'a>(store: &'a mut StateStore, id: &str) -> &'a mut InstanceEntry {
         .or_insert_with_key(|id| InstanceEntry::new(id.clone()))
 }
 
+fn failed_room_state(store: &StateStore) -> Option<(Desired, InstanceCondition)> {
+    let (id, _) = store.simple_join_failure.as_ref()?;
+    store
+        .instance(id)
+        .map(|entry| (entry.desired_state(), entry.condition()))
+}
+
+fn clear_changed_join_failure(
+    store: &mut StateStore,
+    before: Option<(Desired, InstanceCondition)>,
+) {
+    if before != failed_room_state(store) {
+        store.simple_join_failure = None;
+    }
+}
+
 /// Replaces the host-derived data with a snapshot. Operations, notices and
 /// profiles are kept.
 pub fn apply_snapshot(store: &mut StateStore, snapshot: HostSnapshot) {
+    let failed_before = failed_room_state(store);
     let mut previous = std::mem::take(&mut store.instances);
     store.revision = snapshot.revision;
     store.phase = snapshot.phase();
@@ -81,6 +101,7 @@ pub fn apply_snapshot(store: &mut StateStore, snapshot: HostSnapshot) {
         store.watched = None;
     }
     store.sync = SyncState::Synced;
+    clear_changed_join_failure(store, failed_before);
 }
 
 fn resync(store: &mut StateStore, cause: ResyncCause) -> Reduced {
@@ -115,7 +136,9 @@ pub fn apply_event(store: &mut StateStore, event: Event) -> Reduced {
     // A payload from a newer minor version decodes as `None`: the cursor
     // still advances.
     if let Some(payload) = event.payload {
+        let failed_before = failed_room_state(store);
         apply_payload(store, event.at_unix_ms, payload);
+        clear_changed_join_failure(store, failed_before);
     }
     Reduced::Changed
 }

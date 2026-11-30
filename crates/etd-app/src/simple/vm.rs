@@ -179,17 +179,7 @@ impl SimpleVm {
         let mut vm = Self::derive_state(store, selected, host);
         if let Some((id, reason)) = &store.simple_join_failure
             && Some(id) == selected
-            && !matches!(
-                vm.banner,
-                Some(
-                    SimpleBanner::HostUnverified
-                        | SimpleBanner::HostReconnecting
-                        | SimpleBanner::UpgradeRequired
-                        | SimpleBanner::HostPending
-                        | SimpleBanner::SessionExited
-                        | SimpleBanner::LaunchFailed(_)
-                )
-            )
+            && vm.banner.is_none()
         {
             vm.banner = Some(SimpleBanner::JoinNotApplied(*reason));
         }

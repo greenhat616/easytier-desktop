@@ -96,6 +96,10 @@ pub fn print_error(error: &CtlError, json: bool) {
         }
         return;
     }
+    let _ = writeln!(err, "{}", error_json(error));
+}
+
+fn error_json(error: &CtlError) -> serde_json::Value {
     let mut body = json!({
         "kind": error.kind(),
         "message": error.message(),
@@ -117,7 +121,7 @@ pub fn print_error(error: &CtlError, json: bool) {
         }
         _ => {}
     }
-    let _ = writeln!(err, "{}", json!({ "error": body }));
+    json!({ "error": body })
 }
 
 pub fn receipt(receipt: &Receipt, instance_id: &str, json: bool) -> Result<(), CtlError> {
@@ -433,6 +437,31 @@ pub fn reclaim_report(report: &ReclaimReport, json: bool) -> Result<(), CtlError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_bearing_rejections_omit_opaque_text_from_both_output_modes() {
+        use etd_contract::{ErrorCode, ErrorDetail, capability};
+        for row in [
+            capability::CONFIG_SECURE_MODE,
+            capability::CONFIG_CREDENTIAL,
+            capability::CONFIG_MANAGED_CREDENTIALS,
+        ] {
+            let opaque = format!("debug: \\u{:04x}\\n{:X}", 0x41, 0x12345678);
+            let error = CtlError::Call(CallError::Rejected(ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                message: opaque.clone(),
+                features: vec![row.into(), opaque.clone()],
+                instance_id: opaque.clone(),
+                ..Default::default()
+            }))
+            .withheld(&[row]);
+            assert!(!error.message().contains(&opaque));
+            let json = error_json(&error);
+            assert_eq!(json["error"]["features"], json!([row]));
+            assert_eq!(json["error"]["instance_id"], "");
+            assert!(!json.to_string().contains("12345678"));
+        }
+    }
 
     #[test]
     fn secrets_are_cut_from_log_text() {

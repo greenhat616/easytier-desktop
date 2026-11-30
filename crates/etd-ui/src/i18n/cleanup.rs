@@ -7,11 +7,38 @@ use etd_app::{
     launcher_session::{CleanupDone, CleanupError},
 };
 
-fn sweep_summary(component: Option<&str>, reason: Option<&str>, build: Option<&str>) -> String {
+// The host writes `reason [build=…] [rule="…"]: detail`. The quoted rule
+// can contain colons and arbitrary words, including names of failure modes.
+fn firewall_detail<'a>(text: &'a str, reason: &str) -> Option<&'a str> {
+    let (_, tail) = text.split_once(reason)?;
+    let after_rule = match tail.split_once("rule=\"") {
+        Some((prefix, rule)) if !prefix.contains(": ") => rule.split_once('"')?.1,
+        _ => tail,
+    };
+    after_rule.split_once(": ").map(|(_, detail)| detail.trim())
+}
+
+fn sweep_summary(
+    component: Option<&str>,
+    reason: Option<&str>,
+    build: Option<&str>,
+    text: &str,
+) -> String {
+    let detail = reason
+        .and_then(|reason| firewall_detail(text, reason))
+        .unwrap_or_default();
     let message = match reason {
         Some("fw_unavailable") => t!("sweep.unavailable"),
         Some("fw_service_stopped") => t!("sweep.service_stopped"),
         Some("fw_check_interrupted") => t!("sweep.interrupted"),
+        Some("fw_powershell_failed") if detail.starts_with("the host ended PowerShell") => {
+            t!("sweep.powershell_stopped")
+        }
+        Some("fw_powershell_failed") if detail.contains(" is not started: ") => {
+            t!("sweep.powershell_verification")
+        }
+        Some("fw_powershell_failed") => t!("sweep.powershell_failed"),
+        Some("fw_timeout") if detail.contains("PowerShell") => t!("sweep.powershell_timeout"),
         Some("fw_timeout") => t!("sweep.timeout"),
         Some("fw_list_incomplete") => t!("sweep.incomplete"),
         Some("fw_rule_damaged") => t!("sweep.damaged"),
@@ -56,10 +83,10 @@ pub(super) fn sweep_note(note: &str, original: &str) -> Diagnostic {
                 .and_then(|(_, rest)| rest.split_whitespace().next())
         })
         .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || c == b'.'));
-    Diagnostic::new(sweep_summary(component, reason, build), original)
+    Diagnostic::new(sweep_summary(component, reason, build, note), original)
 }
 
-fn left_details(left: &LeftInPlace) -> Vec<String> {
+fn cleanup_details(left: &LeftInPlace, firewall_fallback: Option<&str>) -> Vec<String> {
     let mut lines: Vec<_> = left
         .items
         .iter()
@@ -69,6 +96,16 @@ fn left_details(left: &LeftInPlace) -> Vec<String> {
     let hidden = (left.items.len() - lines.len()).saturating_add(left.omitted);
     if hidden != 0 {
         lines.push(t!("session.more_items", count = hidden));
+    }
+    if let Some(line) = firewall_fallback {
+        // The app report includes the worker/version and the reason for using
+        // it. Translate its fixed introduction and keep the diagnostic intact.
+        const PREFIX: &str =
+            "Firewall rules were handled through PowerShell on this Windows version: ";
+        lines.push(match line.strip_prefix(PREFIX) {
+            Some(description) => t!("sweep.powershell_used", description = description),
+            None => line.to_owned(),
+        });
     }
     lines
 }
@@ -93,7 +130,10 @@ pub(crate) fn done(done: &CleanupDone) -> Diagnostic {
     if left.omitted != 0 {
         summary.push(t!("session.more_items", count = left.omitted));
     }
-    Diagnostic::new(summary.join(" "), left_details(left).join("\n"))
+    Diagnostic::new(
+        summary.join(" "),
+        cleanup_details(left, done.firewall_fallback.as_deref()).join("\n"),
+    )
 }
 
 pub(crate) fn failure(error: &CleanupError) -> Diagnostic {
@@ -166,6 +206,7 @@ fn report_failure(code: u32, report: &CleanupReport) -> Diagnostic {
                     cause.component.as_deref(),
                     cause.reason.as_deref(),
                     cause.windows_build.as_deref(),
+                    &cause.text,
                 ));
                 t!("session.unchecked")
             }
@@ -182,7 +223,10 @@ fn report_failure(code: u32, report: &CleanupReport) -> Diagnostic {
     if hidden != 0 {
         lines.push(t!("session.more_causes", count = hidden));
     }
-    lines.extend(left_details(&report.left_in_place));
+    lines.extend(cleanup_details(
+        &report.left_in_place,
+        report.firewall_fallback.as_deref(),
+    ));
 
     let mut summary = Vec::new();
     if records != 0 {

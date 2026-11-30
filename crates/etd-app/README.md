@@ -21,6 +21,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `profiles_toml::TomlProfileStore` | Real profile store (TOML file). |
 | `ui_prefs::{UiPreferences, UiPreferencesStore}` | Secret-free UI preferences, atomic JSON replacement. |
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
+| `simple::room::{RoomDraft, InviteLink, remember_connected_room}` | Generate or import a room, prepare a temporary invite and remember successful joins without credentials. |
 | `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
@@ -166,6 +167,15 @@ uses standard Base64 of URI-encoded JSON. Both import only room, password and
 server fields, and reject oversized payloads, unsupported endpoints, userinfo,
 and room names longer than 256 Unicode characters or containing control or bidi
 formatting characters.
+
+`simple::room` generates independent UUID-v4 room names and passwords (122
+random bits for the password). Its import updates only room identity and
+servers, keeping the local hostname and options. `InviteLink` masks the
+entire URL in Debug and cannot be serialized. An invitation needs an explicit
+in-memory password; a snapshot or preference cannot recover it. After a
+successful join, `remember_connected_room` copies only the name of the selected
+ready room from the synchronized privileged host, using the existing ten-name
+list. Call it inside `UiPreferencesStore::update` to persist only that field.
 
 Contract 1.1 profiles keep the full non-secret configuration and use schema
 version 2 only if an extended row is active. Secure-mode sources and managed

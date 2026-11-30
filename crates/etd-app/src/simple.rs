@@ -1,5 +1,6 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
+pub mod room;
 pub mod tray_model;
 pub mod vm;
 
@@ -832,6 +833,12 @@ mod tests {
         assert_eq!(share.room_name, "sample-room");
         assert!(share.password_text().is_empty());
         assert_eq!(share.servers, ["tcp://localhost:11010"]);
+        let current = SimpleView::new_room("old-room".into(), "local-host".into());
+        let draft = room::RoomDraft::import(link, &current).unwrap();
+        assert_eq!(draft.view.room_name, share.room_name);
+        assert_eq!(draft.view.servers, share.servers);
+        assert_eq!(draft.password, share.password);
+        assert_eq!(draft.view.hostname, current.hostname);
 
         // EasytierGame bc66a13 pages/index.vue share_config, independently
         // encoded with Python quote + standard Base64; hidden fields ignored.
@@ -843,6 +850,12 @@ mod tests {
             share.servers,
             ["tcp://localhost:11010", "udp://localhost:11010"]
         );
+        let draft = room::RoomDraft::import(code, &current).unwrap();
+        assert_eq!(draft.view.room_name, share.room_name);
+        assert_eq!(draft.view.servers, share.servers);
+        assert_eq!(draft.password, share.password);
+        assert_eq!(draft.view.hostname, current.hostname);
+        assert!(!draft.view.private_mode); // the sample's hidden local option is ignored
     }
 
     #[test]

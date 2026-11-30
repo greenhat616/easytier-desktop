@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, uniform_list,
 };
-use std::cmp::Reverse;
+use std::{cmp::Reverse, collections::HashMap};
 
 pub(crate) fn render(view: &MainView, _: &mut Context<MainView>) -> AnyElement {
     LogPage::new(view.controller.model.clone(), LogTarget::Host).into_any_element()
@@ -77,6 +77,21 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
     rows.sort_by_key(|(at, _)| Reverse(*at));
     let notices = store.session_notices.clone();
     let exits = store.session_exits.clone();
+    let profiles = store.profiles.iter().map(|p| (&p.instance_id, &p.spec));
+    let instances = store
+        .instances
+        .values()
+        .filter_map(|entry| Some((&entry.id, entry.desired.as_ref()?.spec.as_ref()?)));
+    // Prefer the host's current name when both it and a saved profile have one.
+    let names: HashMap<_, _> = profiles
+        .chain(instances)
+        .filter_map(|(id, spec)| {
+            [&spec.display_name, &spec.network_name]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .map(|name| (id.0.clone(), name.clone()))
+        })
+        .collect();
     let muted = theme::text_secondary(cx);
     let list = uniform_list("session-events", rows.len(), move |range, _, cx| {
         range
@@ -112,7 +127,7 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
                 let source = if id.is_empty() {
                     t!("kit.log_host")
                 } else {
-                    id
+                    names.get(id).map_or(id, String::as_str)
                 };
                 let timestamp = jiff::Timestamp::from_millisecond(at)
                     .map(|stamp| stamp.strftime("%F %T UTC").to_string())

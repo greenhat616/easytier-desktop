@@ -164,6 +164,14 @@ fn network_events_show_its_notices_and_every_exit_and_host_events_include_all(
     cx: &mut TestAppContext,
 ) {
     let mut store = connected_store(&[]);
+    store.profiles.push(etd_app::Profile {
+        instance_id: InstanceId("a".into()),
+        spec: etd_contract::NetworkSpec {
+            display_name: "Saved room".into(),
+            ..Default::default()
+        },
+        updated_at: jiff::Timestamp::UNIX_EPOCH,
+    });
     for (seq, payload) in [
         Payload::InstanceExited(InstanceExited {
             instance_id: "a".into(),
@@ -217,12 +225,10 @@ fn network_events_show_its_notices_and_every_exit_and_host_events_include_all(
         .iter()
         .enumerate()
         {
-            assert!(
-                w.find(("session-event", i))
-                    .label()
-                    .unwrap()
-                    .contains(expected)
-            );
+            let row = w.find(("session-event", i));
+            let label = row.label().unwrap();
+            assert!(label.contains(" ·  Saved room\n"));
+            assert!(label.contains(expected));
         }
         assert!(w.try_find(("session-event", 3usize)).is_none());
         page.update(cx, |p, cx| {
@@ -236,7 +242,7 @@ fn network_events_show_its_notices_and_every_exit_and_host_events_include_all(
             w.find(("session-event", 0usize))
                 .label()
                 .unwrap()
-                .contains("another network")
+                .contains(" ·  b\n")
         );
         assert!(
             w.find(("session-event", 3usize))

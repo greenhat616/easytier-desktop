@@ -1,5 +1,6 @@
 //! Offscreen captures of the product log pages from a single in-memory session.
 use super::{PageWindow, connected_store, line, network};
+use crate::harness::make_entry;
 use etd_app::{
     StateStore,
     pro::telemetry::{LogBuffer, LogTarget},
@@ -27,6 +28,14 @@ const START: i64 = 1_782_552_000_000;
 
 fn snapshot(target: &LogTarget) -> StateStore {
     let mut store = connected_store(&[capability::LOGS]);
+    let room = make_entry(
+        ROOM,
+        "Weekend LAN",
+        etd_contract::InstanceState::ReadyFull,
+        etd_contract::v1::ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(room.id.clone(), room);
     let mut lines = match target {
         LogTarget::Host => vec![
             line("", 0, LogSource::Host, "Starting background service"),
@@ -157,6 +166,10 @@ fn exercise(output: Option<&Path>) {
                         w.click("logs-events", cx);
                         w.render_frame(cx);
                         assert!(w.find(("session-event", 2usize)).visible());
+                        for index in [0usize, 1] {
+                            let row = w.find(("session-event", index));
+                            assert!(row.label().unwrap().contains(" ·  Weekend LAN\n"));
+                        }
                     } else {
                         let last_row = if name == "host" { 3 } else { 5 };
                         assert!(w.find(("log-row", last_row as usize)).visible());

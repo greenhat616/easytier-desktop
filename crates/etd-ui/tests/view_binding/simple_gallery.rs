@@ -231,13 +231,17 @@ impl<'a> Capture<'a> {
     }
 
     fn scroll_settings_to(&mut self, marker: &'static str) {
+        self.scroll_simple_to(4, marker);
+    }
+
+    fn scroll_simple_to(&mut self, page: usize, marker: &'static str) {
         self.app
             .update_window(self.main, |_, window, cx| {
                 window.render_frame(cx);
-                let viewport = window.find(("simple-scroll", 4usize)).bounds();
+                let viewport = window.find(("simple-scroll", page)).bounds();
                 let target = window.find(marker).bounds();
                 window.scroll(
-                    ("simple-scroll", 4usize),
+                    ("simple-scroll", page),
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                         px(0.),
                         viewport.center().y - target.center().y,
@@ -246,7 +250,7 @@ impl<'a> Capture<'a> {
                 );
                 assert!(
                     window.find(marker).visible(),
-                    "settings marker {marker} not visible"
+                    "simple page marker {marker} not visible"
                 );
             })
             .unwrap();
@@ -552,6 +556,48 @@ fn simple_states_render_in_the_narrow_window_in_each_locale() {
     exercise_states(None);
 }
 
+fn capture_diagnosis(c: &mut Capture<'_>) {
+    c.store(no_host());
+    c.click("simple-diagnose");
+    c.page("s5-diagnose-blocked", "diagnose-host");
+    c.click("diagnose-back");
+
+    let mut empty = room_store(InstanceState::ReadyFull);
+    empty
+        .watched
+        .as_mut()
+        .unwrap()
+        .nodes
+        .as_mut()
+        .unwrap()
+        .retain(|node| node.is_self);
+    c.store(empty.clone());
+    c.app.advance_clock(std::time::Duration::from_secs(16));
+    c.store(empty);
+    c.click("simple-diagnose");
+    c.scroll_simple_to(9, "diagnose-members");
+    c.page("s5-diagnose-empty", "diagnose-members");
+    c.click("diagnose-back");
+
+    let mut store = room_store(InstanceState::ReadyFull);
+    store.reclaim.candidates.push(etd_contract::v1::Candidate {
+        candidate_id: "pending-diagnosis".into(),
+        kind: "tun.interface".into(),
+        identity: "old room adapter".into(),
+        ..Default::default()
+    });
+    c.store(store);
+    c.click("simple-diagnose");
+    c.page("s5-diagnose-connection", "diagnose-summary");
+    c.scroll_simple_to(9, "diagnose-members");
+    c.page("s5-diagnose-members", "diagnose-members");
+    c.scroll_simple_to(9, "diagnose-cleanup");
+    c.page("s5-diagnose-cleanup", "diagnose-cleanup");
+    c.click("diagnose-cleanup");
+    c.page("s5-diagnose-cleanup-report", "diagnose-back");
+    c.click("diagnose-back");
+    c.click("diagnose-back");
+}
 fn exercise_states(output: Option<&Path>) {
     for locale in ["en", "zh-CN", "pseudo"] {
         let mut c = Capture::new(locale, output);
@@ -693,6 +739,7 @@ fn exercise_states(output: Option<&Path>) {
         c.click("simple-settings-back");
         c.click("simple-settings-back");
 
+        capture_diagnosis(&mut c);
         capture_failures(&mut c);
         etd_ui::i18n::pseudo::set(false);
     }

@@ -58,6 +58,8 @@ const SETTINGS_NAME: usize = 5;
 const SETTINGS_SERVERS: usize = 6;
 const SETTINGS_SERVICE: usize = 7;
 const SETTINGS_CLEANUP: usize = 8;
+const DIAGNOSE: usize = 9;
+const DIAGNOSE_CLEANUP: usize = 10;
 
 fn settings_route(page: usize) -> Option<SettingsPage> {
     Some(match page {
@@ -70,7 +72,8 @@ fn settings_route(page: usize) -> Option<SettingsPage> {
     })
 }
 
-pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let returning_from_diagnosis = std::mem::take(&mut view.diagnosis.returning);
     let m = view.controller.model.read(cx);
     let page = if m.choosing_privilege {
         PRIVILEGE
@@ -84,6 +87,10 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             SettingsPage::Service => SETTINGS_SERVICE,
             SettingsPage::Cleanup => SETTINGS_CLEANUP,
         }
+    } else if view.diagnosis.route == diagnose::Route::Results {
+        DIAGNOSE
+    } else if view.diagnosis.route == diagnose::Route::Cleanup {
+        DIAGNOSE_CLEANUP
     } else if m.pick_on_entry
         && m.store.sync == etd_app::SyncState::Synced
         && matches!(
@@ -96,7 +103,10 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         LOBBY
     };
     let entity = cx.entity();
-    let transition = if matches!(page, MODE | PRIVILEGE) || settings_route(page).is_some() {
+    let transition = if matches!(page, MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP)
+        || settings_route(page).is_some()
+        || (page == LOBBY && returning_from_diagnosis)
+    {
         PageTransition::SlideFromRight
     } else {
         PageTransition::Entrance
@@ -105,7 +115,9 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         "simple-frame",
         page,
         transition,
-        matches!(page, MODE | LOBBY) || (page == SETTINGS && m.settings_returning),
+        matches!(page, MODE | LOBBY)
+            || (page == SETTINGS && m.settings_returning)
+            || (page == DIAGNOSE && returning_from_diagnosis),
         move |page, window, cx| entity.update(cx, |view, cx| render_page(page, view, window, cx)),
     );
     crate::i18n::root()
@@ -139,7 +151,8 @@ fn render_page(
         SETTINGS_NAME => settings_identity::render_for(view, SettingsPage::Name, cx),
         SETTINGS_SERVERS => settings_identity::render_for(view, SettingsPage::Servers, cx),
         SETTINGS_SERVICE => settings_service::render(view, cx),
-        SETTINGS_CLEANUP => crate::pages::reclaim::render_reclaim_view(view, cx),
+        SETTINGS_CLEANUP | DIAGNOSE_CLEANUP => crate::pages::reclaim::render_reclaim_view(view, cx),
+        DIAGNOSE => diagnose::render(view, cx),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };
@@ -152,7 +165,8 @@ fn render_page(
         .gap_3()
         .child(content);
     let mut outer = div().size_full().flex().flex_col().min_h_0().min_w_0();
-    if matches!(page, LOBBY | PICK) || settings_route(page).is_some() {
+    if matches!(page, LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP) || settings_route(page).is_some()
+    {
         let mut header = div()
             .w_full()
             .flex()
@@ -163,7 +177,22 @@ fn render_page(
             .py_2()
             .border_b_1()
             .border_color(crate::theme::card_stroke(cx));
-        if let Some(settings_page) = settings_route(page) {
+        if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
+            header = header
+                .child(action_button(
+                    "diagnose-back",
+                    t!("UI1-ui.back"),
+                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
+                    cx.listener(move |this, _, _, cx| {
+                        diagnose::back(this, page == DIAGNOSE_CLEANUP, cx)
+                    }),
+                ))
+                .child(div().font_semibold().child(if page == DIAGNOSE {
+                    t!("UI2-diag.title")
+                } else {
+                    t!("UI2-settings.cleanup")
+                }));
+        } else if let Some(settings_page) = settings_route(page) {
             header = header
                 .child(action_button(
                     "simple-settings-back",
@@ -186,14 +215,29 @@ fn render_page(
                         .font_semibold()
                         .child(t!("UI1-ui.lobby_title")),
                 )
-                .child(action_button(
-                    "simple-settings",
-                    t!("UI2-settings.settings"),
-                    BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
-                        .icon("fluent/settings.svg")
-                        .icon_only(),
-                    cx.listener(|this, _, _, cx| this.controller.simple_settings(true, cx)),
-                ));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .children((page == LOBBY).then(|| {
+                            action_button(
+                                "simple-diagnose",
+                                t!("UI2-diag.open"),
+                                BtnStyle::new(ButtonVariant::Ghost, Size::Small),
+                                cx.listener(|this, _, _, cx| diagnose::run_now(this, cx)),
+                            )
+                        }))
+                        .child(action_button(
+                            "simple-settings",
+                            t!("UI2-settings.settings"),
+                            BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
+                                .icon("fluent/settings.svg")
+                                .icon_only(),
+                            cx.listener(|this, _, _, cx| this.controller.simple_settings(true, cx)),
+                        )),
+                );
         }
         outer = outer.child(header);
     }

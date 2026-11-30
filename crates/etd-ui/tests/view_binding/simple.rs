@@ -673,3 +673,106 @@ fn members_copy_checks_the_room_and_connection_again_on_release(cx: &mut TestApp
         .unwrap();
     }
 }
+
+#[gpui_kit::test]
+fn session_relaunch_prefills_the_selected_profile_without_a_snapshot(cx: &mut TestAppContext) {
+    use etd_app::simple::SimpleView;
+    let harness = harness(cx);
+    let room = etd_app::new_instance_id();
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |m, cx| {
+            m.simple_instance = Some(room.clone());
+            m.service_installed = false;
+            m.host_choice = Some(HostChoice::ElevatedSession);
+            cx.notify();
+        })
+    });
+    let mut saved = SimpleView::new_room("Friday game".into(), "Gaming PC".into());
+    saved.servers = vec!["tcp://friend.example:11010".into()];
+    saved.latency_first = true;
+    saved.disable_p2p = true;
+    saved.private_mode = true;
+    let mut store = StateStore {
+        link: HostLink::NoHost,
+        ..Default::default()
+    };
+    for (id, view) in [
+        (
+            etd_app::new_instance_id(),
+            SimpleView::new_room("Other room".into(), "Other PC".into()),
+        ),
+        (room.clone(), saved.clone()),
+    ] {
+        store.profiles.push(etd_app::Profile {
+            instance_id: id,
+            spec: view.create_spec(None).0,
+            updated_at: Default::default(),
+        });
+    }
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("simple-password-hint").visible());
+        assert!(window.find("simple-password").value().is_none());
+        assert_eq!(window.find("simple-room").value(), Some("Friday game"));
+        window.click("simple-identity-header", cx);
+        assert_eq!(window.find("simple-hostname").value(), Some("Gaming PC"));
+        assert_eq!(
+            window.find("simple-servers").value(),
+            Some("tcp://friend.example:11010")
+        );
+        window.click("simple-identity-header", cx);
+        window.click("simple-primary", cx);
+    })
+    .unwrap();
+    assert!(harness.drain_commands().into_iter().any(
+        |cmd| matches!(cmd, UserCommand::ConnectSimple {
+        instance, host: HostMode::ElevatedSession, view, password: None
+    } if instance == room && view == saved)
+    ));
+
+    // As soon as the host supplies a spec it owns the defaults and password status.
+    let mut live = connected_store(&[capability::INSTANCES, capability::TUN]);
+    live.negotiated.as_mut().unwrap().host_mode = HostMode::ElevatedSession;
+    live.profiles = store.profiles;
+    let mut entry = make_entry(
+        room.as_str(),
+        "Current room",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        false,
+    );
+    entry.desired.as_mut().unwrap().spec = Some(
+        SimpleView::new_room("Current room".into(), "Current PC".into())
+            .create_spec(None)
+            .0,
+    );
+    live.instances.insert(room, entry);
+    harness.push_store(live, cx);
+    cx.update_window(harness.window, |_, window, _| {
+        assert_eq!(window.find("simple-room").value(), Some("Current room"));
+        assert!(window.try_find("simple-password-hint").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn simple_mode_shows_profile_storage_failures_with_the_original_detail(cx: &mut TestAppContext) {
+    let harness = harness(cx);
+    let reason = "The profile library has an invalid record.";
+    harness.push_store(
+        StateStore {
+            link: HostLink::NoHost,
+            profile_error: Some(reason.into()),
+            ..Default::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        let banner = window.find("banner-profile-error");
+        assert!(banner.visible());
+        assert!(!banner.label().unwrap().contains(reason));
+        window.click("infobar-details-toggle", cx);
+        assert_eq!(window.find("infobar-details-text").label(), Some(reason));
+    })
+    .unwrap();
+}

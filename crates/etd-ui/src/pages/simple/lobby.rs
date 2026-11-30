@@ -49,8 +49,26 @@ pub(crate) fn render(
         .as_ref()
         .and_then(|id| model.store.instance(id))
         .and_then(|entry| entry.desired.as_ref()?.spec.as_ref());
-    let has_secret = spec.is_some_and(|spec| spec.network_secret_set);
-    let fields = spec.map(SimpleView::from_spec);
+    // A per-connection service may be offline at startup. Its last saved
+    // profile restores the editable fields, but cannot report password status.
+    let (fields, password_hint) = if let Some(spec) = spec {
+        (
+            Some(SimpleView::from_spec(spec)),
+            spec.network_secret_set.then(|| t!("simple.keep_password")),
+        )
+    } else if let Some(profile) = model
+        .store
+        .profiles
+        .iter()
+        .find(|profile| Some(&profile.instance_id) == instance.as_ref())
+    {
+        (
+            Some(SimpleView::from_spec(&profile.spec)),
+            Some(t!("simple.keep_password_if_set")),
+        )
+    } else {
+        (None, None)
+    };
     view.simple_form.sync(instance, fields, window, cx);
     let connected_now = vm.phase == SimplePhase::Connected;
     if connected_now && !view.simple_form.was_connected {
@@ -166,7 +184,7 @@ pub(crate) fn render(
         content = content.child(entrance(
             "simple-fields-entrance",
             1,
-            form::fields(view, vm.action != SimpleAction::Connect, has_secret, cx),
+            form::fields(view, vm.action != SimpleAction::Connect, password_hint, cx),
         ));
     } else if connected_now {
         content = content.child(

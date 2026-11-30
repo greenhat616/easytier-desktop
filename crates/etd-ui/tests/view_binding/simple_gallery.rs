@@ -257,15 +257,12 @@ fn capture_room_tools(c: &mut Capture<'_>) {
     c.click("simple-room-tabs-1");
     c.app
         .update_window(c.main, |_, window, cx| {
-            // Replace the live draft with public display text and clear its generated password.
+            // Use a stable public room label and leave the generated password masked.
             let select_all = if cfg!(target_os = "macos") {
                 "cmd-a"
             } else {
                 "ctrl-a"
             };
-            window.click("simple-password", cx);
-            window.press(select_all, cx);
-            window.press("backspace", cx);
             window.click("simple-room", cx);
             window.press(select_all, cx);
             window.input(ROOM_NAME, cx);

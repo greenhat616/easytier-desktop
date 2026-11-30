@@ -703,6 +703,24 @@ fn room_switch_does_not_transfer_ownership_from_an_earlier_host_run() {
 }
 
 #[test]
+fn same_run_connection_notification_invalidates_simple_creation_provenance() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let (_, retire, _) = switch_from_stopped_room(&mut app, true);
+    assert!(retire.is_some());
+    assert!(app.last.simple_create.is_some());
+    let generation = app.last.connection_generation;
+    app.host.reconnected();
+    let state = app.wait("new connection observation", |_, s| {
+        s.link == HostLink::Connected && s.connection_generation != generation
+    });
+    assert!(state.simple_create.is_none());
+    app.exit();
+}
+
+#[test]
 fn room_retirement_refuses_stale_snapshot_or_previous_connection() {
     let mut app = App::connected(
         HostMode::Service,
@@ -1812,4 +1830,267 @@ fn session_refusals_and_elevation_required_read_as_actions() {
         Some(etd_app::ELEVATION_REQUIRED_GUIDANCE)
     );
     assert_eq!(etd_app::Failure(lost()).guidance(), None);
+}
+
+async fn wait_state(app: &mut App, predicate: impl Fn(&StateStore) -> bool) -> StateStore {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if predicate(&app.last) {
+                return app.last.clone();
+            }
+            app.last = app.bridge.states.recv().await.unwrap();
+        }
+    })
+    .await
+    .expect("state condition arrived")
+}
+
+async fn professional_app(role: Role) -> App {
+    let mut app = App::start(HostMode::Service);
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = role;
+    negotiated.capabilities.extend(
+        [
+            capability::ADMIN_CORES,
+            capability::ADMIN_ALLOW_LIST,
+            capability::ADMIN_PURGE,
+        ]
+        .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected
+            && s.sync == SyncState::Synced
+            && s.connection_generation.is_some()
+    })
+    .await;
+    app
+}
+
+#[tokio::test]
+async fn pro_logs_are_bounded_redacted_in_debug_and_cancel_on_selection() {
+    use etd_app::pro::telemetry::{LOG_LIMIT, LogTarget};
+    use etd_contract::LogLine;
+    let mut app = professional_app(Role::Viewer).await;
+    app.send(UserCommand::WatchLogs(Some(LogTarget::Host)));
+    wait_state(&mut app, |s| {
+        s.logs.as_ref().is_some_and(|l| l.target == LogTarget::Host)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.host.log_subscriber_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for i in 0..=LOG_LIMIT {
+        app.host.emit_log(LogLine {
+            at_unix_ms: i as i64,
+            text: "scripted diagnostic line".into(),
+            ..Default::default()
+        });
+    }
+    let state = wait_state(&mut app, |s| {
+        s.logs
+            .as_ref()
+            .and_then(|l| l.lines.back())
+            .is_some_and(|line| line.at_unix_ms == LOG_LIMIT as i64)
+    })
+    .await;
+    assert!(!format!("{state:?}").contains("scripted diagnostic line"));
+    assert_eq!(state.logs.as_ref().unwrap().lines.len(), LOG_LIMIT);
+    assert_eq!(
+        state
+            .logs
+            .as_ref()
+            .unwrap()
+            .lines
+            .front()
+            .unwrap()
+            .at_unix_ms,
+        1
+    );
+    let id = InstanceId(id(1));
+    app.send(UserCommand::WatchLogs(Some(LogTarget::Instance(
+        id.clone(),
+    ))));
+    wait_state(&mut app, |s| {
+        s.logs
+            .as_ref()
+            .is_some_and(|l| l.target == LogTarget::Instance(id.clone()) && l.lines.is_empty())
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.host.log_subscriber_count() != 1
+            || !app
+                .host
+                .calls()
+                .iter()
+                .any(|c| matches!(c, HostCall::Logs(r) if r.instance_id == id.0))
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.host.emit_log(LogLine {
+        text: "old host line".into(),
+        ..Default::default()
+    });
+    app.host.emit_log(LogLine {
+        instance_id: id.0.clone(),
+        text: "instance line".into(),
+        ..Default::default()
+    });
+    let state = wait_state(&mut app, |s| {
+        s.logs.as_ref().is_some_and(|l| !l.lines.is_empty())
+    })
+    .await;
+    assert_eq!(state.logs.unwrap().lines[0].text, "instance line");
+    app.send(UserCommand::WatchLogs(None));
+    wait_state(&mut app, |s| s.logs.is_none()).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.host.log_subscriber_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.exit();
+}
+
+#[tokio::test]
+async fn pro_admin_loads_and_mutates_using_receipts_and_confirmed_revision() {
+    use etd_app::pro::{telemetry::LoadState, vm::AdminGuard};
+    use etd_contract::v1::{CoreEntry, CoreSupport, ListCoresResponse};
+    let mut app = professional_app(Role::Admin).await;
+    app.host.set_cores(ListCoresResponse {
+        cores: vec![CoreEntry {
+            version: "test-version".into(),
+            support: CoreSupport::Profiled as i32,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    app.send(UserCommand::LoadCores);
+    app.send(UserCommand::LoadAllowList);
+    let loaded = wait_state(&mut app, |s| {
+        matches!(&s.cores, LoadState::Loaded(_)) && matches!(&s.allow_list, LoadState::Loaded(_))
+    })
+    .await;
+    let guard = AdminGuard::capture(&loaded).unwrap();
+    app.host.script(MutationReply::LoseReply(lost()));
+    app.send(UserCommand::SelectCore {
+        version: "test-version".into(),
+        guard: guard.clone(),
+    });
+    let after = wait_state(&mut app, |s| s.operations.first().is_some_and(|op| accepted(&op.status))
+        && matches!(&s.cores, LoadState::Loaded(cores) if cores.default_version == "test-version")
+        && s.sync == SyncState::Synced && s.default_core_version == "test-version").await;
+    assert_eq!(app.host.committed_count(), 1);
+    app.send(UserCommand::PurgeAllData {
+        confirmation: guard.confirm_purge(),
+    });
+    let stale = wait_state(&mut app, |s| {
+        s.operations.get(1).is_some_and(|op| failed(&op.status))
+    })
+    .await;
+    assert!(
+        matches!(&stale.operations[1].status, OperationStatus::Failed(failure) if failure.code() == Some(ErrorCode::RevisionConflict))
+    );
+    assert_eq!(app.host.mutations().len(), 1);
+    // The old allow list cannot be used against the newly observed revision.
+    let guard = AdminGuard::capture(&after).unwrap();
+    app.send(UserCommand::SetAllowList {
+        entries: Vec::new(),
+        guard: guard.clone(),
+    });
+    wait_state(&mut app, |s| {
+        s.operations.get(2).is_some_and(|op| failed(&op.status))
+    })
+    .await;
+    app.send(UserCommand::LoadAllowList);
+    let refreshed = wait_state(
+        &mut app,
+        |s| matches!(&s.allow_list, LoadState::Loaded(list) if list.revision == s.revision),
+    )
+    .await;
+    let guard = AdminGuard::capture(&refreshed).unwrap();
+    app.send(UserCommand::SetAllowList {
+        entries: Vec::new(),
+        guard,
+    });
+    let confirmed = wait_state(&mut app, |s| {
+        s.operations.get(3).is_some_and(|op| accepted(&op.status))
+            && matches!(&s.allow_list, LoadState::Loaded(list) if list.revision == s.revision)
+    })
+    .await;
+    let guard = AdminGuard::capture(&confirmed).unwrap();
+    app.send(UserCommand::PurgeAllData {
+        confirmation: guard.confirm_purge(),
+    });
+    wait_state(&mut app, |s| {
+        s.operations.get(4).is_some_and(|op| accepted(&op.status))
+    })
+    .await;
+    let calls = app.host.mutations();
+    assert_eq!(calls.len(), 3);
+    assert!(matches!(calls.last(), Some(HostCall::PurgeAllData(request)) if request.confirm));
+    app.exit();
+}
+
+#[tokio::test]
+async fn pro_purge_confirmation_is_refused_after_reconnect_even_at_same_revision() {
+    use etd_app::pro::vm::AdminGuard;
+    let mut app = professional_app(Role::Admin).await;
+    let generation = app.last.connection_generation;
+    let confirmation = AdminGuard::capture(&app.last).unwrap().confirm_purge();
+    app.host.reconnecting(1);
+    wait_state(&mut app, |s| s.is_reconnecting()).await;
+    app.host.reconnected();
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.connection_generation != generation
+    })
+    .await;
+    app.send(UserCommand::PurgeAllData { confirmation });
+    let stale = wait_state(&mut app, |s| {
+        s.operations.first().is_some_and(|op| failed(&op.status))
+    })
+    .await;
+    assert!(matches!(
+        &stale.operations[0].status,
+        OperationStatus::Failed(etd_app::Failure(CallError::Unavailable(_)))
+    ));
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[tokio::test]
+async fn pro_queued_purge_cannot_inherit_the_revision_from_an_earlier_mutation() {
+    use etd_app::pro::vm::AdminGuard;
+    let mut app = professional_app(Role::Admin).await;
+    let guard = AdminGuard::capture(&app.last).unwrap();
+    // The earlier mutation commits but loses its reply, so the purge command
+    // can enter the queue while the original confirmed revision is current.
+    app.host.script(MutationReply::LoseReply(lost()));
+    app.send(UserCommand::SelectCore {
+        version: "test-version".into(),
+        guard: guard.clone(),
+    });
+    app.send(UserCommand::PurgeAllData {
+        confirmation: guard.confirm_purge(),
+    });
+    wait_state(&mut app, |s| {
+        s.operations.first().is_some_and(|op| accepted(&op.status))
+            && s.operations.get(1).is_some_and(|op| failed(&op.status))
+    })
+    .await;
+    assert!(matches!(
+        app.host.mutations().as_slice(),
+        [HostCall::SelectCore(_)]
+    ));
+    app.exit();
 }

@@ -351,6 +351,65 @@ fn exit_details_stay_with_the_instance_across_snapshots() {
 }
 
 #[test]
+fn session_exit_history_keeps_repeated_exits_and_caps_oldest_entries() {
+    use etd_app::pro::{telemetry::SESSION_EXIT_LIMIT, vm::ProVm};
+    let mut store = synced(vec![view(1, Desired::Running, InstanceState::ReadyFull)]);
+    let exited = |seq: u64| {
+        event(
+            seq,
+            Payload::InstanceExited(InstanceExited {
+                instance_id: id(1),
+                epoch: seq,
+                ..Default::default()
+            }),
+        )
+    };
+    apply_event(&mut store, exited(11));
+    apply_event(&mut store, exited(12));
+    // Duplicate events do not produce duplicate history rows.
+    apply_event(&mut store, exited(12));
+    let entries = store.session_exits.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].at_unix_ms, 11);
+    assert_eq!(entries[0].exited.epoch, 11);
+    assert_eq!(entries[1].exited.epoch, 12);
+    assert_eq!(
+        store
+            .instance(&InstanceId(id(1)))
+            .unwrap()
+            .last_exit
+            .as_ref()
+            .unwrap()
+            .epoch,
+        12
+    );
+    apply_snapshot(
+        &mut store,
+        snapshot(
+            5,
+            12,
+            vec![view(1, Desired::Running, InstanceState::ReadyFull)],
+        ),
+    );
+    assert_eq!(store.session_exits.entries().len(), 2);
+
+    for seq in 13..=12 + SESSION_EXIT_LIMIT as u64 {
+        apply_event(&mut store, exited(seq));
+    }
+    let vm = ProVm::derive(&store, &Default::default());
+    let entries = vm.session_exits.entries();
+    assert_eq!(entries.len(), SESSION_EXIT_LIMIT);
+    assert_eq!(entries.front().unwrap().exited.epoch, 13);
+    assert_eq!(
+        entries.back().unwrap().exited.epoch,
+        12 + SESSION_EXIT_LIMIT as u64
+    );
+    let debug = format!("{:?}", vm.session_exits);
+    assert!(!debug.contains(&id(1)));
+    assert!(!debug.contains("epoch"));
+}
+
+#[test]
 fn notices_are_bounded() {
     let mut store = synced(vec![]);
     for n in 0..(NOTICE_LIMIT as u64 + 10) {
@@ -367,4 +426,6 @@ fn notices_are_bounded() {
     }
     assert_eq!(store.notices.len(), NOTICE_LIMIT);
     assert_eq!(store.notices.front().unwrap().notice.code, "10");
+    assert_eq!(store.session_notices.len(), NOTICE_LIMIT + 10);
+    assert_eq!(store.session_notices.first().unwrap().notice.code, "0");
 }

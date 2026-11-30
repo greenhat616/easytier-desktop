@@ -13,6 +13,7 @@ pub mod exit_gate;
 pub mod launcher_session;
 pub mod launcher_user;
 pub mod notify;
+pub mod pro;
 pub mod profiles_toml;
 pub mod reducer;
 pub mod simple;

@@ -8,7 +8,7 @@ use etd_app::{
 };
 use etd_contract::{
     HostMode, InstanceId, InstanceState, Role,
-    v1::{Candidate, ManagementAccess},
+    v1::{Candidate, Conflict, InstanceReclaim, ManagementAccess, ReclaimStatus},
 };
 use etd_ui::{
     ServiceInstaller,
@@ -344,10 +344,21 @@ fn pending_cleanup_opens_report_and_back_returns_to_settings(cx: &mut TestAppCon
         identity: "test candidate".into(),
         ..Default::default()
     });
+    // Display-only conflicts and awaiting-confirmation generations are not
+    // added a second time to the count of actionable cleanup items.
+    store.reclaim.conflicts.push(Conflict::default());
+    store.reclaim.instances.push(InstanceReclaim {
+        status: ReclaimStatus::AwaitingConfirmation as i32,
+        ..Default::default()
+    });
     h.push_store(store, cx);
     cx.update_window(h.window, |_, window, cx| {
         window.click("simple-settings", cx);
         scroll_to(window, "settings-cleanup", cx);
+        assert_eq!(
+            window.find("settings-cleanup").label(),
+            Some("System cleanup (1 pending)")
+        );
         window.click("settings-cleanup", cx);
     })
     .unwrap();

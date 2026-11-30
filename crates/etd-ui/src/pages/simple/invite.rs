@@ -249,7 +249,11 @@ fn modal(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             primary,
             secondary: None,
             close: t!("control.close"),
-            default: DialogResult::None,
+            default: if dialog.is_some_and(|d| matches!(d.stage, Stage::Enter { .. })) {
+                DialogResult::Primary
+            } else {
+                DialogResult::None
+            },
         },
         Rc::new(move |result, _, cx| {
             if let Some((room, offered_copy)) = &target {

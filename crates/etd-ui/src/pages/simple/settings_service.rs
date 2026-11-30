@@ -52,7 +52,7 @@ pub(super) fn overview(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
         }),
         cx,
     );
-    let count = m.reclaim_attention_count();
+    let count = etd_app::pro::vm::cleanup_count(&m.store);
     let cleanup = (simple && count > 0).then(|| {
         settings_card(
             "settings-cleanup",

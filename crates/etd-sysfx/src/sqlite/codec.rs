@@ -54,6 +54,21 @@ impl From<NetworkSpec> for Spec {
             public_ipv6_provider,
             flags,
             ipv4,
+            // Contract 1.1 staging: the host rejects these rows until the
+            // ledger and adapters support them (doc#28).
+            secure_mode: _,
+            dhcp_ipv4_cidr: _,
+            ipv6_cidr: _,
+            mapped_listeners: _,
+            stun_servers: _,
+            stun_servers_v6: _,
+            tcp_stun_servers: _,
+            relay_network_whitelist: _,
+            proxy_networks: _,
+            manual_routes: _,
+            tcp_whitelist: _,
+            udp_whitelist: _,
+            managed_credentials: _,
         } = value;
         Self {
             display_name,
@@ -121,6 +136,7 @@ impl From<Spec> for NetworkSpec {
             public_ipv6_provider,
             flags: flags.map(Into::into),
             ipv4: ipv4.map(Into::into),
+            ..Default::default()
         }
     }
 }
@@ -158,6 +174,28 @@ impl From<v1::NetworkFlags> for Flags {
             use_smoltcp,
             bind_device,
             compression,
+            default_protocol: _,
+            p2p_only: _,
+            lazy_p2p: _,
+            need_p2p: _,
+            disable_tcp_hole_punching: _,
+            disable_sym_hole_punching: _,
+            disable_upnp: _,
+            disable_relay_data: _,
+            prefer_peer_relay: _,
+            disable_relay_kcp: _,
+            disable_relay_quic: _,
+            enable_relay_foreign_network_kcp: _,
+            enable_relay_foreign_network_quic: _,
+            foreign_relay_bps_limit: _,
+            instance_recv_bps_limit: _,
+            multi_thread_count: _,
+            encryption_algorithm: _,
+            disable_kcp_input: _,
+            disable_quic_input: _,
+            enable_udp_fec: _,
+            enable_udp_fec_kcp: _,
+            enable_udp_fec_quic: _,
         } = value;
         Self {
             latency_first,
@@ -207,6 +245,7 @@ impl From<Flags> for v1::NetworkFlags {
             use_smoltcp,
             bind_device,
             compression,
+            ..Default::default()
         }
     }
 }

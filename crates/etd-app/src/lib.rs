@@ -12,9 +12,12 @@ pub mod cleanup_report;
 pub mod exit_gate;
 pub mod launcher_session;
 pub mod launcher_user;
+pub mod notify;
 pub mod profiles_toml;
 pub mod reducer;
+pub mod simple;
 pub mod state;
+pub mod ui_prefs;
 pub mod window_tray;
 
 pub use bridge::*;

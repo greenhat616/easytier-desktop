@@ -80,8 +80,83 @@ fn spec() -> NetworkSpec {
             multi_thread: Some(false),
             bind_device: Some(true),
             compression: "zstd".into(),
+            default_protocol: Some("tcp".into()),
+            p2p_only: true,
+            lazy_p2p: true,
+            need_p2p: true,
+            disable_tcp_hole_punching: true,
+            disable_sym_hole_punching: true,
+            disable_upnp: true,
+            disable_relay_data: true,
+            prefer_peer_relay: true,
+            disable_relay_kcp: true,
+            disable_relay_quic: true,
+            enable_relay_foreign_network_kcp: true,
+            enable_relay_foreign_network_quic: true,
+            foreign_relay_bps_limit: Some(0),
+            instance_recv_bps_limit: Some(u64::MAX - 1),
+            multi_thread_count: Some(4),
+            encryption_algorithm: Some("aes-gcm".into()),
+            disable_kcp_input: true,
+            disable_quic_input: true,
+            enable_udp_fec: true,
+            enable_udp_fec_kcp: true,
+            enable_udp_fec_quic: true,
             ..Default::default()
         }),
+        secure_mode: Some(SecureMode {
+            key_source: Some(secure_mode::KeySource::OwnKeys(own_keys())),
+        }),
+        dhcp_ipv4_cidr: Some("10.0.0.0/24".into()),
+        ipv6_cidr: Some("fd00::2/64".into()),
+        mapped_listeners: vec!["tcp://203.0.113.1:11010".into()],
+        stun_servers: Some(StringList {
+            values: vec!["stun.example.com:3478".into()],
+        }),
+        stun_servers_v6: Some(StringList::default()),
+        tcp_stun_servers: Some(StringList::default()),
+        relay_network_whitelist: Some(StringList::default()),
+        proxy_networks: Some(ProxyNetworks {
+            values: vec![proxy_network()],
+        }),
+        manual_routes: Some(StringList::default()),
+        tcp_whitelist: vec!["80".into()],
+        udp_whitelist: vec!["2000-2010".into()],
+        managed_credentials: Some(ManagedCredentials {
+            values: vec![managed_credential()],
+        }),
+    }
+}
+fn own_keys() -> OwnKeys {
+    OwnKeys {
+        private_key: Some(String::new()),
+        public_key: Some(String::new()),
+        private_key_set: true,
+        public_key_set: true,
+    }
+}
+fn credential_join() -> CredentialJoin {
+    CredentialJoin {
+        secret: Some(String::new()),
+        secret_set: true,
+    }
+}
+fn proxy_network() -> ProxyNetwork {
+    ProxyNetwork {
+        cidr: "192.168.1.0/24".into(),
+        mapped_cidr: Some("192.168.2.0/24".into()),
+    }
+}
+fn managed_credential() -> ManagedCredential {
+    ManagedCredential {
+        credential_id: "credential-1".into(),
+        credential_secret: Some(String::new()),
+        groups: vec!["group-1".into()],
+        allow_relay: true,
+        allowed_proxy_cidrs: vec!["192.168.1.0/24".into()],
+        expiry_unix: 1_764_000_000,
+        reusable: Some(false),
+        secret_set: true,
     }
 }
 fn desired_instance() -> DesiredInstance {
@@ -186,6 +261,14 @@ all_messages! {
     Receipt => receipt().unwrap(),
     PortForward => spec().port_forwards[0].clone(),
     NetworkFlags => spec().flags.unwrap(),
+    StringList => StringList { values: vec!["example".into()] },
+    OwnKeys => own_keys(),
+    CredentialJoin => credential_join(),
+    SecureMode => SecureMode { key_source: Some(secure_mode::KeySource::OwnKeys(own_keys())) },
+    ProxyNetwork => proxy_network(),
+    ProxyNetworks => ProxyNetworks { values: vec![proxy_network()] },
+    ManagedCredential => managed_credential(),
+    ManagedCredentials => ManagedCredentials { values: vec![managed_credential()] },
     NetworkSpec => spec(),
     DesiredInstance => desired_instance(),
     ExitInfo => exit(),
@@ -218,6 +301,7 @@ all_messages! {
     ApplyRequest => ApplyRequest {
         header: header(), instance_id: "3f9a1c2e".into(), spec: Some(spec()),
         desired: Desired::Running as i32,
+        understood_config_capabilities: vec!["config.secure_mode".into()],
     },
     ApplyResponse => ApplyResponse { receipt: receipt() },
     SetDesiredRequest => SetDesiredRequest {
@@ -290,6 +374,7 @@ all_messages! {
     CoreEntry => CoreEntry {
         version: "2.7.1".into(), proto_revision: "c97f36b".into(), sha256: "ab".repeat(32),
         support: CoreSupport::Profiled as i32,
+        config_capabilities: vec!["config.secure_mode".into()],
     },
     ListCoresRequest => ListCoresRequest {},
     ListCoresResponse => ListCoresResponse {
@@ -329,4 +414,39 @@ fn unknown_enum_values_survive() {
     let status = InstanceStatus::decode(bytes.as_slice()).unwrap();
     assert_eq!(status.state, 999);
     assert_eq!(status.state(), InstanceState::Unspecified);
+}
+
+#[test]
+fn secure_mode_credential_branch_round_trips() {
+    check(SecureMode {
+        key_source: Some(secure_mode::KeySource::Credential(credential_join())),
+    });
+}
+
+#[test]
+fn configuration_presence_survives_the_wire() {
+    let legacy = NetworkSpec {
+        network_name: "net".into(),
+        ..Default::default()
+    };
+    // A v1.0 encoder knows only tag 2 in this specimen.
+    let bytes = [0x12, 0x03, b'n', b'e', b't'];
+    assert_eq!(legacy.encode_to_vec(), bytes);
+    assert_eq!(NetworkSpec::decode(bytes.as_slice()).unwrap(), legacy);
+    let extended = NetworkSpec {
+        flags: Some(NetworkFlags {
+            foreign_relay_bps_limit: Some(0),
+            ..Default::default()
+        }),
+        manual_routes: Some(StringList::default()),
+        relay_network_whitelist: Some(StringList::default()),
+        managed_credentials: Some(ManagedCredentials::default()),
+        ..legacy
+    };
+    check(extended.clone());
+    let absent = NetworkSpec {
+        manual_routes: None,
+        ..extended.clone()
+    };
+    assert_ne!(extended.encode_to_vec(), absent.encode_to_vec());
 }

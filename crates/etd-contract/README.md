@@ -22,8 +22,8 @@ changes follow the minor-version rules in [docs/versioning.md](docs/versioning.m
 | `proto/etd/v1/options.proto` | `enum Role` and the `(etd.v1.required_role)` method option (field 50000) |
 | `v1` | prost-generated messages and enums |
 | crate-root re-exports | `Hello`, `Welcome`, `HostSnapshot`, `Event`, `EventCursor`, `Receipt`, `ErrorCode`, `ErrorDetail`, `Role`, `HostMode`, `HostPhase`, `NetworkSpec`, ... |
-| `VERSION_MAJOR`, `VERSION_MINOR` | `1` and `0` |
-| `VERSION_METADATA_KEY` | `etd-contract-version`; `version_metadata_value()` builds `"1.0"`, `parse_version_metadata()` reads it |
+| `VERSION_MAJOR`, `VERSION_MINOR` | `1` and `1` |
+| `VERSION_METADATA_KEY` | `etd-contract-version`; `version_metadata_value()` builds `"1.1"`, `parse_version_metadata()` reads it |
 | `SERVICE_NAME` | `etd.v1.HostService` |
 | `capability::*` | Feature names a host lists in `Welcome.capabilities` |
 | `method_roles()`, `required_role(path)`, `MethodRole` | Role table read from the embedded descriptor |
@@ -43,7 +43,7 @@ changes follow the minor-version rules in [docs/versioning.md](docs/versioning.m
 
 Rejected calls carry an encoded `ErrorDetail` (with an `ErrorCode`) in the gRPC status
 details. The user host's "remote" mode (attach to another machine's kernel without
-starting one) is not part of contract 1.0.
+starting one) is not part of contract 1.1.
 
 ## Code generation
 

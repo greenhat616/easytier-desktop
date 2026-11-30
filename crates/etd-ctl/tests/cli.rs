@@ -94,7 +94,10 @@ host_test!(status_shows_the_host_and_its_instances, |host| {
 
     let body = host.run(&["--json", "status"]).expect(0).json();
     assert_eq!(body["host"]["role"], "admin");
-    assert_eq!(body["host"]["contract"], "1.0");
+    assert_eq!(
+        body["host"]["contract"],
+        etd_contract::version_metadata_value()
+    );
     assert_eq!(body["revision"], 0);
     let instance = &body["instances"][0];
     assert_eq!(instance["instance_id"], "inst-1");

@@ -189,39 +189,74 @@ pub struct TraySummary {
 
 pub const APP_TITLE: &str = "EasyTier Desktop";
 
+/// Unlocalized tray state, including pending cleanup candidates and conflicts
+/// in the attention count. The view can format a localized tooltip from it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TrayCounts {
+    pub running: usize,
+    pub connecting: usize,
+    pub failed: usize,
+    pub attention: usize,
+}
+
+impl TrayCounts {
+    /// The most urgent condition determines the icon.
+    pub fn indicator(self) -> TrayIndicator {
+        if self.failed > 0 {
+            TrayIndicator::Error
+        } else if self.attention > 0 {
+            TrayIndicator::Attention
+        } else if self.connecting > 0 {
+            TrayIndicator::Connecting
+        } else if self.running > 0 {
+            TrayIndicator::Connected
+        } else {
+            TrayIndicator::Idle
+        }
+    }
+}
+
 /// `None` while the store does not reflect a connected host: the tray then
 /// keeps showing what it showed before ("reconnecting" is a message in the
 /// window, not a tray state).
-pub fn tray_summary(store: &StateStore) -> Option<TraySummary> {
+pub fn tray_counts(store: &StateStore) -> Option<TrayCounts> {
     if store.link != HostLink::Connected || store.sync != SyncState::Synced {
         return None;
     }
-    let (mut running, mut failed, mut attention) = (0usize, 0usize, 0usize);
+    let mut counts = TrayCounts::default();
     for instance in store.instances.values() {
         match instance.condition() {
-            InstanceCondition::RunningBasic | InstanceCondition::Running => running += 1,
-            InstanceCondition::GaveUp | InstanceCondition::Quarantined => failed += 1,
+            InstanceCondition::RunningBasic | InstanceCondition::Running => counts.running += 1,
+            InstanceCondition::GaveUp | InstanceCondition::Quarantined => counts.failed += 1,
             InstanceCondition::CutUnconfirmed
             | InstanceCondition::Backoff
             | InstanceCondition::Waiting
-            | InstanceCondition::Unknown => attention += 1,
+            | InstanceCondition::Unknown => counts.attention += 1,
+            InstanceCondition::Starting => counts.connecting += 1,
             InstanceCondition::Stopped
-            | InstanceCondition::Starting
             | InstanceCondition::Stopping
             | InstanceCondition::Reclaiming => {}
         }
     }
-    attention += store.reclaim.candidates.len() + store.reclaim.conflicts.len();
-    let indicator = if failed > 0 {
-        TrayIndicator::Error
-    } else if attention > 0 {
-        TrayIndicator::Attention
-    } else if running > 0 {
-        TrayIndicator::Connected
-    } else {
-        TrayIndicator::Idle
-    };
+    counts.attention += store.reclaim.candidates.len() + store.reclaim.conflicts.len();
+    Some(counts)
+}
+
+/// English fallback summary. Views that support localization instead format
+/// their own tooltip using [`tray_counts`].
+pub fn tray_summary(store: &StateStore) -> Option<TraySummary> {
+    let counts = tray_counts(store)?;
+    let indicator = counts.indicator();
+    let TrayCounts {
+        running,
+        connecting,
+        failed,
+        attention,
+    } = counts;
     let mut tooltip = format!("{APP_TITLE}: {running} running");
+    if connecting > 0 {
+        tooltip.push_str(&format!(", {connecting} connecting"));
+    }
     if failed > 0 {
         tooltip.push_str(&format!(", {failed} failed"));
     }

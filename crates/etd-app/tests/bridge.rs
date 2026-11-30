@@ -1476,6 +1476,59 @@ fn the_secret_goes_to_the_host_and_nowhere_else() {
 }
 
 #[test]
+fn explicit_peer_credential_clear_is_wire_only_and_requires_current_exact_match() {
+    let peer = "https://relay.example.invalid/discover";
+    let marker = "https://@relay.example.invalid/discover";
+    let mut app = App::start(HostMode::Service);
+    let mut instance = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = instance.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.peers = vec![peer.into()];
+    let clean = spec.clone();
+    app.host.set_snapshot(snapshot(1, 0, vec![instance]));
+    app.connect(HostMode::Service);
+
+    let apply = |spec| {
+        UserCommand::Apply(Box::new(ApplyDraft {
+            instance_id: InstanceId(id(1)),
+            spec,
+            secret: SecretInput::Keep,
+            desired: Desired::Stopped,
+        }))
+    };
+    app.send(apply(SecretFreeSpec::new(clean.clone())));
+    app.wait_operation(0, "keep accepted", accepted);
+    let mut clearing = SecretFreeSpec::new(clean.clone());
+    assert!(clearing.request_peer_credential_clear(peer));
+    assert_eq!(clearing.get().peers, [peer]);
+    assert!(!format!("{clearing:?}").contains(marker));
+    app.send(apply(clearing));
+    app.wait_operation(1, "clear accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(keep), HostCall::Apply(clear)] = calls.as_slice() else {
+        panic!("expected two Apply requests");
+    };
+    assert_eq!(keep.spec.as_ref().unwrap().peers, [peer]);
+    assert_eq!(clear.spec.as_ref().unwrap().peers, [marker]);
+    app.wait("profile saved", |a, _| !a.profiles.saved().is_empty());
+    assert!(!format!("{:?}", app.profiles.saved()).contains(marker));
+
+    let other = "https://different.example.invalid/discover";
+    let mut wrong = clean.clone();
+    wrong.peers = vec![other.into()];
+    let mut wrong = SecretFreeSpec::new(wrong);
+    assert!(wrong.request_peer_credential_clear(other));
+    assert!(!wrong.request_peer_credential_clear(peer));
+    app.send(apply(wrong));
+    app.wait_operation(2, "stale peer rejected", failed);
+    assert_eq!(app.host.mutations().len(), 2);
+
+    let mut duplicate = clean;
+    duplicate.peers.push(peer.into());
+    assert!(!SecretFreeSpec::new(duplicate).request_peer_credential_clear(peer));
+    app.exit();
+}
+
+#[test]
 fn removing_can_forget_the_profile_once_accepted() {
     let profiles = Arc::new(FakeProfileStore::new(vec![Profile {
         instance_id: InstanceId(id(1)),

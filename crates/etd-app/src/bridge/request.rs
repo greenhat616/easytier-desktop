@@ -1,5 +1,5 @@
 //! The requests the bridge sends and how a lost reply is settled.
-use super::{ApplyDraft, BridgeConfig};
+use super::{ApplyDraft, BridgeConfig, clearable_peer};
 use crate::{
     OperationKind, SecretInput, StateStore,
     pro::{
@@ -114,6 +114,13 @@ impl Intent {
         match self {
             Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
                 let mut spec = draft.spec.get().clone();
+                for uri in &mut spec.peers {
+                    if draft.spec.2.contains(uri)
+                        && let Some((scheme, rest)) = clearable_peer(uri)
+                    {
+                        *uri = format!("{scheme}://@{rest}");
+                    }
+                }
                 spec.network_secret = match &draft.secret {
                     SecretInput::Keep => None,
                     SecretInput::Clear => Some(String::new()),

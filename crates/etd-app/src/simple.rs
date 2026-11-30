@@ -91,7 +91,17 @@ impl SimpleView {
     /// New configuration only: apply the online preset, then the user's fields.
     /// Existing instances must use `merge`, not this method.
     pub fn create_spec(&self, password: Option<Secret>) -> (NetworkSpec, SecretInput) {
-        self.merge(&online_preset(), password)
+        let (spec, secret) = self.merge(&online_preset(), password);
+        // An empty new room has no secret to keep. Spell that explicitly so
+        // a fresh room can never accidentally inherit a prior room's key.
+        (
+            spec,
+            if secret == SecretInput::Keep {
+                SecretInput::Clear
+            } else {
+                secret
+            },
+        )
     }
 
     /// Build an edit from the latest full snapshot. Only this constructor
@@ -132,7 +142,15 @@ pub fn online_preset() -> NetworkSpec {
 
 /// Generate a fresh room name without depending on system locale or time.
 pub fn generate_room_name() -> String {
-    format!("room-{}", uuid::Uuid::new_v4().simple())
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    // Use sixteen random hex digits, avoiding the UUID version and variant.
+    format!(
+        "room-{}-{}-{}-{}",
+        &random[..4],
+        &random[4..8],
+        &random[8..12],
+        &random[28..32]
+    )
 }
 
 /// Room invitation data only. The password is masked in Debug and has no
@@ -766,7 +784,7 @@ mod tests {
         let view = SimpleView::new_room(generate_room_name(), "computer".into());
         assert_ne!(view.room_name, generate_room_name());
         let (spec, input) = view.create_spec(Some(Secret::new("")));
-        assert_eq!(input, SecretInput::Keep);
+        assert_eq!(input, SecretInput::Clear);
         assert_eq!(spec.ipv4, Some(Ipv4::Dhcp(true)));
         assert_eq!(spec.peers, [DEFAULT_SERVER]);
         assert_eq!(

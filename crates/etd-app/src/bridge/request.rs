@@ -1,6 +1,9 @@
 //! The requests the bridge sends and how a lost reply is settled.
 use super::{ApplyDraft, BridgeConfig};
-use crate::{OperationKind, SecretInput, simple::vm::StopOtherGuard};
+use crate::{
+    OperationKind, SecretInput,
+    simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
+};
 use etd_client::{CallError, HostClient};
 use etd_contract::v1::{
     ApplyRequest, MutationHeader, RemoveInstanceRequest, ResolveCandidatesRequest,
@@ -16,6 +19,7 @@ pub(super) enum Intent {
     SetDesired(InstanceId, Desired),
     StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
+    RetireSimpleRoom(RetireSimpleRoom),
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
     Resolve(Vec<CandidateDecision>),
@@ -30,6 +34,7 @@ impl Intent {
             }
             Self::SetDesired(id, _) => (OperationKind::Start, Some(id.clone())),
             Self::Remove(id) => (OperationKind::Remove, Some(id.clone())),
+            Self::RetireSimpleRoom(plan) => (OperationKind::Remove, Some(plan.previous().clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
             Self::Resolve(_) => (OperationKind::ResolveCandidates, None),
@@ -75,6 +80,10 @@ impl Intent {
                 header,
                 instance_id: id.0,
             }),
+            Self::RetireSimpleRoom(plan) => Request::Remove(RemoveInstanceRequest {
+                header,
+                instance_id: plan.previous().0.clone(),
+            }),
             Self::RetryStart(id) => Request::RetryStart(RetryStartRequest {
                 header,
                 instance_id: id.0,
@@ -105,6 +114,8 @@ mod tests {
             ..Default::default()
         };
         let (created, create_secret) = view.create_spec(None);
+        let mut created_wire = created.clone();
+        created_wire.network_secret = Some(String::new());
         let (merged, _) = view.merge(&existing, None);
         let drafts = [
             ApplyDraft::create(created.clone(), create_secret),
@@ -115,7 +126,7 @@ mod tests {
                 Desired::Running,
             ),
         ];
-        for (draft, expected) in drafts.into_iter().zip([created, merged]) {
+        for (draft, expected) in drafts.into_iter().zip([created_wire, merged]) {
             let Request::Apply(request) =
                 Intent::Apply(Box::new(draft)).into_request(&RequestId("request".into()), 1)
             else {

@@ -54,6 +54,10 @@ pub struct UiPreferences {
     pub mode: Option<UiMode>,
     /// Host instance id selected for simple mode; other instances are untouched.
     pub simple_instance: Option<uuid::Uuid>,
+    /// The selected room was created by simple mode. Legacy preferences and
+    /// rooms taken over from professional mode have no ownership marker.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simple_owned_instance: Option<uuid::Uuid>,
     pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub launch_at_login: bool,

@@ -449,6 +449,9 @@ pub struct StateStore {
     /// An explicit simple-room join waiting for its privileged host snapshot.
     /// The pending form and password are never published here.
     pub simple_connecting: Option<InstanceId>,
+    /// The most recent actual create-by-simple Apply, not an ordinary edit.
+    /// The room-switch logic can prove ownership only from this request.
+    pub simple_create: Option<(InstanceId, RequestId)>,
     /// A join rejected locally before any Apply was sent. No form data is kept.
     pub simple_join_failure: Option<(InstanceId, crate::simple::vm::SimpleJoinFailure)>,
 }

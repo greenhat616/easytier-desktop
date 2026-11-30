@@ -3,7 +3,7 @@ mod common;
 
 use common::{STREAM, id, snapshot, view};
 use etd_app::{
-    SecretInput, StateStore, SyncState,
+    Secret, SecretInput, StateStore, SyncState, UserCommand,
     reducer::{apply_connection, apply_snapshot},
     simple::{
         DEFAULT_SERVER, ShareError, SimpleView, online_preset,
@@ -14,11 +14,23 @@ use etd_app::{
 use etd_client::ConnectionState;
 use etd_contract::{Desired, HostMode, HostPhase, InstanceId, InstanceState, Negotiated, Role};
 
+fn generated(hostname: &str) -> RoomDraft {
+    RoomDraft::generate(&SimpleView::new_room(String::new(), hostname.to_owned()))
+}
+
 #[test]
 fn generated_room_has_independent_readable_password_and_online_preset() {
-    let draft = RoomDraft::generate("computer".into());
-    let other = RoomDraft::generate("computer".into());
+    let draft = generated("computer");
+    let other = generated("computer");
     assert!(draft.view.room_name.starts_with("room-"));
+    let groups: Vec<_> = draft.view.room_name[5..].split('-').collect();
+    assert_eq!(groups.len(), 4);
+    assert!(groups.iter().all(|group| {
+        group.len() == 4
+            && group
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }));
     assert_ne!(draft.view.room_name, other.view.room_name);
     assert_eq!(draft.password_text().len(), 32);
     assert!(
@@ -40,7 +52,7 @@ fn generated_room_has_independent_readable_password_and_online_preset() {
 
 #[test]
 fn invitation_round_trip_preserves_local_options_and_masks_sensitive_values() {
-    let mut draft = RoomDraft::generate("host A".into());
+    let mut draft = generated("host A");
     draft.view.room_name = "联机 + room".into();
     draft.view.servers = vec!["tcp://relay.example:11010".into()];
     let reply = invite_link(&draft.view, &draft.password).unwrap();
@@ -53,6 +65,11 @@ fn invitation_round_trip_preserves_local_options_and_masks_sensitive_values() {
     current.latency_first = true;
     current.disable_p2p = true;
     current.private_mode = true;
+    current.servers = vec!["udp://custom.example:11010".into()];
+    let generated = RoomDraft::generate(&current);
+    let mut expected = current.clone();
+    expected.room_name = generated.view.room_name.clone();
+    assert_eq!(generated.view, expected);
     let imported = RoomDraft::import(reply.as_str(), &current).unwrap();
     assert_eq!(imported.view.room_name, draft.view.room_name);
     assert_eq!(imported.view.servers, draft.view.servers);
@@ -109,7 +126,7 @@ fn room_snapshot(
 
 #[test]
 fn recent_rooms_only_keep_ready_selected_names_and_never_persist_credentials() {
-    let mut draft = RoomDraft::generate("local computer".into());
+    let mut draft = generated("local computer");
     draft.view.servers = vec!["tcp://other-relay.example:11010".into()];
     let invitation = invite_link(&draft.view, &draft.password).unwrap();
     let selected = InstanceId(id(1));
@@ -161,7 +178,7 @@ fn recent_rooms_only_keep_ready_selected_names_and_never_persist_credentials() {
     let file = UiPreferencesStore::new(&path);
     file.save(&prefs).unwrap();
     // Actual atomic preference update on a successful second room connection.
-    let other = RoomDraft::generate("other computer".into());
+    let other = generated("other computer");
     room_snapshot(
         &mut store,
         &other,
@@ -186,4 +203,40 @@ fn recent_rooms_only_keep_ready_selected_names_and_never_persist_credentials() {
     assert!(!bytes.contains("comp_cfg"));
     assert!(!bytes.contains("other-relay.example"));
     assert!(!bytes.contains("local computer"));
+}
+
+#[test]
+fn passwordless_import_of_a_different_room_gets_a_new_id_and_clear_secret() {
+    let old = generated("computer");
+    let mut store = connected();
+    room_snapshot(&mut store, &old, InstanceState::Stopped, Desired::Stopped);
+    let selected = InstanceId(id(1));
+    let mut different = old.view.clone();
+    different.room_name = "open room".into();
+    let link = invite_link(&different, &Secret::new("")).unwrap();
+    let imported = RoomDraft::import(link.as_str(), &old.view).unwrap();
+    let cmd = imported.into_connect(HostMode::ElevatedSession, &store, Some(&selected));
+    let UserCommand::ConnectSimple {
+        instance,
+        view,
+        password,
+        ..
+    } = cmd
+    else {
+        panic!("expected a join");
+    };
+    assert_ne!(instance, selected);
+    assert_eq!(view.create_spec(password).1, SecretInput::Clear);
+    let same = RoomDraft {
+        view: old.view.clone(),
+        password: Secret::new(""),
+    };
+    assert!(
+        matches!(same.clone().into_connect(HostMode::ElevatedSession, &store, Some(&selected)), UserCommand::ConnectSimple { instance, .. } if instance == selected)
+    );
+    let mut changed_server = same;
+    changed_server.view.servers = vec!["tcp://elsewhere.example:11010".into()];
+    assert!(
+        matches!(changed_server.into_connect(HostMode::ElevatedSession, &store, Some(&selected)), UserCommand::ConnectSimple { instance, .. } if instance != selected)
+    );
 }

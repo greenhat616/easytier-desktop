@@ -22,6 +22,7 @@ use crate::{
     scrub_secret,
     simple::{
         SimpleView,
+        room::RetireSimpleRoom,
         vm::{
             SimpleJoinFailure, StopOtherNetworks, can_control, host_switch_blocked, is_ready,
             privileged_host,
@@ -132,6 +133,9 @@ pub enum UserCommand {
     },
     /// Stop only the other rooms explicitly named on the same host connection.
     StopOtherNetworks(StopOtherNetworks),
+    /// Retire a previously selected, simple-created stopped room only after
+    /// the replacement room's Apply was accepted on this host connection.
+    RetireSimpleRoom(RetireSimpleRoom),
     /// "Retry confirm" of an instance shown as cut, unconfirmed.
     RetryConfirmStop(InstanceId),
     Remove {
@@ -710,6 +714,29 @@ impl Actor {
                     }
                 }
             }
+            UserCommand::RetireSimpleRoom(plan) => {
+                let previous = plan.previous().clone();
+                let already_removing = self.store.operations.iter().any(|op| {
+                    op.instance.as_ref() == Some(&previous)
+                        && op.kind == OperationKind::Remove
+                        && !matches!(op.status, OperationStatus::Failed(_))
+                });
+                if !already_removing {
+                    if plan.permits(&self.store) {
+                        let id = self.enqueue(Intent::RetireSimpleRoom(plan));
+                        self.forget_on_accept.insert(id, previous);
+                    } else {
+                        self.store.put_operation(Operation {
+                            request_id: new_request_id(),
+                            kind: OperationKind::Remove,
+                            instance: Some(previous),
+                            status: OperationStatus::Failed(Failure(unavailable(
+                                "the previous room or host connection changed",
+                            ))),
+                        });
+                    }
+                }
+            }
             UserCommand::DisconnectSimpleOnExit(instance) => {
                 self.disconnect_simple_on_exit(instance)
             }
@@ -832,6 +859,7 @@ impl Actor {
             .store
             .instance(&join.instance)
             .and_then(|e| e.desired.as_ref()?.spec.as_ref());
+        let creating = self.store.instance(&join.instance).is_none();
         let draft = Box::new(match existing {
             Some(spec) => {
                 join.view
@@ -848,7 +876,9 @@ impl Actor {
             }
         });
         self.save_profile(draft.instance_id.clone(), draft.spec.clone());
-        self.enqueue(Intent::Apply(draft));
+        let instance = draft.instance_id.clone();
+        let request = self.enqueue(Intent::Apply(draft));
+        self.store.simple_create = creating.then_some((instance, request));
         self.dirty = true;
     }
 
@@ -1019,6 +1049,12 @@ impl Actor {
                 matches!(&job.body, Body::New(Intent::StopOther(id, guard)) if !guard.permits(&self.store, id))
             }) {
                 self.fail_job(job, "the confirmed other network or host connection changed");
+                continue;
+            }
+            if let Some(job) = self.queue.pop_front_if(|job| {
+                matches!(&job.body, Body::New(Intent::RetireSimpleRoom(plan)) if !plan.permits(&self.store))
+            }) {
+                self.fail_job(job, "the previous room or host connection changed");
                 continue;
             }
             let usable = !matches!(

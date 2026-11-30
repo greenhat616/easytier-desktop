@@ -168,14 +168,27 @@ server fields, and reject oversized payloads, unsupported endpoints, userinfo,
 and room names longer than 256 Unicode characters or containing control or bidi
 formatting characters.
 
-`simple::room` generates independent UUID-v4 room names and passwords (122
-random bits for the password). Its import updates only room identity and
-servers, keeping the local hostname and options. `InviteLink` masks the
+`simple::room` generates independent 64-bit grouped room names and UUID-v4
+passwords (122 random bits), preserving server and option choices. Its import
+updates only room identity and servers, keeping the local hostname and
+options. `InviteLink` masks the
 entire URL in Debug and cannot be serialized. An invitation needs an explicit
 in-memory password; a snapshot or preference cannot recover it. After a
 successful join, `remember_connected_room` copies only the name of the selected
 ready room from the synchronized privileged host, using the existing ten-name
 list. Call it inside `UiPreferencesStore::update` to persist only that field.
+
+`RoomDraft::into_connect` reuses a selected ID only when its verified current
+snapshot has the same room name and server list; a new ID uses the preset and
+an empty password explicitly clears the secret. Capture `RoomSwitch::begin`
+before changing the selected ID, then call `finish` inside the atomic
+preferences update when the new simple-created Apply is accepted. It records
+the ownership marker (`simple_owned_instance`; missing in legacy files) and
+provides a session-bound `RetireSimpleRoom` command only if the previous
+selection was simple-created and is desired and observed stopped. Pro-owned
+rooms are unlinked, never removed. The actor rechecks the exact accepted
+create request, verified connection generation, role and stopped old ID
+before enqueueing and dispatching the retirement.
 
 Contract 1.1 profiles keep the full non-secret configuration and use schema
 version 2 only if an extended row is active. Secure-mode sources and managed

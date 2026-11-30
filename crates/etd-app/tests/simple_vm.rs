@@ -1,12 +1,12 @@
 //! Straight-line simple-mode state table, selection and tray behavior.
 mod common;
 
-use common::{STREAM, id, snapshot, view};
+use common::{STREAM, id, snapshot, state_event, view};
 use etd_app::{
     Failure, HostLink, LaunchFailure, LaunchFailureKind, Operation, OperationKind, OperationStatus,
     StateStore, SyncState, TrayIndicator, UserCommand, WatchedInstance,
     launcher_session::HostChoice,
-    reducer::{apply_connection, apply_snapshot},
+    reducer::{apply_connection, apply_event, apply_snapshot},
     simple::{
         SimpleView, online_preset,
         tray_model::{COPY_IP_ID, DISCONNECT_ID, SimpleTrayModel},
@@ -90,6 +90,35 @@ fn installed_service_does_not_hide_the_active_elevated_room() {
         (P::Connecting, TrayIndicator::Connecting)
     );
     assert!(tray.ip.is_none() && !tray.can_disconnect);
+}
+
+#[test]
+fn rejected_join_does_not_hide_backoff_and_clears_when_the_room_changes_state() {
+    let mut store = store_for(
+        HostMode::Service,
+        &[
+            (1, Desired::Running, InstanceState::Backoff),
+            (2, Desired::Running, InstanceState::ReadyFull),
+        ],
+    );
+    let selected = selected();
+    store.simple_join_failure = Some((selected.clone(), SimpleJoinFailure::RoomAlreadyActive));
+    assert!(matches!(vm(&store).banner, Some(B::Backoff { .. })));
+    apply_event(&mut store, state_event(1, 2, InstanceState::Stopped));
+    assert!(store.simple_join_failure.is_some());
+    apply_event(&mut store, state_event(2, 1, InstanceState::ReadyFull));
+    assert!(store.simple_join_failure.is_none());
+    assert_eq!(vm(&store).action, A::Disconnect);
+    store.simple_join_failure = Some((selected, SimpleJoinFailure::RoomAlreadyActive));
+    apply_snapshot(
+        &mut store,
+        snapshot(
+            2,
+            2,
+            vec![view(1, Desired::Stopped, InstanceState::Stopped)],
+        ),
+    );
+    assert!(store.simple_join_failure.is_none());
 }
 
 #[test]

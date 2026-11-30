@@ -39,6 +39,15 @@ impl TokenInput {
     pub fn values(&self) -> &[SharedString] {
         &self.values
     }
+    /// Include a nonempty pending token if the user submits the enclosing form.
+    pub fn values_for_submit(&self, cx: &gpui_kit::App) -> Vec<String> {
+        let mut values: Vec<_> = self.values.iter().map(ToString::to_string).collect();
+        let pending = self.draft.read(cx).value();
+        if !pending.trim().is_empty() {
+            values.push(pending.trim().to_owned());
+        }
+        values
+    }
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.draft.read(cx).value();
         if value.trim().is_empty() {

@@ -11,6 +11,12 @@ pub struct SecretField {
     replacement: Option<Entity<InputState>>,
 }
 
+/// Presentation policy; secret ownership remains with the field.
+pub struct SecretFieldOptions {
+    pub allow_keep: bool,
+    pub disabled: bool,
+}
+
 impl Default for SecretField {
     fn default() -> Self {
         Self {
@@ -48,23 +54,59 @@ impl SecretField {
         on_select: impl Fn(SecretMode, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
-        let modes = [SecretMode::Keep, SecretMode::Set, SecretMode::Clear];
-        let selected = match self.mode {
-            SecretMode::Keep => 0,
-            SecretMode::Set => 1,
-            SecretMode::Clear => 2,
-        };
+        self.render_options(
+            id,
+            label,
+            SecretFieldOptions {
+                allow_keep: true,
+                disabled: false,
+            },
+            on_select,
+            cx,
+        )
+    }
+
+    /// A new network cannot keep a host-held secret. A local-only draft
+    /// disables all choices and hides the replacement buffer.
+    pub fn render_options(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        options: SecretFieldOptions,
+        on_select: impl Fn(SecretMode, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let SecretFieldOptions {
+            allow_keep,
+            disabled,
+        } = options;
+        let all_modes = [SecretMode::Keep, SecretMode::Set, SecretMode::Clear];
+        let all_labels = [
+            t!("kit.keep_existing"),
+            if allow_keep {
+                t!("kit.replace_secret")
+            } else {
+                t!("kit.enter_new_secret")
+            },
+            t!("kit.clear_secret"),
+        ];
+        let from = usize::from(!allow_keep);
+        let modes = &all_modes[from..];
+        let selected = modes
+            .iter()
+            .position(|mode| *mode == self.mode)
+            .unwrap_or(usize::MAX);
         let choices = fluent_radio_group(
             id,
             label,
-            &[
-                t!("kit.keep_existing"),
-                t!("kit.replace_secret"),
-                t!("kit.clear_secret"),
-            ],
+            &all_labels[from..],
             selected,
-            false,
-            move |ix, w, c| on_select(modes[*ix], w, c),
+            disabled,
+            move |ix, w, c| {
+                if !disabled && let Some(mode) = all_modes.get(from + *ix) {
+                    on_select(*mode, w, c);
+                }
+            },
             cx,
         );
         div()
@@ -72,13 +114,18 @@ impl SecretField {
             .flex_col()
             .gap_2()
             .child(choices)
-            .children(self.replacement.as_ref().map(|input| {
-                Input::new(input)
-                    .id(format!("{id}-replacement"))
-                    .aria_label(t!("kit.enter_new_secret"))
-                    .content_type(InputContentType::Password)
-                    .mask_toggle()
-            }))
+            .children(
+                self.replacement
+                    .as_ref()
+                    .filter(|_| !disabled)
+                    .map(|input| {
+                        Input::new(input)
+                            .id(format!("{id}-replacement"))
+                            .aria_label(t!("kit.enter_new_secret"))
+                            .content_type(InputContentType::Password)
+                            .mask_toggle()
+                    }),
+            )
             .into_any_element()
     }
 }

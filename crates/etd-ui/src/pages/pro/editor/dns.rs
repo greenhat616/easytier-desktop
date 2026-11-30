@@ -1,8 +1,9 @@
-//! Magic DNS.
-
+//! Magic DNS options and locked future records.
+use super::rows;
 use crate::shell::MainView;
-use gpui_kit::{AnyElement, Context, IntoElement as _, div};
-
-pub(crate) fn render(_view: &MainView, _cx: &mut Context<MainView>) -> AnyElement {
-    div().into_any_element()
+use etd_app::pro::fields::FieldGroup;
+use gpui_kit::{AnyElement, Context};
+#[inline(never)]
+pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    rows(FieldGroup::MagicDns, view, cx, |_, _, _| None)
 }

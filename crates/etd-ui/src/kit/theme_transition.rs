@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, IntoElement, ParentElement as _, Pixels, Point, RenderOnce,
-    SharedString, Styled as _, Window, base::animation::cubic_bezier, canvas, div, px,
+    ScrollHandle, SharedString, Styled as _, Window, base::animation::cubic_bezier, canvas, div,
+    px,
 };
 
 /// The deceleration curve of the theme storyboards, (0.1,0.9,0.2,1).
@@ -177,6 +178,27 @@ pub fn reposition(id: impl Into<SharedString>, motion: Move, content: AnyElement
         id: id.into(),
         motion,
         content,
+        scroll: None,
+        added: false,
+    }
+    .into_any_element()
+}
+
+/// A row inside a scroller moves only when its layout changes, not when the
+/// viewport scrolls.
+pub fn reposition_scrolled(
+    id: impl Into<SharedString>,
+    motion: Move,
+    content: AnyElement,
+    scroll: &ScrollHandle,
+    added: bool,
+) -> AnyElement {
+    Reposition {
+        id: id.into(),
+        motion,
+        content,
+        scroll: Some(scroll.clone()),
+        added,
     }
     .into_any_element()
 }
@@ -186,6 +208,8 @@ struct Reposition {
     id: SharedString,
     motion: Move,
     content: AnyElement,
+    scroll: Option<ScrollHandle>,
+    added: bool,
 }
 
 #[derive(Default)]
@@ -216,6 +240,23 @@ impl RenderOnce for Reposition {
             |_, _| Placement::default(),
         );
         let now = cx.background_executor().now();
+        let opacity = if self.added && !cx.reduce_motion() {
+            let since = window
+                .use_keyed_state(
+                    SharedString::from(format!("{}-arrive", self.id)),
+                    cx,
+                    move |_, _| Mounted(now),
+                )
+                .read(cx)
+                .0;
+            let ms = now.saturating_duration_since(since).as_secs_f32() * 1000.;
+            if ms < Arrival::Added.total() {
+                window.request_animation_frame();
+            }
+            Arrival::Added.at(ms).0
+        } else {
+            1.
+        };
         let motion = self.motion;
         let offset = state.read(cx).offset(now, motion);
         if offset.is_some() {
@@ -223,9 +264,14 @@ impl RenderOnce for Reposition {
         }
         let shown = offset.unwrap_or_default();
         let animate = !cx.reduce_motion();
+        let scroll = self.scroll;
         let probe = canvas(
             move |bounds: Bounds<Pixels>, window, cx| {
-                let laid_out = bounds.origin - shown;
+                let scrolled = scroll
+                    .as_ref()
+                    .map(ScrollHandle::offset)
+                    .unwrap_or_default();
+                let laid_out = bounds.origin - shown - scrolled;
                 state.update(cx, |s, _| {
                     // Pixel snapping moves the drawn origin by up to half a
                     // pixel; only a real layout change starts a slide.
@@ -256,6 +302,7 @@ impl RenderOnce for Reposition {
             .relative()
             .left(shown.x)
             .top(shown.y)
+            .opacity(opacity)
             .child(self.content)
             .child(probe)
     }

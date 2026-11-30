@@ -263,20 +263,25 @@ impl RenderOnce for ExpanderContent {
             window.request_animation_frame();
         }
         let offset = match (open, progress < 1.) {
-            (false, false) => return div(),
+            (false, false) => return div().into_any_element(),
             (true, false) => 0.,
             (true, true) => 1. - cubic_bezier(0., 0., 0., 1.)(progress),
             (false, true) => cubic_bezier(1., 1., 0., 1.)(progress),
         };
         if offset == 0. {
-            return div().w_full().child(self.content);
+            return self.content;
         }
-        div().w_full().relative().overflow_hidden().child(
-            div()
-                .w_full()
-                .relative()
-                .top(relative(-offset))
-                .child(self.content),
-        )
+        div()
+            .w_full()
+            .relative()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w_full()
+                    .relative()
+                    .top(relative(-offset))
+                    .child(self.content),
+            )
+            .into_any_element()
     }
 }

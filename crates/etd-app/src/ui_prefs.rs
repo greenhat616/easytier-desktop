@@ -85,14 +85,11 @@ pub fn startup_join_action(
     host_requested: bool,
 ) -> StartupJoinAction {
     use crate::{
-        HostLink, InstanceCondition, SyncState, UserCommand,
-        simple::{
-            SimpleView,
-            vm::{can_control, privileged_host},
-        },
+        HostLink, SyncState, UserCommand,
+        simple::vm::{can_control, privileged_host},
     };
     use StartupJoinAction::{Join, OpenHost, Skip, Wait};
-    use etd_contract::{Desired, HostMode, HostPhase};
+    use etd_contract::{HostMode, HostPhase};
     let Some(id) = selected else {
         return Skip;
     };
@@ -124,22 +121,12 @@ pub fn startup_join_action(
             if store.phase != HostPhase::Serving || !can_control(store) {
                 return Skip;
             }
-            let Some(entry) = store.instance(id) else {
-                return Skip;
-            };
-            if entry.condition() != InstanceCondition::Stopped
-                || entry.desired_state() != Desired::Stopped
-            {
+            if check_startup_room(store, id, host).is_err() {
                 return Skip;
             }
-            let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) else {
-                return Skip;
-            };
-            Join(UserCommand::ConnectSimple {
+            Join(UserCommand::StartRememberedRoom {
                 host,
                 instance: id.clone(),
-                view: SimpleView::from_spec(spec),
-                password: None,
             })
         }
         HostLink::NoHost | HostLink::Idle | HostLink::Closed => {
@@ -161,6 +148,54 @@ pub fn startup_join_action(
         HostLink::Launching(_) | HostLink::Connecting => Wait,
         _ => Skip,
     }
+}
+
+/// A startup attempt is deliberately dropped, not surfaced as a manual-join
+/// error, when the remembered room or its verified host is no longer eligible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupReconnectRefusal {
+    RoomGone,
+    NotEligible,
+}
+
+pub(crate) fn check_startup_room(
+    store: &crate::StateStore,
+    id: &etd_contract::InstanceId,
+    host: etd_contract::HostMode,
+) -> Result<(), StartupReconnectRefusal> {
+    use crate::{
+        HostLink, InstanceCondition, SyncState,
+        simple::vm::{can_control, privileged_host},
+    };
+    use StartupReconnectRefusal::{NotEligible, RoomGone};
+    use etd_contract::{Desired, HostPhase};
+    if !privileged_host(host)
+        || store.link != HostLink::Connected
+        || store.sync != SyncState::Synced
+        || store.phase != HostPhase::Serving
+        || !can_control(store)
+        || store.unverified_host.is_some()
+        || store.session_host_exited
+        || store.simple_connecting.is_some()
+        || store
+            .negotiated
+            .as_ref()
+            .is_none_or(|n| n.host_mode != host)
+    {
+        return Err(NotEligible);
+    }
+    let entry = store.instance(id).ok_or(RoomGone)?;
+    if entry.condition() != InstanceCondition::Stopped
+        || entry.desired_state() != Desired::Stopped
+        || entry
+            .desired
+            .as_ref()
+            .and_then(|d| d.spec.as_ref())
+            .is_none()
+    {
+        return Err(NotEligible);
+    }
+    Ok(())
 }
 
 impl UiPreferences {

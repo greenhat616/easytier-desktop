@@ -80,18 +80,13 @@ fn service_reconnect_only_joins_existing_stopped_room() {
         A::Skip
     );
     let store = connected(HostMode::Service, Some(InstanceState::Stopped));
-    let A::Join(UserCommand::ConnectSimple {
-        instance,
-        view,
-        password,
-        ..
-    }) = startup_join_action(&store, Some(&selected), host, false)
-    else {
-        panic!("expected reconnect");
-    };
-    assert_eq!(instance, selected);
-    assert_eq!(view.room_name, "net-1");
-    assert!(password.is_none());
+    assert_eq!(
+        startup_join_action(&store, Some(&selected), host, false),
+        A::Join(UserCommand::StartRememberedRoom {
+            host: HostMode::Service,
+            instance: selected,
+        })
+    );
 }
 
 #[test]
@@ -137,9 +132,8 @@ fn elevated_reconnect_opens_one_host_then_joins_verified_room() {
             host,
             true
         ),
-        A::Join(UserCommand::ConnectSimple {
+        A::Join(UserCommand::StartRememberedRoom {
             host: HostMode::ElevatedSession,
-            password: None,
             ..
         })
     ));

@@ -6,7 +6,9 @@ use etd_contract::v1::{
     ApplyRequest, MutationHeader, RemoveInstanceRequest, ResolveCandidatesRequest,
     RetryReclaimRequest, RetryStartRequest, SetDesiredRequest,
 };
-use etd_contract::{CandidateDecision, Desired, InstanceId, Receipt, RequestId, Revision};
+use etd_contract::{
+    CandidateDecision, Desired, HostMode, InstanceId, Receipt, RequestId, Revision,
+};
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -14,6 +16,7 @@ use tokio::time::{sleep, timeout};
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
     SetDesired(InstanceId, Desired),
+    StartRememberedRoom(InstanceId, HostMode),
     StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
     RetryStart(InstanceId),
@@ -28,7 +31,9 @@ impl Intent {
             Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
                 (OperationKind::Stop, Some(id.clone()))
             }
-            Self::SetDesired(id, _) => (OperationKind::Start, Some(id.clone())),
+            Self::SetDesired(id, _) | Self::StartRememberedRoom(id, _) => {
+                (OperationKind::Start, Some(id.clone()))
+            }
             Self::Remove(id) => (OperationKind::Remove, Some(id.clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
@@ -65,6 +70,11 @@ impl Intent {
                 header,
                 instance_id: id.0,
                 desired: desired as i32,
+            }),
+            Self::StartRememberedRoom(id, _) => Request::StartRememberedRoom(SetDesiredRequest {
+                header,
+                instance_id: id.0,
+                desired: Desired::Running as i32,
             }),
             Self::StopOther(id, _) => Request::SetDesired(SetDesiredRequest {
                 header,
@@ -136,6 +146,7 @@ mod tests {
 pub(super) enum Request {
     Apply(Box<ApplyRequest>),
     SetDesired(SetDesiredRequest),
+    StartRememberedRoom(SetDesiredRequest),
     Remove(RemoveInstanceRequest),
     RetryStart(RetryStartRequest),
     RetryReclaim(RetryReclaimRequest),
@@ -146,7 +157,9 @@ impl Request {
     async fn send(&self, client: &dyn HostClient) -> Result<Receipt, CallError> {
         match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
-            Self::SetDesired(request) => client.set_desired(request).await,
+            Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
+                client.set_desired(request).await
+            }
             Self::Remove(request) => client.remove_instance(request).await,
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,

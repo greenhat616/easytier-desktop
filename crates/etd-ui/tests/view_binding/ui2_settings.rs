@@ -142,7 +142,7 @@ fn settings_subpages_share_lobby_fields_and_unavailable_platform_controls(cx: &m
     assert!(
         !h.drain_commands()
             .iter()
-            .any(|command| matches!(command, UserCommand::ConnectSimple { .. }))
+            .any(|command| matches!(command, UserCommand::StartRememberedRoom { .. }))
     );
 }
 
@@ -370,7 +370,7 @@ fn pending_cleanup_opens_report_and_back_returns_to_settings(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn startup_reconnect_sends_one_existing_room_join_without_password(cx: &mut TestAppContext) {
+fn startup_reconnect_sends_one_existing_only_room_start(cx: &mut TestAppContext) {
     let (installer, _) = FakeInstaller::ok();
     let h = settings_harness(cx, installer);
     cx.update(|cx| {
@@ -386,10 +386,10 @@ fn startup_reconnect_sends_one_existing_room_join_without_password(cx: &mut Test
     let joins: Vec<_> = h
         .drain_commands()
         .into_iter()
-        .filter(|c| matches!(c, UserCommand::ConnectSimple { .. }))
+        .filter(|c| matches!(c, UserCommand::StartRememberedRoom { .. }))
         .collect();
     assert!(
-        matches!(joins.as_slice(), [UserCommand::ConnectSimple { host: HostMode::Service, instance, view, password: None }] if instance.0 == ROOM && view.room_name == "Saved room")
+        matches!(joins.as_slice(), [UserCommand::StartRememberedRoom { host: HostMode::Service, instance }] if instance.0 == ROOM)
     );
 }
 
@@ -435,13 +435,12 @@ fn startup_session_reconnect_asks_for_host_once_before_joining(cx: &mut TestAppC
     let joins: Vec<_> = h
         .drain_commands()
         .into_iter()
-        .filter(|c| matches!(c, UserCommand::ConnectSimple { .. }))
+        .filter(|c| matches!(c, UserCommand::StartRememberedRoom { .. }))
         .collect();
     assert!(matches!(
         joins.as_slice(),
-        [UserCommand::ConnectSimple {
+        [UserCommand::StartRememberedRoom {
             host: HostMode::ElevatedSession,
-            password: None,
             ..
         }]
     ));

@@ -712,6 +712,111 @@ fn stop_other_networks_rechecks_role_at_execution() {
     app.exit();
 }
 
+fn remembered_room_command(app: &App) -> UserCommand {
+    use etd_app::ui_prefs::{StartupJoinAction, startup_join_action};
+    let StartupJoinAction::Join(command) = startup_join_action(
+        &app.last,
+        Some(&InstanceId(id(2))),
+        Some(HostMode::Service),
+        false,
+    ) else {
+        panic!("expected an existing-room startup attempt");
+    };
+    command
+}
+
+#[test]
+fn startup_reconnect_starts_the_existing_room_without_apply() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    app.send(remembered_room_command(&app));
+    app.wait_operation(0, "remembered room accepted", accepted);
+    assert!(
+        matches!(app.host.mutations().as_slice(), [HostCall::SetDesired(request)]
+        if request.instance_id == id(2) && request.desired() == Desired::Running)
+    );
+    app.exit();
+}
+
+#[test]
+fn startup_reconnect_refuses_room_removed_after_ui_selection() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let command = remembered_room_command(&app);
+    app.host.set_snapshot(snapshot(2, 0, vec![]));
+    app.host.emit(removed(2, 2));
+    app.wait("actor observed room removal", |_, s| s.instances.is_empty());
+    app.send(command);
+    let snapshots = app.snapshots();
+    app.send(UserCommand::Refresh);
+    app.wait("startup command processed before refresh", |app, s| {
+        app.snapshots() > snapshots && s.sync == SyncState::Synced && s.instances.is_empty()
+    });
+    assert!(app.last.operations.is_empty());
+    assert!(app.last.simple_join_failure.is_none());
+    app.exit();
+    assert!(app.host.mutations().is_empty());
+}
+
+#[test]
+fn startup_reconnect_handles_host_room_gone_without_alert() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[(2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    app.host
+        .script(MutationReply::Reject(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::UnknownInstance as i32,
+            ..Default::default()
+        })));
+    let command = remembered_room_command(&app);
+    app.host.set_snapshot(snapshot(2, 0, vec![]));
+    app.send(command);
+    app.wait(
+        "host rejected optional start and refreshed state",
+        |_, s| s.sync == SyncState::Synced && s.instances.is_empty() && s.operations.is_empty(),
+    );
+    app.exit();
+    assert!(
+        matches!(app.host.mutations().as_slice(), [HostCall::SetDesired(request)]
+        if request.instance_id == id(2) && request.desired() == Desired::Running)
+    );
+    assert!(app.last.simple_join_failure.is_none());
+}
+
+#[test]
+fn startup_reconnect_refuses_room_removed_while_queued() {
+    let mut app = App::connected(
+        HostMode::Service,
+        &[RUNNING, (2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    let command = remembered_room_command(&app);
+    app.host.script(MutationReply::Hang);
+    app.send(stop(1));
+    app.wait_operation(0, "prior mutation sending", |s| {
+        matches!(s, OperationStatus::Sending)
+    });
+    app.send(command);
+    app.wait_operation(1, "startup start queued", |s| {
+        matches!(s, OperationStatus::Queued)
+    });
+    app.host.emit(removed(2, 2));
+    app.wait("queued startup attempt silently dropped", |_, s| {
+        s.instance(&InstanceId(id(2))).is_none() && s.operations.len() == 1
+    });
+    assert!(app.last.simple_join_failure.is_none());
+    assert!(
+        app.host.mutations().iter().all(
+            |call| matches!(call, HostCall::SetDesired(request) if request.instance_id == id(1))
+        )
+    );
+    app.exit();
+}
+
 #[test]
 fn events_reach_the_ui_and_reconnecting_keeps_the_data() {
     let mut app = App::connected(HostMode::Service, &[RUNNING]);

@@ -31,6 +31,32 @@ pub(super) struct Spec {
     public_ipv6_provider: bool,
     flags: Option<Flags>,
     ipv4: Option<Ipv4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secure_mode: Option<SecureMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dhcp_ipv4_cidr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ipv6_cidr: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mapped_listeners: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stun_servers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stun_servers_v6: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tcp_stun_servers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_network_whitelist: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_networks: Option<Vec<ProxyNetwork>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual_routes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tcp_whitelist: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    udp_whitelist: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    managed_credentials: Option<Vec<ManagedCredential>>,
 }
 impl From<NetworkSpec> for Spec {
     fn from(value: NetworkSpec) -> Self {
@@ -54,21 +80,19 @@ impl From<NetworkSpec> for Spec {
             public_ipv6_provider,
             flags,
             ipv4,
-            // Contract 1.1 staging: the host rejects these rows until the
-            // ledger and adapters support them (doc#28).
-            secure_mode: _,
-            dhcp_ipv4_cidr: _,
-            ipv6_cidr: _,
-            mapped_listeners: _,
-            stun_servers: _,
-            stun_servers_v6: _,
-            tcp_stun_servers: _,
-            relay_network_whitelist: _,
-            proxy_networks: _,
-            manual_routes: _,
-            tcp_whitelist: _,
-            udp_whitelist: _,
-            managed_credentials: _,
+            secure_mode,
+            dhcp_ipv4_cidr,
+            ipv6_cidr,
+            mapped_listeners,
+            stun_servers,
+            stun_servers_v6,
+            tcp_stun_servers,
+            relay_network_whitelist,
+            proxy_networks,
+            manual_routes,
+            tcp_whitelist,
+            udp_whitelist,
+            managed_credentials,
         } = value;
         Self {
             display_name,
@@ -90,6 +114,23 @@ impl From<NetworkSpec> for Spec {
             public_ipv6_provider,
             flags: flags.map(Into::into),
             ipv4: ipv4.map(Into::into),
+            secure_mode: secure_mode.map(Into::into),
+            dhcp_ipv4_cidr,
+            ipv6_cidr,
+            mapped_listeners,
+            stun_servers: stun_servers.map(|v1::StringList { values }| values),
+            stun_servers_v6: stun_servers_v6.map(|v1::StringList { values }| values),
+            tcp_stun_servers: tcp_stun_servers.map(|v1::StringList { values }| values),
+            relay_network_whitelist: relay_network_whitelist
+                .map(|v1::StringList { values }| values),
+            proxy_networks: proxy_networks
+                .map(|v1::ProxyNetworks { values }| values.into_iter().map(Into::into).collect()),
+            manual_routes: manual_routes.map(|v1::StringList { values }| values),
+            tcp_whitelist,
+            udp_whitelist,
+            managed_credentials: managed_credentials.map(|v1::ManagedCredentials { values }| {
+                values.into_iter().map(Into::into).collect()
+            }),
         }
     }
 }
@@ -115,6 +156,19 @@ impl From<Spec> for NetworkSpec {
             public_ipv6_provider,
             flags,
             ipv4,
+            secure_mode,
+            dhcp_ipv4_cidr,
+            ipv6_cidr,
+            mapped_listeners,
+            stun_servers,
+            stun_servers_v6,
+            tcp_stun_servers,
+            relay_network_whitelist,
+            proxy_networks,
+            manual_routes,
+            tcp_whitelist,
+            udp_whitelist,
+            managed_credentials,
         } = value;
         Self {
             display_name,
@@ -136,7 +190,24 @@ impl From<Spec> for NetworkSpec {
             public_ipv6_provider,
             flags: flags.map(Into::into),
             ipv4: ipv4.map(Into::into),
-            ..Default::default()
+            secure_mode: secure_mode.map(Into::into),
+            dhcp_ipv4_cidr,
+            ipv6_cidr,
+            mapped_listeners,
+            stun_servers: stun_servers.map(|values| v1::StringList { values }),
+            stun_servers_v6: stun_servers_v6.map(|values| v1::StringList { values }),
+            tcp_stun_servers: tcp_stun_servers.map(|values| v1::StringList { values }),
+            relay_network_whitelist: relay_network_whitelist
+                .map(|values| v1::StringList { values }),
+            proxy_networks: proxy_networks.map(|values| v1::ProxyNetworks {
+                values: values.into_iter().map(Into::into).collect(),
+            }),
+            manual_routes: manual_routes.map(|values| v1::StringList { values }),
+            tcp_whitelist,
+            udp_whitelist,
+            managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {
+                values: values.into_iter().map(Into::into).collect(),
+            }),
         }
     }
 }
@@ -157,6 +228,50 @@ pub(super) struct Flags {
     use_smoltcp: bool,
     bind_device: Option<bool>,
     compression: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    p2p_only: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    lazy_p2p: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    need_p2p: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_tcp_hole_punching: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_sym_hole_punching: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_upnp: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_relay_data: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    prefer_peer_relay: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_relay_kcp: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_relay_quic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_relay_foreign_network_kcp: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_relay_foreign_network_quic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    foreign_relay_bps_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instance_recv_bps_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    multi_thread_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encryption_algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_kcp_input: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    disable_quic_input: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_udp_fec: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_udp_fec_kcp: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    enable_udp_fec_quic: bool,
 }
 impl From<v1::NetworkFlags> for Flags {
     fn from(value: v1::NetworkFlags) -> Self {
@@ -174,28 +289,28 @@ impl From<v1::NetworkFlags> for Flags {
             use_smoltcp,
             bind_device,
             compression,
-            default_protocol: _,
-            p2p_only: _,
-            lazy_p2p: _,
-            need_p2p: _,
-            disable_tcp_hole_punching: _,
-            disable_sym_hole_punching: _,
-            disable_upnp: _,
-            disable_relay_data: _,
-            prefer_peer_relay: _,
-            disable_relay_kcp: _,
-            disable_relay_quic: _,
-            enable_relay_foreign_network_kcp: _,
-            enable_relay_foreign_network_quic: _,
-            foreign_relay_bps_limit: _,
-            instance_recv_bps_limit: _,
-            multi_thread_count: _,
-            encryption_algorithm: _,
-            disable_kcp_input: _,
-            disable_quic_input: _,
-            enable_udp_fec: _,
-            enable_udp_fec_kcp: _,
-            enable_udp_fec_quic: _,
+            default_protocol,
+            p2p_only,
+            lazy_p2p,
+            need_p2p,
+            disable_tcp_hole_punching,
+            disable_sym_hole_punching,
+            disable_upnp,
+            disable_relay_data,
+            prefer_peer_relay,
+            disable_relay_kcp,
+            disable_relay_quic,
+            enable_relay_foreign_network_kcp,
+            enable_relay_foreign_network_quic,
+            foreign_relay_bps_limit,
+            instance_recv_bps_limit,
+            multi_thread_count,
+            encryption_algorithm,
+            disable_kcp_input,
+            disable_quic_input,
+            enable_udp_fec,
+            enable_udp_fec_kcp,
+            enable_udp_fec_quic,
         } = value;
         Self {
             latency_first,
@@ -211,6 +326,28 @@ impl From<v1::NetworkFlags> for Flags {
             use_smoltcp,
             bind_device,
             compression,
+            default_protocol,
+            p2p_only,
+            lazy_p2p,
+            need_p2p,
+            disable_tcp_hole_punching,
+            disable_sym_hole_punching,
+            disable_upnp,
+            disable_relay_data,
+            prefer_peer_relay,
+            disable_relay_kcp,
+            disable_relay_quic,
+            enable_relay_foreign_network_kcp,
+            enable_relay_foreign_network_quic,
+            foreign_relay_bps_limit,
+            instance_recv_bps_limit,
+            multi_thread_count,
+            encryption_algorithm,
+            disable_kcp_input,
+            disable_quic_input,
+            enable_udp_fec,
+            enable_udp_fec_kcp,
+            enable_udp_fec_quic,
         }
     }
 }
@@ -230,6 +367,28 @@ impl From<Flags> for v1::NetworkFlags {
             use_smoltcp,
             bind_device,
             compression,
+            default_protocol,
+            p2p_only,
+            lazy_p2p,
+            need_p2p,
+            disable_tcp_hole_punching,
+            disable_sym_hole_punching,
+            disable_upnp,
+            disable_relay_data,
+            prefer_peer_relay,
+            disable_relay_kcp,
+            disable_relay_quic,
+            enable_relay_foreign_network_kcp,
+            enable_relay_foreign_network_quic,
+            foreign_relay_bps_limit,
+            instance_recv_bps_limit,
+            multi_thread_count,
+            encryption_algorithm,
+            disable_kcp_input,
+            disable_quic_input,
+            enable_udp_fec,
+            enable_udp_fec_kcp,
+            enable_udp_fec_quic,
         } = value;
         Self {
             latency_first,
@@ -245,7 +404,225 @@ impl From<Flags> for v1::NetworkFlags {
             use_smoltcp,
             bind_device,
             compression,
-            ..Default::default()
+            default_protocol,
+            p2p_only,
+            lazy_p2p,
+            need_p2p,
+            disable_tcp_hole_punching,
+            disable_sym_hole_punching,
+            disable_upnp,
+            disable_relay_data,
+            prefer_peer_relay,
+            disable_relay_kcp,
+            disable_relay_quic,
+            enable_relay_foreign_network_kcp,
+            enable_relay_foreign_network_quic,
+            foreign_relay_bps_limit,
+            instance_recv_bps_limit,
+            multi_thread_count,
+            encryption_algorithm,
+            disable_kcp_input,
+            disable_quic_input,
+            enable_udp_fec,
+            enable_udp_fec_kcp,
+            enable_udp_fec_quic,
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecureMode {
+    key_source: Option<SecureKeySource>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum SecureKeySource {
+    OwnKeys(OwnKeys),
+    Credential(CredentialJoin),
+}
+
+impl From<v1::SecureMode> for SecureMode {
+    fn from(value: v1::SecureMode) -> Self {
+        let v1::SecureMode { key_source } = value;
+        Self {
+            key_source: key_source.map(|source| match source {
+                v1::secure_mode::KeySource::OwnKeys(keys) => SecureKeySource::OwnKeys(keys.into()),
+                v1::secure_mode::KeySource::Credential(join) => {
+                    SecureKeySource::Credential(join.into())
+                }
+            }),
+        }
+    }
+}
+
+impl From<SecureMode> for v1::SecureMode {
+    fn from(value: SecureMode) -> Self {
+        let SecureMode { key_source } = value;
+        Self {
+            key_source: key_source.map(|source| match source {
+                SecureKeySource::OwnKeys(keys) => v1::secure_mode::KeySource::OwnKeys(keys.into()),
+                SecureKeySource::Credential(join) => {
+                    v1::secure_mode::KeySource::Credential(join.into())
+                }
+            }),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnKeys {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    private_key_set: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    public_key_set: bool,
+}
+impl From<v1::OwnKeys> for OwnKeys {
+    fn from(value: v1::OwnKeys) -> Self {
+        let v1::OwnKeys {
+            private_key,
+            public_key,
+            private_key_set,
+            public_key_set,
+        } = value;
+        Self {
+            private_key,
+            public_key,
+            private_key_set,
+            public_key_set,
+        }
+    }
+}
+impl From<OwnKeys> for v1::OwnKeys {
+    fn from(value: OwnKeys) -> Self {
+        let OwnKeys {
+            private_key,
+            public_key,
+            private_key_set,
+            public_key_set,
+        } = value;
+        Self {
+            private_key,
+            public_key,
+            private_key_set,
+            public_key_set,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CredentialJoin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    secret_set: bool,
+}
+impl From<v1::CredentialJoin> for CredentialJoin {
+    fn from(value: v1::CredentialJoin) -> Self {
+        let v1::CredentialJoin { secret, secret_set } = value;
+        Self { secret, secret_set }
+    }
+}
+impl From<CredentialJoin> for v1::CredentialJoin {
+    fn from(value: CredentialJoin) -> Self {
+        let CredentialJoin { secret, secret_set } = value;
+        Self { secret, secret_set }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyNetwork {
+    cidr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mapped_cidr: Option<String>,
+}
+impl From<v1::ProxyNetwork> for ProxyNetwork {
+    fn from(value: v1::ProxyNetwork) -> Self {
+        let v1::ProxyNetwork { cidr, mapped_cidr } = value;
+        Self { cidr, mapped_cidr }
+    }
+}
+impl From<ProxyNetwork> for v1::ProxyNetwork {
+    fn from(value: ProxyNetwork) -> Self {
+        let ProxyNetwork { cidr, mapped_cidr } = value;
+        Self { cidr, mapped_cidr }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedCredential {
+    credential_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    allow_relay: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    allowed_proxy_cidrs: Vec<String>,
+    expiry_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reusable: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    secret_set: bool,
+}
+impl From<v1::ManagedCredential> for ManagedCredential {
+    fn from(value: v1::ManagedCredential) -> Self {
+        let v1::ManagedCredential {
+            credential_id,
+            credential_secret,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+            secret_set,
+        } = value;
+        Self {
+            credential_id,
+            credential_secret,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+            secret_set,
+        }
+    }
+}
+impl From<ManagedCredential> for v1::ManagedCredential {
+    fn from(value: ManagedCredential) -> Self {
+        let ManagedCredential {
+            credential_id,
+            credential_secret,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+            secret_set,
+        } = value;
+        Self {
+            credential_id,
+            credential_secret,
+            groups,
+            allow_relay,
+            allowed_proxy_cidrs,
+            expiry_unix,
+            reusable,
+            secret_set,
         }
     }
 }
@@ -1030,5 +1407,168 @@ mod optional_flag_format {
         let decoded = v1::NetworkFlags::from(serde_json::from_value::<Flags>(legacy).unwrap());
         assert_eq!(decoded.multi_thread, Some(false));
         assert_eq!(decoded.bind_device, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod extended_config_format {
+    use super::*;
+    // Exact 3516b37 persistence schemas. Older readers intentionally
+    // reject any unknown field rather than dropping it during a rewrite.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacySpec {
+        display_name: String,
+        network_name: String,
+        network_secret: Option<String>,
+        network_secret_set: bool,
+        hostname: String,
+        peers: Vec<String>,
+        listeners: Vec<String>,
+        no_listener: bool,
+        proxy_cidrs: Vec<String>,
+        exit_nodes: Vec<String>,
+        enable_exit_node: bool,
+        mtu: u32,
+        no_tun: bool,
+        socks5_port: u32,
+        port_forwards: Vec<Forward>,
+        magic_dns: bool,
+        public_ipv6_provider: bool,
+        flags: Option<LegacyFlags>,
+        ipv4: Option<Ipv4>,
+    }
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyFlags {
+        latency_first: bool,
+        disable_encryption: bool,
+        enable_kcp_proxy: bool,
+        enable_quic_proxy: bool,
+        disable_p2p: bool,
+        disable_udp_hole_punching: bool,
+        relay_all_peer_rpc: bool,
+        multi_thread: Option<bool>,
+        private_mode: bool,
+        disable_ipv6: bool,
+        use_smoltcp: bool,
+        bind_device: Option<bool>,
+        compression: String,
+    }
+
+    #[test]
+    fn inactive_fields_are_byte_identical_and_active_fields_refuse_legacy_decode() {
+        let legacy = NetworkSpec {
+            network_name: "legacy".into(),
+            flags: Some(v1::NetworkFlags::default()),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_string(&Spec::from(legacy.clone())).unwrap();
+        let old: LegacySpec = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(serde_json::to_string(&old).unwrap(), bytes);
+        assert_eq!(
+            NetworkSpec::from(serde_json::from_str::<Spec>(&bytes).unwrap()),
+            legacy
+        );
+
+        let extended = NetworkSpec {
+            flags: Some(v1::NetworkFlags {
+                foreign_relay_bps_limit: Some(0),
+                ..Default::default()
+            }),
+            ..legacy.clone()
+        };
+        let bytes = serde_json::to_string(&Spec::from(extended.clone())).unwrap();
+        assert!(serde_json::from_str::<LegacySpec>(&bytes).is_err());
+        assert_eq!(
+            NetworkSpec::from(serde_json::from_str::<Spec>(&bytes).unwrap()),
+            extended
+        );
+        let extended = NetworkSpec {
+            manual_routes: Some(v1::StringList::default()),
+            ..legacy
+        };
+        let bytes = serde_json::to_string(&Spec::from(extended.clone())).unwrap();
+        assert!(serde_json::from_str::<LegacySpec>(&bytes).is_err());
+        assert_eq!(
+            NetworkSpec::from(serde_json::from_str::<Spec>(&bytes).unwrap()),
+            extended
+        );
+    }
+
+    #[test]
+    fn all_extended_fields_round_trip_without_losing_presence() {
+        let spec = NetworkSpec {
+            network_name: "example".into(),
+            secure_mode: Some(v1::SecureMode {
+                key_source: Some(v1::secure_mode::KeySource::OwnKeys(v1::OwnKeys {
+                    private_key: Some(String::new()),
+                    public_key: Some(String::new()),
+                    ..Default::default()
+                })),
+            }),
+            dhcp_ipv4_cidr: Some("10.0.0.0/24".into()),
+            ipv6_cidr: Some("fd00::2/64".into()),
+            mapped_listeners: vec!["tcp://example.invalid:1".into()],
+            stun_servers: Some(v1::StringList {
+                values: vec!["example.invalid".into()],
+            }),
+            stun_servers_v6: Some(v1::StringList::default()),
+            tcp_stun_servers: Some(v1::StringList::default()),
+            relay_network_whitelist: Some(v1::StringList::default()),
+            proxy_networks: Some(v1::ProxyNetworks {
+                values: vec![v1::ProxyNetwork {
+                    cidr: "10.1.0.0/16".into(),
+                    mapped_cidr: Some("10.2.0.0/16".into()),
+                }],
+            }),
+            manual_routes: Some(v1::StringList::default()),
+            tcp_whitelist: vec!["80".into()],
+            udp_whitelist: vec!["1000-1001".into()],
+            managed_credentials: Some(v1::ManagedCredentials {
+                values: vec![v1::ManagedCredential {
+                    credential_id: "id".into(),
+                    credential_secret: Some(String::new()),
+                    groups: vec!["group".into()],
+                    allow_relay: true,
+                    allowed_proxy_cidrs: vec!["10.0.0.0/24".into()],
+                    expiry_unix: 123,
+                    reusable: Some(false),
+                    secret_set: false,
+                }],
+            }),
+            flags: Some(v1::NetworkFlags {
+                default_protocol: Some("tcp".into()),
+                p2p_only: true,
+                lazy_p2p: true,
+                need_p2p: true,
+                disable_tcp_hole_punching: true,
+                disable_sym_hole_punching: true,
+                disable_upnp: true,
+                disable_relay_data: true,
+                prefer_peer_relay: true,
+                disable_relay_kcp: true,
+                disable_relay_quic: true,
+                enable_relay_foreign_network_kcp: true,
+                enable_relay_foreign_network_quic: true,
+                foreign_relay_bps_limit: Some(0),
+                instance_recv_bps_limit: Some(u64::MAX - 1),
+                multi_thread_count: Some(2),
+                encryption_algorithm: Some("aes-gcm".into()),
+                disable_kcp_input: true,
+                disable_quic_input: true,
+                enable_udp_fec: true,
+                enable_udp_fec_kcp: true,
+                enable_udp_fec_quic: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_string(&Spec::from(spec.clone())).unwrap();
+        assert!(serde_json::from_str::<LegacySpec>(&bytes).is_err());
+        assert_eq!(
+            NetworkSpec::from(serde_json::from_str::<Spec>(&bytes).unwrap()),
+            spec
+        );
     }
 }

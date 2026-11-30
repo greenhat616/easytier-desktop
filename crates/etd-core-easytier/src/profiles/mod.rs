@@ -5,6 +5,7 @@
 //! whether its deny-all management configuration has been verified. A kernel
 //! that matches no profile runs lifecycle-only on a user host and is refused
 //! on a privileged one.
+use etd_contract::capability;
 use etd_core_api::{AdapterProfile, CoreDescriptor};
 
 /// What this crate knows about one kernel build.
@@ -81,6 +82,39 @@ pub fn by_id(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|profile| profile.id == id)
 }
 
+/// The released and source-built 2.7.1 profiles share their configuration
+/// schema. Keep configuration rows with unproven platform/router effects
+/// absent until their runner tests demonstrate owned-object cleanup.
+/// Caller must first match an exact profile; lifecycle-only cores get none.
+pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
+    if !profile.is_some_and(|profile| {
+        *profile == EASYTIER_2_7_1_C97F36B || *profile == EASYTIER_2_7_1_0D9C52B
+    }) {
+        return &[];
+    }
+    &[
+        capability::CONFIG_DHCP_IPV4_CIDR,
+        capability::CONFIG_DEFAULT_PROTOCOL,
+        capability::CONFIG_STUN_SERVERS,
+        capability::CONFIG_P2P_POLICY,
+        capability::CONFIG_DISABLE_RELAY_DATA,
+        capability::CONFIG_PREFER_PEER_RELAY,
+        capability::CONFIG_RELAY_NETWORK_WHITELIST,
+        capability::CONFIG_FOREIGN_RELAY_CONTROLS,
+        capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
+        capability::CONFIG_MULTI_THREAD_COUNT,
+        capability::CONFIG_ENCRYPTION_ALGORITHM,
+        capability::CONFIG_DISABLE_KCP_INPUT,
+        capability::CONFIG_DISABLE_QUIC_INPUT,
+        capability::CONFIG_UDP_FEC,
+        capability::CONFIG_PROXY_NETWORK_MAPPING,
+        // Secure mode, credential join and managed credentials remain
+        // locked until runner proof covers the entire publication path.
+        // IPv6, manual routes, mapped listeners, UPnP, hole-punching
+        // controls and port whitelists are also proof-gated.
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +162,26 @@ mod tests {
             assert_eq!(by_id(profile.id), Some(profile));
         }
         assert!(by_id("9.9.9-0000000").is_none());
+    }
+
+    #[test]
+    fn rows_without_runner_proof_are_never_advertised() {
+        for profile in ALL {
+            let rows = config_capabilities(Some(profile));
+            for locked in [
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+                capability::CONFIG_MANAGED_CREDENTIALS,
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_MANUAL_ROUTES,
+                capability::CONFIG_MAPPED_LISTENERS,
+                capability::CONFIG_DISABLE_UPNP,
+                capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+                capability::CONFIG_PORT_WHITELIST,
+            ] {
+                assert!(!rows.contains(&locked));
+            }
+        }
+        assert!(config_capabilities(None).is_empty());
     }
 }

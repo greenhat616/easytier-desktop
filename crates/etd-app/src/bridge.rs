@@ -57,17 +57,30 @@ use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_ca
 /// A spec that cannot carry a secret: construction removes it. A secret
 /// only travels as [`SecretInput`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct SecretFreeSpec(Box<NetworkSpec>);
+pub struct SecretFreeSpec(Box<NetworkSpec>, Vec<String>);
 
 impl SecretFreeSpec {
     pub fn new(mut spec: NetworkSpec) -> Self {
         scrub_secret(&mut spec);
         spec.network_secret_set = false;
-        Self(Box::new(spec))
+        etd_contract::clear_secret_hints(&mut spec);
+        Self(Box::new(spec), Vec::new())
     }
 
     pub fn get(&self) -> &NetworkSpec {
         &self.0
+    }
+
+    /// Used by the spec constructor only, after it has preserved the full
+    /// configuration from the snapshot. The ordinary editor claims no rows.
+    pub(crate) fn from_preserved_spec(spec: NetworkSpec) -> Self {
+        let understood = etd_contract::configured_capabilities(&spec)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut result = Self::new(spec);
+        result.1 = understood;
+        result
     }
 }
 
@@ -412,7 +425,11 @@ impl Actor {
         let (inbox, receiver) = mpsc::channel(256);
         let mut store = StateStore::default();
         let profiles_writable = match services.profiles.load() {
-            Ok(profiles) => {
+            Ok(mut profiles) => {
+                for profile in &mut profiles {
+                    scrub_secret(&mut profile.spec);
+                    etd_contract::clear_secret_hints(&mut profile.spec);
+                }
                 store.profiles = profiles;
                 true
             }

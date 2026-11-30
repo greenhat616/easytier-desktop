@@ -1,17 +1,26 @@
 //! Fake store with controllable verified kernels.
 use etd_contract::v1::{CoreEntry, CoreSupport};
 use etd_host_core::core_store::{CoreSelector, CoreStore, CoreUsage, StoreError, VerifiedCore};
-use std::sync::Mutex;
+use std::{collections::BTreeMap, sync::Mutex};
 
 #[derive(Default)]
 pub struct FakeCoreStore {
     state: Mutex<(Option<String>, Vec<VerifiedCore>)>,
+    config: Mutex<BTreeMap<String, Vec<String>>>,
 }
 impl FakeCoreStore {
     pub fn new(default: Option<String>, cores: Vec<VerifiedCore>) -> Self {
         Self {
             state: Mutex::new((default, cores)),
+            config: Mutex::default(),
         }
+    }
+
+    pub fn set_config_capabilities(&self, version: &str, rows: &[&str]) {
+        self.config.lock().unwrap().insert(
+            version.into(),
+            rows.iter().map(|row| (*row).into()).collect(),
+        );
     }
 }
 #[async_trait::async_trait]
@@ -42,7 +51,13 @@ impl CoreStore for FakeCoreStore {
                     CoreUsage::LifecycleOnly => CoreSupport::LifecycleOnly,
                     _ => CoreSupport::Rejected,
                 } as i32,
-                config_capabilities: Vec::new(),
+                config_capabilities: self
+                    .config
+                    .lock()
+                    .unwrap()
+                    .get(&c.descriptor.version)
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect())
     }

@@ -1068,7 +1068,8 @@ impl Actor {
         let (spec, spec_revision) = match spec {
             // PutInstance: the commit's own revision.
             Some(new) => (
-                plan::merge_secret(*new, current.and_then(|c| c.spec.as_ref())),
+                plan::merge_secret(*new, current.and_then(|c| c.spec.as_ref()))
+                    .map_err(|error| PlanFailure::Core(error).detail(instance))?,
                 revision.checked_add(1).ok_or_else(|| {
                     ledger_detail(&LedgerError::CounterExhausted("revision"), instance)
                 })?,
@@ -1113,7 +1114,9 @@ impl Actor {
             {
                 Ok(p) => p,
                 // A stopped configuration may be saved without a usable kernel.
-                Err(PlanFailure::Store(_) | PlanFailure::Port(_)) if !start => {
+                Err(PlanFailure::Store(_) | PlanFailure::Port(_))
+                    if !start && etd_contract::configured_capabilities(&spec).is_empty() =>
+                {
                     return Ok(Planned {
                         claims: Vec::new(),
                         generation: None,

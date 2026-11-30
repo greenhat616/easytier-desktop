@@ -26,6 +26,7 @@ license = "LGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 etd-contract = { path = "crates/etd-contract" }
 etd-ipc = { path = "crates/etd-ipc" }
 etd-client = { path = "crates/etd-client" }

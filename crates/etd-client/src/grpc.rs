@@ -292,7 +292,26 @@ impl HostClient for GrpcHostClient {
     }
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
-        mutation!(self, "Apply", capability::INSTANCES, apply, req)
+        let session = self.session(Some(capability::INSTANCES))?;
+        // A 1.0 host may silently discard unknown fields. A 1.1 host has
+        // the authoritative commit guard, and its Welcome can become stale
+        // while a core is installed or recovery finishes.
+        if session.negotiated.minor < 1
+            && let Some(spec) = &req.spec
+        {
+            for name in etd_contract::configured_capabilities(spec) {
+                negotiate::require(&session.negotiated, name)?;
+            }
+        }
+        let request_id = req
+            .header
+            .as_ref()
+            .map(|header| RequestId(header.request_id.clone()))
+            .unwrap_or_else(|| RequestId(String::new()));
+        let mut client = session.client.clone();
+        let reply = bounded(&self.shared, &session, "Apply", client.apply(req)).await;
+        self.settle(request_id, reply.map(|reply| reply.receipt))
+            .await
     }
 
     async fn set_desired(&self, req: SetDesiredRequest) -> Result<Receipt, CallError> {

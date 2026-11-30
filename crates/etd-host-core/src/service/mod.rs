@@ -20,9 +20,12 @@ use futures_util::{
 use hmac::{Hmac, KeyInit, Mac};
 use prost::Message;
 use sha2::{Digest, Sha256};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tonic::{Request, Response, Status};
@@ -443,6 +446,60 @@ impl ContractService {
         })
         .await
     }
+
+    /// The exact selected/default core's advertised subset is an early
+    /// check, not a substitute for the adapter's launch-time validation.
+    async fn require_core_config(
+        &self,
+        required: &BTreeSet<&str>,
+        version: Option<&str>,
+    ) -> Result<(), Status> {
+        if required.is_empty() {
+            return Ok(());
+        }
+        let default;
+        let version = if let Some(version) = version {
+            Some(version)
+        } else {
+            let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
+            default = match settings.selected_core {
+                Some(version) => Some(version),
+                None => self.inner.store.default_version().await.map_err(|_| {
+                    config_rejection(
+                        required.iter().copied(),
+                        "No verified kernel for this configuration",
+                    )
+                })?,
+            };
+            default.as_deref()
+        };
+        let entries = self.inner.store.list().await.map_err(|_| {
+            config_rejection(
+                required.iter().copied(),
+                "No verified kernel for this configuration",
+            )
+        })?;
+        let supported = entries
+            .iter()
+            .find(|entry| {
+                version == Some(entry.version.as_str()) && entry.support() == CoreSupport::Profiled
+            })
+            .map(|entry| entry.config_capabilities.as_slice())
+            .unwrap_or_default();
+        let missing: Vec<_> = required
+            .iter()
+            .copied()
+            .filter(|name| !supported.iter().any(|cap| cap.as_str() == *name))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(config_rejection(
+                missing,
+                "The selected kernel does not support this configuration",
+            ))
+        }
+    }
     async fn prepare(
         &self,
         m: &Mutation,
@@ -467,20 +524,29 @@ impl ContractService {
             Ok(instance)
         };
         Ok(match m {
-            Mutation::Apply(id, spec, state) => {
+            Mutation::Apply(id, spec, state, understood) => {
                 let instance = instance_id(id)?;
-                let mut spec = *spec
+                let incoming = *spec
                     .clone()
                     .ok_or_else(|| invalid("Missing network specification"))?;
                 let old = find(id);
-                if spec.network_secret.is_none() {
-                    spec.network_secret = old
-                        .and_then(|v| v.spec.as_ref())
-                        .and_then(|v| v.network_secret.clone());
+                let stored = old.and_then(|v| v.spec.as_ref());
+                let mut required: BTreeSet<_> = etd_contract::configured_capabilities(&incoming)
+                    .into_iter()
+                    .collect();
+                if let Some(stored) = stored {
+                    required.extend(etd_contract::configured_capabilities(stored));
                 }
-                // This is an output-only redaction hint, never a durable
-                // launch input. H1 plans from the canonical unredacted spec.
-                spec.network_secret_set = false;
+                // prepare runs inside the mutation lock against the exact
+                // expected revision, and is repeated for a replan.
+                require_understood(&required, understood)?;
+                let mut spec = crate::lifecycle::plan::merge_secret(incoming, stored)
+                    .map_err(|error| invalid(&error.to_string()))?;
+                let active: BTreeSet<_> = etd_contract::configured_capabilities(&spec)
+                    .into_iter()
+                    .collect();
+                require_understood(&active, understood)?;
+                self.require_core_config(&active, None).await?;
                 let state =
                     Desired::try_from(*state).map_err(|_| invalid("Invalid desired state"))?;
                 let state = if state == Desired::Unspecified {
@@ -495,7 +561,9 @@ impl ContractService {
                     // L1 requires exact equality of PutInstance and the
                     // persisted generation inputs for deterministic replay.
                     spec = generation.inputs.spec.clone();
-                    if spec.network_secret_set {
+                    let mut canonical = spec.clone();
+                    etd_contract::clear_secret_hints(&mut canonical);
+                    if spec != canonical {
                         return Err(host_closed());
                     }
                 }
@@ -515,6 +583,14 @@ impl ContractService {
                 let instance = known(id)?;
                 if *state == Desired::Unspecified {
                     return Err(invalid("Desired state must be running or stopped"));
+                }
+                if *state == Desired::Running
+                    && let Some(spec) = find(id).and_then(|instance| instance.spec.as_ref())
+                {
+                    let active = etd_contract::configured_capabilities(spec)
+                        .into_iter()
+                        .collect();
+                    self.require_core_config(&active, None).await?;
                 }
                 let plan = if *state == Desired::Running
                     && find(id).is_some_and(|v| v.desired() != *state)
@@ -544,6 +620,12 @@ impl ContractService {
                         ErrorCode::InstanceBusy,
                         "Instance is not in GAVE_UP",
                     ));
+                }
+                if let Some(spec) = find(id).and_then(|instance| instance.spec.as_ref()) {
+                    let active = etd_contract::configured_capabilities(spec)
+                        .into_iter()
+                        .collect();
+                    self.require_core_config(&active, None).await?;
                 }
                 let plan = self.plan(instance.clone(), None, true).await?;
                 (Change::RetryStart(instance), Some(plan))
@@ -598,6 +680,12 @@ impl ContractService {
                     .map_err(|_| {
                         rejection(ErrorCode::CoreUnavailable, "Selected kernel is unavailable")
                     })?;
+                let required = desired
+                    .iter()
+                    .filter_map(|instance| instance.spec.as_ref())
+                    .flat_map(etd_contract::configured_capabilities)
+                    .collect();
+                self.require_core_config(&required, Some(version)).await?;
                 (Change::SelectCore(Some(version.clone())), None)
             }
             Mutation::Purge(confirm) => {
@@ -610,144 +698,14 @@ impl ContractService {
     }
 }
 fn redact(instance: Option<&mut DesiredInstance>) {
-    if let Some(spec) = instance.and_then(|v| v.spec.as_mut())
-        && let Some(secret) = spec.network_secret.take()
-    {
-        spec.network_secret_set = !secret.is_empty();
+    if let Some(spec) = instance.and_then(|v| v.spec.as_mut()) {
+        if let Some(secret) = spec.network_secret.take() {
+            spec.network_secret_set = !secret.is_empty();
+        }
+        etd_contract::redact_config_secrets(spec);
     }
 }
 
-// Interim guard for the contract-only part of doc#28 (batch A). Replace
-// with profile-aware feature validation when the host and adapter support
-// these rows, including write-only secret handling.
-fn unsupported_config(request: &ApplyRequest) -> Option<Status> {
-    let empty_spec = NetworkSpec::default();
-    let spec = request.spec.as_ref().unwrap_or(&empty_spec);
-    let empty_flags = NetworkFlags::default();
-    let flags = spec.flags.as_ref().unwrap_or(&empty_flags);
-    let rows = [
-        (capability::CONFIG_SECURE_MODE, spec.secure_mode.is_some()),
-        (
-            capability::CONFIG_CREDENTIAL,
-            matches!(
-                spec.secure_mode
-                    .as_ref()
-                    .and_then(|mode| mode.key_source.as_ref()),
-                Some(secure_mode::KeySource::Credential(_))
-            ),
-        ),
-        (
-            capability::CONFIG_DHCP_IPV4_CIDR,
-            spec.dhcp_ipv4_cidr.is_some(),
-        ),
-        (capability::CONFIG_IPV6_CIDR, spec.ipv6_cidr.is_some()),
-        (
-            capability::CONFIG_MAPPED_LISTENERS,
-            !spec.mapped_listeners.is_empty(),
-        ),
-        (
-            capability::CONFIG_DEFAULT_PROTOCOL,
-            flags.default_protocol.is_some(),
-        ),
-        (
-            capability::CONFIG_STUN_SERVERS,
-            spec.stun_servers.is_some()
-                || spec.stun_servers_v6.is_some()
-                || spec.tcp_stun_servers.is_some(),
-        ),
-        (
-            capability::CONFIG_P2P_POLICY,
-            flags.p2p_only || flags.lazy_p2p || flags.need_p2p,
-        ),
-        (
-            capability::CONFIG_HOLE_PUNCHING_CONTROLS,
-            flags.disable_tcp_hole_punching || flags.disable_sym_hole_punching,
-        ),
-        (capability::CONFIG_DISABLE_UPNP, flags.disable_upnp),
-        (
-            capability::CONFIG_DISABLE_RELAY_DATA,
-            flags.disable_relay_data,
-        ),
-        (
-            capability::CONFIG_PREFER_PEER_RELAY,
-            flags.prefer_peer_relay,
-        ),
-        (
-            capability::CONFIG_RELAY_NETWORK_WHITELIST,
-            spec.relay_network_whitelist.is_some(),
-        ),
-        (
-            capability::CONFIG_FOREIGN_RELAY_CONTROLS,
-            flags.disable_relay_kcp
-                || flags.disable_relay_quic
-                || flags.enable_relay_foreign_network_kcp
-                || flags.enable_relay_foreign_network_quic
-                || flags.foreign_relay_bps_limit.is_some(),
-        ),
-        (
-            capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
-            flags.instance_recv_bps_limit.is_some(),
-        ),
-        (
-            capability::CONFIG_MULTI_THREAD_COUNT,
-            flags.multi_thread_count.is_some(),
-        ),
-        (
-            capability::CONFIG_ENCRYPTION_ALGORITHM,
-            flags.encryption_algorithm.is_some(),
-        ),
-        (
-            capability::CONFIG_DISABLE_KCP_INPUT,
-            flags.disable_kcp_input,
-        ),
-        (
-            capability::CONFIG_DISABLE_QUIC_INPUT,
-            flags.disable_quic_input,
-        ),
-        (
-            capability::CONFIG_UDP_FEC,
-            flags.enable_udp_fec || flags.enable_udp_fec_kcp || flags.enable_udp_fec_quic,
-        ),
-        (
-            capability::CONFIG_PROXY_NETWORK_MAPPING,
-            spec.proxy_networks.is_some(),
-        ),
-        (
-            capability::CONFIG_MANUAL_ROUTES,
-            spec.manual_routes.is_some(),
-        ),
-        (
-            capability::CONFIG_PORT_WHITELIST,
-            !spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty(),
-        ),
-        (
-            capability::CONFIG_MANAGED_CREDENTIALS,
-            spec.managed_credentials.is_some(),
-        ),
-    ];
-    // Only known capability names enter the error; never reflect a caller's
-    // arbitrary marker value or any configuration value.
-    let features: Vec<String> = rows
-        .into_iter()
-        .filter(|(name, populated)| {
-            *populated
-                || request
-                    .understood_config_capabilities
-                    .iter()
-                    .any(|marker| marker.as_str() == *name)
-        })
-        .map(|(name, _)| name.to_owned())
-        .collect();
-    if features.is_empty() && request.understood_config_capabilities.is_empty() {
-        return None;
-    }
-    Some(status(ErrorDetail {
-        code: ErrorCode::FeatureRejected as i32,
-        message: "Configuration capabilities are not supported by this host yet".into(),
-        features,
-        ..Default::default()
-    }))
-}
 fn instance_id(s: &str) -> Result<InstanceId, Status> {
     if uuid::Uuid::parse_str(s).is_err() {
         return Err(invalid("Instance id must be a UUID"));
@@ -760,6 +718,48 @@ fn instance_id(s: &str) -> Result<InstanceId, Status> {
 }
 fn invalid(message: &str) -> Status {
     rejection(ErrorCode::InvalidSpec, message)
+}
+fn config_rejection<'a>(features: impl IntoIterator<Item = &'a str>, message: &str) -> Status {
+    status(ErrorDetail {
+        code: ErrorCode::FeatureRejected as i32,
+        message: message.into(),
+        features: features.into_iter().map(str::to_owned).collect(),
+        ..Default::default()
+    })
+}
+
+fn require_understood(required: &BTreeSet<&str>, understood: &[String]) -> Result<(), Status> {
+    let missing: Vec<_> = required
+        .iter()
+        .copied()
+        .filter(|name| !understood.iter().any(|marker| marker.as_str() == *name))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(config_rejection(
+            missing,
+            "The spec constructor does not understand this configuration",
+        ))
+    }
+}
+
+fn normalize_config_marker(marker: &mut Vec<String>) -> Result<(), Status> {
+    if marker.iter().any(|name| {
+        name.strip_prefix("config.").is_none_or(|suffix| {
+            suffix.split('.').any(|segment| {
+                segment.is_empty()
+                    || !segment.bytes().all(|byte| {
+                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                    })
+            })
+        })
+    }) {
+        return Err(invalid("Invalid configuration capability name"));
+    }
+    marker.sort_unstable();
+    marker.dedup();
+    Ok(())
 }
 fn host_closed() -> Status {
     rejection(
@@ -779,6 +779,10 @@ fn canonical_caller(peer: &PeerIdentity) -> Result<String, Status> {
 }
 
 trait DigestMessage: Message + Sized {
+    fn digest_domain(&self) -> &'static [u8] {
+        b"etd.v1/request/v2\0"
+    }
+
     fn digest_bytes(&self, _key: &InstallKey) -> Vec<u8> {
         self.encode_to_vec()
     }
@@ -797,27 +801,111 @@ digest_messages!(
     PurgeAllDataRequest
 );
 impl DigestMessage for ApplyRequest {
+    fn digest_domain(&self) -> &'static [u8] {
+        if self.understood_config_capabilities.is_empty()
+            && self
+                .spec
+                .as_ref()
+                .is_none_or(|spec| etd_contract::configured_capabilities(spec).is_empty())
+        {
+            b"etd.v1/request/v2\0"
+        } else {
+            b"etd.v1/request/v3\0"
+        }
+    }
+
     fn digest_bytes(&self, key: &InstallKey) -> Vec<u8> {
         let mut canonical = self.clone();
-        if let Some(secret) = canonical
-            .spec
-            .as_mut()
-            .and_then(|spec| spec.network_secret.as_mut())
-        {
-            let mut mac =
-                Hmac::<Sha256>::new_from_slice(&key.0).expect("HMAC accepts any key length");
-            mac.update(secret.as_bytes());
-            *secret = mac
-                .finalize()
-                .into_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+        if self.digest_domain() == b"etd.v1/request/v2\0" {
+            // Preserve the exact deployed v2 digest for a legacy request.
+            if let Some(secret) = canonical
+                .spec
+                .as_mut()
+                .and_then(|spec| spec.network_secret.as_mut())
+            {
+                mac_secret(secret, key, None, None);
+            }
+        } else {
+            canonical.understood_config_capabilities.sort_unstable();
+            canonical.understood_config_capabilities.dedup();
+            if let Some(spec) = canonical.spec.as_mut() {
+                etd_contract::clear_secret_hints(spec);
+                if let Some(secret) = spec.network_secret.as_mut() {
+                    mac_secret(secret, key, Some("network_secret"), None);
+                }
+                if let Some(mode) = spec.secure_mode.as_mut() {
+                    match mode.key_source.as_mut() {
+                        Some(secure_mode::KeySource::OwnKeys(keys)) => {
+                            if let Some(secret) = keys.private_key.as_mut() {
+                                mac_secret(
+                                    secret,
+                                    key,
+                                    Some("secure_mode.own_keys.private_key"),
+                                    None,
+                                );
+                            }
+                            if let Some(secret) = keys.public_key.as_mut() {
+                                mac_secret(
+                                    secret,
+                                    key,
+                                    Some("secure_mode.own_keys.public_key"),
+                                    None,
+                                );
+                            }
+                        }
+                        Some(secure_mode::KeySource::Credential(join)) => {
+                            if let Some(secret) = join.secret.as_mut() {
+                                mac_secret(
+                                    secret,
+                                    key,
+                                    Some("secure_mode.credential.secret"),
+                                    None,
+                                );
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if let Some(list) = spec.managed_credentials.as_mut() {
+                    for entry in &mut list.values {
+                        if let Some(secret) = entry.credential_secret.as_mut() {
+                            mac_secret(
+                                secret,
+                                key,
+                                Some("managed_credentials.credential_secret"),
+                                Some(&entry.credential_id),
+                            );
+                        }
+                    }
+                }
+            }
         }
         canonical.encode_to_vec()
     }
 }
 
+fn mac_secret(secret: &mut String, key: &InstallKey, domain: Option<&str>, id: Option<&str>) {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key.0).expect("HMAC accepts any key length");
+    if let Some(domain) = domain {
+        mac.update(b"etd.v1/secret/v3\0");
+        for part in [
+            domain.as_bytes(),
+            id.unwrap_or_default().as_bytes(),
+            secret.as_bytes(),
+        ] {
+            mac.update(&(part.len() as u64).to_be_bytes());
+            mac.update(part);
+        }
+    } else {
+        mac.update(secret.as_bytes());
+    }
+    *secret = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+}
 /// Hash the canonical decoded protobuf, not its received wire spelling. The
 /// contract has no maps, so prost's field-order encoding is deterministic and
 /// includes optional presence, repeated order and every known field. Frame
@@ -830,7 +918,7 @@ fn request_digest<T: DigestMessage>(
     install_key: &InstallKey,
 ) -> RequestDigest {
     let mut digest = Sha256::new();
-    digest.update(b"etd.v1/request/v2\0");
+    digest.update(request.digest_domain());
     for bytes in [method.as_bytes(), caller.as_bytes()] {
         digest.update((bytes.len() as u64).to_be_bytes());
         digest.update(bytes);
@@ -994,7 +1082,7 @@ fn authorized_stream<T: Send + 'static>(
     ))
 }
 enum Mutation {
-    Apply(String, Option<Box<NetworkSpec>>, i32),
+    Apply(String, Option<Box<NetworkSpec>>, i32, Vec<String>),
     Desired(String, Desired),
     Remove(String),
     RetryReclaim(String),
@@ -1019,7 +1107,7 @@ impl HostService for ContractService {
                 "Hello version differs from metadata",
             ));
         }
-        let capabilities = self
+        let mut capabilities: Vec<String> = self
             .inner
             .capabilities
             .iter()
@@ -1033,6 +1121,16 @@ impl HostService for ContractService {
             })
             .cloned()
             .collect();
+        // Advertise only configuration rows supported by verified profiles
+        // on this host. A failed kernel-store read grants no new capabilities.
+        if let Ok(entries) = self.inner.store.list().await {
+            let configuration: BTreeSet<_> = entries
+                .into_iter()
+                .filter(|entry| entry.support() == CoreSupport::Profiled)
+                .flat_map(|entry| entry.config_capabilities)
+                .collect();
+            capabilities.extend(configuration);
+        }
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1080,18 +1178,17 @@ impl HostService for ContractService {
     }
     async fn apply(
         &self,
-        request: Request<ApplyRequest>,
+        mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "Apply")?;
+        normalize_config_marker(&mut request.get_mut().understood_config_capabilities)?;
         let body = request.get_ref();
-        if let Some(error) = unsupported_config(body) {
-            self.guard(&request, "Apply")?;
-            return Err(error);
-        }
         let header = body.header.clone();
         let mutation = Mutation::Apply(
             body.instance_id.clone(),
             body.spec.clone().map(Box::new),
             body.desired,
+            body.understood_config_capabilities.clone(),
         );
         let receipt = self.submit(request, "Apply", header, mutation).await?;
         Ok(Response::new(ApplyResponse {
@@ -1353,14 +1450,13 @@ mod digest_tests {
     use super::*;
 
     #[test]
-    fn staged_config_fields_are_rejected_even_at_explicit_defaults() {
+    fn active_config_fields_require_understanding_even_at_explicit_defaults() {
         use capability::*;
         fn check(spec: NetworkSpec, expected: &str) {
-            let request = ApplyRequest {
-                spec: Some(spec),
-                ..Default::default()
-            };
-            let error = unsupported_config(&request).unwrap();
+            let required = etd_contract::configured_capabilities(&spec)
+                .into_iter()
+                .collect();
+            let error = require_understood(&required, &[]).unwrap_err();
             let detail = ErrorDetail::decode(error.details()).unwrap();
             assert_eq!(detail.code(), ErrorCode::FeatureRejected);
             assert_eq!(detail.features, [expected]);
@@ -1417,7 +1513,7 @@ mod digest_tests {
             enable_udp_fec_kcp: true => CONFIG_UDP_FEC,
             enable_udp_fec_quic: true => CONFIG_UDP_FEC,
         );
-        assert!(unsupported_config(&ApplyRequest::default()).is_none());
+        assert!(etd_contract::configured_capabilities(&NetworkSpec::default()).is_empty());
     }
 
     #[test]
@@ -1464,5 +1560,71 @@ mod digest_tests {
         body.spec.as_mut().unwrap().network_secret = None;
         assert_ne!(clear, request_digest("Apply", "20", 1, &body, &key));
         assert_ne!(clear, original);
+    }
+
+    #[test]
+    fn extended_digest_is_order_independent_for_marker_and_separates_secret_domains() {
+        let value = uuid::Uuid::new_v4().to_string();
+        let key = InstallKey([7; 32]);
+        let mut request = ApplyRequest {
+            spec: Some(NetworkSpec {
+                network_secret: Some(value.clone()),
+                secure_mode: Some(SecureMode {
+                    key_source: Some(secure_mode::KeySource::OwnKeys(OwnKeys {
+                        private_key: Some(value.clone()),
+                        public_key: Some(value.clone()),
+                        ..Default::default()
+                    })),
+                }),
+                managed_credentials: Some(ManagedCredentials {
+                    values: vec![
+                        ManagedCredential {
+                            credential_id: "first".into(),
+                            credential_secret: Some(value.clone()),
+                            ..Default::default()
+                        },
+                        ManagedCredential {
+                            credential_id: "second".into(),
+                            credential_secret: Some(value.clone()),
+                            ..Default::default()
+                        },
+                    ],
+                }),
+                ..Default::default()
+            }),
+            understood_config_capabilities: vec![
+                capability::CONFIG_SECURE_MODE.into(),
+                capability::CONFIG_MANAGED_CREDENTIALS.into(),
+            ],
+            ..Default::default()
+        };
+        let canonical = request.digest_bytes(&key);
+        assert!(
+            !canonical
+                .windows(value.len())
+                .any(|bytes| bytes == value.as_bytes())
+        );
+        let spec = ApplyRequest::decode(canonical.as_slice())
+            .unwrap()
+            .spec
+            .unwrap();
+        let mut macs: BTreeSet<_> = etd_contract::configuration_secrets(&spec)
+            .into_iter()
+            .collect();
+        macs.insert(spec.network_secret.as_deref().unwrap());
+        assert_eq!(macs.len(), 5);
+        let digest = request_digest("Apply", "20", 1, &request, &key);
+        request.understood_config_capabilities.reverse();
+        request
+            .understood_config_capabilities
+            .push(capability::CONFIG_SECURE_MODE.into());
+        assert_eq!(digest, request_digest("Apply", "20", 1, &request, &key));
+        request.spec.as_mut().unwrap().secure_mode = Some(SecureMode {
+            key_source: Some(secure_mode::KeySource::Credential(CredentialJoin {
+                secret: Some(value),
+                secret_set: false,
+            })),
+        });
+        assert_ne!(digest, request_digest("Apply", "20", 1, &request, &key));
     }
 }

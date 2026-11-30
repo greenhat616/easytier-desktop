@@ -51,6 +51,11 @@ Frozen items (see `src/lib.rs`) are marked (F).
   A stopped Apply using contract 1.1 rows also requires a valid plan; failure
   to allocate a management port refuses the save rather than persisting an
   unvalidated configuration.
+  Snapshot and profile URIs omit userinfo. On Apply, a credential-free URI
+  which exactly matches the redacted form of one stored endpoint in the same
+  list retains that endpoint's credentials. Changed URLs take the new value
+  as sent. Distinct stored URIs with the same redacted endpoint are ambiguous
+  and require explicit replacement rather than guessing a credential.
 - **Lifecycle.** One supervisor task per instance owns its kernel process. Each start
   is a new generation `(instance, epoch)` whose side effects are planned and recorded
   before any of them happens; every exit goes through reclaim, and a restart is only

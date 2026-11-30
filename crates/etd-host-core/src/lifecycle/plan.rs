@@ -529,8 +529,53 @@ pub(crate) fn merge_secret(
     {
         return Err(invalid("configuration key"));
     }
+    if let Some(stored) = stored {
+        merge_uri_userinfo(&mut new.peers, &stored.peers, "peers")?;
+        merge_uri_userinfo(&mut new.listeners, &stored.listeners, "listeners")?;
+        merge_uri_userinfo(
+            &mut new.mapped_listeners,
+            &stored.mapped_listeners,
+            "mapped_listeners",
+        )?;
+    }
     etd_contract::clear_secret_hints(&mut new);
     Ok(new)
+}
+
+/// An unchanged redacted endpoint is a keep operation. Explicit userinfo or
+/// any other URI change is a replacement; credentials never follow a changed
+/// endpoint or move between lists. Ambiguous stored identities fail closed.
+fn merge_uri_userinfo(
+    incoming: &mut [String],
+    stored: &[String],
+    field: &str,
+) -> Result<(), CoreError> {
+    let mut by_redacted = std::collections::BTreeMap::<String, Option<&String>>::new();
+    for old in stored {
+        by_redacted
+            .entry(etd_contract::without_uri_userinfo(old))
+            .and_modify(|match_| {
+                if match_.is_some_and(|first| first != old) {
+                    *match_ = None;
+                }
+            })
+            .or_insert(Some(old));
+    }
+    for uri in incoming {
+        if etd_contract::without_uri_userinfo(uri) != *uri {
+            continue;
+        }
+        match by_redacted.get(uri.as_str()) {
+            Some(Some(old)) => uri.clone_from(old),
+            Some(None) => {
+                return Err(CoreError::InvalidSpec(format!(
+                    "{field}: multiple stored URIs match the redacted endpoint; explicitly replace the URI"
+                )));
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 fn is_placeholder(value: &str) -> bool {
@@ -540,6 +585,19 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uri_userinfo_keeps_only_an_unambiguous_unchanged_endpoint() {
+        let a = format!("https://{}@example.invalid/path", uuid::Uuid::new_v4());
+        let b = format!("https://{}@example.invalid/path", uuid::Uuid::new_v4());
+        let clean = "https://example.invalid/path".to_owned();
+        let mut incoming = vec![clean.clone()];
+        assert!(merge_uri_userinfo(&mut incoming, &[a.clone(), b.clone()], "peers").is_err());
+        assert_eq!(incoming, [clean]);
+        let mut explicit = vec![b.clone()];
+        merge_uri_userinfo(&mut explicit, &[a], "peers").unwrap();
+        assert!(explicit == [b]);
+    }
 
     #[test]
     fn key_bearing_plan_errors_never_keep_opaque_diagnostics() {

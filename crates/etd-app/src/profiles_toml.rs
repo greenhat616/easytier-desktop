@@ -29,6 +29,14 @@ pub struct TomlProfileStore {
     path: PathBuf,
 }
 
+/// Result of explicitly exporting a profile library. A snapshot may already
+/// be redacted, so the notice applies even if no userinfo reached the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfileExportReport {
+    pub uri_userinfo_removed: bool,
+    pub notice: &'static str,
+}
+
 impl TomlProfileStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
@@ -55,14 +63,10 @@ impl TomlProfileStore {
             Err(error) => Err(io_error("read", &error)),
         }
     }
-}
-
-impl ProfileStore for TomlProfileStore {
-    fn load(&self) -> Result<Vec<Profile>, ProfileError> {
-        Ok(self.read()?.unwrap_or_default())
-    }
-
-    fn save(&self, profiles: &[Profile]) -> Result<(), ProfileError> {
+    /// Writes the portable, secret-free profile file and reports the loss of
+    /// URI userinfo. The normal profile-store save shares this writer without
+    /// changing the frozen trait.
+    pub fn export(&self, profiles: &[Profile]) -> Result<ProfileExportReport, ProfileError> {
         // Refuses to replace a file this build cannot read completely.
         self.read()?;
         check_unique(profiles)?;
@@ -82,7 +86,29 @@ impl ProfileStore for TomlProfileStore {
         };
         let text = toml::to_string_pretty(&document)
             .map_err(|error| ProfileError::Io(format!("cannot encode profiles: {error}")))?;
-        write_atomically(&self.path, text.as_bytes()).map_err(|error| io_error("write", &error))
+        write_atomically(&self.path, text.as_bytes()).map_err(|error| io_error("write", &error))?;
+        let uri_userinfo_removed = profiles.iter().any(|profile| {
+            let spec = &profile.spec;
+            spec.peers
+                .iter()
+                .chain(&spec.listeners)
+                .chain(&spec.mapped_listeners)
+                .any(|uri| etd_contract::without_uri_userinfo(uri) != *uri)
+        });
+        Ok(ProfileExportReport {
+            uri_userinfo_removed,
+            notice: "URI credentials are not included in exported profiles; importing a profile cannot recreate them.",
+        })
+    }
+}
+
+impl ProfileStore for TomlProfileStore {
+    fn load(&self) -> Result<Vec<Profile>, ProfileError> {
+        Ok(self.read()?.unwrap_or_default())
+    }
+
+    fn save(&self, profiles: &[Profile]) -> Result<(), ProfileError> {
+        self.export(profiles).map(|_| ())
     }
 }
 

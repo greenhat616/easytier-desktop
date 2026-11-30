@@ -214,12 +214,17 @@ fn credential_join_and_uri_userinfo_never_enter_profile_files() {
         }),
         ..Default::default()
     };
-    store.save(&[profile("a", spec)]).unwrap();
+    let report = store.export(&[profile("a", spec)]).unwrap();
+    assert!(report.uri_userinfo_removed);
+    assert!(report.notice.contains("not included"));
     let text = fs::read_to_string(store.path()).unwrap();
     assert!(!text.contains(&synthetic));
     let loaded = store.load().unwrap();
     assert_eq!(loaded[0].spec.peers, ["https://example.invalid/path"]);
     assert!(etd_contract::configuration_secrets(&loaded[0].spec).is_empty());
+    let report = store.export(&loaded).unwrap();
+    assert!(!report.uri_userinfo_removed);
+    assert!(report.notice.contains("cannot recreate"));
 }
 
 #[test]

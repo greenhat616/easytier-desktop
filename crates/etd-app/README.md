@@ -146,6 +146,10 @@ credential metadata survive a round trip; public/private keys and credential
 secrets and URI userinfo never enter the profile library or the state store.
 A simple-mode edit declares the rows it carries through from the latest complete
 snapshot.
+The concrete TOML export returns a notice that URI credentials are omitted,
+even when its input was already redacted. Imports never recreate userinfo;
+an unchanged endpoint on an existing instance retains its host-stored
+credentials, but a new instance or changed endpoint has none unless supplied.
 
 ## Testing
 

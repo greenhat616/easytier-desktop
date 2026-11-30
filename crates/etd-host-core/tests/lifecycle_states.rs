@@ -348,6 +348,51 @@ async fn kernel_output_never_carries_the_secret() {
 }
 
 #[tokio::test]
+async fn legacy_snapshot_edit_retains_only_unchanged_uri_userinfo() {
+    use etd_sysfx::Ledger;
+    let world = World::new();
+    let mut h = world.start();
+    h.wait_serving().await;
+    let synthetic = uuid::Uuid::new_v4().to_string();
+    let authenticated = format!("https://{synthetic}@relay.example.invalid/path");
+    let redacted = "https://relay.example.invalid/path";
+    let mut input = spec("net");
+    input.peers = vec![authenticated.clone()];
+    h.apply("a", input, Desired::Running).await;
+    h.wait_state("a", S::ReadyFull).await;
+    let mut edit = h.snapshot().instances[0]
+        .desired
+        .as_ref()
+        .unwrap()
+        .spec
+        .clone()
+        .unwrap();
+    assert_eq!(edit.peers, [redacted]);
+    edit.hostname = "renamed-computer".into();
+    h.apply("a", edit, Desired::Running).await;
+    h.until("edited instance ready", |h| {
+        h.status("a")
+            .is_some_and(|status| status.epoch == 2 && status.state() == S::ReadyFull)
+    })
+    .await;
+    let (_, desired) = world.ledger.inner.desired().await.unwrap();
+    assert!(desired[0].spec.as_ref().unwrap().peers == [authenticated]);
+
+    let mut moved = h.snapshot().instances[0]
+        .desired
+        .as_ref()
+        .unwrap()
+        .spec
+        .clone()
+        .unwrap();
+    let different = "https://other.example.invalid/path";
+    moved.peers = vec![different.into()];
+    h.apply("a", moved, Desired::Running).await;
+    let (_, desired) = world.ledger.inner.desired().await.unwrap();
+    assert_eq!(desired[0].spec.as_ref().unwrap().peers, [different]);
+}
+
+#[tokio::test]
 async fn key_bearing_generation_never_retains_opaque_output() {
     use base64::{
         Engine as _,

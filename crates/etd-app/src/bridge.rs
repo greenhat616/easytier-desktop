@@ -22,7 +22,10 @@ use crate::{
     scrub_secret,
     simple::{
         SimpleView,
-        vm::{can_control, host_switch_blocked, privileged_host},
+        vm::{
+            SimpleJoinFailure, StopOtherNetworks, can_control, host_switch_blocked, is_ready,
+            privileged_host,
+        },
     },
 };
 use etd_client::{CallError, ConnectionState, HostClient, new_request_id};
@@ -114,6 +117,8 @@ pub enum UserCommand {
         instance: InstanceId,
         desired: Desired,
     },
+    /// Stop only the other rooms explicitly named on the same host connection.
+    StopOtherNetworks(StopOtherNetworks),
     /// "Retry confirm" of an instance shown as cut, unconfirmed.
     RetryConfirmStop(InstanceId),
     Remove {
@@ -390,6 +395,7 @@ struct Actor {
     stop_retry: BTreeMap<InstanceId, RequestId>,
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
+    member_watch: Option<InstanceId>,
     simple_join: Option<SimpleJoin>,
     profiles: ProfileWriter,
     profiles_writable: bool,
@@ -455,6 +461,7 @@ impl Actor {
             stop_retry: BTreeMap::new(),
             forget_on_accept: BTreeMap::new(),
             watch: None,
+            member_watch: None,
             simple_join: None,
             profiles: ProfileWriter {
                 queue,
@@ -498,6 +505,7 @@ impl Actor {
                 }
             }
             self.advance_simple_join();
+            self.refresh_members_watch();
             self.dispatch();
             self.publish();
         }
@@ -561,6 +569,7 @@ impl Actor {
         if let Some((_, launch)) = self.launch.take() {
             launch.abort();
         }
+        self.member_watch = None;
         self.stop_watch();
         let lease = self.session.as_ref().and_then(|session| {
             let mode = session
@@ -660,8 +669,30 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
-            UserCommand::Watch(instance) => self.start_watch(instance, QueryScope::All),
-            UserCommand::WatchMembers(instance) => self.start_watch(instance, QueryScope::Members),
+            UserCommand::Watch(instance) => {
+                self.member_watch = None;
+                self.start_watch(instance, QueryScope::All);
+            }
+            UserCommand::WatchMembers(instance) => {
+                self.member_watch = instance;
+                self.stop_watch_if_not_members_target();
+            }
+            UserCommand::StopOtherNetworks(plan) => {
+                for id in plan.ids() {
+                    if plan.guard.permits(&self.store, id) {
+                        self.enqueue(Intent::StopOther(id.clone(), plan.guard.clone()));
+                    } else {
+                        self.store.put_operation(Operation {
+                            request_id: new_request_id(),
+                            kind: OperationKind::Stop,
+                            instance: Some(id.clone()),
+                            status: OperationStatus::Failed(Failure(unavailable(
+                                "the confirmed other network or host connection changed",
+                            ))),
+                        });
+                    }
+                }
+            }
             UserCommand::DisconnectSimpleOnExit(instance) => {
                 self.disconnect_simple_on_exit(instance)
             }
@@ -695,8 +726,9 @@ impl Actor {
         {
             return;
         }
+        self.store.simple_join_failure = None;
         if !privileged_host(join.host) {
-            self.record_simple_failure(join.instance, "simple mode requires a privileged host");
+            self.record_simple_failure(join.instance, SimpleJoinFailure::PrivilegedHostRequired);
             return;
         }
         if host_switch_blocked(
@@ -704,7 +736,7 @@ impl Actor {
             self.session.as_ref().map(|s| s.target.mode),
             join.host,
         ) {
-            self.record_simple_failure(join.instance, "a session host still has active networks");
+            self.record_simple_failure(join.instance, SimpleJoinFailure::ActiveSession);
             return;
         }
         let already_connecting = self
@@ -720,13 +752,8 @@ impl Actor {
         self.store.simple_connecting = self.simple_join.as_ref().map(|j| j.instance.clone());
     }
 
-    fn record_simple_failure(&mut self, instance: InstanceId, reason: &str) {
-        self.store.put_operation(Operation {
-            request_id: new_request_id(),
-            kind: OperationKind::Apply,
-            instance: Some(instance),
-            status: OperationStatus::Failed(Failure(unavailable(reason))),
-        });
+    fn record_simple_failure(&mut self, instance: InstanceId, reason: SimpleJoinFailure) {
+        self.store.simple_join_failure = Some((instance, reason));
         self.dirty = true;
     }
 
@@ -758,10 +785,7 @@ impl Actor {
         {
             let instance = join.instance.clone();
             self.cancel_simple_join();
-            self.record_simple_failure(
-                instance,
-                "host form or caller role does not permit this room",
-            );
+            self.record_simple_failure(instance, SimpleJoinFailure::HostOrRoleMismatch);
             return;
         }
         if self.store.phase == HostPhase::SelfCheck {
@@ -782,6 +806,7 @@ impl Actor {
             e.condition() != crate::InstanceCondition::Stopped
                 || e.desired_state() == Desired::Running
         }) {
+            self.record_simple_failure(join.instance, SimpleJoinFailure::RoomAlreadyActive);
             return;
         }
         // Compare against the latest host snapshot, not the saved profile or
@@ -862,6 +887,14 @@ impl Actor {
     fn enqueue(&mut self, intent: Intent) -> RequestId {
         let id = new_request_id();
         let (kind, instance) = intent.describe();
+        if self
+            .store
+            .simple_join_failure
+            .as_ref()
+            .is_some_and(|(id, _)| Some(id) == instance.as_ref())
+        {
+            self.store.simple_join_failure = None;
+        }
         self.store.put_operation(Operation {
             request_id: id.clone(),
             kind,
@@ -958,6 +991,14 @@ impl Actor {
 
     fn dispatch(&mut self) {
         while self.in_flight.is_none() && !self.queue.is_empty() {
+            // Unlike an ordinary queued mutation, a stop confirmation must
+            // never wait for a stale/different host to become usable again.
+            if let Some(job) = self.queue.pop_front_if(|job| {
+                matches!(&job.body, Body::New(Intent::StopOther(id, guard)) if !guard.permits(&self.store, id))
+            }) {
+                self.fail_job(job, "the confirmed other network or host connection changed");
+                continue;
+            }
             let usable = !matches!(
                 self.store.link,
                 HostLink::Reconnecting { .. } | HostLink::UpgradeRequired { .. } | HostLink::Closed
@@ -1291,6 +1332,40 @@ impl Actor {
         self.store.watched = None;
     }
 
+    fn stop_watch_if_not_members_target(&mut self) {
+        if self.watch.as_ref().is_some_and(|(_, id, scope, _)| {
+            *scope != QueryScope::Members || self.member_watch.as_ref() != Some(id)
+        }) {
+            self.stop_watch();
+        }
+    }
+
+    // Visibility intent survives a missing or replaced host session. Query
+    // only ready instances, clearing old samples when they stop or reconnect.
+    fn refresh_members_watch(&mut self) {
+        let target = self
+            .member_watch
+            .as_ref()
+            .filter(|id| {
+                self.store.link == HostLink::Connected
+                    && self.store.sync == SyncState::Synced
+                    && self
+                        .store
+                        .instance(id)
+                        .is_some_and(|e| is_ready(e.condition()))
+            })
+            .cloned();
+        if let Some(id) = target {
+            self.start_watch(Some(id), QueryScope::Members);
+        } else if self
+            .watch
+            .as_ref()
+            .is_some_and(|(_, _, scope, _)| *scope == QueryScope::Members)
+        {
+            self.stop_watch();
+        }
+    }
+
     /// The watched instance is gone: the reducer dropped its data.
     fn stop_orphaned_watch(&mut self) {
         if self.store.watched.is_none() {
@@ -1479,6 +1554,7 @@ impl Actor {
                 }
                 self.on_reduced(reduced);
                 if !was_connected && self.store.link == HostLink::Connected {
+                    self.store.connection_generation = Some(self.fresh_id());
                     self.look_up_unconfirmed();
                 }
                 self.relaunch_if_needed();

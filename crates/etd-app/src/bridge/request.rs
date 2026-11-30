@@ -1,6 +1,6 @@
 //! The requests the bridge sends and how a lost reply is settled.
 use super::{ApplyDraft, BridgeConfig};
-use crate::{OperationKind, SecretInput};
+use crate::{OperationKind, SecretInput, simple::vm::StopOtherGuard};
 use etd_client::{CallError, HostClient};
 use etd_contract::v1::{
     ApplyRequest, MutationHeader, RemoveInstanceRequest, ResolveCandidatesRequest,
@@ -14,6 +14,7 @@ use tokio::time::{sleep, timeout};
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
     SetDesired(InstanceId, Desired),
+    StopOther(InstanceId, StopOtherGuard),
     Remove(InstanceId),
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
@@ -24,7 +25,9 @@ impl Intent {
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
             Self::Apply(draft) => (OperationKind::Apply, Some(draft.instance_id.clone())),
-            Self::SetDesired(id, Desired::Stopped) => (OperationKind::Stop, Some(id.clone())),
+            Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
+                (OperationKind::Stop, Some(id.clone()))
+            }
             Self::SetDesired(id, _) => (OperationKind::Start, Some(id.clone())),
             Self::Remove(id) => (OperationKind::Remove, Some(id.clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
@@ -62,6 +65,11 @@ impl Intent {
                 header,
                 instance_id: id.0,
                 desired: desired as i32,
+            }),
+            Self::StopOther(id, _) => Request::SetDesired(SetDesiredRequest {
+                header,
+                instance_id: id.0,
+                desired: Desired::Stopped as i32,
             }),
             Self::Remove(id) => Request::Remove(RemoveInstanceRequest {
                 header,

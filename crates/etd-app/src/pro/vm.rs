@@ -50,8 +50,15 @@ pub fn read_only_reason(store: &StateStore) -> Option<ReadOnlyReason> {
     None
 }
 
-/// A confirmation binds administrative changes to exactly the shown host,
-/// run, connection and revision. Keep it across the confirmation dialog.
+/// Captures the shown host run, observed connection and revision. Keep it
+/// across the confirmation dialog for revalidation before dispatch.
+///
+/// This is not an atomic transport-session binding: `HostClient` selects
+/// its live session independently after the guard is checked. A reconnect
+/// in that interval can invalidate the confirmation. Do not enable purge
+/// or allow-list writes in the UI until the client accepts and enforces an
+/// expected-session guard on the administrative RPC itself (topic#73,
+/// msg#2819).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminGuard {
     generation: u64,

@@ -7,6 +7,7 @@ use etd_sysfx::{BootIdSource, PortFence, Reclaimer, Sweeper, SystemObserver};
 use std::{path::PathBuf, sync::Arc};
 
 pub mod appearance;
+pub mod desktop;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

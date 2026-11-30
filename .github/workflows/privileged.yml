@@ -164,6 +164,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked -p etd-host --features etd-sysfx-os/ci-test-fixtures
           cargo build --locked -p etd-ui
+          cargo nextest list --locked --profile privileged --run-ignored only -p etd-sysfx-os --lib -E 'test(=windows::desktop::tests::installed_shortcut_toast)'
           dotnet tool install --global wix --version 7.0.1
           $tools = Join-Path $env:USERPROFILE '.dotnet/tools'
           $env:PATH = "$tools;$env:PATH"

@@ -272,6 +272,10 @@ def msi_lifecycle():
         for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
         assert (MENU / "EasyTier Desktop.lnk").is_file(), "no Start menu shortcut"
+        command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
+                "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
+                "test(=windows::desktop::tests::installed_shortcut_toast)",
+                cwd=os.environ["GITHUB_WORKSPACE"], timeout=120)
         assert app_path() == (str(PAYLOAD / "etd-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
         icon = Path(product_icon(code_a))
         assert icon.is_file() and icon.read_bytes()[:4] == b"\0\0\1\0", f"product icon {icon}"

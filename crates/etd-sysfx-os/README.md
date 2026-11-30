@@ -4,9 +4,8 @@ The OS side-effect adapters: the only crate that observes or changes system
 networking, firewall, registry or DNS on the host's behalf. It implements the
 [`etd-sysfx`](../etd-sysfx/README.md) interfaces (`Reclaimer`, `Sweeper`,
 `BootIdSource`, `SystemObserver`, `PortFence`) for Windows, Linux and macOS, and also
-holds the system-service installer and the desktop appearance queries used by the UI.
-Library only. Most of it runs inside `etd-host`; the UI and CLI use only `service` and
-`appearance` helpers.
+holds the system-service installer and current-user desktop adapters. The UI uses
+`service`, `appearance` and `desktop`. The CLI uses the service helpers.
 
 Per-platform details (kinds, ownership proofs, fences, boot ids, Magic DNS, what is not
 reclaimed, privileged tests) are in [docs/platforms.md](docs/platforms.md).
@@ -25,6 +24,7 @@ reclaimed, privileged tests) are in [docs/platforms.md](docs/platforms.md).
 | `service::{HostLayout, HostFilesystem, NativeHostFilesystem, ServiceManager, NativeServiceManager, HostLock, MaintenanceLock, LifecycleJournal, SERVICE_NAME, installed_host_dir, ...}` | Host directories, singleton locks, service install / uninstall (SCM, systemd, launchd) |
 | `service::{NotConforming, session_root, elevated_session_token, harden_dll_search, ProcessPin, SessionEnd, ...}` (Windows) | Elevated session host: the protected `%ProgramData%\EasyTierDesk.session\<SID>` tree (created, verified, enumerated, removed through `HostFilesystem`), the elevated-administrator token check, the System32-only DLL search path, the UI-image pin for lease holders and the session-end window |
 | `appearance::{AppearanceSnapshot, AccentRamp, AppearanceWatch, mica_backdrop_accepted, set_window_dark_mode}` | Desktop appearance for the UI; inert stubs outside Windows |
+| `desktop::{availability, show_toast, login_state, launch_at_login, set_launch_at_login, reveal_folder}` | Current-user desktop capabilities, notifications, effective startup registration and opening directories |
 | `windows`, `linux`, `macos` | Platform modules (compiled only on their OS); internals are private |
 
 Feature `ci-test-fixtures` compiles the Windows identity fixture `service::ci_fixture`
@@ -54,7 +54,7 @@ Default host directories (`service`):
 ## Dependencies and boundaries
 
 - **Used by:** `etd-host` (normal; dev with `ci-test-fixtures`), `etd-ui` and `etd-ctl`
-  (`service` and `appearance` helpers only), `etd-testkit`.
+  (client-side helpers), `etd-testkit`.
 - **Depends on:** `etd-contract`, `etd-sysfx`; `etd-testkit` as a dev-dependency.
   System crates per target: `windows`, `windows-service` (Windows); `libc`, `nix`
   (Unix); `nftables`, `rtnetlink`, `zbus` (Linux); `system-configuration` (macOS).

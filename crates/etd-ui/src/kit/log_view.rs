@@ -57,7 +57,7 @@ impl LogLevel {
 
 enum Row {
     Generation(u64),
-    Line(LogLevel, LogLine),
+    Line(Option<LogLevel>, LogLine),
 }
 
 fn source_name(source: LogSource) -> &'static str {
@@ -74,8 +74,11 @@ fn time(ms: i64) -> String {
     format!("{:02}:{:02}:{:02}", sec / 3600, sec / 60 % 60, sec % 60)
 }
 
-fn formatted_line(timestamp: &str, level: LogLevel, source: &str, message: &str) -> String {
-    format!("{timestamp} UTC  {}  {source}  {message}", level.label())
+fn formatted_line(timestamp: &str, level: Option<LogLevel>, source: &str, message: &str) -> String {
+    match level {
+        Some(level) => format!("{timestamp} UTC  {}  {source}  {message}", level.label()),
+        None => format!("{timestamp} UTC  {source}  {message}"),
+    }
 }
 
 // ASCII case folding preserves UTF-8 byte offsets; other scripts match literally.
@@ -148,24 +151,59 @@ impl LogView {
     ) {
         let previous_len = self.rows.len();
         for (level, line) in lines {
-            let same_generation =
-                matches!(self.rows.last(), Some(Row::Line(_,last)) if last.epoch == line.epoch);
-            if line.epoch != 0 && !same_generation {
-                self.rows.push(Row::Generation(line.epoch));
-            }
-            let row = Row::Line(level, line);
-            if self.matches(&row) {
-                self.hits.push(self.rows.len());
-            }
-            self.rows.push(row);
+            self.push(Some(level), line);
         }
-        if self.rows.len() == previous_len {
-            return;
+        if self.rows.len() != previous_len {
+            self.follow_tail();
+            cx.notify();
         }
-        if self.follow {
+    }
+
+    /// Synchronize a rolling window of wire log lines, which carry no severity.
+    /// Keep the controls and scroll handle when a filter changes or old lines expire.
+    pub(crate) fn sync_lines<'a>(
+        &mut self,
+        lines: impl Iterator<Item = &'a LogLine> + Clone,
+    ) -> bool {
+        let mut remaining = lines.clone();
+        let prefix_matches = self.rows.iter().all(|row| match row {
+            Row::Generation(_) => true,
+            Row::Line(None, old) => remaining.next() == Some(old),
+            Row::Line(Some(_), _) => false,
+        });
+        if prefix_matches && remaining.clone().next().is_none() {
+            return false;
+        }
+        if !prefix_matches {
+            self.rows.clear();
+            self.hits.clear();
+            self.current_hit = None;
+            remaining = lines;
+        }
+        for line in remaining {
+            self.push(None, line.clone());
+        }
+        self.follow_tail();
+        true
+    }
+
+    fn push(&mut self, level: Option<LogLevel>, line: LogLine) {
+        let same_generation =
+            matches!(self.rows.last(), Some(Row::Line(_, last)) if last.epoch == line.epoch);
+        if line.epoch != 0 && !same_generation {
+            self.rows.push(Row::Generation(line.epoch));
+        }
+        let row = Row::Line(level, line);
+        if self.matches(&row) {
+            self.hits.push(self.rows.len());
+        }
+        self.rows.push(row);
+    }
+
+    fn follow_tail(&self) {
+        if self.follow && !self.rows.is_empty() {
             self.scroll.scroll_to_bottom();
         }
-        cx.notify();
     }
 
     fn next_match(&mut self) {
@@ -255,13 +293,13 @@ impl LogView {
                         .text_color(theme::text_secondary(cx))
                         .child(format!("{timestamp}Z")),
                 )
-                .child(
+                .children(level.map(|level| {
                     div()
                         .w(px(52.))
                         .flex_shrink_0()
                         .text_color(level.color(cx))
-                        .child(level.label()),
-                )
+                        .child(level.label())
+                }))
                 .child(
                     div()
                         .w(px(72.))

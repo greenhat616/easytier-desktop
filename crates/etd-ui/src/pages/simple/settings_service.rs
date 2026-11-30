@@ -80,7 +80,10 @@ pub(super) fn overview(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
         "settings-logs-card",
         None,
         t!("UI2-settings.open_logs"),
-        (!logs).then(|| t!("UI2-settings.platform_unavailable")),
+        (!logs).then(|| {
+            view.controller
+                .desktop_unavailable_hint(DesktopFeature::RevealFolder)
+        }),
         Some(open),
         None,
         cx,

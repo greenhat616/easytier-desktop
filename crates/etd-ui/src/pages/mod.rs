@@ -1,6 +1,7 @@
 pub use pro::editor;
 pub(crate) mod onboarding;
 pub(crate) mod pro;
+pub use pro::logs::LogPage;
 pub mod reclaim;
 pub(crate) mod simple;
 

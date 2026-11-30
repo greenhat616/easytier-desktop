@@ -291,9 +291,17 @@ impl NodeTable {
             .map(|(ix, c)| {
                 let (_, label, min_width) = c.metadata();
                 let mut width = px(min_width);
-                if matches!(c, Ipv4 | Ipv6) {
+                if matches!(c, Name | Ipv4 | Ipv6 | Latency | Traffic) {
                     for (_, row) in &rows {
-                        width = width.max(table::padded_text_width(&row.cells[ix], window));
+                        let measured = table::padded_text_width(&row.cells[ix], window);
+                        // The first column also contains the expander and its gap.
+                        // Bound long hostnames so they cannot displace the address columns.
+                        let needed = if *c == Name {
+                            (measured + px(20.)).min(px(280.))
+                        } else {
+                            measured
+                        };
+                        width = width.max(needed);
                     }
                 }
                 table::Column {

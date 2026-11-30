@@ -3,6 +3,7 @@
 
 mod notify;
 mod pro;
+mod rooms;
 mod simple;
 use crate::i18n::t;
 use etd_app::ui_prefs::UiMode;
@@ -86,6 +87,7 @@ pub struct UiController {
     tray_driver: Rc<RefCell<TrayDriver<BoxedTray>>>,
     active_window: Rc<RefCell<Option<(u64, AnyWindowHandle)>>>,
     members_window: Rc<RefCell<Option<AnyWindowHandle>>>,
+    rooms: Rc<RefCell<rooms::RoomSession>>,
     member_close_subscription: Rc<RefCell<Option<gpui_kit::Subscription>>>,
     watched_members: Rc<RefCell<Option<InstanceId>>>,
     shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
@@ -131,6 +133,7 @@ impl UiController {
         if let Some(prefs) = crate::theme::desktop_preferences(cx) {
             ui.mode = prefs.mode;
             ui.language = prefs.language;
+            ui.recent_rooms.clone_from(&prefs.recent_rooms);
             ui.simple_instance = prefs.simple_instance.map(|id| InstanceId(id.to_string()));
             ui.pick_on_entry = ui.simple_instance.is_none();
             ui.disconnect_on_exit = prefs.disconnect_on_exit;
@@ -163,6 +166,7 @@ impl UiController {
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
             members_window: Default::default(),
+            rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
             shown_menu: Default::default(),
@@ -255,6 +259,7 @@ impl UiController {
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
             members_window: Default::default(),
+            rooms: Default::default(),
             member_close_subscription: Default::default(),
             watched_members: Default::default(),
             shown_menu: Default::default(),
@@ -285,6 +290,7 @@ impl UiController {
         }
 
         self.sync_simple(cx);
+        self.observe_rooms(cx);
         if let Some(summary) =
             maybe_summary.filter(|_| self.model.read(cx).mode != Some(UiMode::Simple))
         {

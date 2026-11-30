@@ -82,7 +82,7 @@ pub fn init(cx: &mut App) {
     windows::init(cx);
 }
 
-fn load_preferences(store: Option<UiPreferencesStore>, cx: &mut App) {
+pub(crate) fn load_preferences(store: Option<UiPreferencesStore>, cx: &mut App) {
     let chrome = cx.global_mut::<FluentChrome>();
     match store.as_ref().map(UiPreferencesStore::load) {
         Some(Ok(prefs)) => {
@@ -125,6 +125,40 @@ pub(crate) fn update_preferences(
     }
     if let Some(store) = &chrome.preferences {
         chrome.preference_notice = store.update(change).err().map(PreferenceNotice::Failed);
+    }
+}
+
+/// Publish the latest document in memory only after its locked update succeeds.
+/// Standalone windows keep an in-memory document and cannot authorize retirement.
+pub(crate) fn update_room_preferences<T>(
+    change: impl FnOnce(&mut etd_app::ui_prefs::UiPreferences) -> T,
+    cx: &mut App,
+) -> Option<(T, bool)> {
+    let chrome = cx.global_mut::<FluentChrome>();
+    let Some(store) = &chrome.preferences else {
+        if matches!(
+            chrome.preference_notice,
+            Some(PreferenceNotice::Unavailable)
+        ) {
+            return None;
+        }
+        let cached = chrome
+            .desktop_preferences
+            .get_or_insert_with(Default::default);
+        return Some((change(cached), false));
+    };
+
+    let mut updated = None;
+    match store.update(|prefs| updated = Some((change(prefs), prefs.clone()))) {
+        Ok(()) => {
+            let (result, prefs) = updated?;
+            chrome.desktop_preferences = Some(prefs);
+            Some((result, true))
+        }
+        Err(error) => {
+            chrome.preference_notice = Some(PreferenceNotice::Failed(error));
+            None
+        }
     }
 }
 

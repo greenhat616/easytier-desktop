@@ -2,24 +2,43 @@
 use super::UiController;
 use crate::{i18n::t, pages::simple::members};
 use etd_app::{
-    Secret,
-    simple::{
-        SimpleView, tray_model,
-        vm::{self, SimplePick},
-    },
-    ui_prefs::LanguagePreference,
-    window_tray::Visibility,
-};
-use etd_app::{
     TrayBackend as _, UserCommand,
     launcher_session::HostChoice,
     ui_prefs::UiMode,
     window_tray::{WindowInput, tray_menu},
 };
+use etd_app::{
+    simple::{
+        tray_model,
+        vm::{self, SimplePick},
+    },
+    ui_prefs::LanguagePreference,
+    window_tray::Visibility,
+};
 use etd_contract::Desired;
 use etd_contract::{HostMode, InstanceId};
 use gpui_kit::{AnyWindowHandle, App, px, size};
 use gpui_kit::{ClipboardItem, Window};
+
+/// Publish a handoff to Professional and relinquish ownership in the same write.
+fn save_mode(mode: UiMode, first: bool, cx: &mut App) -> bool {
+    let update = |p: &mut etd_app::ui_prefs::UiPreferences| {
+        p.mode = Some(mode);
+        if mode == UiMode::Pro {
+            p.simple_owned_instance = None;
+        }
+        if first {
+            p.disconnect_on_exit = true;
+        }
+    };
+    if mode == UiMode::Pro
+        && crate::theme::desktop_preferences(cx).is_some_and(|p| p.simple_owned_instance.is_some())
+    {
+        return crate::theme::update_room_preferences(update, cx).is_some();
+    }
+    crate::theme::update_preferences(update, cx);
+    true
+}
 
 impl UiController {
     pub(crate) fn select_mode(&self, mode: UiMode, window: &mut Window, cx: &mut App) {
@@ -61,15 +80,9 @@ impl UiController {
     pub(super) fn finish_mode(&self, cx: &mut App) {
         let mode = self.model.read(cx).onboarding_mode;
         let first = self.model.read(cx).mode.is_none();
-        crate::theme::update_preferences(
-            |p| {
-                p.mode = Some(mode);
-                if first {
-                    p.disconnect_on_exit = true;
-                }
-            },
-            cx,
-        );
+        if !save_mode(mode, first, cx) {
+            return;
+        }
         self.model.update(cx, |m, cx| {
             if mode == UiMode::Simple && m.mode != Some(mode) {
                 m.pick_on_entry = true;
@@ -83,6 +96,7 @@ impl UiController {
             cx.notify();
         });
         if mode == UiMode::Pro {
+            self.leave_room_ui(cx);
             self.close_members(cx);
             // Stop the members-only watch before starting the professional watch.
             self.sync_members(cx);
@@ -180,34 +194,27 @@ impl UiController {
             return;
         }
         self.close_members(cx);
-        crate::theme::update_preferences(|p| p.simple_instance = id.0.parse().ok(), cx);
+        self.leave_room_ui(cx);
+        if crate::theme::update_room_preferences(
+            |p| {
+                let selected = id.0.parse().ok();
+                if p.simple_instance != selected || p.simple_owned_instance != selected {
+                    p.simple_owned_instance = None;
+                }
+                p.simple_instance = selected;
+            },
+            cx,
+        )
+        .is_none()
+        {
+            return;
+        }
         self.model.update(cx, |m, cx| {
             m.pick_on_entry = false;
             m.simple_instance = Some(id);
             cx.notify();
         });
         self.sync_members(cx);
-    }
-
-    pub(crate) fn simple_join(&self, view: SimpleView, password: Option<Secret>, cx: &mut App) {
-        let m = self.model.read(cx);
-        let Some(host) = m.simple_host() else {
-            return;
-        };
-        if m.needs_service_selection() {
-            return;
-        }
-        let instance = m
-            .simple_instance
-            .clone()
-            .unwrap_or_else(etd_app::new_instance_id);
-        self.pick_instance(instance.clone(), cx);
-        self.send_command(UserCommand::ConnectSimple {
-            host,
-            instance,
-            view,
-            password,
-        });
     }
 
     pub(crate) fn simple_settings(&self, open: bool, cx: &mut App) {
@@ -247,7 +254,7 @@ impl UiController {
         *self.members_window.borrow()
     }
 
-    fn close_members(&self, cx: &mut App) {
+    pub(super) fn close_members(&self, cx: &mut App) {
         self.member_close_subscription.borrow_mut().take();
         let handle = self.members_window.borrow_mut().take();
         if let Some(handle) = handle {
@@ -370,5 +377,39 @@ impl UiController {
         }
         self.close_members(cx);
         self.sync_members(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_app::ui_prefs::{UiPreferences, UiPreferencesStore};
+
+    #[gpui_kit::test]
+    fn professional_handoff_relinquishes_the_room_without_changing_the_selection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            let dir = tempfile::tempdir().unwrap();
+            let store = UiPreferencesStore::new(dir.path().join("prefs.json"));
+            let id = etd_app::new_instance_id().0.parse().unwrap();
+            store
+                .save(&UiPreferences {
+                    mode: Some(UiMode::Simple),
+                    simple_instance: Some(id),
+                    simple_owned_instance: Some(id),
+                    ..Default::default()
+                })
+                .unwrap();
+            crate::theme::load_preferences(Some(store.clone()), cx);
+            assert!(save_mode(UiMode::Pro, false, cx));
+            let saved = store.load().unwrap();
+            assert_eq!(saved.mode, Some(UiMode::Pro));
+            assert_eq!(saved.simple_instance, Some(id));
+            assert!(saved.simple_owned_instance.is_none());
+            assert_eq!(crate::theme::desktop_preferences(cx), Some(&saved));
+        });
     }
 }

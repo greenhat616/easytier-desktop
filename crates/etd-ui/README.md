@@ -105,6 +105,12 @@ First run offers Simple and Professional modes. Simple mode opens a 360-pixel-wi
 The user installs the service or, on a supported Windows account, approves an elevated
 session when connecting. Choosing the session option in onboarding saves that choice.
 
+The Join tab accepts room details, an official invitation link, or an EasytierGame
+share code. The Create tab generates a room name and password. Recent rooms store
+only names. An invitation includes the password and servers, so anyone with the
+link can join. After relaunch the user supplies the password again to share a
+protected room.
+
 Joining a room sends the room name, local device name, servers and optional password.
 For a new room the app applies the game preset and requests Running together.
 Editing an existing room preserves fields managed by professional mode. The password

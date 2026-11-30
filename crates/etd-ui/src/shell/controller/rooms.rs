@@ -1,0 +1,646 @@
+//! Keep replacement-room selection provisional until its own Apply is accepted.
+//! Invitations live on the controller, outside the model and preference document.
+use super::UiController;
+use crate::{model::UiModel, theme};
+use etd_app::{
+    HostLink, InstanceCondition, Operation, OperationKind, OperationStatus, Secret, StateStore,
+    SyncState, UserCommand,
+    simple::{
+        SimpleView,
+        room::{InviteLink, RoomDraft, RoomSwitch, invite_link, remember_connected_room},
+    },
+    ui_prefs::UiMode,
+};
+use etd_contract::{Desired, HostMode, HostPhase, InstanceId, NetworkSpec, RequestId, Role};
+use gpui_kit::App;
+
+#[derive(Default)]
+pub(super) struct RoomSession {
+    pending: Option<Join>,
+    invitation: Option<BoundInvitation>,
+}
+
+struct RoomIdentity {
+    instance: InstanceId,
+    host: HostMode,
+    view: SimpleView,
+}
+
+impl RoomIdentity {
+    fn on_host(&self, store: &StateStore) -> bool {
+        matches!(self.host, HostMode::Service | HostMode::ElevatedSession)
+            && !store.session_host_exited
+            && store.link == HostLink::Connected
+            && store.sync == SyncState::Synced
+            && store.phase == HostPhase::Serving
+            && store.unverified_host.is_none()
+            && store.negotiated.as_ref().is_some_and(|n| {
+                n.host_mode == self.host && matches!(n.role, Role::Admin | Role::Control)
+            })
+    }
+
+    fn matches(&self, spec: &NetworkSpec) -> bool {
+        spec.network_name == self.view.room_name && spec.peers == self.view.servers
+    }
+}
+
+struct Join {
+    room: RoomIdentity,
+    previous: Option<InstanceId>,
+    switch: Option<RoomSwitch>,
+    invitation: Option<InviteLink>,
+    prior_applies: Vec<RequestId>,
+    before_link: HostLink,
+    saw_actor: bool,
+    session: Option<(u64, String)>,
+    prior_failure: Option<(InstanceId, etd_app::simple::vm::SimpleJoinFailure)>,
+}
+
+impl Join {
+    fn apply<'a>(&self, store: &'a StateStore) -> Option<&'a Operation> {
+        store.operations.iter().rev().find(|op| {
+            op.kind == OperationKind::Apply
+                && op.instance.as_ref() == Some(&self.room.instance)
+                && !self.prior_applies.contains(&op.request_id)
+        })
+    }
+
+    /// Only the actor can associate a particular Apply with this Simple creation.
+    /// Editing a room generates no such marker, so a same-ID Pro Apply cannot
+    /// authorize disclosure of a password supplied to the Simple form.
+    fn creation<'a>(&self, store: &'a StateStore) -> Option<&'a Operation> {
+        let (id, request) = store.simple_create.as_ref()?;
+        if id != &self.room.instance || self.prior_applies.contains(request) {
+            return None;
+        }
+        store
+            .operation(request)
+            .filter(|op| op.kind == OperationKind::Apply && op.instance.as_ref() == Some(id))
+    }
+
+    fn failed(&mut self, store: &StateStore) -> bool {
+        let id = &self.room.instance;
+        self.saw_actor |=
+            store.simple_connecting.as_ref() == Some(id) || self.creation(store).is_some();
+        let refused = store
+            .simple_join_failure
+            .as_ref()
+            .is_some_and(|(failed, _)| failed == id)
+            && (self.saw_actor || self.prior_failure != store.simple_join_failure);
+        let disconnected = (self.before_link != store.link || self.saw_actor)
+            && matches!(
+                store.link,
+                HostLink::NoHost
+                    | HostLink::Closed
+                    | HostLink::LaunchFailed(_)
+                    | HostLink::Reconnecting { .. }
+                    | HostLink::UpgradeRequired { .. }
+            );
+        if self.session.is_some() && !self.room.on_host(store) {
+            self.invitation = None;
+        }
+        let session = host_session(store);
+        let changed_host = self.session.is_some() && self.session != session;
+        if self.room.on_host(store) && self.session.is_none() {
+            self.session = session;
+        }
+        refused
+            || disconnected
+            || changed_host
+            || store.session_host_exited
+            || store.unverified_host.is_some()
+            || self
+                .creation(store)
+                .is_some_and(|op| matches!(op.status, OperationStatus::Failed(_)))
+            || (self.saw_actor && self.switch.as_ref().is_some_and(|s| s.is_abandoned(store)))
+    }
+}
+
+fn host_session(store: &StateStore) -> Option<(u64, String)> {
+    Some((
+        store.connection_generation?,
+        store.negotiated.as_ref()?.stream_id.clone(),
+    ))
+}
+
+struct BoundInvitation {
+    room: RoomIdentity,
+    generation: u64,
+    stream: String,
+    revision: u64,
+    link: InviteLink,
+    ready_epoch: Option<u64>,
+}
+
+impl BoundInvitation {
+    fn valid(&self, model: &UiModel) -> bool {
+        let store = &model.store;
+        if model.mode != Some(UiMode::Simple)
+            || model.simple_instance.as_ref() != Some(&self.room.instance)
+            || model.simple_host() != Some(self.room.host)
+            || !self.room.on_host(store)
+            || store.connection_generation != Some(self.generation)
+            || store
+                .negotiated
+                .as_ref()
+                .is_none_or(|n| n.stream_id != self.stream)
+            || store
+                .cursor
+                .as_ref()
+                .is_none_or(|c| c.stream_id != self.stream)
+            || store
+                .simple_join_failure
+                .as_ref()
+                .is_some_and(|(id, _)| id == &self.room.instance)
+            || store.revision > self.revision
+        {
+            return false;
+        }
+        let Some(entry) = store.instance(&self.room.instance) else {
+            return self.ready_epoch.is_none();
+        };
+        if entry
+            .desired
+            .as_ref()
+            .and_then(|d| d.spec.as_ref())
+            .is_some_and(|spec| {
+                !self.room.matches(spec)
+                    || (store.revision == self.revision && !spec.network_secret_set)
+            })
+            || matches!(
+                entry.condition(),
+                InstanceCondition::GaveUp
+                    | InstanceCondition::Quarantined
+                    | InstanceCondition::Stopping
+                    | InstanceCondition::Reclaiming
+                    | InstanceCondition::CutUnconfirmed
+                    | InstanceCondition::Backoff
+            )
+        {
+            return false;
+        }
+        self.ready_epoch.is_none_or(|epoch| {
+            self.ready(store) && entry.status.as_ref().is_some_and(|s| s.epoch == epoch)
+        })
+    }
+
+    fn ready(&self, store: &StateStore) -> bool {
+        store.revision == self.revision
+            && store.instance(&self.room.instance).is_some_and(|e| {
+                e.desired_state() == Desired::Running
+                    && matches!(
+                        e.condition(),
+                        InstanceCondition::RunningBasic | InstanceCondition::Running
+                    )
+                    && e.desired
+                        .as_ref()
+                        .and_then(|d| d.spec.as_ref())
+                        .is_some_and(|s| s.network_secret_set && self.room.matches(s))
+            })
+    }
+}
+
+impl UiController {
+    pub(crate) fn room_invitation(&self, cx: &App) -> Option<InviteLink> {
+        let rooms = self.rooms.borrow();
+        let invitation = rooms.invitation.as_ref()?;
+        let model = self.model.read(cx);
+        (invitation.valid(model) && invitation.ready(&model.store)).then(|| invitation.link.clone())
+    }
+
+    pub(crate) fn dismiss_first_connect_tip(&self, cx: &mut App) {
+        self.model.update(cx, |model, cx| {
+            model.first_connect_tip = false;
+            cx.notify();
+        });
+    }
+
+    pub(super) fn leave_room_ui(&self, cx: &mut App) {
+        let mut rooms = self.rooms.borrow_mut();
+        rooms.invitation = None;
+        let pending = rooms.pending.take();
+        self.model.update(cx, |m, cx| {
+            m.first_connect_tip = false;
+            if let Some(join) = pending.filter(|j| j.switch.is_some()) {
+                m.simple_instance = join.previous;
+            }
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn join_room(
+        &self,
+        view: SimpleView,
+        password: Option<Secret>,
+        force_fresh: bool,
+        cx: &mut App,
+    ) {
+        let model = self.model.read(cx);
+        let Some(host) = model.simple_host() else {
+            return;
+        };
+        if model.needs_service_selection() {
+            return;
+        }
+        let store = &model.store;
+        if self.rooms.borrow().pending.is_some()
+            && !force_fresh
+            && !matches!(
+                store.link,
+                HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
+            )
+        {
+            return;
+        }
+        let selected = model.simple_instance.as_ref().filter(|_| !force_fresh);
+        // A host snapshot decides online reuse. Offline, a matching secret-free
+        // profile identifies the room to the actor, which rechecks at dispatch.
+        let offline = selected.filter(|id| {
+            matches!(
+                store.link,
+                HostLink::Idle | HostLink::Closed | HostLink::NoHost | HostLink::LaunchFailed(_)
+            ) && store.unverified_host.is_none()
+                && store.profiles.iter().any(|p| {
+                    &p.instance_id == *id
+                        && p.spec.network_name == view.room_name
+                        && p.spec.peers == view.servers
+                })
+        });
+        // The host snapshot itself can confirm an open room. Keep only an
+        // explicitly supplied password for a protected room's invitation.
+        let invitation = password
+            .as_ref()
+            .filter(|p| **p != Secret::new(""))
+            .and_then(|p| invite_link(&view, p).ok());
+        let draft = RoomDraft {
+            view: view.clone(),
+            password: password.clone().unwrap_or_else(|| Secret::new("")),
+        };
+        let mut command = draft.into_connect(host, store, selected);
+        let UserCommand::ConnectSimple {
+            instance,
+            password: outgoing,
+            ..
+        } = &mut command
+        else {
+            unreachable!()
+        };
+        if let Some(id) = offline {
+            *instance = id.clone();
+        }
+        *outgoing = password;
+        let instance = instance.clone();
+        let prefs = theme::desktop_preferences(cx).cloned().unwrap_or_default();
+        let room = RoomIdentity {
+            host,
+            instance: instance.clone(),
+            view,
+        };
+        let session = room.on_host(store).then(|| host_session(store)).flatten();
+        let pending = Join {
+            switch: RoomSwitch::begin(&prefs, store, &command),
+            previous: prefs.simple_instance.map(|id| InstanceId(id.to_string())),
+            prior_applies: store
+                .operations
+                .iter()
+                .filter(|op| {
+                    op.instance.as_ref() == Some(&instance) && op.kind == OperationKind::Apply
+                })
+                .map(|op| op.request_id.clone())
+                .collect(),
+            before_link: store.link.clone(),
+            prior_failure: store.simple_join_failure.clone(),
+            saw_actor: false,
+            session,
+            room,
+            invitation,
+        };
+        // An edit to a verified existing instance has no creation receipt. The
+        // actor checks it again before applying; any invitation needs fresh input.
+        let track_creation = pending.switch.is_some()
+            || !pending.room.on_host(store)
+            || store.instance(&instance).is_none();
+        if let Err(error) = self.bridge.commands.try_send(command) {
+            tracing::warn!(%error, "failed to send simple-room join");
+            return;
+        }
+        if model.simple_instance.as_ref() != Some(&instance) {
+            self.close_members(cx);
+        }
+        *self.rooms.borrow_mut() = RoomSession {
+            pending: track_creation.then_some(pending),
+            invitation: None,
+        };
+        self.model.update(cx, |m, cx| {
+            m.simple_instance = Some(instance);
+            m.pick_on_entry = false;
+            m.first_connect_tip = false;
+            cx.notify();
+        });
+        self.sync_members(cx);
+    }
+
+    /// Only actor publications reach this hook, never a local selection repaint.
+    pub(super) fn observe_rooms(&self, cx: &mut App) {
+        let mut rooms = self.rooms.borrow_mut();
+        let retire = self.model.update(cx, |model, cx| {
+            if model.mode != Some(UiMode::Simple) {
+                return None;
+            }
+            let retire = rooms.observe_join(model, cx);
+            rooms.invitation = rooms.invitation.take().filter(|b| b.valid(model));
+            if let Some(b) = &mut rooms.invitation
+                && b.ready_epoch.is_none()
+                && b.ready(&model.store)
+            {
+                b.ready_epoch = model
+                    .store
+                    .instance(&b.room.instance)
+                    .and_then(|e| e.status.as_ref())
+                    .map(|s| s.epoch);
+            }
+            if rooms.pending.is_none() {
+                remember(model, cx);
+            }
+            cx.notify();
+            retire
+        });
+        drop(rooms);
+        self.sync_members(cx);
+        if let Some(retire) = retire {
+            self.send_command(retire);
+        }
+    }
+}
+
+impl RoomSession {
+    fn observe_join(&mut self, model: &mut UiModel, cx: &mut App) -> Option<UserCommand> {
+        let mut join = self.pending.take()?;
+        let store = &model.store;
+        if model.simple_instance.as_ref() != Some(&join.room.instance) || join.failed(store) {
+            return None;
+        }
+        let creation = join.creation(store);
+        // Existing rooms are edits. They have no actor marker for binding an invitation.
+        if join.switch.is_none() && creation.is_none() && join.apply(store).is_some() {
+            return None;
+        }
+        let accepted = creation.and_then(|op| match &op.status {
+            OperationStatus::Accepted(receipt) if receipt.request_id == op.request_id.0 => {
+                Some(receipt.revision)
+            }
+            _ => None,
+        });
+        let Some(revision) = accepted.filter(|_| join.room.on_host(store)) else {
+            if creation.is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_))) {
+                join.invitation = None;
+            }
+            self.pending = Some(join);
+            return None;
+        };
+        let mut retire = None;
+        if let Some(switch) = &join.switch {
+            let result = theme::update_room_preferences(|prefs| switch.finish(prefs, store), cx);
+            match result {
+                Some((Some(accepted), durable)) => {
+                    if durable {
+                        retire = accepted.retire;
+                    }
+                }
+                _ => {
+                    model.simple_instance = theme::desktop_preferences(cx)
+                        .map(|p| p.simple_instance.map(|id| InstanceId(id.to_string())))
+                        .unwrap_or(join.previous);
+                    return None;
+                }
+            }
+        }
+        if let (Some(link), Some(generation), Some(host)) = (
+            join.invitation,
+            store.connection_generation,
+            &store.negotiated,
+        ) {
+            self.invitation = Some(BoundInvitation {
+                room: join.room,
+                generation,
+                stream: host.stream_id.clone(),
+                revision,
+                link,
+                ready_epoch: None,
+            });
+        }
+        retire
+    }
+}
+
+fn remember(model: &mut UiModel, cx: &mut App) {
+    let Some(id) = model.simple_instance.as_ref() else {
+        return;
+    };
+    let store = &model.store;
+    if store.session_host_exited
+        || store.simple_connecting.as_ref() == Some(id)
+        || store
+            .simple_join_failure
+            .as_ref()
+            .is_some_and(|(failed, _)| failed == id)
+        || store
+            .negotiated
+            .as_ref()
+            .is_none_or(|n| Some(n.host_mode) != model.simple_host())
+        || store
+            .operations
+            .iter()
+            .rev()
+            .find(|op| op.instance.as_ref() == Some(id))
+            .is_some_and(|op| !matches!(op.status, OperationStatus::Accepted(_)))
+    {
+        return;
+    }
+    let Some(cached) = theme::desktop_preferences(cx) else {
+        return;
+    };
+    if cached
+        .simple_instance
+        .is_none_or(|selected| selected.to_string() != id.0)
+    {
+        return;
+    }
+    let mut preview = cached.clone();
+    if !remember_connected_room(&mut preview, &model.store, id) {
+        return;
+    }
+    if let Some((tip, _)) = theme::update_room_preferences(
+        |prefs| {
+            let first = prefs.recent_rooms.is_empty();
+            let selected = prefs
+                .simple_instance
+                .is_some_and(|selected| selected.to_string() == id.0);
+            selected && remember_connected_room(prefs, &model.store, id) && first
+        },
+        cx,
+    ) {
+        if let Some(prefs) = theme::desktop_preferences(cx) {
+            model.recent_rooms.clone_from(&prefs.recent_rooms);
+        }
+        model.first_connect_tip = tip;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_app::{
+        InstanceEntry,
+        ui_prefs::{UiPreferences, UiPreferencesStore},
+    };
+    use etd_contract::{
+        DesiredInstance, EventCursor, InstanceState, InstanceStatus, Negotiated, Receipt,
+        VERSION_MAJOR, VERSION_MINOR,
+    };
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn switch_selection_is_written_before_retirement(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for fail_write in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("prefs.json");
+                let file = UiPreferencesStore::new(&path);
+                let old = etd_app::new_instance_id();
+                let old_uuid = old.as_str().parse().unwrap();
+                let prefs = UiPreferences {
+                    simple_instance: Some(old_uuid),
+                    simple_owned_instance: Some(old_uuid),
+                    ..Default::default()
+                };
+                file.save(&prefs).unwrap();
+                theme::install_palette(cx);
+                theme::load_preferences(Some(file.clone()), cx);
+                if fail_write {
+                    // An inaccessible sidecar makes the locked update fail on every
+                    // platform without changing the previous preferences document.
+                    let lock = path.with_added_extension("lock");
+                    std::fs::remove_file(&lock).unwrap();
+                    std::fs::create_dir(&lock).unwrap();
+                }
+                let mut model = UiModel::new(false);
+                let stream = "room-test".to_owned();
+                model.mode = Some(UiMode::Simple);
+                model.store = StateStore {
+                    link: HostLink::Connected,
+                    phase: HostPhase::Serving,
+                    sync: SyncState::Synced,
+                    negotiated: Some(Negotiated {
+                        major: VERSION_MAJOR,
+                        minor: VERSION_MINOR,
+                        host_mode: HostMode::Service,
+                        host_build: String::new(),
+                        role: Role::Admin,
+                        host_phase: HostPhase::Serving,
+                        stream_id: stream.clone(),
+                        capabilities: vec![],
+                    }),
+                    connection_generation: Some(1),
+                    cursor: Some(EventCursor {
+                        stream_id: stream,
+                        seq: 1,
+                    }),
+                    revision: 4,
+                    ..Default::default()
+                };
+                let mut stopped = InstanceEntry::new(old.clone());
+                stopped.desired = Some(DesiredInstance {
+                    desired: Desired::Stopped as i32,
+                    ..Default::default()
+                });
+                stopped.status = Some(InstanceStatus {
+                    state: InstanceState::Stopped as i32,
+                    ..Default::default()
+                });
+                model.store.instances.insert(old.clone(), stopped);
+                let view = SimpleView::new_room("replacement".into(), "computer".into());
+                let password = Secret::new(etd_app::new_instance_id().0);
+                let draft = RoomDraft {
+                    view: view.clone(),
+                    password: password.clone(),
+                };
+                let command = draft.into_connect(HostMode::Service, &model.store, Some(&old));
+                let UserCommand::ConnectSimple { instance, .. } = &command else {
+                    panic!("expected a Simple join");
+                };
+                let switch = RoomSwitch::begin(&prefs, &model.store, &command).unwrap();
+                let mut rooms = RoomSession {
+                    pending: Some(Join {
+                        room: RoomIdentity {
+                            instance: instance.clone(),
+                            host: HostMode::Service,
+                            view: view.clone(),
+                        },
+                        invitation: invite_link(&view, &password).ok(),
+                        switch: Some(switch),
+                        previous: Some(old.clone()),
+                        prior_applies: vec![],
+                        before_link: HostLink::Connected,
+                        saw_actor: false,
+                        prior_failure: None,
+                        session: host_session(&model.store),
+                    }),
+                    invitation: None,
+                };
+                model.simple_instance = Some(instance.clone());
+                // An older queued publication must not abandon this join. A Pro Apply
+                // for the same ID is also insufficient to claim ownership or bind a secret.
+                let pro = RequestId(etd_app::new_instance_id().0);
+                model.store.operations.push(Operation {
+                    request_id: pro.clone(),
+                    instance: Some(instance.clone()),
+                    kind: OperationKind::Apply,
+                    status: OperationStatus::Accepted(Receipt {
+                        request_id: pro.0,
+                        revision: 30,
+                        ..Default::default()
+                    }),
+                });
+                assert!(rooms.observe_join(&mut model, cx).is_none());
+                assert!(rooms.pending.is_some() && rooms.invitation.is_none());
+                assert_eq!(file.load().unwrap().simple_instance, Some(old_uuid));
+                let request = RequestId(etd_app::new_instance_id().0);
+                model.store.simple_create = Some((instance.clone(), request.clone()));
+                model.store.operations.insert(
+                    0,
+                    Operation {
+                        request_id: request.clone(),
+                        instance: Some(instance.clone()),
+                        kind: OperationKind::Apply,
+                        status: OperationStatus::Accepted(Receipt {
+                            request_id: request.0,
+                            revision: 4,
+                            ..Default::default()
+                        }),
+                    },
+                );
+                let retire = rooms.observe_join(&mut model, cx);
+                let expected = if fail_write { &old } else { instance };
+                assert_eq!(model.simple_instance.as_ref(), Some(expected));
+                let saved = file.load().unwrap();
+                assert_eq!(
+                    saved.simple_instance,
+                    Some(expected.as_str().parse().unwrap())
+                );
+                assert_eq!(saved.simple_owned_instance, saved.simple_instance);
+                assert_eq!(theme::desktop_preferences(cx).unwrap(), &saved);
+                assert_eq!(
+                    matches!(retire, Some(UserCommand::RetireSimpleRoom(_))),
+                    !fail_write
+                );
+                assert_eq!(
+                    rooms.invitation.as_ref().map(|b| b.revision),
+                    (!fail_write).then_some(4)
+                );
+                assert!(rooms.observe_join(&mut model, cx).is_none());
+            }
+        });
+    }
+}

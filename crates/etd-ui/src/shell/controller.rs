@@ -1,6 +1,8 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+use crate::i18n::t;
+
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Result;
@@ -8,8 +10,7 @@ use etd_app::launcher_session::{HostChoice, HostChoiceFile, UiElevation};
 use etd_app::{
     AppBridge, AppRuntime, ExitDeadlines, ExitGate, ExitSteps, TrayBackend, UserCommand,
     window_tray::{
-        APP_TITLE, ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_menu,
-        tray_summary,
+        ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_counts, tray_menu,
     },
 };
 use etd_contract::{HostMode, InstanceId, v1::LeaseRelease};
@@ -20,8 +21,8 @@ use gpui_kit::{
 
 use crate::{
     composition::{ServiceInstaller, SessionCleaner},
-    model::{DetailTab, InstallStatus, Section, UiModel},
-    views::MainView,
+    model::{CleanupStatus, DetailTab, InstallStatus, Section, UiModel},
+    shell::MainView,
 };
 
 /// Upper bound for the exit gate when the operating system ends the session.
@@ -118,12 +119,14 @@ impl UiController {
         exit_hook: ExitHook,
         cx: &mut App,
     ) -> Result<Self> {
-        let preview = installer.command_preview();
-        let model = cx.new(|_| UiModel::new(is_elevated, preview));
+        let model = cx.new(|_| UiModel::new(is_elevated));
 
         let (window_tray, initial_action) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
-        let availability = tray_driver.install(&tray_menu("Open EasyTier Desktop", "Exit"));
+        let availability = tray_driver.install(&tray_menu(
+            t!("shell.open_easytier_desktop"),
+            t!("host.exit"),
+        ));
         let tray_available = matches!(availability, WindowInput::TrayAvailability(true));
 
         model.update(cx, |m, cx| {
@@ -200,11 +203,13 @@ impl UiController {
         exit_hook: ExitHook,
         cx: &mut App,
     ) -> Self {
-        let preview = installer.command_preview();
-        let model = cx.new(|_| UiModel::new(is_elevated, preview));
+        let model = cx.new(|_| UiModel::new(is_elevated));
         let (mut window_tray, _first) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
-        let availability = tray_driver.install(&tray_menu("Open EasyTier Desktop", "Exit"));
+        let availability = tray_driver.install(&tray_menu(
+            t!("shell.open_easytier_desktop"),
+            t!("host.exit"),
+        ));
         let tray_available = matches!(availability, WindowInput::TrayAvailability(true));
         let _ = window_tray.handle(availability);
         model.update(cx, |m, cx| {
@@ -235,7 +240,7 @@ impl UiController {
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.
     pub fn apply_store(&self, store: etd_app::StateStore, cx: &mut App) {
         let previous_selected = self.model.read(cx).selected_instance.clone();
-        let maybe_summary = tray_summary(&store);
+        let maybe_summary = tray_counts(&store).map(crate::tray::localized_summary);
 
         self.model.update(cx, |m, cx| {
             m.apply_store(store);
@@ -339,14 +344,6 @@ impl UiController {
         }
     }
 
-    /// Shows or hides the last clean-up's Details lines.
-    pub fn toggle_cleanup_details(&self, cx: &mut App) {
-        self.model.update(cx, |m, cx| {
-            m.cleanup_details_open = !m.cleanup_details_open;
-            cx.notify();
-        });
-    }
-
     /// Runs the session clean-up off the UI thread (one UAC prompt when
     /// unelevated). The user connects again afterwards.
     pub fn request_session_cleanup(&self, all_users: bool, cx: &mut App) {
@@ -355,14 +352,12 @@ impl UiController {
         };
         if matches!(
             self.model.read(cx).cleanup_status,
-            Some(InstallStatus::InProgress)
+            Some(CleanupStatus::InProgress)
         ) {
             return;
         }
         self.model.update(cx, |m, cx| {
-            m.cleanup_status = Some(InstallStatus::InProgress);
-            m.cleanup_details.clear();
-            m.cleanup_details_open = false;
+            m.cleanup_status = Some(CleanupStatus::InProgress);
             cx.notify();
         });
         let ctrl = self.clone();
@@ -381,15 +376,7 @@ impl UiController {
             }
             cx.update(|cx| {
                 ctrl.model.update(cx, |m, cx| {
-                    let (status, details) = match result {
-                        Ok(done) => {
-                            m.cleanup_done_text = Some(done.user_text());
-                            (InstallStatus::Succeeded, done.details())
-                        }
-                        Err(error) => (InstallStatus::Failed(error.user_text()), error.details()),
-                    };
-                    m.cleanup_status = Some(status);
-                    m.cleanup_details = details;
+                    m.cleanup_status = Some(CleanupStatus::Finished(result));
                     cx.notify();
                 });
             });
@@ -539,7 +526,7 @@ impl UiController {
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some(APP_TITLE.into()),
+                title: Some(t!("shell.title").into()),
                 ..Default::default()
             }),
             focus: true,

@@ -1,6 +1,8 @@
 //! Gallery pages for WinUI Gallery's Motion group: page, theme and
 //! implicit transitions, ParallaxView and easing functions. Each page follows its WinUI Gallery sample.
 
+use crate::i18n::t;
+
 use std::time::Duration;
 
 use gpui_kit::{
@@ -17,13 +19,12 @@ use gpui_kit::{
     component::slider::{SliderState, SliderValue},
 };
 
-use crate::views::{
+use crate::kit::{
     connected::{ConnectedConfig, connected, prepare},
     controls::{fluent_radio_group, fluent_slider},
     easing::{Easing, EasingMode},
     motion::{PopupKind, PopupMotion},
     page_transition::{PageTransition, page_frame},
-    pseudo::t,
     theme_transition::{
         Arrival, CONTENT_FADE, DELETE_FADE, Move, arrive, leaving_opacity, reposition,
     },
@@ -138,7 +139,7 @@ fn easing_example(
         .gap(px(24.))
         .child(action_button(
             SharedString::from(format!("easing-animate-{ix}")),
-            "Animate",
+            t!("motion.animate"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium),
             cx.listener(move |this, _: &gpui_kit::ClickEvent, _, cx| {
                 this.motion.easing_far[ix] = !this.motion.easing_far[ix];
@@ -199,7 +200,7 @@ pub(super) fn easing_page(
             .text_size(px(12.))
             .line_height(px(16.))
             .text_color(crate::theme::text_secondary(cx))
-            .child(t(text))
+            .child(text)
             .into_any_element()
     };
     let standard = easing_example(
@@ -240,18 +241,18 @@ pub(super) fn easing_page(
         window,
         cx,
     );
-    const NAMES: [&str; 11] = [
-        "BackEase",
-        "BounceEase",
-        "CircleEase",
-        "CubicEase",
-        "ElasticEase",
-        "ExponentialEase",
-        "PowerEase",
-        "QuadraticEase",
-        "QuarticEase",
-        "QuinticEase",
-        "SineEase",
+    let names = [
+        t!("motion.curve_back"),
+        t!("motion.curve_bounce"),
+        t!("motion.curve_circle"),
+        t!("motion.curve_cubic"),
+        t!("motion.curve_elastic"),
+        t!("motion.curve_exponential"),
+        t!("motion.curve_power"),
+        t!("motion.curve_quadratic"),
+        t!("motion.curve_quartic"),
+        t!("motion.curve_quintic"),
+        t!("motion.curve_sine"),
     ];
     let picker = div()
         .flex()
@@ -260,8 +261,8 @@ pub(super) fn easing_page(
         .items_start()
         .child(fluent_radio_group(
             "easing-function",
-            "Easing function",
-            &NAMES,
+            t!("motion.easing_function"),
+            &names,
             view.motion.easing_choice,
             false,
             cx.listener(|this, ix: &usize, _, cx| {
@@ -272,8 +273,12 @@ pub(super) fn easing_page(
         ))
         .child(fluent_radio_group(
             "easing-mode",
-            "Easing mode",
-            &["EaseOut", "EaseIn", "EaseInOut"],
+            t!("motion.easing_mode"),
+            &[
+                t!("motion.easeout"),
+                t!("motion.easein"),
+                t!("motion.easeinout"),
+            ],
             view.motion.easing_mode,
             false,
             cx.listener(|this, ix: &usize, _, cx| {
@@ -286,42 +291,47 @@ pub(super) fn easing_page(
         .into_any_element();
     vec![
         section(
-            "Standard: CircleEase, EaseInOut, 500 ms",
-            [caption("Moves between two points on screen.", cx), standard],
+            t!("motion.standard_curve"),
+            [caption(t!("motion.standard_hint"), cx), standard],
             cx,
         ),
         section(
-            "Accelerate: ExponentialEase, EaseIn, exponent 4.5, 150 ms",
-            [caption("Leaves the screen.", cx), accelerate],
+            t!("motion.accelerate_curve"),
+            [caption(t!("motion.leaves_the_screen"), cx), accelerate],
             cx,
         ),
         section(
-            "Decelerate: ExponentialEase, EaseOut, exponent 7, 300 ms",
-            [caption("Comes on screen.", cx), decelerate],
+            t!("motion.decelerate_curve"),
+            [caption(t!("motion.comes_on_screen"), cx), decelerate],
             cx,
         ),
-        section("Easing functions, 500 ms", [picker, any], cx),
+        section(t!("motion.easing_functions_500_ms"), [picker, any], cx),
     ]
 }
 
 /// The kinds in the Gallery sample's order.
-const PAGE_KINDS: [(&str, PageTransition); 5] = [
-    ("Entrance", PageTransition::Entrance),
-    ("Drill in", PageTransition::DrillIn),
-    ("Suppress", PageTransition::Suppress),
-    ("Slide from right", PageTransition::SlideFromRight),
-    ("Slide from left", PageTransition::SlideFromLeft),
-];
+fn page_kinds() -> [(&'static str, PageTransition); 5] {
+    [
+        (t!("motion.entrance"), PageTransition::Entrance),
+        (t!("motion.drill_in"), PageTransition::DrillIn),
+        (t!("motion.suppress"), PageTransition::Suppress),
+        (
+            t!("motion.slide_from_right"),
+            PageTransition::SlideFromRight,
+        ),
+        (t!("motion.slide_from_left"), PageTransition::SlideFromLeft),
+    ]
+}
 
 /// One of the two sample pages the frame alternates between.
 fn sample_page(page: usize, cx: &gpui_kit::App) -> AnyElement {
     let (title, fill) = if page.is_multiple_of(2) {
         (
-            "Sample page 1",
+            t!("motion.sample_page_1"),
             crate::theme::accent_fill(crate::theme::ControlState::Rest, cx),
         )
     } else {
-        ("Sample page 2", gpui_kit::rgb(0x8764B8).into())
+        (t!("motion.sample_page_2"), gpui_kit::rgb(0x8764B8).into())
     };
     div()
         .id(SharedString::from(format!("sample-page-{}", page % 2)))
@@ -337,15 +347,16 @@ fn sample_page(page: usize, cx: &gpui_kit::App) -> AnyElement {
                 .line_height(px(36.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .text_color(cx.theme().foreground)
-                .child(t(title)),
+                .child(title),
         )
         .child(div().w(px(240.)).h(px(140.)).rounded(px(8.)).bg(fill))
         .into_any_element()
 }
 
 pub(super) fn page_transitions_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyElement> {
-    let names: Vec<&'static str> = PAGE_KINDS.iter().map(|(n, _)| *n).collect();
-    let kind = PAGE_KINDS[view.motion.page_kind].1;
+    let kinds = page_kinds();
+    let names = kinds.map(|(name, _)| name);
+    let kind = kinds[view.motion.page_kind].1;
     let controls = div()
         .flex()
         .flex_row()
@@ -353,7 +364,7 @@ pub(super) fn page_transitions_page(view: &Gallery, cx: &mut Context<Gallery>) -
         .gap(px(32.))
         .child(fluent_radio_group(
             "page-transition-kind",
-            "Transition",
+            t!("motion.transition"),
             &names,
             view.motion.page_kind,
             false,
@@ -370,7 +381,7 @@ pub(super) fn page_transitions_page(view: &Gallery, cx: &mut Context<Gallery>) -
                 .gap(px(8.))
                 .child(action_button(
                     "page-forward",
-                    "Navigate forward",
+                    t!("motion.navigate_forward"),
                     BtnStyle::new(ButtonVariant::Primary, Size::Medium),
                     cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                         this.motion.page += 1;
@@ -380,7 +391,7 @@ pub(super) fn page_transitions_page(view: &Gallery, cx: &mut Context<Gallery>) -
                 ))
                 .child(action_button(
                     "page-back",
-                    "Navigate backward",
+                    t!("motion.navigate_backward"),
                     BtnStyle::new(ButtonVariant::Default, Size::Medium),
                     cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                         if this.motion.page > 0 {
@@ -409,7 +420,11 @@ pub(super) fn page_transitions_page(view: &Gallery, cx: &mut Context<Gallery>) -
             |page, _, cx| sample_page(page, cx),
         ))
         .into_any_element();
-    vec![section("Page transitions", [controls, frame], cx)]
+    vec![section(
+        t!("gallery.page_transitions"),
+        [controls, frame],
+        cx,
+    )]
 }
 
 fn button(
@@ -471,21 +486,36 @@ pub(super) fn theme_transitions_page(
         ));
     }
     let entrance_buttons = row()
-        .child(button("entrance-add-one", "Add one", cx, |this, _| {
-            let id = this.motion.next_id;
-            this.motion.next_id += 1;
-            this.motion.entrance_items.push((id, 0));
-        }))
-        .child(button("entrance-add-five", "Add five", cx, |this, _| {
-            for order in 0..5 {
+        .child(button(
+            "entrance-add-one",
+            t!("motion.add_one"),
+            cx,
+            |this, _| {
                 let id = this.motion.next_id;
                 this.motion.next_id += 1;
-                this.motion.entrance_items.push((id, order));
-            }
-        }))
-        .child(button("entrance-clear", "Clear all", cx, |this, _| {
-            this.motion.entrance_items.clear();
-        }));
+                this.motion.entrance_items.push((id, 0));
+            },
+        ))
+        .child(button(
+            "entrance-add-five",
+            t!("motion.add_five"),
+            cx,
+            |this, _| {
+                for order in 0..5 {
+                    let id = this.motion.next_id;
+                    this.motion.next_id += 1;
+                    this.motion.entrance_items.push((id, order));
+                }
+            },
+        ))
+        .child(button(
+            "entrance-clear",
+            t!("motion.clear_all"),
+            cx,
+            |this, _| {
+                this.motion.entrance_items.clear();
+            },
+        ));
 
     // RepositionThemeTransition: only the blue square has it.
     let reposition_row = div()
@@ -513,9 +543,14 @@ pub(super) fn theme_transitions_page(
                 gpui_kit::rgb(0x0078D4).into(),
             ),
         ));
-    let reposition_button = button("reposition-toggle", "Reposition", cx, |this, _| {
-        this.motion.green_hidden = !this.motion.green_hidden;
-    });
+    let reposition_button = button(
+        "reposition-toggle",
+        t!("motion.reposition"),
+        cx,
+        |this, _| {
+            this.motion.green_hidden = !this.motion.green_hidden;
+        },
+    );
 
     // ContentThemeTransition on a five-line list whose data is refreshed.
     let content_list = |generation: u32, incoming: bool| {
@@ -528,7 +563,11 @@ pub(super) fn theme_transitions_page(
                 .flex()
                 .items_center()
                 .text_size(px(14.))
-                .child(format!("Item {} (data set {})", i + 1, generation + 1))
+                .child(t!(
+                    "motion.dataset_item",
+                    item = i + 1,
+                    dataset = generation + 1
+                ))
                 .into_any_element();
             list = list.child(if incoming {
                 arrive(
@@ -559,11 +598,16 @@ pub(super) fn theme_transitions_page(
                 .opacity(opacity),
         );
     }
-    let content_button = button("content-refresh", "Refresh data", cx, |this, cx| {
-        let now = cx.background_executor().now();
-        this.motion.content_old = Some((this.motion.content_gen, now));
-        this.motion.content_gen += 1;
-    });
+    let content_button = button(
+        "content-refresh",
+        t!("motion.refresh_data"),
+        cx,
+        |this, cx| {
+            let now = cx.background_executor().now();
+            this.motion.content_old = Some((this.motion.content_gen, now));
+            this.motion.content_gen += 1;
+        },
+    );
 
     // AddDeleteThemeTransition on a list of items.
     let mut shown: Vec<(u32, Option<f32>)> = m.list.iter().map(|id| (*id, None)).collect();
@@ -588,7 +632,7 @@ pub(super) fn theme_transitions_page(
             .items_center()
             .text_size(px(14.))
             .opacity(leaving.unwrap_or(1.))
-            .child(format!("Item {id}"))
+            .child(t!("motion.numbered_item", id = id))
             .into_any_element();
         let item = if leaving.is_some() {
             text
@@ -606,23 +650,28 @@ pub(super) fn theme_transitions_page(
         ));
     }
     let add_delete_buttons = row()
-        .child(button("add-delete-add", "Add", cx, |this, _| {
+        .child(button("add-delete-add", t!("motion.add"), cx, |this, _| {
             let id = this.motion.next_id;
             this.motion.next_id += 1;
             this.motion.list.push(id);
             this.motion.last_added = true;
         }))
-        .child(button("add-delete-delete", "Delete", cx, |this, cx| {
-            if !this.motion.list.is_empty() {
-                let id = this.motion.list.remove(0);
-                let now = cx.background_executor().now();
-                this.motion
-                    .deleted
-                    .retain(|(_, _, since)| now.saturating_duration_since(*since) < DELETE_FADE);
-                this.motion.deleted.push((id, 0, now));
-                this.motion.last_added = false;
-            }
-        }));
+        .child(button(
+            "add-delete-delete",
+            t!("network.delete"),
+            cx,
+            |this, cx| {
+                if !this.motion.list.is_empty() {
+                    let id = this.motion.list.remove(0);
+                    let now = cx.background_executor().now();
+                    this.motion.deleted.retain(|(_, _, since)| {
+                        now.saturating_duration_since(*since) < DELETE_FADE
+                    });
+                    this.motion.deleted.push((id, 0, now));
+                    this.motion.last_added = false;
+                }
+            },
+        ));
 
     // PopupThemeTransition: a popup with a circle and a close button.
     let motion = PopupMotion::new("theme-popup", m.popup_open, PopupKind::Popup);
@@ -641,7 +690,7 @@ pub(super) fn theme_transitions_page(
                 .rounded(px(8.))
                 .border_1()
                 .border_color(crate::theme::flyout_stroke(cx))
-                .bg(crate::views::popout::surface(cx))
+                .bg(crate::kit::popout::surface(cx))
                 .child(
                     div()
                         .size(px(120.))
@@ -651,10 +700,15 @@ pub(super) fn theme_transitions_page(
                             cx,
                         )),
                 )
-                .child(div().text_size(px(14.)).child(t("A popup")))
-                .child(button("theme-popup-close", "Close popup", cx, |this, _| {
-                    this.motion.popup_open = false;
-                }))
+                .child(div().text_size(px(14.)).child(t!("motion.a_popup")))
+                .child(button(
+                    "theme-popup-close",
+                    t!("motion.close_popup"),
+                    cx,
+                    |this, _| {
+                        this.motion.popup_open = false;
+                    },
+                ))
                 .into_any_element(),
         ),
     );
@@ -664,14 +718,19 @@ pub(super) fn theme_transitions_page(
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(button("theme-popup-show", "Show popup", cx, |this, _| {
-            this.motion.popup_open = true;
-        }))
+        .child(button(
+            "theme-popup-show",
+            t!("motion.show_popup"),
+            cx,
+            |this, _| {
+                this.motion.popup_open = true;
+            },
+        ))
         .child(popup);
 
     vec![
         section(
-            "EntranceThemeTransition",
+            t!("motion.entrancethemetransition"),
             [
                 entrance_buttons.into_any_element(),
                 entrance.into_any_element(),
@@ -679,24 +738,28 @@ pub(super) fn theme_transitions_page(
             cx,
         ),
         section(
-            "RepositionThemeTransition",
+            t!("motion.repositionthemetransition"),
             [reposition_button, reposition_row.into_any_element()],
             cx,
         ),
         section(
-            "ContentThemeTransition",
+            t!("motion.contentthemetransition"),
             [content_button, content.into_any_element()],
             cx,
         ),
         section(
-            "AddDeleteThemeTransition",
+            t!("motion.adddeletethemetransition"),
             [
                 add_delete_buttons.into_any_element(),
                 list.into_any_element(),
             ],
             cx,
         ),
-        section("PopupThemeTransition", [popup_row.into_any_element()], cx),
+        section(
+            t!("motion.popupthemetransition"),
+            [popup_row.into_any_element()],
+            cx,
+        ),
     ]
 }
 
@@ -785,9 +848,9 @@ pub(super) fn implicit_transitions_page(
     };
     vec![
         section(
-            "Opacity (ScalarTransition, 300 ms)",
+            t!("motion.opacity_scalartransition_300_ms"),
             [
-                toggle(0, "implicit-opacity-toggle", "Set opacity", cx),
+                toggle(0, "implicit-opacity-toggle", t!("motion.set_opacity"), cx),
                 div()
                     .id("implicit-opacity")
                     .test_support()
@@ -799,9 +862,14 @@ pub(super) fn implicit_transitions_page(
             cx,
         ),
         section(
-            "Translation (Vector3Transition, 300 ms)",
+            t!("motion.vector_transition"),
             [
-                toggle(1, "implicit-translate-toggle", "Set translation", cx),
+                toggle(
+                    1,
+                    "implicit-translate-toggle",
+                    t!("motion.set_translation"),
+                    cx,
+                ),
                 div()
                     .relative()
                     .w(px(250.))
@@ -820,9 +888,14 @@ pub(super) fn implicit_transitions_page(
             cx,
         ),
         section(
-            "Background (BrushTransition, 150 ms)",
+            t!("motion.brush_transition"),
             [
-                toggle(2, "implicit-brush-toggle", "Change background", cx),
+                toggle(
+                    2,
+                    "implicit-brush-toggle",
+                    t!("motion.change_background"),
+                    cx,
+                ),
                 div()
                     .id("implicit-brush")
                     .test_support()
@@ -833,19 +906,17 @@ pub(super) fn implicit_transitions_page(
             cx,
         ),
         section(
-            "Rotation and scale (icons only)",
+            t!("motion.rotation_and_scale_icons_only"),
             [
                 div()
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(crate::theme::text_secondary(cx))
-                    .child(t(
-                        "GPUI can rotate and scale only an SVG icon, not an element, so these run on an icon.",
-                    ))
+                    .child(t!("motion.svg_transform_hint"))
                     .into_any_element(),
                 row()
-                    .child(toggle(3, "implicit-rotate-toggle", "Rotate", cx))
-                    .child(toggle(4, "implicit-scale-toggle", "Scale", cx))
+                    .child(toggle(3, "implicit-rotate-toggle", t!("motion.rotate"), cx))
+                    .child(toggle(4, "implicit-scale-toggle", t!("motion.scale"), cx))
                     .into_any_element(),
                 row()
                     .child(icon(
@@ -907,7 +978,7 @@ pub(super) fn parallax_page(window: &mut Window, cx: &mut Context<Gallery>) -> V
                 .rounded(px(4.))
                 .bg(gpui_kit::hsla(0., 0., 1., 0.85))
                 .text_color(gpui_kit::black())
-                .child(format!("Item {}", i + 1)),
+                .child(t!("motion.item", item = i + 1)),
         );
     }
     let view = cx.entity().downgrade();
@@ -934,16 +1005,22 @@ pub(super) fn parallax_page(window: &mut Window, cx: &mut Context<Gallery>) -> V
                 .child(items),
         )
         .into_any_element();
-    vec![section("ParallaxView, vertical shift 500", [frame], cx)]
+    vec![section(
+        t!("motion.parallaxview_vertical_shift_500"),
+        [frame],
+        cx,
+    )]
 }
 
 /// Connected animation configurations in the sample's order.
-const CONNECTED: [(&str, ConnectedConfig); 4] = [
-    ("Default", ConnectedConfig::Gravity),
-    ("Gravity", ConnectedConfig::Gravity),
-    ("Direct", ConnectedConfig::Direct),
-    ("Basic", ConnectedConfig::Basic),
-];
+fn connected_configs() -> [(&'static str, ConnectedConfig); 4] {
+    [
+        (t!("motion.default"), ConnectedConfig::Gravity),
+        (t!("motion.gravity"), ConnectedConfig::Gravity),
+        (t!("motion.direct"), ConnectedConfig::Direct),
+        (t!("motion.basic"), ConnectedConfig::Basic),
+    ]
+}
 
 /// The flying element: a rounded accent card with an icon.
 fn hero(cx: &gpui_kit::App) -> AnyElement {
@@ -969,7 +1046,7 @@ fn hero(cx: &gpui_kit::App) -> AnyElement {
 /// page transition (SuppressNavigationTransitionInfo), and SamplePage2's
 /// text arrives with EntranceThemeTransition.
 pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyElement> {
-    let names: Vec<&'static str> = CONNECTED.iter().map(|(n, _)| *n).collect();
+    let names = connected_configs().map(|(name, _)| name);
     let controls = div()
         .flex()
         .flex_row()
@@ -977,7 +1054,7 @@ pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<A
         .gap(px(32.))
         .child(fluent_radio_group(
             "connected-config",
-            "Configuration",
+            t!("motion.configuration"),
             &names,
             view.motion.connected_config,
             false,
@@ -989,20 +1066,30 @@ pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<A
         ))
         .child(
             row()
-                .child(button("connected-forward", "Navigate", cx, |this, cx| {
-                    if !this.motion.connected_detail {
-                        let config = CONNECTED[this.motion.connected_config].1;
-                        prepare("connected-hero", config, cx);
-                        this.motion.connected_detail = true;
-                    }
-                }))
-                .child(button("connected-back", "Back", cx, |this, cx| {
-                    if this.motion.connected_detail {
-                        let config = CONNECTED[this.motion.connected_config].1;
-                        prepare("connected-hero", config, cx);
-                        this.motion.connected_detail = false;
-                    }
-                })),
+                .child(button(
+                    "connected-forward",
+                    t!("motion.navigate"),
+                    cx,
+                    |this, cx| {
+                        if !this.motion.connected_detail {
+                            let config = connected_configs()[this.motion.connected_config].1;
+                            prepare("connected-hero", config, cx);
+                            this.motion.connected_detail = true;
+                        }
+                    },
+                ))
+                .child(button(
+                    "connected-back",
+                    t!("motion.back"),
+                    cx,
+                    |this, cx| {
+                        if this.motion.connected_detail {
+                            let config = connected_configs()[this.motion.connected_config].1;
+                            prepare("connected-hero", config, cx);
+                            this.motion.connected_detail = false;
+                        }
+                    },
+                )),
         )
         .into_any_element();
     let detail = view.motion.connected_detail;
@@ -1039,13 +1126,13 @@ pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<A
                             .text_size(px(20.))
                             .line_height(px(28.))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(t("Weekend LAN")),
+                            .child(t!("motion.weekend_lan")),
                     )
                     .child(
                         div()
                             .text_size(px(14.))
                             .line_height(px(20.))
-                            .child(t("The card flew here from the list.")),
+                            .child(t!("motion.the_card_flew_here_from_the_list")),
                     )
                     .into_any_element(),
             ))
@@ -1062,7 +1149,7 @@ pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<A
                 div()
                     .text_size(px(14.))
                     .line_height(px(20.))
-                    .child(t("Pick the card, then Navigate.")),
+                    .child(t!("motion.pick_the_card_then_navigate")),
             )
             .child(
                 div()
@@ -1082,7 +1169,11 @@ pub(super) fn connected_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<A
         .bg(crate::theme::card_fill(cx))
         .child(page)
         .into_any_element();
-    vec![section("Connected animation", [controls, frame], cx)]
+    vec![section(
+        t!("gallery.connected_animation"),
+        [controls, frame],
+        cx,
+    )]
 }
 
 /// The Composition sample's sliders that GPUI can follow: translation of a
@@ -1154,7 +1245,7 @@ pub(super) fn composition_page(
                     .items_center()
                     .justify_center()
                     .text_color(gpui_kit::white())
-                    .child(t("Clipped")),
+                    .child(t!("motion.clipped")),
             )
             .into_any_element(),
     );
@@ -1193,7 +1284,7 @@ pub(super) fn composition_page(
                         })
                         .ok();
                 })
-                .child(t("Hover me")),
+                .child(t!("motion.hover_me")),
         )
         .into_any_element();
     let sliders = |a: AnyElement, b: AnyElement| {
@@ -1210,22 +1301,20 @@ pub(super) fn composition_page(
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(crate::theme::text_secondary(cx))
-        .child(t(
-            "GPUI cannot rotate, skew or scale an element, so the sample's rotation, anchor point and transform matrix are left out.",
-        ))
+        .child(t!("motion.transform_limit"))
         .into_any_element();
     vec![
         section(
-            "Translation",
+            t!("motion.translation"),
             [
                 note,
                 row()
                     .child(sliders(
                         labeled(
-                            "Translation X",
+                            t!("motion.translation_x"),
                             fluent_slider(
                                 "composition-x",
-                                "Translation X",
+                                t!("motion.translation_x"),
                                 &m.comp_x,
                                 false,
                                 window,
@@ -1234,10 +1323,10 @@ pub(super) fn composition_page(
                             cx,
                         ),
                         labeled(
-                            "Translation Y",
+                            t!("motion.translation_y"),
                             fluent_slider(
                                 "composition-y",
-                                "Translation Y",
+                                t!("motion.translation_y"),
                                 &m.comp_y,
                                 false,
                                 window,
@@ -1252,32 +1341,53 @@ pub(super) fn composition_page(
             cx,
         ),
         section(
-            "InsetClip",
+            t!("motion.insetclip"),
             [row()
                 .child(sliders(
                     sliders(
                         labeled(
-                            "Left",
-                            fluent_slider("clip-left", "Left", &m.clip_left, false, window, cx),
+                            t!("motion.left"),
+                            fluent_slider(
+                                "clip-left",
+                                t!("motion.left"),
+                                &m.clip_left,
+                                false,
+                                window,
+                                cx,
+                            ),
                             cx,
                         ),
                         labeled(
-                            "Right",
-                            fluent_slider("clip-right", "Right", &m.clip_right, false, window, cx),
+                            t!("motion.right"),
+                            fluent_slider(
+                                "clip-right",
+                                t!("motion.right"),
+                                &m.clip_right,
+                                false,
+                                window,
+                                cx,
+                            ),
                             cx,
                         ),
                     ),
                     sliders(
                         labeled(
-                            "Top",
-                            fluent_slider("clip-top", "Top", &m.clip_top, false, window, cx),
+                            t!("motion.top"),
+                            fluent_slider(
+                                "clip-top",
+                                t!("motion.top"),
+                                &m.clip_top,
+                                false,
+                                window,
+                                cx,
+                            ),
                             cx,
                         ),
                         labeled(
-                            "Bottom",
+                            t!("motion.bottom"),
                             fluent_slider(
                                 "clip-bottom",
-                                "Bottom",
+                                t!("motion.bottom"),
                                 &m.clip_bottom,
                                 false,
                                 window,
@@ -1291,11 +1401,7 @@ pub(super) fn composition_page(
                 .into_any_element()],
             cx,
         ),
-        section(
-            "Spring (damping 0.6, period 50 ms), on translation",
-            [spring],
-            cx,
-        ),
+        section(t!("motion.spring_translation"), [spring], cx),
     ]
 }
 
@@ -1310,7 +1416,7 @@ fn labeled(label: &'static str, slider: AnyElement, cx: &Context<Gallery>) -> An
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(cx.theme().foreground)
-                .child(t(label)),
+                .child(label),
         )
         .child(slider)
         .into_any_element()

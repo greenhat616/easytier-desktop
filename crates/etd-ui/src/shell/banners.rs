@@ -10,6 +10,8 @@
 //! Each banner is rendered in its own `#[inline(never)]` helper returning
 //! [`AnyElement`] so debug stack frames remain small on Windows' 1 MiB main stack.
 
+use crate::i18n::t;
+
 use etd_app::{
     HostLink, LaunchFailure, LaunchFailureKind, Operation, OperationStatus, UserCommand,
     window_tray::ExitReason,
@@ -25,11 +27,9 @@ use gpui_kit::{
 use etd_app::launcher_session::HostChoice;
 
 use crate::{
-    model::InstallStatus,
-    views::{
-        MainView,
-        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
-    },
+    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    model::{CleanupStatus, InstallStatus},
+    shell::MainView,
 };
 
 #[inline(never)]
@@ -42,28 +42,40 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let (link_label, tray_available, session_available) = {
         let model = view.controller.model.read(cx);
         let mode_label = match model.store.negotiated.as_ref().map(|n| n.host_mode) {
-            Some(HostMode::Service) => "System Service",
-            Some(HostMode::User) => "User Host",
-            Some(HostMode::ElevatedSession) => "Elevated Session",
-            _ => "Disconnected",
+            Some(HostMode::Service) => t!("host.system_service"),
+            Some(HostMode::User) => t!("host.user_host"),
+            Some(HostMode::ElevatedSession) => t!("host.elevated_session"),
+            _ => t!("host.disconnected"),
         };
         let phase_label = match model.store.phase {
-            HostPhase::Serving => "Serving",
-            HostPhase::SelfCheck => "Self-Check",
-            HostPhase::DiagnosticOnly => "Diagnostic Only",
-            HostPhase::ShuttingDown => "Shutting Down",
-            _ => "Idle",
+            HostPhase::Serving => t!("host.serving"),
+            HostPhase::SelfCheck => t!("host.self_check"),
+            HostPhase::DiagnosticOnly => t!("host.diagnostic_only"),
+            HostPhase::ShuttingDown => t!("host.shutting_down"),
+            _ => t!("host.idle"),
         };
         let link_label = match &model.store.link {
-            HostLink::Idle => "Idle".to_owned(),
-            HostLink::NoHost => "No Host".to_owned(),
-            HostLink::Launching(mode) => format!("Launching {mode:?}"),
-            HostLink::LaunchFailed(_) => "Launch Failed".to_owned(),
-            HostLink::Connecting => "Connecting".to_owned(),
-            HostLink::Connected => format!("Connected ({mode_label} · {phase_label})"),
-            HostLink::Reconnecting { attempt } => format!("Reconnecting (#{attempt})"),
-            HostLink::UpgradeRequired { .. } => "Upgrade Required".to_owned(),
-            HostLink::Closed => "Closed".to_owned(),
+            HostLink::Idle => t!("host.idle").to_owned(),
+            HostLink::NoHost => t!("host.no_host").to_owned(),
+            HostLink::Launching(mode) => t!(
+                "host.launching",
+                mode = match mode {
+                    HostMode::User => t!("host.user_host"),
+                    HostMode::Service => t!("host.system_service"),
+                    HostMode::ElevatedSession => t!("host.elevated_session"),
+                    _ => t!("network.unspecified"),
+                }
+            ),
+            HostLink::LaunchFailed(_) => t!("host.launch_failed").to_owned(),
+            HostLink::Connecting => t!("host.connecting").to_owned(),
+            HostLink::Connected => t!(
+                "host.connected",
+                mode_label = mode_label,
+                phase_label = phase_label
+            ),
+            HostLink::Reconnecting { attempt } => t!("host.reconnecting", attempt = attempt),
+            HostLink::UpgradeRequired { .. } => t!("host.upgrade_required").to_owned(),
+            HostLink::Closed => t!("host.closed").to_owned(),
         };
         (
             link_label,
@@ -88,7 +100,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     );
 
     if !tray_available {
-        let note = "No system tray";
+        let note = t!("host.no_system_tray");
         left = left.child(
             div()
                 .id("header-no-tray-badge")
@@ -112,7 +124,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 
     let svc_btn = action_button(
         "btn-connect-service",
-        "Service",
+        t!("host.service"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall)
             .outline()
             .icon("fluent/server.svg"),
@@ -123,7 +135,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     );
     let user_btn = action_button(
         "btn-connect-user",
-        "User Host",
+        t!("host.user_host"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall)
             .outline()
             .icon("fluent/person.svg"),
@@ -135,7 +147,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let session_btn = session_available.then(|| {
         action_button(
             "btn-connect-session",
-            "Elevated Session",
+            t!("host.elevated_session"),
             BtnStyle::new(ButtonVariant::Default, Size::XSmall)
                 .outline()
                 .icon("fluent/shield.svg"),
@@ -147,7 +159,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     });
     let refresh_btn = action_button(
         "btn-refresh",
-        "Refresh",
+        t!("host.refresh"),
         BtnStyle::new(ButtonVariant::Ghost, Size::XSmall).icon("fluent/arrow-clockwise.svg"),
         cx.listener(|this, _, _, _| {
             this.controller.send_command(UserCommand::Refresh);
@@ -155,7 +167,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     );
     let exit_btn = action_button(
         "btn-app-exit",
-        "Exit",
+        t!("host.exit"),
         BtnStyle::new(ButtonVariant::Danger, Size::XSmall).icon("fluent/sign-out.svg"),
         cx.listener(|this, _, _, cx| {
             this.controller.request_exit(ExitReason::AppMenu, cx);
@@ -193,7 +205,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 
 #[inline(never)]
 pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let mut items: Vec<AnyElement> = Vec::new();
+    let mut items: Vec<AnyElement> = render_preferences_banner(cx).into_iter().collect();
 
     let (
         reconnecting_attempt,
@@ -204,7 +216,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         no_host,
         is_elevated,
         install_status,
-        install_preview,
         upgrade_required,
         unverified_host,
         keep_window_notice,
@@ -248,7 +259,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             store.link == HostLink::NoHost,
             model.is_elevated,
             model.install_status.clone(),
-            model.install_command_preview.clone(),
             upgrade_required,
             store.unverified_host.clone(),
             model.keep_window_notice,
@@ -257,53 +267,21 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         )
     };
 
-    let (session_available, host_choice, cleanup_status, session_exited, details, details_open) = {
-        let model = view.controller.model.read(cx);
-        (
-            model.session_form_available(),
-            model.host_choice,
-            model.cleanup_status.clone(),
-            model.store.session_host_exited,
-            (
-                model.cleanup_details.clone(),
-                model.cleanup_done_text.clone(),
-            ),
-            model.cleanup_details_open,
-        )
+    let model = view.controller.model.read(cx);
+    let session_available = model.session_form_available();
+    let host_choice = model.host_choice;
+    let session_exited = model.store.session_host_exited;
+    let cleaning = matches!(model.cleanup_status, Some(CleanupStatus::InProgress));
+    let cleanup_banner = match &model.cleanup_status {
+        Some(CleanupStatus::Finished(result)) => Some(render_cleanup_result(result, cx)),
+        _ => None,
     };
-    let (details, done_text) = details;
-
     if session_exited {
-        items.push(render_session_exited_banner(
-            matches!(cleanup_status, Some(InstallStatus::InProgress)),
-            cx,
-        ));
+        items.push(render_session_exited_banner(cleaning, cx));
     } else if let Some(attempt) = reconnecting_attempt {
         items.push(render_reconnecting_banner(attempt, cx));
     }
-    match &cleanup_status {
-        Some(InstallStatus::Failed(error)) => items.push(render_cleanup_result(
-            "banner-cleanup-failed",
-            format!("Clean-up failed: {error}"),
-            InfoSeverity::Error,
-            &details,
-            details_open,
-            cx,
-        )),
-        Some(InstallStatus::Succeeded) => {
-            let msg = done_text
-                .unwrap_or_else(|| "Leftovers cleaned up. Press Connect to start again.".into());
-            items.push(render_cleanup_result(
-                "banner-cleanup-done",
-                msg,
-                InfoSeverity::Success,
-                &details,
-                details_open,
-                cx,
-            ));
-        }
-        _ => {}
-    }
+    items.extend(cleanup_banner);
     if !cut_instances.is_empty() {
         items.push(render_cut_unconfirmed_banner(cut_instances, cx));
     }
@@ -311,7 +289,6 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         items.push(render_elevated_refused_banner(cx));
     } else if not_installed {
         items.push(render_not_installed_banner(
-            &install_preview,
             matches!(install_status, Some(InstallStatus::InProgress)),
             is_elevated,
             cx,
@@ -325,19 +302,29 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     }
 
     if let Some(InstallStatus::Failed(err)) = install_status {
-        items.push(render_simple_alert(
-            "banner-install-failed",
-            format!("Service installation failed: {err}"),
-            InfoSeverity::Error,
-            cx,
-        ));
+        let retry = action_button(
+            "btn-retry-install",
+            t!("host.retry"),
+            BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
+            cx.listener(|this, _, _, cx| this.controller.request_service_install(cx)),
+        );
+        items.push(
+            FluentInfoBar::new("banner-install-failed", InfoSeverity::Error, err.summary)
+                .title(t!("host.install_failed"))
+                .details(err.details)
+                .actions([retry])
+                .render(cx),
+        );
     }
     if let Some((host_major, host_minor)) = upgrade_required {
         items.push(render_simple_alert(
             "banner-upgrade-required",
-            format!(
-                "Service upgrade required: host speaks contract v{host_major}.{host_minor}, incompatible with this client."
+            t!(
+                "host.contract_incompatible",
+                host_major = host_major,
+                host_minor = host_minor
             ),
+            None,
             InfoSeverity::Error,
             cx,
         ));
@@ -345,7 +332,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if let Some(reason) = unverified_host {
         items.push(render_simple_alert(
             "banner-unverified-host",
-            format!("Unverified host endpoint blocked (nothing sent): {reason}"),
+            t!("host.unverified_endpoint").into(),
+            Some(reason),
             InfoSeverity::Error,
             cx,
         ));
@@ -356,7 +344,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if let Some(err) = profile_error {
         items.push(render_simple_alert(
             "banner-profile-error",
-            format!("Profile library error: {err}"),
+            t!("host.profile_error").into(),
+            Some(err),
             InfoSeverity::Warning,
             cx,
         ));
@@ -382,20 +371,80 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
 }
 
 #[inline(never)]
+pub(crate) fn render_preferences_banner(cx: &App) -> Option<AnyElement> {
+    use crate::preferences::PreferenceNotice;
+    use etd_app::ui_prefs::PreferencesError;
+    let bar = match crate::theme::preference_notice(cx)? {
+        PreferenceNotice::Failed(PreferencesError::Invalid) => {
+            let reset = action_button(
+                "btn-reset-preferences",
+                t!("prefs.reset"),
+                BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
+                |_, window, cx| crate::theme::reset_corrupt_preferences(window, cx),
+            );
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Warning,
+                t!("prefs.corrupt"),
+            )
+            .actions([reset])
+        }
+        PreferenceNotice::Failed(PreferencesError::UnsupportedVersion { found }) => {
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Warning,
+                t!("prefs.newer", version = found),
+            )
+        }
+        PreferenceNotice::Failed(PreferencesError::ResetAfterBackup { backup, source }) => {
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Error,
+                t!("prefs.reset_incomplete", path = backup.display()),
+            )
+            .details(Some(source.to_string()))
+        }
+        PreferenceNotice::Failed(PreferencesError::Io(error)) => {
+            FluentInfoBar::new("banner-preferences", InfoSeverity::Warning, t!("prefs.io"))
+                .details(Some(error.to_string()))
+        }
+        PreferenceNotice::Unavailable => FluentInfoBar::new(
+            "banner-preferences",
+            InfoSeverity::Warning,
+            t!("prefs.unavailable"),
+        ),
+        PreferenceNotice::Restored(path) => {
+            let dismiss = action_button(
+                "btn-dismiss-preferences",
+                t!("host.dismiss"),
+                BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
+                |_, window, cx| crate::theme::dismiss_restored_notice(window, cx),
+            );
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Success,
+                t!("prefs.restored", path = path.display()),
+            )
+            .status()
+            .close(dismiss)
+        }
+    };
+    Some(bar.render(cx))
+}
+
+#[inline(never)]
 fn render_reconnecting_banner(attempt: u32, cx: &mut Context<MainView>) -> AnyElement {
-    let msg = format!(
-        "Host reconnecting (attempt {attempt}) — displaying last known state until connection resumes"
-    );
+    let msg = t!("host.reconnecting_detail", attempt = attempt);
     let btn = action_button(
         "btn-reconnecting-refresh",
-        "Retry Now",
+        t!("host.retry_now"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(|this, _, _, _| {
             this.controller.send_command(UserCommand::Refresh);
         }),
     );
     FluentInfoBar::new("banner-reconnecting", InfoSeverity::Warning, msg)
-        .title("Connection interrupted")
+        .title(t!("host.connection_interrupted"))
         .actions([btn])
         .render(cx)
 }
@@ -409,17 +458,15 @@ fn render_cut_unconfirmed_banner(
         .iter()
         .map(|(_, name)| name.as_str())
         .collect::<Vec<_>>()
-        .join(", ");
-    let summary = format!(
-        "Cut, unconfirmed · retry: {names} — process stopped but stop intent is not durably recorded and may restart after reboot."
-    );
+        .join(t!("host.list_separator"));
+    let summary = t!("host.cut_unconfirmed_detail", names = names);
     let mut action_btns: Vec<AnyElement> = Vec::with_capacity(cut_instances.len());
     for (id, name) in cut_instances {
         let btn_id = SharedString::from(format!("btn-banner-retry-confirm-{}", id.0));
         let retry_id = id.clone();
         action_btns.push(action_button(
             btn_id,
-            SharedString::from(format!("Retry Confirm ({name})")),
+            SharedString::from(t!("host.retry_named", name = name)),
             BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
             cx.listener(move |this, _, _, _| {
                 this.controller
@@ -428,17 +475,17 @@ fn render_cut_unconfirmed_banner(
         ));
     }
     FluentInfoBar::new("banner-cut-unconfirmed", InfoSeverity::Error, summary)
-        .title("Stop confirmation required")
+        .title(t!("host.stop_confirmation_required"))
         .actions(action_btns)
         .render(cx)
 }
 
 #[inline(never)]
 fn render_elevated_refused_banner(cx: &mut Context<MainView>) -> AnyElement {
-    let msg = "An elevated process cannot operate a user host. Use or install the system service instead.";
+    let msg = t!("host.elevated_refusal_detail");
     let connect_btn = action_button(
         "btn-offer-service-connect",
-        "Use System Service",
+        t!("host.use_system_service"),
         BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
         cx.listener(|this, _, _, _| {
             this.controller
@@ -447,32 +494,31 @@ fn render_elevated_refused_banner(cx: &mut Context<MainView>) -> AnyElement {
     );
     let install_btn = action_button(
         "btn-offer-service-install",
-        "Install System Service",
+        t!("host.install_system_service"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(|this, _, _, cx| {
             this.controller.request_service_install(cx);
         }),
     );
     FluentInfoBar::new("banner-elevated-user-refused", InfoSeverity::Warning, msg)
-        .title("Elevated user host refused")
+        .title(t!("host.elevated_user_host_refused"))
         .actions([connect_btn, install_btn])
         .render(cx)
 }
 
 #[inline(never)]
 fn render_not_installed_banner(
-    preview: &str,
     installing: bool,
     is_elevated: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let msg = format!("Install the service for full TUN support ({preview}).");
+    let msg = t!("host.install_offer");
     let mut btns = vec![action_button(
         "btn-install-service",
         if installing {
-            "Installing Service..."
+            t!("host.installing_service")
         } else {
-            "Install System Service"
+            t!("host.install_system_service")
         },
         BtnStyle::new(ButtonVariant::Primary, Size::XSmall).loading(installing),
         cx.listener(|this, _, _, cx| {
@@ -482,7 +528,7 @@ fn render_not_installed_banner(
     if !is_elevated {
         btns.push(action_button(
             "btn-fallback-user-host",
-            "Use User Host (No TUN)",
+            t!("host.use_user_host_no_tun"),
             BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
             cx.listener(|this, _, _, _| {
                 this.controller
@@ -491,17 +537,14 @@ fn render_not_installed_banner(
         ));
     }
     FluentInfoBar::new("banner-not-installed", InfoSeverity::Informational, msg)
-        .title("System service not installed")
+        .title(t!("host.system_service_not_installed"))
         .actions(btns)
         .render(cx)
 }
 
 #[inline(never)]
 fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainView>) -> AnyElement {
-    let msg = match failure.guidance() {
-        Some(advice) => format!("{advice} ({})", failure.message),
-        None => format!("{:?}: {}", failure.kind, failure.message),
-    };
+    let msg = crate::i18n::host::launch_failure(failure);
     let mut btns = Vec::new();
     match failure.kind {
         LaunchFailureKind::ElevationDenied | LaunchFailureKind::Spawn
@@ -511,7 +554,7 @@ fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainVie
         }
         LaunchFailureKind::ServiceInstalled => btns.push(action_button(
             "btn-failed-use-service",
-            "Connect Service",
+            t!("host.connect_service"),
             BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
             cx.listener(|this, _, _, _| {
                 this.controller
@@ -520,7 +563,7 @@ fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainVie
         )),
         LaunchFailureKind::OtherUsersLeftovers => btns.push(action_button(
             "btn-failed-cleanup-all",
-            "Clean Up",
+            t!("session.clean_up"),
             BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
             cx.listener(|this, _, _, cx| {
                 this.controller.request_session_cleanup(true, cx);
@@ -530,19 +573,20 @@ fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainVie
     }
     btns.push(action_button(
         "btn-retry-autoconnect",
-        "Retry Auto-Connect",
+        t!("host.retry_auto_connect"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(|this, _, _, _| {
             this.controller.send_command(UserCommand::AutoConnect);
         }),
     ));
     let title = if failure.mode == Some(HostMode::ElevatedSession) {
-        "Could not start the elevated session"
+        t!("session.launch_failed")
     } else {
-        "Host launch failed"
+        t!("host.host_launch_failed")
     };
     FluentInfoBar::new("banner-launch-failed", InfoSeverity::Error, msg)
         .title(title)
+        .details(Some(failure.message.clone()))
         .actions(btns)
         .render(cx)
 }
@@ -550,7 +594,7 @@ fn render_launch_failed_banner(failure: &LaunchFailure, cx: &mut Context<MainVie
 fn session_connect_button(id: &'static str, cx: &mut Context<MainView>) -> AnyElement {
     action_button(
         id,
-        "Connect (asks for administrator)",
+        t!("session.connect"),
         BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
         cx.listener(|this, _, _, _| {
             this.controller
@@ -562,13 +606,13 @@ fn session_connect_button(id: &'static str, cx: &mut Context<MainView>) -> AnyEl
 /// doc#13 #sequence outcome 3: never restarted automatically.
 #[inline(never)]
 fn render_session_exited_banner(cleaning: bool, cx: &mut Context<MainView>) -> AnyElement {
-    let msg = "The elevated EasyTier host exited. Network changes it made may be left behind until you connect again or clean them up.";
+    let msg = t!("session.exited_detail");
     let cleanup = action_button(
         "btn-session-cleanup",
         if cleaning {
-            "Cleaning Up..."
+            t!("session.cleaning")
         } else {
-            "Clean Up"
+            t!("session.clean_up")
         },
         BtnStyle::new(ButtonVariant::Default, Size::XSmall)
             .outline()
@@ -578,7 +622,7 @@ fn render_session_exited_banner(cleaning: bool, cx: &mut Context<MainView>) -> A
         }),
     );
     FluentInfoBar::new("banner-session-exited", InfoSeverity::Warning, msg)
-        .title("Host exited, leftovers to clean up")
+        .title(t!("session.exited"))
         .actions([session_connect_button("btn-session-reconnect", cx), cleanup])
         .render(cx)
 }
@@ -598,7 +642,7 @@ fn render_host_choice_banner(choice: Option<HostChoice>, cx: &mut Context<MainVi
     };
     let install = action_button(
         "btn-choice-install-service",
-        "Install System Service",
+        t!("host.install_system_service"),
         BtnStyle::new(variant(!session_first), Size::XSmall),
         cx.listener(|this, _, _, cx| {
             this.controller.choose_host(HostChoice::Service, cx);
@@ -606,22 +650,16 @@ fn render_host_choice_banner(choice: Option<HostChoice>, cx: &mut Context<MainVi
     );
     let session = action_button(
         "btn-choice-elevated-session",
-        "Ask For Administrator Each Time",
+        t!("session.ask_each_time"),
         BtnStyle::new(variant(session_first), Size::XSmall),
         cx.listener(|this, _, _, cx| {
             this.controller.choose_host(HostChoice::ElevatedSession, cx);
         }),
     );
     let (title, msg) = if session_first {
-        (
-            "Not connected",
-            "Connecting asks for administrator permission once; the network stops when you exit the app.",
-        )
+        (t!("session.not_connected"), t!("session.connect_detail"))
     } else {
-        (
-            "How should EasyTier get administrator rights?",
-            "Install the system service once (EasyTier then connects without asking), or ask for administrator permission each time you connect.",
-        )
+        (t!("session.choose"), t!("session.choose_detail"))
     };
     let buttons = if session_first {
         [session, install]
@@ -638,14 +676,14 @@ fn render_host_choice_banner(choice: Option<HostChoice>, cx: &mut Context<MainVi
 #[inline(never)]
 fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyElement {
     let msg = if is_elevated {
-        "Running elevated: install or connect to the system service."
+        t!("host.elevated_no_host")
     } else {
-        "Install the system service for TUN mode, or start a user host."
+        t!("host.no_host_options")
     };
     let mut btns = vec![
         action_button(
             "btn-nohost-install-service",
-            "Install System Service",
+            t!("host.install_system_service"),
             BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
             cx.listener(|this, _, _, cx| {
                 this.controller.request_service_install(cx);
@@ -653,7 +691,7 @@ fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyEl
         ),
         action_button(
             "btn-nohost-connect-service",
-            "Connect Service",
+            t!("host.connect_service"),
             BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
             cx.listener(|this, _, _, _| {
                 this.controller
@@ -664,7 +702,7 @@ fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyEl
     if !is_elevated {
         btns.push(action_button(
             "btn-nohost-start-user",
-            "Start User Host",
+            t!("host.start_user_host"),
             BtnStyle::new(ButtonVariant::Secondary, Size::XSmall),
             cx.listener(|this, _, _, _| {
                 this.controller
@@ -673,7 +711,7 @@ fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyEl
         ));
     }
     FluentInfoBar::new("banner-no-host", InfoSeverity::Informational, msg)
-        .title("No host is running")
+        .title(t!("host.no_host_is_running"))
         .status()
         .actions(btns)
         .render(cx)
@@ -681,10 +719,10 @@ fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyEl
 
 #[inline(never)]
 fn render_keep_window_banner(cx: &mut Context<MainView>) -> AnyElement {
-    let msg = "System tray is unavailable on this desktop; window kept open. Use the Exit button to quit.";
+    let msg = t!("host.no_tray_detail");
     let btn = action_button(
         "btn-dismiss-keep-window",
-        "Dismiss",
+        t!("host.dismiss"),
         BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
             .icon("fluent/dismiss.svg")
             .icon_only(),
@@ -693,79 +731,54 @@ fn render_keep_window_banner(cx: &mut Context<MainView>) -> AnyElement {
         }),
     );
     FluentInfoBar::new("banner-keep-window", InfoSeverity::Informational, msg)
-        .title("No system tray")
+        .title(t!("host.no_system_tray"))
         .status()
         .close(btn)
         .render(cx)
 }
 
-/// The clean-up's outcome, with its reported lines behind a Details toggle
-/// (topic#51 msg#2338). The lines were cleaned when read (no control or
-/// bidi characters, capped) and are rendered as plain text.
 #[inline(never)]
 fn render_cleanup_result(
-    id: &'static str,
-    msg: String,
-    severity: InfoSeverity,
-    details: &[String],
-    open: bool,
-    cx: &mut Context<MainView>,
+    result: &Result<
+        etd_app::launcher_session::CleanupDone,
+        etd_app::launcher_session::CleanupError,
+    >,
+    cx: &App,
 ) -> AnyElement {
-    let mut bar = FluentInfoBar::new(id, severity, msg).title(if severity == InfoSeverity::Error {
-        "Problem"
-    } else {
-        "Done"
-    });
-    if !details.is_empty() {
-        bar = bar.actions([action_button(
-            "btn-cleanup-details",
-            if open { "Hide Details" } else { "Details" },
-            BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
-            cx.listener(|this, _, _, cx| {
-                this.controller.toggle_cleanup_details(cx);
-            }),
-        )]);
-    }
-    let bar = bar.render(cx);
-    if !open || details.is_empty() {
-        return bar;
-    }
-    let fg = cx.theme().muted_foreground;
-    div()
-        .id("cleanup-details")
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(bar)
-        .child(
-            div()
-                .id("cleanup-details-lines")
-                .flex()
-                .flex_col()
-                .px_4()
-                .text_xs()
-                .text_color(fg)
-                .children(
-                    details
-                        .iter()
-                        .map(|line| div().child(SharedString::from(line.clone()))),
-                ),
-        )
-        .into_any_element()
+    let (id, severity, title, diagnostic) = match result {
+        Ok(done) => (
+            "banner-cleanup-done",
+            InfoSeverity::Success,
+            t!("session.cleanup_done"),
+            crate::i18n::cleanup::done(done),
+        ),
+        Err(error) => (
+            "banner-cleanup-failed",
+            InfoSeverity::Error,
+            t!("session.cleanup_failed"),
+            crate::i18n::cleanup::failure(error),
+        ),
+    };
+    FluentInfoBar::new(id, severity, diagnostic.summary)
+        .title(title)
+        .details(diagnostic.details)
+        .render(cx)
 }
 
 #[inline(never)]
 fn render_simple_alert(
     id: &'static str,
     msg: String,
+    details: Option<String>,
     severity: InfoSeverity,
     cx: &App,
 ) -> AnyElement {
     FluentInfoBar::new(id, severity, msg)
+        .details(details)
         .title(if severity == InfoSeverity::Error {
-            "Problem"
+            t!("host.problem")
         } else {
-            "Warning"
+            t!("host.warning")
         })
         .render(cx)
 }
@@ -789,21 +802,31 @@ fn render_operations_bar(ops: &[Operation], cx: &mut Context<MainView>) -> AnyEl
 fn render_operation_row(op: &Operation, cx: &mut Context<MainView>) -> Option<AnyElement> {
     let req_id = op.request_id.clone();
     let req_id_dismiss = op.request_id.clone();
-    let (label, can_retry) = match &op.status {
-        OperationStatus::Unconfirmed(failure) => {
-            (format!("{:?} unconfirmed: {}", op.kind, failure.0), true)
-        }
-        OperationStatus::Failed(failure) => match failure.guidance() {
-            Some(advice) => (format!("{:?} failed: {advice}", op.kind), false),
-            None => (format!("{:?} failed: {}", op.kind, failure.0), false),
-        },
+    let (failure, can_retry) = match &op.status {
+        OperationStatus::Unconfirmed(failure) => (failure, true),
+        OperationStatus::Failed(failure) => (failure, false),
         _ => return None,
+    };
+    let diagnostic = crate::i18n::host::failure(failure);
+    let kind = crate::i18n::host::operation(op.kind);
+    let label = if can_retry {
+        t!(
+            "host.operation_unconfirmed",
+            kind = kind,
+            reason = diagnostic.summary
+        )
+    } else {
+        t!(
+            "host.operation_failed",
+            kind = kind,
+            reason = diagnostic.summary
+        )
     };
     let mut btns = Vec::new();
     if can_retry {
         btns.push(action_button(
             SharedString::from(format!("btn-op-retry-{}", req_id.0)),
-            "Retry",
+            t!("host.retry"),
             BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
             cx.listener(move |this, _, _, _| {
                 this.controller
@@ -813,7 +836,7 @@ fn render_operation_row(op: &Operation, cx: &mut Context<MainView>) -> Option<An
     }
     btns.push(action_button(
         SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
-        "Dismiss",
+        t!("host.dismiss"),
         BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
             .icon("fluent/dismiss.svg")
             .icon_only(),
@@ -833,6 +856,7 @@ fn render_operation_row(op: &Operation, cx: &mut Context<MainView>) -> Option<An
             },
             label,
         )
+        .details(diagnostic.details)
         .actions(btns)
         .close(close)
         .render(cx),

@@ -30,7 +30,7 @@ pub fn t(text: impl Into<SharedString>) -> SharedString {
 
 /// Accents every ASCII letter and pads to 140 % of the length, inside
 /// brackets that show where the string starts and ends.
-fn expand(text: &str) -> String {
+pub(crate) fn expand(text: &str) -> String {
     const UPPER: [char; 26] = [
         'Å', 'Ɓ', 'Ç', 'Ð', 'Ë', 'Ƒ', 'Ĝ', 'Ĥ', 'Î', 'Ĵ', 'Ķ', 'Ļ', 'Ṁ', 'Ñ', 'Ö', 'Þ', 'Ǫ', 'Ŕ',
         'Š', 'Ŧ', 'Û', 'Ṽ', 'Ŵ', 'Ẋ', 'Ý', 'Ž',

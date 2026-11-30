@@ -313,12 +313,12 @@ pub mod app_icons {
     impl TrayVisualState {
         /// Map [`TrayIndicator`] to the three Triad tray glyphs:
         /// - `Connected` -> solid nodes + struts (`connected`)
-        /// - `Attention` -> solid nodes + broken struts (`connecting`)
+        /// - `Connecting` / `Attention` -> solid nodes + broken struts (`connecting`)
         /// - `Idle` / `Error` -> hollow rings (`disconnected`)
         pub fn from_indicator(indicator: TrayIndicator) -> Self {
             match indicator {
                 TrayIndicator::Connected => Self::Connected,
-                TrayIndicator::Attention => Self::Connecting,
+                TrayIndicator::Connecting | TrayIndicator::Attention => Self::Connecting,
                 TrayIndicator::Idle | TrayIndicator::Error => Self::Disconnected,
                 _ => Self::Disconnected,
             }

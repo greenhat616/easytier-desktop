@@ -1,6 +1,8 @@
 //! Reactive GPUI UI model wrapping [`etd_app::StateStore`] plus view-only
 //! selection/navigation state. Never holds a network secret.
 
+use crate::i18n::t;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use etd_app::{
@@ -56,7 +58,16 @@ impl DetailTab {
 pub enum InstallStatus {
     InProgress,
     Succeeded,
-    Failed(String),
+    Failed(crate::i18n::Diagnostic),
+}
+
+/// Typed result of the session cleanup, localized when displayed.
+#[derive(Debug, Clone)]
+pub enum CleanupStatus {
+    InProgress,
+    Finished(
+        Result<etd_app::launcher_session::CleanupDone, etd_app::launcher_session::CleanupError>,
+    ),
 }
 
 /// Shared UI state owned as a GPUI [`gpui_kit::Entity`].
@@ -75,25 +86,16 @@ pub struct UiModel {
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
-    pub install_command_preview: String,
     /// This UI's token, where the elevated session form exists (Windows).
     pub ui_elevation: Option<UiElevation>,
     /// The first-run "install the service / ask each time" choice, once made.
     pub host_choice: Option<HostChoice>,
     /// Progress of "clean up leftovers" of the elevated session.
-    pub cleanup_status: Option<InstallStatus>,
-    /// What the last clean-up reported, one cleaned line each (its causes,
-    /// and what it left in place because it is not EasyTier's).
-    pub cleanup_details: Vec<String>,
-    /// Whether those lines are shown.
-    pub cleanup_details_open: bool,
-    /// The success text of the last clean-up (what it left in place, by
-    /// standing).
-    pub cleanup_done_text: Option<String>,
+    pub cleanup_status: Option<CleanupStatus>,
 }
 
 impl UiModel {
-    pub fn new(is_elevated: bool, install_command_preview: String) -> Self {
+    pub fn new(is_elevated: bool) -> Self {
         Self {
             store: StateStore::default(),
             is_elevated,
@@ -104,13 +106,9 @@ impl UiModel {
             detail_tab: DetailTab::Overview,
             candidate_decisions: BTreeMap::new(),
             install_status: None,
-            install_command_preview,
             ui_elevation: None,
             host_choice: None,
             cleanup_status: None,
-            cleanup_details: Vec::new(),
-            cleanup_details_open: false,
-            cleanup_done_text: None,
         }
     }
 
@@ -247,18 +245,18 @@ impl UiModel {
     /// Human-readable label for an [`InstanceCondition`].
     pub fn condition_label(condition: InstanceCondition) -> &'static str {
         match condition {
-            InstanceCondition::Unknown => "Unknown",
-            InstanceCondition::Stopped => "Stopped",
-            InstanceCondition::Starting => "Starting",
-            InstanceCondition::RunningBasic => "Running (Basic)",
-            InstanceCondition::Running => "Running",
-            InstanceCondition::Stopping => "Stopping",
-            InstanceCondition::Reclaiming => "Reclaiming",
-            InstanceCondition::Backoff => "Backoff",
-            InstanceCondition::GaveUp => "GAVE_UP",
-            InstanceCondition::Quarantined => "Quarantined",
-            InstanceCondition::CutUnconfirmed => "Cut, unconfirmed",
-            InstanceCondition::Waiting => "WAITING",
+            InstanceCondition::Unknown => t!("state.unknown"),
+            InstanceCondition::Stopped => t!("state.stopped"),
+            InstanceCondition::Starting => t!("state.starting"),
+            InstanceCondition::RunningBasic => t!("state.running_basic"),
+            InstanceCondition::Running => t!("state.running"),
+            InstanceCondition::Stopping => t!("state.stopping"),
+            InstanceCondition::Reclaiming => t!("state.reclaiming"),
+            InstanceCondition::Backoff => t!("state.backoff"),
+            InstanceCondition::GaveUp => t!("state.gave_up"),
+            InstanceCondition::Quarantined => t!("reclaim.quarantined"),
+            InstanceCondition::CutUnconfirmed => t!("state.cut_unconfirmed"),
+            InstanceCondition::Waiting => t!("state.waiting"),
         }
     }
 }

@@ -24,6 +24,7 @@ use etd_ui::{
 use gpui_kit::QuitMode;
 
 fn main() {
+    etd_ui::i18n::init_desktop();
     logging::init();
 
     let (services, is_elevated) =

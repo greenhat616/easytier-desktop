@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=../../packaging/assets/icons/app.ico");
 

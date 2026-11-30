@@ -6,10 +6,13 @@
 //! main thread stack is 1 MiB) keep every chained component temporary alive for the
 //! entire enclosing render function, causing stack frames of 500–700 KiB.
 
+pub use super::infobar::{FluentInfoBar, InfoSeverity};
+use crate::i18n::t;
+
 use gpui_kit::gpui;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{
         Button as BaseButton, LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch,
@@ -232,7 +235,7 @@ impl gpui::RenderOnce for FluentButton {
             .rounded(px(4.))
             .with_variant(style.variant)
             .accessibility_label(if style.selected {
-                format!("{} (selected)", self.label).into()
+                t!("control.selected", label = self.label).into()
             } else {
                 self.label.clone()
             })
@@ -281,7 +284,7 @@ impl gpui::RenderOnce for FluentButton {
                 .text_color(ink)
                 .child(progress_ring_colored(
                     "button-progress",
-                    "Working",
+                    t!("control.working"),
                     Size::Small,
                     ink,
                 ));
@@ -306,7 +309,7 @@ impl gpui::RenderOnce for FluentButton {
                             0.86
                         })
                     })
-                    .child(crate::views::pseudo::t(self.label)),
+                    .child(self.label),
             );
         }
         let elevate = !style.disabled
@@ -439,7 +442,7 @@ pub fn theme_menu(cx: &App) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Appearance"),
+                .child(t!("control.appearance")),
         );
     for (id, choice) in [
         ("theme-follow-system", ThemePreference::FollowSystem),
@@ -447,14 +450,6 @@ pub fn theme_menu(cx: &App) -> AnyElement {
         ("theme-dark", ThemePreference::Dark),
     ] {
         menu = menu.child(theme_choice_button(id, choice, current == choice));
-    }
-    if theme::preference_save_failed(cx) {
-        menu = menu.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().warning)
-                .child("Theme not saved"),
-        );
     }
     menu.into_any_element()
 }
@@ -467,7 +462,7 @@ fn theme_choice_button(
 ) -> AnyElement {
     FluentAlignedRow {
         id: id.into(),
-        label: choice.label().into(),
+        label: crate::preferences::theme_label(choice).into(),
         selected,
         appearance_choice: true,
         on_click: Box::new(move |_, window, cx| crate::theme::set_preference(choice, window, cx)),
@@ -512,7 +507,7 @@ impl RenderOnce for FluentAlignedRow {
         let selected = self.selected;
         let appearance = self.appearance_choice;
         let aria_label = if appearance && selected {
-            format!("{} (selected)", self.label).into()
+            t!("control.selected", label = self.label).into()
         } else {
             self.label.clone()
         };
@@ -523,7 +518,7 @@ impl RenderOnce for FluentAlignedRow {
             .truncate()
             .text_size(px(14.))
             .line_height(px(20.))
-            .child(crate::views::pseudo::t(self.label));
+            .child(self.label);
         let btn = BaseButton::new(self.id)
             .track_focus(&focus)
             .selected(selected)
@@ -618,7 +613,7 @@ pub fn text_field_with_suffix(
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(fg)
-                .child(crate::views::pseudo::t(label.to_owned())),
+                .child(label.to_owned()),
         )
         .child(input)
         .into_any_element()
@@ -838,8 +833,8 @@ impl RenderOnce for FluentSwitch {
         let thumb_x = px(gpui_kit::base::transition(
             SharedString::from(format!("{id:?}-fluent-thumb")),
             if checked { 40. - 12. - 6. } else { 0. },
-            gpui_kit::base::Transition::new(crate::views::motion::NORMAL)
-                .ease(crate::views::motion::fast_out_slow_in),
+            gpui_kit::base::Transition::new(crate::kit::motion::NORMAL)
+                .ease(crate::kit::motion::fast_out_slow_in),
             window,
             cx,
         ));
@@ -931,7 +926,7 @@ impl RenderOnce for FluentSwitch {
                     } else {
                         cx.theme().foreground
                     })
-                    .child(crate::views::pseudo::t(label)),
+                    .child(label),
             )
     }
 }
@@ -1049,11 +1044,14 @@ impl SidebarItem for FluentNavItem {
         );
         if !collapsed {
             let label = div()
+                .id("nav-label")
+                .test_support()
+                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(14.))
                 .line_height(px(20.))
-                .child(crate::views::pseudo::t(self.label));
+                .child(self.label);
             btn = btn.child(if selected {
                 label.font_semibold()
             } else {
@@ -1089,198 +1087,11 @@ pub fn list_selection_surface(selected: bool, cx: &App) -> (Hsla, Hsla) {
     }
 }
 
-/// Semantic InfoBar presentation, with neutral text on an opaque composited
-/// tint. The badge's icon matches severity without relying on color alone.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InfoSeverity {
-    Informational,
-    Success,
-    Warning,
-    Error,
-}
-
-fn info_colors(severity: InfoSeverity, cx: &App) -> (Hsla, Hsla, Hsla) {
-    let t = cx.theme();
-    // WinUI Common_themeresources_any.xaml SystemFill colors. Resolve
-    // translucent informational surfaces over our opaque content layer.
-    let (background, icon) = match (t.is_dark(), severity) {
-        (false, InfoSeverity::Informational) => (0xF7F7F7, t.info),
-        (true, InfoSeverity::Informational) => (0x2F2F2F, t.info),
-        (false, InfoSeverity::Success) => (0xDFF6DD, rgb(0x0F7B0F).into()),
-        (true, InfoSeverity::Success) => (0x393D1B, rgb(0x6CCB5F).into()),
-        (false, InfoSeverity::Warning) => (0xFFF4CE, rgb(0x9D5D00).into()),
-        (true, InfoSeverity::Warning) => (0x433519, rgb(0xFCE100).into()),
-        (false, InfoSeverity::Error) => (0xFDE7E9, rgb(0xC42B1C).into()),
-        (true, InfoSeverity::Error) => (0x442726, rgb(0xFF99A4).into()),
-    };
-    let bg: Hsla = rgb(background).into();
-    // WinUI's single CardStrokeColorDefault brush composites differently
-    // on each severity fill (light 0x0F000000, dark 0x19000000).
-    let stroke = Hsla::from(rgb(0)).opacity(if t.is_dark() { 25. / 255. } else { 15. / 255. });
-    let border = Hsla::from(bg.to_rgb().blend(stroke.to_rgb()));
-    (bg, icon, border)
-}
-
-pub struct FluentInfoBar {
-    id: ElementId,
-    title: Option<SharedString>,
-    message: SharedString,
-    severity: InfoSeverity,
-    role: Role,
-    actions: Vec<AnyElement>,
-    close: Option<AnyElement>,
-}
-
-impl FluentInfoBar {
-    pub fn new(
-        id: impl Into<ElementId>,
-        severity: InfoSeverity,
-        message: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            title: None,
-            message: message.into(),
-            severity,
-            role: Role::Alert,
-            actions: Vec::new(),
-            close: None,
-        }
-    }
-    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
-        self
-    }
-    pub fn status(mut self) -> Self {
-        self.role = Role::Status;
-        self
-    }
-    pub fn actions(mut self, actions: impl IntoIterator<Item = AnyElement>) -> Self {
-        self.actions.extend(actions);
-        self
-    }
-    pub fn close(mut self, close: AnyElement) -> Self {
-        self.close = Some(close);
-        self
-    }
-
-    #[inline(never)]
-    pub fn render(self, cx: &App) -> AnyElement {
-        let (bg, semantic, border) = info_colors(self.severity, cx);
-        let icon = match self.severity {
-            InfoSeverity::Informational => "fluent/info-filled.svg",
-            InfoSeverity::Success => "fluent/checkmark-circle-filled.svg",
-            InfoSeverity::Warning => "fluent/error-circle-filled.svg",
-            InfoSeverity::Error => "fluent/dismiss-circle-filled.svg",
-        };
-        let badge = div()
-            .id("infobar-severity")
-            .test_support()
-            .size(px(16.))
-            .mt(px(12.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                Icon::default()
-                    .path(icon)
-                    .with_size(Size::Medium)
-                    .text_color(semantic),
-            );
-        let aria_label: SharedString = match &self.title {
-            Some(title) => format!("{title} — {}", self.message).into(),
-            None => self.message.clone(),
-        };
-        // Flex-auto retains intrinsic text width for wrap decisions; flex-1's
-        // zero basis squeezed the title and message into a thin column beside
-        // the actions. WinUI exposes one ActionButton; additional actions are
-        // custom content below the message, not a row of three competing for
-        // its text width.
-        let body = div()
-            .id("infobar-body")
-            .test_support()
-            .min_w_0()
-            .flex_auto()
-            .flex_row_dir(cx)
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(12.))
-            .gap_y(px(4.))
-            .py(px(9.))
-            .children(
-                self.title
-                    .map(|title| div().font_semibold().text_size(px(14.)).child(title)),
-            )
-            .child(
-                div()
-                    .flex_auto()
-                    .min_w_0()
-                    .text_size(px(14.))
-                    .child(self.message),
-            );
-        let multi_actions = self.actions.len() > 1;
-        let actions = (!self.actions.is_empty()).then(|| {
-            div()
-                .id("infobar-actions")
-                .test_support()
-                .min_w_0()
-                .flex_row_dir(cx)
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .py(px(3.))
-                .children(self.actions)
-        });
-        let content = div().flex_1().min_w_0().flex().gap_x(px(16.)).gap_y(px(4.));
-        let content = if multi_actions {
-            content
-                .flex_col()
-                .items_start()
-                .child(body.w_full().flex_none())
-                .children(actions)
-        } else {
-            content
-                .flex_row_dir(cx)
-                .flex_wrap()
-                .items_center()
-                .child(body)
-                .children(actions)
-        };
-        let close_inset = if self.close.is_some() {
-            px(6.)
-        } else {
-            px(16.)
-        };
-        div()
-            .id(self.id)
-            .role(self.role)
-            .test_support()
-            .aria_label(aria_label)
-            .min_h(px(48.))
-            .ps(px(16.), cx)
-            .pe(close_inset, cx)
-            .py(px(4.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .text_color(cx.theme().foreground)
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .flex_row_dir(cx)
-            .items_start()
-            .gap(px(14.))
-            .child(badge)
-            .child(content)
-            .children(self.close)
-            .into_any_element()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::infobar::info_colors;
+    use gpui_kit::Role;
     use gpui_kit::{
         AppContext as _, Context, Render, TestAppContext, WindowOptions, size,
         test::{TestEventExt as _, TestWindowExt as _},

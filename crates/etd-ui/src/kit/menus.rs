@@ -4,6 +4,8 @@
 //! AppBarButton_themeresources, AppBarSeparator_themeresources and
 //! CommandBar_themeresources in microsoft-ui-xaml, cited where used.
 
+use crate::i18n::t;
+
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -15,12 +17,12 @@ use gpui_kit::{
     deferred, div, px,
 };
 
-use crate::theme::{self, ControlState};
-use crate::views::controls::{
+use crate::kit::controls::{
     DismissHandler, flyout_keys, flyout_surface, light_dismiss_layer, popup_focus,
 };
-use crate::views::motion::{PopupKind, PopupMotion};
-use crate::views::ui::keyboard_focus;
+use crate::kit::motion::{PopupKind, PopupMotion};
+use crate::kit::ui::keyboard_focus;
+use crate::theme::{self, ControlState};
 
 pub type MenuHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -201,12 +203,7 @@ pub fn menu_content(
                 .line_height(px(20.))
                 .text_color(ink)
                 .child(lead)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(crate::views::pseudo::t(item.label.clone())),
-                )
+                .child(div().flex_1().min_w_0().child(item.label.clone()))
                 .children(item.accelerator.map(|a| {
                     div()
                         .ms(px(24.), cx)
@@ -420,7 +417,9 @@ pub fn command_bar(
             .id(bid)
             .test_support()
             .role(Role::Button)
-            .aria_label(SharedString::from(label.unwrap_or("More options")))
+            .aria_label(SharedString::from(
+                label.unwrap_or(t!("control.more_options")),
+            ))
             .group(group.clone())
             .h(px(48.))
             .px(px(2.))

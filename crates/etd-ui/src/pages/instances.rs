@@ -4,6 +4,8 @@
 //! All controls are constructed via small `#[inline(never)]` helpers returning
 //! [`AnyElement`] to keep Windows debug stack frames minimal.
 
+use crate::i18n::{Diagnostic, t};
+
 use etd_app::{InstanceCondition, InstanceEntry, Profile, StateStore, UserCommand};
 use etd_contract::{
     Desired, QueryKind, capability,
@@ -17,11 +19,9 @@ use gpui_kit::{
 };
 
 use crate::{
+    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section, UiModel},
-    views::{
-        MainView,
-        ui::{BtnStyle, action_button},
-    },
+    shell::MainView,
 };
 
 #[inline(never)]
@@ -84,14 +84,14 @@ fn render_instance_list(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
             div()
                 .id("instance-list-empty")
                 .test_support()
-                .aria_label("No instances configured")
+                .aria_label(t!("network.no_instances_configured"))
                 .p_4()
                 .rounded_md()
                 .border_1()
                 .border_color(border)
                 .text_sm()
                 .text_color(muted_fg)
-                .child("No instances configured on this host yet. Click '+ New Network' to create one.")
+                .child(t!("network.empty_help"))
                 .into_any_element(),
         );
     } else {
@@ -133,7 +133,7 @@ fn render_saved_profiles(profiles: &[Profile], cx: &mut Context<MainView>) -> An
                 .text_xs()
                 .font_semibold()
                 .text_color(muted_fg)
-                .child("SAVED PROFILES (NOT ON HOST)"),
+                .child(t!("network.saved_profiles_not_on_host")),
         )
         .children(rows)
         .into_any_element()
@@ -155,7 +155,7 @@ fn render_profile_row(profile: &Profile, cx: &mut Context<MainView>) -> AnyEleme
 
     let load_btn = action_button(
         SharedString::from(format!("btn-load-profile-{}", profile.instance_id.0)),
-        "Edit / Apply",
+        t!("network.edit_apply"),
         BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
         cx.listener(move |this, _, window, cx| {
             this.open_edit_editor(profile_id.clone(), &profile_spec, window, cx);
@@ -163,7 +163,7 @@ fn render_profile_row(profile: &Profile, cx: &mut Context<MainView>) -> AnyEleme
     );
     let del_btn = action_button(
         SharedString::from(format!("btn-delete-profile-{}", profile.instance_id.0)),
-        "Delete",
+        t!("network.delete"),
         BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
         cx.listener(move |this, _, _, _| {
             this.controller
@@ -204,7 +204,7 @@ fn render_instance_card(
     is_selected: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let (card_bg, card_border) = crate::views::ui::list_selection_surface(is_selected, cx);
+    let (card_bg, card_border) = crate::kit::ui::list_selection_surface(is_selected, cx);
     let secondary = cx.theme().secondary;
     let secondary_fg = cx.theme().secondary_foreground;
     let success = cx.theme().success;
@@ -237,7 +237,7 @@ fn render_instance_card(
         _ => format!("state-badge-{}", id.0),
     };
 
-    let select_btn = crate::views::ui::list_choice_button(
+    let select_btn = crate::kit::ui::list_choice_button(
         SharedString::from(format!("btn-select-instance-{}", id.0)),
         SharedString::from(display_name.clone()),
         is_selected,
@@ -264,7 +264,11 @@ fn render_instance_card(
     let mut card = div()
         .id(SharedString::from(format!("instance-row-{}", id.0)))
         .test_support()
-        .aria_label(SharedString::from(format!("{display_name} ({cond_label})")))
+        .aria_label(SharedString::from(t!(
+            "network.row_summary",
+            display_name = display_name,
+            cond_label = cond_label
+        )))
         .flex()
         .flex_col()
         .gap_2()
@@ -294,42 +298,35 @@ fn render_instance_card(
 
 #[inline(never)]
 fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> Option<AnyElement> {
-    let warning = cx.theme().warning;
     let danger = cx.theme().danger;
-    let muted = cx.theme().muted_foreground;
     let id = &entry.id;
-
     match entry.condition() {
         InstanceCondition::Waiting => {
             let detail = entry
                 .notice
                 .as_ref()
-                .map(|n| n.message.as_str())
-                .filter(|m| !m.is_empty())
-                .or_else(|| {
-                    entry
-                        .status
-                        .as_ref()
-                        .map(|s| s.message.as_str())
-                        .filter(|m| !m.is_empty())
-                })
-                .unwrap_or("Start deferred while another instance holds a shared resource.");
+                .filter(|notice| !notice.message.is_empty())
+                .map(crate::i18n::host::notice)
+                .unwrap_or_else(|| {
+                    Diagnostic::new(
+                        t!("network.start_deferred"),
+                        entry.status.as_ref().map_or("", |s| s.message.as_str()),
+                    )
+                });
             Some(
-                div()
-                    .id(SharedString::from(format!("waiting-detail-{}", id.0)))
-                    .test_support()
-                    .aria_label(SharedString::from(detail.to_owned()))
-                    .text_xs()
-                    .text_color(warning)
-                    .child(detail.to_owned())
-                    .into_any_element(),
+                FluentInfoBar::new(
+                    SharedString::from(format!("waiting-detail-{}", id.0)),
+                    InfoSeverity::Warning,
+                    detail.summary,
+                )
+                .details(detail.details)
+                .status()
+                .render(cx),
             )
         }
         InstanceCondition::GaveUp => {
             let attempts = entry.status.as_ref().map_or(0, |s| s.restart_attempt);
-            let detail = format!(
-                "Circuit breaker tripped after {attempts} abnormal exits. Manual retry required."
-            );
+            let detail = t!("network.breaker_tripped", attempts = attempts);
             Some(
                 div()
                     .id(SharedString::from(format!("gave-up-detail-{}", id.0)))
@@ -345,7 +342,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
             div()
                 .text_xs()
                 .text_color(danger)
-                .child("Stop intent not durably recorded; retry confirm to prevent restart.")
+                .child(t!("network.retry_stop_hint"))
                 .into_any_element(),
         ),
         _ => entry
@@ -353,11 +350,14 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
             .as_ref()
             .filter(|s| !s.message.is_empty())
             .map(|s| {
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(s.message.clone())
-                    .into_any_element()
+                FluentInfoBar::new(
+                    SharedString::from(format!("status-detail-{}", id.0)),
+                    InfoSeverity::Informational,
+                    t!("network.status_updated"),
+                )
+                .details(Some(s.message.clone()))
+                .status()
+                .render(cx)
             }),
     }
 }
@@ -372,7 +372,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let start_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-start-{}", id.0)),
-                "Start",
+                t!("network.start"),
                 BtnStyle::new(ButtonVariant::Primary, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller.send_command(UserCommand::SetDesired {
@@ -390,7 +390,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let stop_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-stop-{}", id.0)),
-                "Stop",
+                t!("network.stop"),
                 BtnStyle::new(ButtonVariant::Secondary, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller.send_command(UserCommand::SetDesired {
@@ -404,7 +404,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let retry_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-start-{}", id.0)),
-                "Retry Start",
+                t!("network.retry_start"),
                 BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -416,7 +416,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let retry_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-confirm-{}", id.0)),
-                "Retry Confirm",
+                t!("network.retry_confirm"),
                 BtnStyle::new(ButtonVariant::Danger, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -428,7 +428,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             let reclaim_id = id.clone();
             btns.push(action_button(
                 SharedString::from(format!("btn-retry-reclaim-{}", id.0)),
-                "Retry Cleanup",
+                t!("network.retry_cleanup"),
                 BtnStyle::new(ButtonVariant::Warning, Size::XSmall),
                 cx.listener(move |this, _, _, _| {
                     this.controller
@@ -437,7 +437,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
             ));
             btns.push(action_button(
                 SharedString::from(format!("btn-open-reclaim-{}", id.0)),
-                "View Report",
+                t!("network.view_report"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
                 cx.listener(|this, _, _, cx| {
                     this.controller.select_section(Section::Reclaim, cx);
@@ -451,7 +451,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
         let edit_id = id.clone();
         btns.push(action_button(
             SharedString::from(format!("btn-edit-{}", id.0)),
-            "Edit",
+            t!("network.edit"),
             BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
             cx.listener(move |this, _, window, cx| {
                 this.open_edit_editor(edit_id.clone(), &spec, window, cx);
@@ -462,7 +462,7 @@ fn render_card_actions(entry: &InstanceEntry, cx: &mut Context<MainView>) -> Any
     let remove_id = id.clone();
     btns.push(action_button(
         SharedString::from(format!("btn-remove-{}", id.0)),
-        "Remove",
+        t!("network.remove"),
         BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
         cx.listener(move |this, _, _, _| {
             this.controller.send_command(UserCommand::Remove {
@@ -491,11 +491,11 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
             return div()
                 .id("detail-empty")
                 .test_support()
-                .aria_label("Select an instance to view details")
+                .aria_label(t!("network.select_instance"))
                 .p_6()
                 .text_sm()
                 .text_color(muted_fg)
-                .child("Select an instance on the left to inspect its status and network data.")
+                .child(t!("network.select_hint"))
                 .into_any_element();
         };
         let Some(entry) = store.instance(selected_id).cloned() else {
@@ -504,7 +504,7 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                 .p_6()
                 .text_sm()
                 .text_color(muted_fg)
-                .child("Selected instance is no longer present.")
+                .child(t!("network.instance_gone"))
                 .into_any_element();
         };
         (
@@ -546,7 +546,7 @@ fn render_instance_detail(view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                     div()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child(format!("ID: {}", selected_entry.id.0)),
+                        .child(t!("network.instance_id", id = selected_entry.id.0)),
                 ),
         )
         .child(tabs)
@@ -572,7 +572,7 @@ fn render_detail_tabs(
 
     let mut btns = vec![action_button(
         "tab-overview",
-        "Overview",
+        t!("network.overview"),
         BtnStyle::new(variant_for(DetailTab::Overview), Size::Small),
         cx.listener(|this, _, _, cx| {
             this.controller.select_detail_tab(DetailTab::Overview, cx);
@@ -582,7 +582,7 @@ fn render_detail_tabs(
     if has_nodes {
         btns.push(action_button(
             "tab-nodes",
-            "Nodes",
+            t!("network.nodes"),
             BtnStyle::new(variant_for(DetailTab::Nodes), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Nodes, cx);
@@ -592,7 +592,7 @@ fn render_detail_tabs(
     if has_routes {
         btns.push(action_button(
             "tab-routes",
-            "Routes",
+            t!("network.routes"),
             BtnStyle::new(variant_for(DetailTab::Routes), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Routes, cx);
@@ -602,7 +602,7 @@ fn render_detail_tabs(
     if has_traffic {
         btns.push(action_button(
             "tab-traffic",
-            "Traffic",
+            t!("network.traffic"),
             BtnStyle::new(variant_for(DetailTab::Traffic), Size::Small),
             cx.listener(|this, _, _, cx| {
                 this.controller.select_detail_tab(DetailTab::Traffic, cx);
@@ -622,7 +622,11 @@ fn render_detail_tabs(
 #[inline(never)]
 fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement {
     let condition = UiModel::condition_label(entry.condition());
-    let desired = format!("{:?}", entry.desired_state());
+    let desired = match entry.desired_state() {
+        Desired::Stopped => t!("state.stopped"),
+        Desired::Running => t!("state.running"),
+        Desired::Unspecified => t!("network.unspecified"),
+    };
     let epoch = entry.status.as_ref().map_or(0, |s| s.epoch);
     let iface = entry
         .status
@@ -634,7 +638,7 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
         .status
         .as_ref()
         .filter(|s| !s.addresses.is_empty())
-        .map(|s| s.addresses.join(", "))
+        .map(|s| s.addresses.join(t!("host.list_separator")))
         .unwrap_or_else(|| "—".to_owned());
     let core_ver = entry
         .status
@@ -646,70 +650,83 @@ fn render_overview(entry: &InstanceEntry, cx: &Context<MainView>) -> AnyElement 
         .status
         .as_ref()
         .map(|s| match s.management() {
-            ManagementAccess::Available => "Available",
-            ManagementAccess::Pending => "Pending",
-            ManagementAccess::DenyAll => "Unavailable (Deny-All Fence Fallback)",
-            ManagementAccess::LifecycleOnly => "Unavailable (Lifecycle-Only Kernel)",
-            _ => "Unspecified",
+            ManagementAccess::Available => t!("network.available"),
+            ManagementAccess::Pending => t!("network.pending"),
+            ManagementAccess::DenyAll => t!("network.deny_all"),
+            ManagementAccess::LifecycleOnly => t!("network.lifecycle_only"),
+            _ => t!("network.unspecified"),
         })
         .unwrap_or("—");
 
     let mut rows = vec![
-        kv_row("State", condition, cx),
-        kv_row("Desired", &desired, cx),
-        kv_row("Epoch", &epoch.to_string(), cx),
-        kv_row("Interface", iface, cx),
-        kv_row("Addresses", &addrs, cx),
-        kv_row("Core Version", core_ver, cx),
-        kv_row("Management Access", mgmt, cx),
+        kv_row(t!("network.state"), condition, cx),
+        kv_row(t!("network.desired"), desired, cx),
+        kv_row(t!("network.epoch"), &epoch.to_string(), cx),
+        kv_row(t!("network.interface"), iface, cx),
+        kv_row(t!("network.addresses"), &addrs, cx),
+        kv_row(t!("network.core_version"), core_ver, cx),
+        kv_row(t!("network.management_access"), mgmt, cx),
     ];
 
     if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) {
-        rows.push(kv_row("Network Name", &spec.network_name, cx));
         rows.push(kv_row(
-            "Network Secret",
+            t!("editor.network_name_label"),
+            &spec.network_name,
+            cx,
+        ));
+        rows.push(kv_row(
+            t!("editor.network_secret"),
             if spec.network_secret_set {
-                "Configured on host (never stored in UI)"
+                t!("network.secret_configured")
             } else {
-                "None"
+                t!("network.none")
             },
             cx,
         ));
         rows.push(kv_row(
-            "Peers",
+            t!("editor.peers"),
             &if spec.peers.is_empty() {
                 "—".to_owned()
             } else {
-                spec.peers.join(", ")
+                spec.peers.join(t!("host.list_separator"))
             },
             cx,
         ));
         rows.push(kv_row(
-            "Listeners",
+            t!("editor.listeners"),
             &if spec.no_listener {
-                "Disabled".to_owned()
+                t!("network.disabled").to_owned()
             } else if spec.listeners.is_empty() {
-                "Dial-out only".to_owned()
+                t!("network.dial_out_only").to_owned()
             } else {
-                spec.listeners.join(", ")
+                spec.listeners.join(t!("host.list_separator"))
             },
             cx,
         ));
     }
 
     if let Some(notice) = &entry.notice {
-        rows.push(kv_row(
-            "Latest Notice",
-            &format!("[{}] {}", notice.code, notice.message),
-            cx,
-        ));
+        let diagnostic = crate::i18n::host::notice(notice);
+        rows.push(
+            FluentInfoBar::new(
+                "overview-notice",
+                InfoSeverity::Informational,
+                diagnostic.summary,
+            )
+            .title(t!("network.latest_notice"))
+            .details(diagnostic.details)
+            .status()
+            .render(cx),
+        );
     }
 
     div()
         .id("page-overview")
         .test_support()
-        .aria_label(SharedString::from(format!(
-            "Overview: {condition}, desired {desired}"
+        .aria_label(SharedString::from(t!(
+            "network.overview_summary",
+            condition = condition,
+            desired = desired
         )))
         .flex()
         .flex_col()
@@ -735,15 +752,15 @@ fn render_management_unavailable(
         .as_ref()
         .map(|s| match s.management() {
             ManagementAccess::DenyAll => {
-                "Management RPC is disabled for this instance (verified deny-all fallback)."
+                t!("network.management_denied")
             }
             ManagementAccess::LifecycleOnly => {
-                "Management RPC is unavailable for unprofiled kernels (lifecycle-only mode)."
+                t!("network.management_unsupported")
             }
-            ManagementAccess::Pending => "Management RPC is pending verification.",
-            _ => "Management data is currently unavailable for this instance.",
+            ManagementAccess::Pending => t!("network.management_pending"),
+            _ => t!("network.management_unavailable"),
         })
-        .unwrap_or("Management data is currently unavailable for this instance.");
+        .unwrap_or(t!("network.management_unavailable"));
     div()
         .id(page_id)
         .test_support()
@@ -762,7 +779,7 @@ fn query_error_for(
     store: &StateStore,
     id: &etd_contract::InstanceId,
     kind: QueryKind,
-) -> Option<String> {
+) -> Option<Diagnostic> {
     store
         .watched
         .as_ref()
@@ -771,7 +788,7 @@ fn query_error_for(
             w.errors
                 .iter()
                 .find(|(k, _)| *k == kind)
-                .map(|(_, failure)| failure.0.to_string())
+                .map(|(_, failure)| crate::i18n::host::failure(failure))
         })
 }
 
@@ -794,17 +811,20 @@ fn render_nodes_page(
     let mut box_el = div()
         .id("page-nodes")
         .test_support()
-        .aria_label("Nodes page")
+        .aria_label(t!("network.nodes_page"))
         .flex()
         .flex_col()
         .gap_2();
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Nodes) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(format!("Nodes query error: {err}")),
+            FluentInfoBar::new(
+                "nodes-query-error",
+                InfoSeverity::Error,
+                t!("network.nodes_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 
@@ -814,7 +834,7 @@ fn render_nodes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Waiting for node data..."),
+                    .child(t!("network.waiting_for_node_data")),
             );
         }
         Some([]) => {
@@ -822,22 +842,22 @@ fn render_nodes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No peer nodes reported."),
+                    .child(t!("network.no_peer_nodes_reported")),
             );
         }
         Some(list) => {
             for node in list {
                 let latency_ms = node.latency_us as f64 / 1000.0;
                 let loss_pct = node.loss_rate * 100.0;
-                let summary = format!(
-                    "{}{} | {} | {:.1} ms | loss {:.1}% | NAT: {} | tunnels: {}",
-                    node.hostname,
-                    if node.is_self { " (self)" } else { "" },
-                    node.ipv4_cidr,
-                    latency_ms,
-                    loss_pct,
-                    node.nat_type,
-                    node.tunnels.join(", "),
+                let summary = t!(
+                    "network.node_summary",
+                    name = node.hostname,
+                    local = if node.is_self { t!("network.self") } else { "" },
+                    address = node.ipv4_cidr,
+                    latency = format!("{latency_ms:.1}"),
+                    loss = format!("{loss_pct:.1}"),
+                    nat = node.nat_type,
+                    tunnels = node.tunnels.join(t!("host.list_separator"))
                 );
                 box_el = box_el.child(
                     div()
@@ -878,17 +898,20 @@ fn render_routes_page(
     let mut box_el = div()
         .id("page-routes")
         .test_support()
-        .aria_label("Routes page")
+        .aria_label(t!("network.routes_page"))
         .flex()
         .flex_col()
         .gap_2();
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Routes) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(format!("Routes query error: {err}")),
+            FluentInfoBar::new(
+                "routes-query-error",
+                InfoSeverity::Error,
+                t!("network.routes_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 
@@ -898,7 +921,7 @@ fn render_routes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Waiting for route table..."),
+                    .child(t!("network.waiting_for_route_table")),
             );
         }
         Some([]) => {
@@ -906,23 +929,23 @@ fn render_routes_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No routes reported."),
+                    .child(t!("network.no_routes_reported")),
             );
         }
         Some(list) => {
             for route in list {
                 let latency_ms = route.path_latency_us as f64 / 1000.0;
-                let summary = format!(
-                    "{} ({}) -> next hop #{} | cost {} | {:.1} ms | proxy: {}",
-                    route.hostname,
-                    route.ipv4_cidr,
-                    route.next_hop_peer_id,
-                    route.cost,
-                    latency_ms,
-                    if route.proxy_cidrs.is_empty() {
+                let summary = t!(
+                    "network.route_summary",
+                    name = route.hostname,
+                    address = route.ipv4_cidr,
+                    hop = route.next_hop_peer_id,
+                    cost = route.cost,
+                    latency = format!("{latency_ms:.1}"),
+                    proxy = if route.proxy_cidrs.is_empty() {
                         "—".to_owned()
                     } else {
-                        route.proxy_cidrs.join(", ")
+                        route.proxy_cidrs.join(t!("host.list_separator"))
                     }
                 );
                 box_el = box_el.child(
@@ -964,17 +987,20 @@ fn render_traffic_page(
     let mut box_el = div()
         .id("page-traffic")
         .test_support()
-        .aria_label("Traffic page")
+        .aria_label(t!("network.traffic_page"))
         .flex()
         .flex_col()
         .gap_2();
 
     if let Some(err) = query_error_for(store, &entry.id, QueryKind::Traffic) {
         box_el = box_el.child(
-            div()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(format!("Traffic query error: {err}")),
+            FluentInfoBar::new(
+                "traffic-query-error",
+                InfoSeverity::Error,
+                t!("network.traffic_query_error_err", err = err.summary),
+            )
+            .details(err.details)
+            .render(cx),
         );
     }
 
@@ -984,16 +1010,16 @@ fn render_traffic_page(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Waiting for traffic statistics..."),
+                    .child(t!("network.waiting_for_traffic_statistics")),
             );
         }
         Some(stats) => {
-            let totals = format!(
-                "RX {} ({} pkts) | TX {} ({} pkts)",
-                format_bytes(stats.rx_bytes),
-                stats.rx_packets,
-                format_bytes(stats.tx_bytes),
-                stats.tx_packets,
+            let totals = t!(
+                "network.traffic_totals",
+                rx = format_bytes(stats.rx_bytes),
+                rx_packets = stats.rx_packets,
+                tx = format_bytes(stats.tx_bytes),
+                tx_packets = stats.tx_packets
             );
             box_el = box_el.child(
                 div()
@@ -1010,11 +1036,11 @@ fn render_traffic_page(
                     .child(totals),
             );
             for peer in &stats.peers {
-                let row = format!(
-                    "Peer #{}: RX {} / TX {}",
-                    peer.peer_id,
-                    format_bytes(peer.rx_bytes),
-                    format_bytes(peer.tx_bytes)
+                let row = t!(
+                    "network.peer_traffic",
+                    peer = peer.peer_id,
+                    rx = format_bytes(peer.rx_bytes),
+                    tx = format_bytes(peer.tx_bytes)
                 );
                 box_el = box_el.child(
                     div()
@@ -1054,12 +1080,12 @@ fn format_bytes(bytes: u64) -> String {
     const GIB: f64 = MIB * 1024.0;
     let b = bytes as f64;
     if b >= GIB {
-        format!("{:.2} GiB", b / GIB)
+        t!("network.gib", value = format!("{:.2}", b / GIB))
     } else if b >= MIB {
-        format!("{:.2} MiB", b / MIB)
+        t!("network.mib", value = format!("{:.2}", b / MIB))
     } else if b >= KIB {
-        format!("{:.1} KiB", b / KIB)
+        t!("network.kib", value = format!("{:.1}", b / KIB))
     } else {
-        format!("{bytes} B")
+        t!("network.bytes", bytes = bytes)
     }
 }

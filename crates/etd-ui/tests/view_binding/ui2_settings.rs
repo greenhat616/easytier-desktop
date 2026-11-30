@@ -186,6 +186,37 @@ impl DesktopPlatform for FakeDesktop {
 }
 
 #[gpui_kit::test]
+fn professional_settings_navigation_refreshes_desktop_state(cx: &mut TestAppContext) {
+    let (installer, _) = FakeInstaller::ok();
+    let h = settings_harness(cx, installer);
+    let refreshed = FakeDesktop {
+        login: AtomicBool::new(true),
+        ..Default::default()
+    };
+    cx.update(|cx| {
+        h.controller.model.update(cx, |m, cx| {
+            m.mode = Some(UiMode::Pro);
+            cx.notify();
+        });
+        h.controller.set_desktop_platform(
+            Arc::new(FakeDesktop {
+                after_refresh: Some(Arc::new(refreshed)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    h.push_store(connected_store(&[]), cx);
+    cx.update_window(h.window, |_, window, cx| window.click("pro-settings", cx))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let model = h.controller.model.read(cx);
+        assert!(model.simple_settings && model.launch_at_login);
+    });
+}
+
+#[gpui_kit::test]
 fn fake_desktop_controls_commit_only_the_confirmed_value(cx: &mut TestAppContext) {
     let (installer, _) = FakeInstaller::ok();
     let h = settings_harness(cx, installer);

@@ -289,6 +289,10 @@ impl UiController {
             }
         }
         self.sync_members(cx);
+        // Each successful three-second member poll publishes a new snapshot.
+        self.model.update(cx, |m, cx| {
+            m.observe_empty_members(cx.background_executor().now())
+        });
         let m = self.model.read(cx);
         let menu = if m.mode == Some(UiMode::Simple) {
             let tray = tray_model::SimpleTrayModel::derive(&m.store, m.simple_instance.as_ref());

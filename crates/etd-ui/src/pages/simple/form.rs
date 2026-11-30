@@ -5,8 +5,8 @@ use std::rc::Rc;
 use etd_app::{Secret, simple::SimpleView};
 use etd_contract::InstanceId;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, input::InputState},
     div,
 };
@@ -239,7 +239,7 @@ fn fresh_room() -> SimpleView {
 pub(super) fn fields(
     view: &MainView,
     disabled: bool,
-    has_secret: bool,
+    password_hint: Option<&'static str>,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let form = &view.simple_form;
@@ -267,11 +267,14 @@ pub(super) fn fields(
                     &form.password,
                     disabled,
                 ))
-                .children(has_secret.then(|| {
+                .children(password_hint.map(|hint| {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t!("simple.keep_password"))
+                        .id("simple-password-hint")
+                        .test_support()
+                        .aria_label(hint)
+                        .child(hint)
                 })),
         )
         .child(options(form, disabled, cx))

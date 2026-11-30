@@ -451,14 +451,6 @@ pub fn theme_menu(cx: &App) -> AnyElement {
     ] {
         menu = menu.child(theme_choice_button(id, choice, current == choice));
     }
-    if theme::preference_save_failed(cx) {
-        menu = menu.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().warning)
-                .child(t!("control.theme_not_saved")),
-        );
-    }
     menu.into_any_element()
 }
 
@@ -470,7 +462,7 @@ fn theme_choice_button(
 ) -> AnyElement {
     FluentAlignedRow {
         id: id.into(),
-        label: choice.label().into(),
+        label: crate::preferences::theme_label(choice).into(),
         selected,
         appearance_choice: true,
         on_click: Box::new(move |_, window, cx| crate::theme::set_preference(choice, window, cx)),

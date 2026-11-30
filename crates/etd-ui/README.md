@@ -117,9 +117,11 @@ test checks expanded navigation labels against their rendered width.
 Light" and "EasyTier Fluent Dark", embedded at compile time. `src/theme.rs` installs both
 and reapplies the matching one whenever the mode or the system style changes. The user
 picks Follow system / Light / Dark in the sidebar's appearance menu; the change applies
-live. `src/preferences.rs` stores that choice as `ui-preferences.json` (for example
-`{"theme": "follow-system"}`) beside `profiles.toml`, written atomically. It contains no
-host or network data; an unreadable file falls back to Follow system.
+live. The shared `etd_app::ui_prefs::UiPreferencesStore` updates the theme field in
+`ui-preferences.json` beside `profiles.toml`. The desktop also reads the saved language.
+For a damaged preferences file, the app offers a reset that preserves the original
+under a unique `.bad` name. A newer file version stays intact.
+
 
 ### Icons
 
@@ -164,7 +166,7 @@ a secret, reclaim per-item confirmation, the reconnecting banner, the not-instal
 elevated-refusal flows, trayless fallback and exit gate order, the session-end exit,
 hide to tray and restore,
 the icon asset source, and rendering every view on a 768 KiB stack (the Windows
-stack-overflow guard). Unit tests in `src/theme.rs`, `src/preferences.rs`,
+stack-overflow guard). Unit tests in `src/theme.rs`,
 `src/assets.rs` and `src/tray.rs` cover accent contrast, Mica fallback, font choice,
 preference round trips and indicator icons; those in `src/logging.rs` (binary target)
 cover size rotation, the kept count, appending to an existing file, the panic record and

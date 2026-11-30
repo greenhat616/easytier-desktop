@@ -4,6 +4,7 @@
 //! as well. Only the actual window root and its chrome become transparent
 //! when native Mica has been selected successfully.
 
+use etd_app::ui_prefs::UiPreferencesStore;
 use etd_sysfx_os::appearance::AccentRamp;
 use std::rc::Rc;
 
@@ -16,7 +17,7 @@ use gpui_kit::{
 
 use crate::{
     assets::app_icons::TraySize,
-    preferences::{ThemePreference, UiPreferencesStore},
+    preferences::{PreferenceNotice, ThemePreference},
 };
 
 const PALETTE: &str = include_str!("../assets/fluent-theme.json");
@@ -37,8 +38,7 @@ struct FluentChrome {
     mica_active: bool,
     preference: ThemePreference,
     preferences: Option<UiPreferencesStore>,
-    preference_save_failed: bool,
-    preference_path_unavailable: bool,
+    preference_notice: Option<PreferenceNotice>,
 }
 
 impl Global for FluentChrome {}
@@ -73,24 +73,22 @@ pub fn install_palette(cx: &mut App) {
 /// Initialize production appearance after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     install_palette(cx);
-    let store = UiPreferencesStore::default_store();
-    let preference = store
-        .as_ref()
-        .map(|store| {
-            store.load().unwrap_or_else(|error| {
-            tracing::warn!(kind = ?error.kind(), "Could not read UI preferences; following system");
-            ThemePreference::default()
-        })
-        })
-        .unwrap_or_default();
-    let chrome = cx.global_mut::<FluentChrome>();
-    chrome.preference = preference;
-    chrome.preference_path_unavailable = store.is_none();
-    chrome.preferences = store;
+    load_preferences(UiPreferencesStore::default_store(), cx);
+    let preference = preference(cx);
     set_native_preference(preference, cx);
     apply_theme(cx.window_appearance(), cx);
     #[cfg(target_os = "windows")]
     windows::init(cx);
+}
+
+fn load_preferences(store: Option<UiPreferencesStore>, cx: &mut App) {
+    let chrome = cx.global_mut::<FluentChrome>();
+    match store.as_ref().map(UiPreferencesStore::load) {
+        Some(Ok(prefs)) => chrome.preference = prefs.theme,
+        Some(Err(error)) => chrome.preference_notice = Some(PreferenceNotice::Failed(error)),
+        None => chrome.preference_notice = Some(PreferenceNotice::Unavailable),
+    }
+    chrome.preferences = store;
 }
 
 /// The standalone component gallery follows the same appearance machinery,
@@ -110,9 +108,37 @@ pub(crate) fn preference(cx: &App) -> ThemePreference {
         .unwrap_or_default()
 }
 
-pub(crate) fn preference_save_failed(cx: &App) -> bool {
-    cx.try_global::<FluentChrome>()
-        .is_some_and(|chrome| chrome.preference_save_failed)
+pub(crate) fn preference_notice(cx: &App) -> Option<&PreferenceNotice> {
+    cx.try_global::<FluentChrome>()?.preference_notice.as_ref()
+}
+
+pub(crate) fn dismiss_restored_notice(window: &mut Window, cx: &mut App) {
+    let chrome = cx.global_mut::<FluentChrome>();
+    if matches!(
+        chrome.preference_notice,
+        Some(PreferenceNotice::Restored(_))
+    ) {
+        chrome.preference_notice = None;
+        window.refresh();
+    }
+}
+
+pub(crate) fn reset_corrupt_preferences(window: &mut Window, cx: &mut App) {
+    let chrome = cx.global_mut::<FluentChrome>();
+    let Some(store) = &chrome.preferences else {
+        return;
+    };
+    match store
+        .reset_corrupt()
+        .and_then(|backup| store.load().map(|prefs| (backup, prefs)))
+    {
+        Ok((backup, prefs)) => {
+            chrome.preference_notice = backup.map(PreferenceNotice::Restored);
+            chrome.preference = prefs.theme;
+        }
+        Err(error) => chrome.preference_notice = Some(PreferenceNotice::Failed(error)),
+    }
+    apply_window_preference(chrome.preference, window, cx);
 }
 
 fn set_native_preference(preference: ThemePreference, cx: &App) {
@@ -128,19 +154,18 @@ fn set_native_preference(preference: ThemePreference, cx: &App) {
 pub(crate) fn set_preference(preference: ThemePreference, window: &mut Window, cx: &mut App) {
     let chrome = cx.global_mut::<FluentChrome>();
     chrome.preference = preference;
-    // Only production init connects a store, so the headless palette is
-    // completely isolated from the user's real preference file.
-    chrome.preference_save_failed = chrome.preference_path_unavailable
-        || chrome
-            .preferences
-            .as_ref()
-            .is_some_and(|store| match store.save(preference) {
-                Ok(()) => false,
-                Err(error) => {
-                    tracing::warn!(kind = ?error.kind(), "Could not save UI preferences");
-                    true
-                }
-            });
+    // The gallery and fake windows have no store. A live UI edits only the
+    // theme field of the latest document, including changes from other windows.
+    if let Some(store) = &chrome.preferences {
+        chrome.preference_notice = store
+            .update(|prefs| prefs.theme = preference)
+            .err()
+            .map(PreferenceNotice::Failed);
+    }
+    apply_window_preference(preference, window, cx);
+}
+
+fn apply_window_preference(preference: ThemePreference, window: &mut Window, cx: &mut App) {
     set_native_preference(preference, cx);
     // macOS's app appearance changes immediately, whereas its window's
     // appearance callback may arrive later. Linux needs the window value.
@@ -669,6 +694,69 @@ mod windows {
 mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, px, rgb};
+
+    #[gpui_kit::test]
+    fn corrupt_preferences_can_be_reset_in_app_but_a_newer_version_is_preserved(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, ParentElement as _, Render, WindowOptions, div,
+            test::TestWindowExt as _,
+        };
+        use std::fs;
+
+        struct Banner;
+        impl Render for Banner {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().children(crate::shell::banners::render_preferences_banner(cx))
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("ui-preferences.json");
+        fs::write(&path, "bad json").unwrap();
+        let store = UiPreferencesStore::new(&path);
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            install_palette(cx);
+            load_preferences(Some(store.clone()), cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Banner)).unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("btn-reset-preferences", cx);
+            window.render_frame(cx);
+            let Some(PreferenceNotice::Restored(backup)) = preference_notice(cx) else {
+                panic!("missing reset confirmation")
+            };
+            assert_eq!(fs::read_to_string(backup).unwrap(), "bad json");
+            assert!(
+                window
+                    .find("banner-preferences")
+                    .label()
+                    .unwrap()
+                    .contains(".bad")
+            );
+            window.click("btn-dismiss-preferences", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("banner-preferences").is_none());
+            let newer = r#"{"version":2}"#;
+            fs::write(&path, newer).unwrap();
+            load_preferences(Some(store.clone()), cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("banner-preferences")
+                    .label()
+                    .unwrap()
+                    .contains('2')
+            );
+            assert!(window.try_find("btn-reset-preferences").is_none());
+            set_preference(ThemePreference::Dark, window, cx);
+            assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        })
+        .unwrap();
+    }
 
     #[test]
     fn mica_policy_conservatively_falls_back() {

@@ -154,15 +154,68 @@ impl UiPreferencesStore {
     /// overwrite malformed or unsupported preferences, preserving the original
     /// for recovery or a newer application.
     pub fn save(&self, prefs: &UiPreferences) -> Result<(), PreferencesError> {
+        let _lock = self.lock_writer()?;
         self.load()?;
-        let mut prefs = prefs.clone();
-        prefs.recent_rooms.truncate(RECENT_ROOMS_LIMIT);
-        let directory = self
+        self.write(prefs)
+    }
+
+    /// Change only the requested fields of the latest supported document.
+    pub fn update(&self, change: impl FnOnce(&mut UiPreferences)) -> Result<(), PreferencesError> {
+        let _lock = self.lock_writer()?;
+        let mut prefs = self.load()?;
+        change(&mut prefs);
+        self.write(&prefs)
+    }
+
+    /// Recover only a currently invalid document. A stale reset offer leaves a
+    /// repaired or missing file alone; a future schema is always refused.
+    pub fn reset_corrupt(&self) -> Result<Option<PathBuf>, PreferencesError> {
+        let _lock = self.lock_writer()?;
+        match self.load() {
+            Ok(_) => return Ok(None),
+            Err(PreferencesError::Invalid) => {}
+            Err(error) => return Err(error),
+        }
+        let backup = self
             .path
+            .with_added_extension(format!("{}.bad", uuid::Uuid::new_v4()));
+        // Prepare defaults before touching the original. If publication then
+        // fails, the complete original remains recoverable at its backup path.
+        let defaults = self.prepare(&UiPreferences::default())?;
+        fs::rename(&self.path, &backup)?;
+        self.publish(defaults)?;
+        Ok(Some(backup))
+    }
+
+    fn directory(&self) -> &Path {
+        self.path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(directory)?;
+            .unwrap_or(Path::new("."))
+    }
+
+    fn lock_writer(&self) -> Result<fs::File, PreferencesError> {
+        fs::create_dir_all(self.directory())?;
+        // Never unlink the sidecar: replacing a locked inode could let a
+        // second process acquire an independent lock on the new file.
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.path.with_added_extension("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn write(&self, prefs: &UiPreferences) -> Result<(), PreferencesError> {
+        self.publish(self.prepare(prefs)?)
+    }
+
+    fn prepare(&self, prefs: &UiPreferences) -> Result<tempfile::NamedTempFile, PreferencesError> {
+        let mut prefs = prefs.clone();
+        prefs.recent_rooms.truncate(RECENT_ROOMS_LIMIT);
+        let directory = self.directory();
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer_pretty(
             &mut file,
@@ -174,9 +227,13 @@ impl UiPreferencesStore {
         .map_err(|_| PreferencesError::Invalid)?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
+        Ok(file)
+    }
+
+    fn publish(&self, file: tempfile::NamedTempFile) -> Result<(), PreferencesError> {
         file.persist(&self.path).map_err(|error| error.error)?;
         #[cfg(unix)]
-        fs::File::open(directory)?.sync_all()?;
+        fs::File::open(self.directory())?.sync_all()?;
         Ok(())
     }
 }
@@ -211,7 +268,8 @@ mod tests {
         assert_eq!(json.as_object().unwrap().len(), 10);
         assert_eq!(json["version"], VERSION);
         assert!(json.get("network_secret").is_none());
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(path.with_added_extension("lock").is_file());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -256,6 +314,71 @@ mod tests {
             ));
             assert_eq!(fs::read(&path).unwrap(), invalid);
         }
+    }
+
+    #[test]
+    fn simultaneous_updates_keep_independent_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-preferences.json");
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|threads| {
+            for dark in [false, true] {
+                let store = UiPreferencesStore::new(&path);
+                let start = &start;
+                threads.spawn(move || {
+                    start.wait();
+                    store
+                        .update(|prefs| {
+                            if dark {
+                                prefs.theme = ThemePreference::Dark;
+                            } else {
+                                prefs.remember_room("room");
+                            }
+                        })
+                        .unwrap();
+                });
+            }
+            start.wait();
+        });
+        let prefs = UiPreferencesStore::new(path).load().unwrap();
+        assert_eq!(prefs.theme, ThemePreference::Dark);
+        assert_eq!(prefs.recent_rooms, ["room"]);
+    }
+
+    #[test]
+    fn reset_preserves_each_invalid_file_and_refuses_other_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-preferences.json");
+        let store = UiPreferencesStore::new(&path);
+        let mut backups = Vec::new();
+        for data in ["bad json", r#"{"version":1,"unknown":true}"#] {
+            fs::write(&path, data).unwrap();
+            assert!(matches!(
+                store.update(|_| panic!("cannot edit corrupt preferences")),
+                Err(PreferencesError::Invalid)
+            ));
+            assert_eq!(fs::read_to_string(&path).unwrap(), data);
+            let backup = store.reset_corrupt().unwrap().unwrap();
+            assert_eq!(backup.extension().unwrap(), "bad");
+            backups.push((backup, data));
+            assert_eq!(store.load().unwrap(), UiPreferences::default());
+            assert!(store.reset_corrupt().unwrap().is_none());
+        }
+        assert_ne!(backups[0].0, backups[1].0);
+        for (backup, data) in backups {
+            assert_eq!(fs::read_to_string(backup).unwrap(), data);
+        }
+        let newer = r#"{"version":2,"theme":"future"}"#;
+        fs::write(&path, newer).unwrap();
+        assert!(matches!(
+            store.update(|_| panic!("cannot edit future preferences")),
+            Err(PreferencesError::UnsupportedVersion { found: 2 })
+        ));
+        assert!(matches!(
+            store.reset_corrupt(),
+            Err(PreferencesError::UnsupportedVersion { found: 2 })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
     }
 
     #[test]

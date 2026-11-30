@@ -24,6 +24,28 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::assets::app_icons::{TraySize, TrayTheme, TrayVisualState, tray_icon_rgba};
 
+pub(crate) fn localized_summary(
+    counts: etd_app::window_tray::TrayCounts,
+) -> etd_app::window_tray::TraySummary {
+    let mut parts = vec![t!("tray.running", count = counts.running)];
+    if counts.connecting != 0 {
+        parts.push(t!("tray.connecting", count = counts.connecting));
+    }
+    if counts.failed != 0 {
+        parts.push(t!("tray.failed", count = counts.failed));
+    }
+    if counts.attention != 0 {
+        parts.push(t!("tray.attention", count = counts.attention));
+    }
+    etd_app::window_tray::TraySummary {
+        indicator: counts.indicator(),
+        tooltip: t!(
+            "tray.tooltip",
+            counts = parts.join(t!("host.list_separator"))
+        ),
+    }
+}
+
 /// Combined taskbar theme + DPI size selection for the tray icon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrayStyle {
@@ -366,6 +388,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tooltip_uses_all_nonzero_counts_and_their_indicator() {
+        use etd_app::window_tray::TrayCounts;
+        let idle = localized_summary(TrayCounts::default());
+        assert_eq!(idle.tooltip, "EasyTier Desktop: 0 running");
+        let active = localized_summary(TrayCounts {
+            running: 1,
+            connecting: 2,
+            failed: 3,
+            attention: 4,
+        });
+        assert_eq!(
+            active.tooltip,
+            "EasyTier Desktop: 1 running, 2 connecting, 3 failed, 4 need attention"
+        );
+        assert_eq!(active.indicator, TrayIndicator::Error);
+    }
+
+    #[test]
     fn indicator_icons_have_expected_size_and_distinct_triad_states() {
         for theme in [TrayTheme::Light, TrayTheme::Dark] {
             for size in [TraySize::Px16, TraySize::Px24] {
@@ -387,6 +427,10 @@ mod tests {
                 assert_ne!(attention, idle);
                 // Idle and Error both map to Triad's disconnected hollow-ring glyph.
                 assert_eq!(idle, error);
+                assert_eq!(
+                    build_tray_rgba(TrayIndicator::Connecting, style).2,
+                    attention
+                );
             }
         }
         assert_eq!(

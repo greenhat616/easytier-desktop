@@ -120,6 +120,27 @@ fn host_rejections_keep_the_originating_reason_and_feature_labels() {
 #[test]
 fn timeout_and_disconnect_have_distinct_summaries() {
     use etd_client::CallError;
+    // These producers still encode their deadlines as text in Unavailable.
+    // If a producer changes, revisit the presentation mapping at the same time.
+    for (source, literal) in [
+        (
+            include_str!("../../../etd-app/src/bridge/request.rs"),
+            "\"the host did not answer in time\"",
+        ),
+        (
+            include_str!("../../../etd-client/src/grpc.rs"),
+            "\"{method} timed out\"",
+        ),
+        (
+            include_str!("../../../etd-client/src/reconnect.rs"),
+            "\"connecting timed out\"",
+        ),
+    ] {
+        assert!(
+            source.contains(literal),
+            "timeout producer changed: {literal}"
+        );
+    }
     for (error, key) in [
         (
             CallError::Unavailable("socket closed".into()),
@@ -127,6 +148,10 @@ fn timeout_and_disconnect_have_distinct_summaries() {
         ),
         (
             CallError::Unavailable("the host did not answer in time".into()),
+            "error.timeout",
+        ),
+        (
+            CallError::Unavailable("connecting timed out".into()),
             "error.timeout",
         ),
         (

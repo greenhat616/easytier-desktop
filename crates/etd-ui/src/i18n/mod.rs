@@ -26,6 +26,21 @@ impl Diagnostic {
     }
 }
 
+/// Honor the saved desktop language before composing services or windows.
+/// The gallery chooses its locale independently of product preferences.
+pub fn init_desktop() {
+    use etd_app::ui_prefs::{LanguagePreference, UiPreferencesStore};
+    let language = UiPreferencesStore::default_store()
+        .and_then(|store| store.load().ok())
+        .map(|prefs| prefs.language)
+        .unwrap_or_default();
+    init(match language {
+        LanguagePreference::ZhCn => Some(ZH_CN),
+        LanguagePreference::En => Some(EN),
+        LanguagePreference::FollowSystem => None,
+    });
+}
+
 /// Select the desktop language. An explicit gallery choice takes precedence
 /// over the OS locale. Traditional Chinese falls back to the English catalog.
 pub fn init(preferred: Option<&str>) {

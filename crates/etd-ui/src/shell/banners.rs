@@ -182,7 +182,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 
 #[inline(never)]
 pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let mut items: Vec<AnyElement> = Vec::new();
+    let mut items: Vec<AnyElement> = render_preferences_banner(cx).into_iter().collect();
 
     let (
         reconnecting_attempt,
@@ -331,6 +331,60 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         stack
     };
     stack.into_any_element()
+}
+
+#[inline(never)]
+pub(crate) fn render_preferences_banner(cx: &App) -> Option<AnyElement> {
+    use crate::preferences::PreferenceNotice;
+    use etd_app::ui_prefs::PreferencesError;
+    let bar = match crate::theme::preference_notice(cx)? {
+        PreferenceNotice::Failed(PreferencesError::Invalid) => {
+            let reset = action_button(
+                "btn-reset-preferences",
+                t!("prefs.reset"),
+                BtnStyle::new(ButtonVariant::Default, Size::XSmall).outline(),
+                |_, window, cx| crate::theme::reset_corrupt_preferences(window, cx),
+            );
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Warning,
+                t!("prefs.corrupt"),
+            )
+            .actions([reset])
+        }
+        PreferenceNotice::Failed(PreferencesError::UnsupportedVersion { found }) => {
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Warning,
+                t!("prefs.newer", version = found),
+            )
+        }
+        PreferenceNotice::Failed(PreferencesError::Io(error)) => {
+            FluentInfoBar::new("banner-preferences", InfoSeverity::Warning, t!("prefs.io"))
+                .details(Some(error.to_string()))
+        }
+        PreferenceNotice::Unavailable => FluentInfoBar::new(
+            "banner-preferences",
+            InfoSeverity::Warning,
+            t!("prefs.unavailable"),
+        ),
+        PreferenceNotice::Restored(path) => {
+            let dismiss = action_button(
+                "btn-dismiss-preferences",
+                t!("host.dismiss"),
+                BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
+                |_, window, cx| crate::theme::dismiss_restored_notice(window, cx),
+            );
+            FluentInfoBar::new(
+                "banner-preferences",
+                InfoSeverity::Success,
+                t!("prefs.restored", path = path.display()),
+            )
+            .status()
+            .close(dismiss)
+        }
+    };
+    Some(bar.render(cx))
 }
 
 #[inline(never)]

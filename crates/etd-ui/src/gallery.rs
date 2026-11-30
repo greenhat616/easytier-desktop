@@ -623,6 +623,9 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
             message,
         )
         .title(title)
+        .details(
+            (severity == InfoSeverity::Error).then(|| t!("gallery.sample_error_detail").to_owned()),
+        )
         .render(cx);
         let action = action_button(
             SharedString::from(format!("gallery-info-action-{ix}")),

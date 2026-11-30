@@ -9,7 +9,7 @@ use anyhow::Result;
 use etd_app::{
     AppBridge, AppRuntime, ExitDeadlines, ExitGate, ExitSteps, TrayBackend, UserCommand,
     window_tray::{
-        ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_menu, tray_summary,
+        ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_counts, tray_menu,
     },
 };
 use etd_contract::{HostMode, InstanceId, v1::LeaseRelease};
@@ -233,7 +233,7 @@ impl UiController {
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.
     pub fn apply_store(&self, store: etd_app::StateStore, cx: &mut App) {
         let previous_selected = self.model.read(cx).selected_instance.clone();
-        let maybe_summary = tray_summary(&store);
+        let maybe_summary = tray_counts(&store).map(crate::tray::localized_summary);
 
         self.model.update(cx, |m, cx| {
             m.apply_store(store);

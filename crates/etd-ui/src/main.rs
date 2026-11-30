@@ -20,7 +20,7 @@ use etd_ui::{NativeTrayBackend, PlatformServiceInstaller, UiController, build_lo
 use gpui_kit::QuitMode;
 
 fn main() {
-    etd_ui::i18n::init(None);
+    etd_ui::i18n::init_desktop();
     logging::init();
 
     let (services, is_elevated) =

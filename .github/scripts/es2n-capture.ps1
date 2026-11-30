@@ -6,7 +6,13 @@
 # under HKU) that is not an exact operation and path of
 # es2n-hkcu-allowed.tsv. Writes
 # <Name>-events.csv, <Name>-loads.txt and <Name>-verdict.txt to -Out.
-# Exit 1: the capture fails the gate.
+# Exit 1: the capture fails the gate, or could not be read within -Minutes.
+#
+# A capture holds every event of the machine, millions of them, of which
+# the processes under test make a few thousand. They are read one at a
+# time and only those kept: held all at once they outgrow a runner's
+# memory, and a capture a tenth larger then takes an hour instead of
+# minutes (topic#64 msg#2521).
 param(
   [Parameter(Mandatory)][string]$Name,
   [Parameter(Mandatory)][string]$Processes,
@@ -19,19 +25,43 @@ param(
   # "<process image>=<dll>": that DLL must not be loaded by that process.
   [string[]]$Absent = @(),
   [string]$Procmon = 'C:\pm\Procmon64.exe',
-  [string]$Out = 'C:\pm\out'
+  [string]$Out = 'C:\pm\out',
+  # Process Monitor's export of the capture and the reading of it, together.
+  [int]$Minutes = 20
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+$budget = [TimeSpan]::FromMinutes($Minutes)
+# The capture was not judged: say so where a verdict is looked for, and fail.
+function Stop-Unjudged([string]$why) {
+  $line = "FAIL: [$Name] not judged: $why within $Minutes min. The runner was too slow or the capture too large; this says nothing about the product. Run the job again."
+  $line | Out-File "$Out\$Name-verdict.txt"
+  Write-Host "::error::$line"
+  exit 1
+}
 & $Procmon /AcceptEula /Terminate
 Start-Sleep -Seconds 5
-Start-Process $Procmon -ArgumentList '/AcceptEula','/Quiet','/OpenLog',"C:\pm\$Name.pml",'/SaveAs',"C:\pm\$Name.csv" -Wait
-$rows = Import-Csv "C:\pm\$Name.csv"
-$ours = @($rows | Where-Object { $_.'Process Name' -match $Processes })
+$log = "C:\pm\$Name.pml"
+$csv = "C:\pm\$Name.csv"
+Write-Host "[$Name] capture: $([math]::Round((Get-Item $log).Length / 1MB)) MB; exporting"
+$export = Start-Process $Procmon -ArgumentList '/AcceptEula','/Quiet','/OpenLog',$log,'/SaveAs',$csv -PassThru
+if (-not $export.WaitForExit([int]($budget - $clock.Elapsed).TotalMilliseconds)) {
+  $export | Stop-Process -Force
+  Stop-Unjudged 'Process Monitor did not export the capture'
+}
+Write-Host "[$Name] exported in $([int]$clock.Elapsed.TotalSeconds) s: $([math]::Round((Get-Item $csv).Length / 1MB)) MB; reading"
+$read = @{ rows = 0 }
+$ours = @(Import-Csv $csv | & { process {
+      $read.rows++
+      if ($read.rows % 250000 -eq 0 -and $clock.Elapsed -gt $budget) { Stop-Unjudged "only $($read.rows) events were read" }
+      if ($_.'Process Name' -match $Processes) { $_ }
+    } })
+Write-Host "[$Name] read by $([int]$clock.Elapsed.TotalSeconds) s"
 $ours | Export-Csv "$Out\$Name-events.csv" -NoTypeInformation
-Remove-Item "C:\pm\$Name.csv"
+Remove-Item $csv
 $verdict = [System.Collections.Generic.List[string]]::new()
-$verdict.Add("[$Name] events: $($rows.Count) captured, $($ours.Count) by $Processes")
+$verdict.Add("[$Name] events: $($read.rows) captured, $($ours.Count) by $Processes")
 $ours | Group-Object 'Process Name' | ForEach-Object { $verdict.Add("  $($_.Name): $($_.Count)") }
 if ($ours.Count -eq 0) { $verdict.Add('FAIL: no events by the processes under test') }
 $reg = @($ours | Where-Object { $_.Operation -like 'Reg*' })

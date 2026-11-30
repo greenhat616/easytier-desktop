@@ -54,6 +54,10 @@ jobs:
           cargo xtask fetch-cores --target host --bundle target/debug/cores
           cargo nextest list --locked --profile privileged -p etd-sysfx-os --features ci-test-fixtures --run-ignored only --test windows_native_parity --test windows_fence
           cargo nextest list --locked --profile privileged -p etd-host --run-ignored only --test install_roundtrip
+      # doc#27: each image's store judged by the self-check as if its build
+      # were unlisted (child process, image pin, job). Read-only.
+      - name: Firewall self-check of this image
+        run: cargo nextest run --locked --profile privileged -p etd-host --run-ignored only --test fw_selfcheck --no-fail-fast --success-output immediate
       - name: Fetch Process Monitor
         id: procmon
         shell: pwsh
@@ -64,7 +68,12 @@ jobs:
           Expand-Archive C:\pm\pm.zip -DestinationPath C:\pm
           $sig = Get-AuthenticodeSignature C:\pm\Procmon64.exe
           if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "Procmon signature: $($sig.Status) $($sig.SignerCertificate.Subject)" }
+      # Each captured step has its own limit, well above what it takes (14
+      # and 5 minutes at most so far), so a stalled one leaves the job's
+      # time to the others. es2n-capture.ps1 bounds its own part and says
+      # so when it gives up.
       - name: Parity with the reference worker, junk in combase's key, captured
+        timeout-minutes: 35
         shell: pwsh
         run: |
           & .github/scripts/es2n-plant.ps1 -Remove
@@ -83,6 +92,7 @@ jobs:
       - name: Both host forms and the native operations under COM plants, captured
         # Also after a parity failure, but only once the tests and Procmon exist.
         if: ${{ !cancelled() && steps.procmon.outcome == 'success' }}
+        timeout-minutes: 35
         shell: pwsh
         env:
           CI: 'true'
@@ -94,6 +104,9 @@ jobs:
           $env:ETD_GATE_RULE = "etd-gate-$tag-a'q\b`"c"
           New-NetFirewallRule -Name $env:ETD_GATE_RULE -DisplayName $env:ETD_GATE_NAME -Direction Inbound -Program $env:ETD_GATE_PROGRAM -Action Allow | Out-Null
           & .github/scripts/es2n-plant.ps1 -Remove
+          # A parity step that ran out of time left its Process Monitor.
+          & C:\pm\Procmon64.exe /AcceptEula /Terminate
+          Start-Sleep -Seconds 5
           $code = 0
           $test = { param($package, $filter, [string[]]$features = @())
             cargo nextest run --locked --profile privileged -p $package @features --run-ignored only -E $filter --success-output never --failure-output immediate | Out-Host
@@ -123,6 +136,7 @@ jobs:
         # Attribution only (topic#51 msg#2045): Windows frames under our
         # CreateProcess, or an etd-host frame. Module names, no symbols.
         if: ${{ !cancelled() && steps.procmon.outcome == 'success' }}
+        timeout-minutes: 15
         shell: pwsh
         run: |
           python -m pip install --disable-pip-version-check --quiet procmon-parser==0.4.0

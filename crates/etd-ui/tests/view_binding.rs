@@ -790,6 +790,101 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
 }
 
 #[gpui_kit::test]
+fn elevated_session_choice_and_recovery_keep_their_actions(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, installs) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| {
+        harness.controller.model.update(cx, |model, _| {
+            model.ui_elevation = Some(etd_app::launcher_session::UiElevation::Limited);
+        });
+    });
+    harness.push_store(
+        StateStore {
+            link: HostLink::NoHost,
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-choice-install-service").visible());
+        window.click("btn-choice-elevated-session", cx);
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .contains(&UserCommand::Connect(HostMode::ElevatedSession))
+    );
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+
+    harness.push_store(
+        StateStore {
+            link: HostLink::LaunchFailed(LaunchFailure {
+                mode: Some(HostMode::ElevatedSession),
+                kind: LaunchFailureKind::OtherUsersLeftovers,
+                message: "original host diagnostic".into(),
+            }),
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-failed-cleanup-all").visible());
+        let banner = window.find("banner-launch-failed");
+        assert!(!banner.label().unwrap().contains("original host diagnostic"));
+        assert!(window.try_find("infobar-details-text").is_none());
+        window.click("infobar-details-toggle", cx);
+        assert_eq!(
+            window.find("infobar-details-text").label(),
+            Some("original host diagnostic")
+        );
+    })
+    .unwrap();
+    harness.push_store(
+        StateStore {
+            session_host_exited: true,
+            ..StateStore::default()
+        },
+        cx,
+    );
+    cx.update_window(harness.window, |_, window, cx| {
+        assert!(window.find("btn-session-cleanup").visible());
+        window.click("btn-session-reconnect", cx);
+    })
+    .unwrap();
+    assert!(
+        harness
+            .drain_commands()
+            .contains(&UserCommand::Connect(HostMode::ElevatedSession))
+    );
+}
+
+#[gpui_kit::test]
+fn reclaim_sweep_shows_the_host_reason_when_details_are_opened(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::RECLAIM]);
+    let reason =
+        "sweep failed: indeterminate: Windows sweep class firewall failed: fw_timeout: test detail";
+    store.reclaim.notes.push(Notice {
+        code: "reclaim.note".into(),
+        message: reason.into(),
+        ..Default::default()
+    });
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("nav-reclaim", cx);
+        assert!(window.find("reclaim-notes-section").visible());
+        assert!(window.try_find("infobar-details-text").is_none());
+        window.click("infobar-details-toggle", cx);
+        assert_eq!(window.find("infobar-details-text").label(), Some(reason));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();

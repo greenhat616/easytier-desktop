@@ -118,6 +118,114 @@ fn host_rejections_keep_the_originating_reason_and_feature_labels() {
 }
 
 #[test]
+fn reclaim_notes_translate_the_failure_and_keep_the_original_in_details() {
+    for (reason, key) in [
+        ("fw_timeout:", "sweep.timeout"),
+        ("fw_list_incomplete:", "sweep.incomplete"),
+        ("future_reason", "sweep.firewall"),
+    ] {
+        let message = format!(
+            "sweep failed: indeterminate: Windows sweep class firewall failed: {reason} build=26300: rule=\"fw_service_stopped build=7\""
+        );
+        let notice = etd_contract::v1::Notice {
+            code: "reclaim.note".into(),
+            message: message.clone(),
+            ..Default::default()
+        };
+        let diagnostic = host::notice(&notice);
+        assert_eq!(
+            diagnostic.summary,
+            t!("sweep.on_build", summary = label(key), build = "26300")
+        );
+        assert_eq!(diagnostic.details.as_deref(), Some(message.as_str()));
+    }
+}
+
+#[test]
+fn cleanup_summary_limits_its_claim_to_the_ledger_that_was_checked() {
+    use etd_app::{
+        cleanup_report::{Cause, CauseClass, CleanupReport},
+        launcher_session::CleanupError,
+    };
+    for (own_ledger_only, omitted, class, closed) in [
+        (true, 0, CauseClass::SweepUnverified, true),
+        (false, 0, CauseClass::SweepUnverified, false),
+        (true, 1, CauseClass::SweepUnverified, false),
+        (true, 0, CauseClass::Refused, false),
+        (true, 0, CauseClass::OpenRecord, false),
+    ] {
+        let cause = Cause {
+            class,
+            text: "original host report".into(),
+            component: Some("firewall".into()),
+            reason: Some("fw_timeout".into()),
+            windows_build: None,
+            subject: None,
+        };
+        let error = CleanupError::Failed {
+            code: 1,
+            report: Some(CleanupReport {
+                causes: vec![cause],
+                omitted,
+                own_ledger_only,
+                left_in_place: Default::default(),
+            }),
+        };
+        let diagnostic = cleanup::failure(&error);
+        assert_eq!(
+            diagnostic.summary.contains(label("session.records_closed")),
+            closed
+        );
+        assert_eq!(
+            diagnostic.summary.contains(label("sweep.timeout")),
+            class == CauseClass::SweepUnverified
+        );
+        assert!(!diagnostic.summary.contains("original host report"));
+        assert!(diagnostic.details.unwrap().contains("original host report"));
+    }
+}
+
+#[test]
+fn completed_cleanup_distinguishes_shared_drivers_from_unproven_items() {
+    use etd_app::{
+        cleanup_report::{LeftInPlace, LeftItem, LeftStanding, MAX_DETAILS},
+        launcher_session::CleanupDone,
+    };
+    let mut items = vec![
+        LeftItem {
+            standing: LeftStanding::PreexistingDriver,
+            text: "driver".into(),
+        };
+        MAX_DETAILS
+    ];
+    items.push(LeftItem {
+        standing: LeftStanding::NotProvenOurs,
+        text: "extra item".into(),
+    });
+    let diagnostic = cleanup::done(&CleanupDone {
+        left_in_place: LeftInPlace { items, omitted: 2 },
+    });
+    assert!(
+        diagnostic
+            .summary
+            .contains(&t!("session.shared", count = MAX_DETAILS))
+    );
+    assert!(
+        diagnostic
+            .summary
+            .contains(&t!("session.unproven", count = 1))
+    );
+    assert!(
+        diagnostic
+            .summary
+            .contains(&t!("session.more_items", count = 2))
+    );
+    let details = diagnostic.details.unwrap();
+    assert_eq!(details.lines().count(), MAX_DETAILS + 1);
+    assert!(details.ends_with(&t!("session.more_items", count = 3)));
+}
+
+#[test]
 fn timeout_and_disconnect_have_distinct_summaries() {
     use etd_client::CallError;
     // These producers still encode their deadlines as text in Unavailable.

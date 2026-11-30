@@ -123,9 +123,19 @@ enum Action {
         /// state, not only the current user's.
         #[arg(long)]
         all_users: bool,
+        /// With --mode elevated-session, from the app: write this run's
+        /// result, tagged with this nonce (32 lower-case hex characters),
+        /// for the app to read.
+        #[arg(long, value_name = "HEX", value_parser = host::cleanup_result::nonce,
+              conflicts_with = "purge")]
+        result_nonce: Option<String>,
     },
     /// Read-only diagnostic information (no special privileges required).
     Doctor,
+    /// The host's own child: check, read-only, that this Windows build's
+    /// firewall rules can be read, and print one result line (Windows).
+    #[command(hide = true)]
+    FwSelfcheck,
     /// Remove a stored kernel after reclaiming its binary-scoped records.
     RemoveCore {
         version: String,
@@ -142,15 +152,17 @@ fn main() -> ExitCode {
         eprintln!("etd-host: cannot restrict the DLL search path: {error}");
         return ExitCode::FAILURE;
     }
+    // Next, while the process that started this one is still there: which
+    // account it runs as (the firewall self-check asks later).
+    #[cfg(windows)]
+    etd_sysfx_os::windows::note_host_starter();
     match execute(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("etd-host: {error:#}");
             // The elevated session's refusals have their own exit codes,
             // so the UI can tell them apart.
-            host::SessionRefusal::find(&error).map_or(ExitCode::FAILURE, |refusal| {
-                ExitCode::from(refusal.exit_code())
-            })
+            ExitCode::from(host::exit_status(&error))
         }
     }
 }
@@ -162,6 +174,15 @@ fn execute(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
         bail!("a command is required; see --help")
     };
+    if matches!(&command, Action::FwSelfcheck) {
+        #[cfg(windows)]
+        {
+            etd_sysfx_os::windows::firewall_selfcheck_child();
+            return Ok(());
+        }
+        #[cfg(not(windows))]
+        bail!("the firewall self-check is Windows-only");
+    }
     #[cfg(windows)]
     if matches!(
         &command,
@@ -186,6 +207,7 @@ fn execute(cli: Cli) -> Result<()> {
         .build()?;
     match command {
         Action::Doctor => host::doctor(),
+        Action::FwSelfcheck => unreachable!("handled above"),
         Action::Run {
             mode: Mode::ElevatedSession,
         } => run_elevated_session(runtime),
@@ -198,7 +220,19 @@ fn execute(cli: Cli) -> Result<()> {
             all,
             purge,
             all_users,
-        } => run_bounded(runtime, host::reclaim(mode.into(), all, purge, all_users)).0,
+            result_nonce,
+        } => {
+            anyhow::ensure!(
+                result_nonce.is_none() || matches!(mode, Mode::ElevatedSession),
+                "--result-nonce applies only to --mode elevated-session"
+            );
+            let result = run_bounded(runtime, host::reclaim(mode.into(), all, purge, all_users)).0;
+            #[cfg(windows)]
+            if let Some(nonce) = &result_nonce {
+                host::cleanup_result::publish(nonce, &result);
+            }
+            result
+        }
         Action::RemoveCore { mode, version } => {
             run_bounded(runtime, host::remove_core(mode.into(), &version)).0
         }

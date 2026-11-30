@@ -541,18 +541,20 @@ fn render_notes_section(notes: &[Notice], cx: &Context<MainView>) -> AnyElement 
         .enumerate()
         .map(|(index, note)| {
             let diagnostic = crate::i18n::host::notice(note);
-            FluentInfoBar::new(
-                ("reclaim-note", index),
-                InfoSeverity::Informational,
-                diagnostic.summary,
-            )
-            .details(diagnostic.details)
-            .status()
-            .render(cx)
+            let severity = if crate::i18n::host::failed_sweep(note).is_some() {
+                InfoSeverity::Warning
+            } else {
+                InfoSeverity::Informational
+            };
+            FluentInfoBar::new(("reclaim-note", index), severity, diagnostic.summary)
+                .details(diagnostic.details)
+                .status()
+                .render(cx)
         })
         .collect();
     div()
         .id("reclaim-notes-section")
+        .test_support()
         .flex()
         .flex_col()
         .gap_1()

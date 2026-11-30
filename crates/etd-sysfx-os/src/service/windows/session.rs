@@ -53,7 +53,7 @@ fn not_conforming(path: &Path, why: impl std::fmt::Display) -> io::Error {
 }
 
 /// A numeric SID string (`S-1-<authority>-<sub>...`), nothing else.
-fn valid_sid(sid: &str) -> bool {
+pub(super) fn valid_sid(sid: &str) -> bool {
     let mut parts = sid.split('-');
     if parts.next() != Some("S") || parts.next() != Some("1") {
         return false;
@@ -111,7 +111,7 @@ fn user_root(layout: &HostLayout) -> io::Result<&Path> {
 
 /// Create a missing directory with the protected descriptor, or validate an
 /// existing one. Never repaired or adopted: a non-conforming one is refused.
-fn ensure_protected(path: &Path) -> io::Result<()> {
+pub(super) fn ensure_protected(path: &Path) -> io::Result<()> {
     let exists = match fs::symlink_metadata(path) {
         Ok(_) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
@@ -151,7 +151,7 @@ fn require_dirs(layout: &HostLayout) -> io::Result<()> {
 /// SYSTEM or Administrators, only SYSTEM and Administrators granted, and
 /// the whole DACL protected from inheritance (as `create_protected` sets
 /// it), so no change to a parent can reach into the tree.
-fn validate_protected(path: &Path) -> io::Result<()> {
+pub(super) fn validate_protected(path: &Path) -> io::Result<()> {
     validate_acl(path, false, true).map_err(|error| not_conforming(path, error))?;
     protected_dacl(path)
 }

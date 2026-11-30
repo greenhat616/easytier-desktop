@@ -1,8 +1,8 @@
 //! Translate stable contract and application states at the presentation boundary.
 use super::{Diagnostic, t};
-use etd_app::{Failure, LaunchFailureKind, OperationKind};
+use etd_app::{Failure, LaunchFailure, LaunchFailureKind, OperationKind};
 use etd_client::CallError;
-use etd_contract::{ErrorCode, v1::Notice};
+use etd_contract::{ErrorCode, HostMode, v1::Notice};
 
 fn error_summary(code: ErrorCode) -> &'static str {
     match code {
@@ -63,8 +63,16 @@ pub(crate) fn operation(kind: OperationKind) -> &'static str {
         OperationKind::ResolveCandidates => t!("operation.resolve_candidates"),
     }
 }
-pub(crate) fn launch_failure(kind: LaunchFailureKind) -> &'static str {
-    match kind {
+pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
+    let session = failure.mode == Some(HostMode::ElevatedSession);
+    match failure.kind {
+        LaunchFailureKind::ElevationDenied if session => t!("session.permission_declined"),
+        LaunchFailureKind::Spawn if session => t!("session.start_failed"),
+        LaunchFailureKind::Unsupported if session => t!("session.account_unsupported"),
+        LaunchFailureKind::SessionDirectory => t!("session.folder"),
+        LaunchFailureKind::ServiceInstalled => t!("session.service_installed"),
+        LaunchFailureKind::OtherUsersLeftovers => t!("session.other_users"),
+        LaunchFailureKind::EndpointOccupied => t!("session.endpoint_occupied"),
         LaunchFailureKind::NotInstalled => t!("launch.not_installed"),
         LaunchFailureKind::ElevationDenied => t!("launch.elevation_denied"),
         LaunchFailureKind::Unsupported => t!("launch.unsupported"),
@@ -135,7 +143,18 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     Diagnostic::new(summary, error.to_string())
 }
 
+pub(crate) fn failed_sweep(notice: &Notice) -> Option<&str> {
+    if notice.code == "reclaim.note" {
+        notice.message.strip_prefix("sweep failed:")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn notice(notice: &Notice) -> Diagnostic {
+    if let Some(note) = failed_sweep(notice) {
+        return super::cleanup::sweep_note(note, &notice.message);
+    }
     let details = if notice.code.is_empty() {
         notice.message.clone()
     } else {

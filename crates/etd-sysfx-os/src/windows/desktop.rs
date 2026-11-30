@@ -173,8 +173,12 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
     let _: IShellItem =
         unsafe { SHCreateItemFromParsingName(w!(r"shell:AppsFolder\EasyTier.Desktop"), None) }
             .map_err(|_| DesktopError::Unavailable(UnavailableReason::MissingShortcut))?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))?;
-    match notifier.Setting()? {
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))
+        .map_err(|error| io::Error::other(format!("CreateToastNotifierWithId: {error}")))?;
+    let setting = notifier
+        .Setting()
+        .map_err(|error| io::Error::other(format!("ToastNotifier.Setting: {error}")))?;
+    match setting {
         NotificationSetting::Enabled => {}
         NotificationSetting::DisabledByGroupPolicy => {
             return Err(DesktopError::Unavailable(
@@ -299,16 +303,20 @@ mod tests {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         assert_eq!(std::env::var("ETD_G2_CI").as_deref(), Ok("1"));
         in_apartment(|| {
-            let sender = notifier()?;
-            let toast = toast("EasyTier Desktop CI", "Member <A> joined & left")?;
+            let sender = notifier().expect("open the MSI-registered notifier and read its setting");
+            let toast = toast("EasyTier Desktop CI", "Member <A> joined & left")
+                .expect("create toast XML and notification");
             let tag = HSTRING::from(format!("{:016x}", uuid::Uuid::new_v4().as_u64_pair().1));
             let group = HSTRING::from("desktop-ci");
-            toast.SetTag(&tag)?;
-            toast.SetGroup(&group)?;
-            let history = ToastNotificationManager::History()?;
+            toast.SetTag(&tag).expect("set toast tag");
+            toast.SetGroup(&group).expect("set toast group");
+            let history = ToastNotificationManager::History().expect("open toast history");
             let submitted = sender.Show(&toast);
-            history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(ID))?;
-            submitted?;
+            let removed = history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(ID));
+            assert!(
+                submitted.is_ok() && removed.is_ok(),
+                "submit MSI toast: {submitted:?}; remove its tagged notification: {removed:?}"
+            );
             Ok(())
         })
         .unwrap();

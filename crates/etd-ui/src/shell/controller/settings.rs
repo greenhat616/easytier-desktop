@@ -4,7 +4,7 @@ use super::UiController;
 use crate::{
     i18n::{Diagnostic, t},
     model::{InstallStatus, SettingsPage},
-    shell::platform::{DesktopFeature, DesktopPlatform, log_folder},
+    shell::platform::{DesktopFeature, DesktopPlatform, LoginState, log_folder},
 };
 use etd_app::{
     launcher_session::HostChoice,
@@ -96,7 +96,7 @@ impl UiController {
         cx.spawn(async move |cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { platform.launch_at_login() })
+                .spawn(async move { platform.login_state() })
                 .await;
             cx.update(|cx| ctrl.finish_login_setting(result, cx));
         })
@@ -105,6 +105,10 @@ impl UiController {
 
     pub(crate) fn desktop_supports(&self, feature: DesktopFeature) -> bool {
         self.desktop_platform.borrow().supports(feature)
+    }
+
+    pub(crate) fn desktop_unavailable_hint(&self, feature: DesktopFeature) -> &'static str {
+        self.desktop_platform.borrow().unavailable_hint(feature)
     }
 
     pub(crate) fn change_login_setting(&self, enabled: bool, cx: &mut App) {
@@ -125,7 +129,7 @@ impl UiController {
                 .background_executor()
                 .spawn(async move {
                     platform.set_launch_at_login(enabled)?;
-                    platform.launch_at_login()
+                    platform.login_state()
                 })
                 .await;
             cx.update(|cx| ctrl.finish_login_setting(result, cx));
@@ -133,15 +137,16 @@ impl UiController {
         .detach();
     }
 
-    fn finish_login_setting(&self, result: Result<bool, Diagnostic>, cx: &mut App) {
-        if let Ok(enabled) = &result {
-            crate::theme::update_preferences(|p| p.launch_at_login = *enabled, cx);
+    fn finish_login_setting(&self, result: Result<LoginState, Diagnostic>, cx: &mut App) {
+        if let Ok(state) = &result {
+            crate::theme::update_preferences(|p| p.launch_at_login = *state == LoginState::On, cx);
         }
         self.model.update(cx, |m, cx| {
             m.settings_platform_busy = false;
             match result {
-                Ok(enabled) => {
-                    m.launch_at_login = enabled;
+                Ok(state) => {
+                    m.launch_at_login = state == LoginState::On;
+                    m.login_disabled_by_windows = state == LoginState::DisabledByWindows;
                     m.settings_platform_error = None;
                 }
                 Err(error) => m.settings_platform_error = Some(error),
@@ -170,6 +175,7 @@ impl UiController {
             m.member_notifications = enabled;
             cx.notify();
         });
+        self.sync_members(cx);
     }
 
     pub(crate) fn reveal_logs(&self, cx: &mut App) {

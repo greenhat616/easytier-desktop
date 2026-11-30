@@ -3,9 +3,12 @@
 use super::vm::{
     MembersState, SimpleBanner, SimplePhase, SimpleVm, can_control, is_ready, privileged_host,
 };
-use crate::{Failure, HostLink, InstanceCondition, StateStore, SyncState, pro::vm::cleanup_count};
-use etd_contract::{HostMode, HostPhase, InstanceId, v1::Node};
-use std::{net::Ipv4Addr, time::Duration};
+use crate::{
+    Failure, HostLink, InstanceCondition, StateStore, SyncState, notify::other_member_ipv4,
+    pro::vm::cleanup_count,
+};
+use etd_contract::{HostMode, HostPhase, InstanceId};
+use std::time::Duration;
 
 /// A result's meaning, separate from the localized row title and conclusion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,14 +84,6 @@ impl DiagnosisReport {
             .iter()
             .any(|check| check.status() == CheckStatus::Unconfirmed)
     }
-}
-
-/// Same criterion as the simple lobby: other nodes with a virtual IPv4.
-pub fn other_member_ipv4(node: &Node) -> Option<Ipv4Addr> {
-    if node.is_self {
-        return None;
-    }
-    node.ipv4_cidr.split('/').next()?.parse().ok()
 }
 
 /// Evaluate exactly the selected room. The supplied elapsed time belongs to

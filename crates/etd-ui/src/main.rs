@@ -65,6 +65,7 @@ fn main() {
             ui_elevation(),
             cx,
         );
+        controller.enable_native_desktop(cx);
         *controller_slot.borrow_mut() = Some(controller);
     });
 }

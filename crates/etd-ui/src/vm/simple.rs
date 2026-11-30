@@ -3,7 +3,7 @@ use super::model::UiModel;
 use etd_app::HostLink;
 use etd_contract::HostMode;
 
-pub(crate) use etd_app::simple::diagnose::other_member_ipv4;
+pub(crate) use etd_app::notify::other_member_ipv4;
 
 impl UiModel {
     pub(crate) fn simple_host(&self) -> Option<HostMode> {

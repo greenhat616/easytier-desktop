@@ -1,6 +1,7 @@
 //! Windows system effects, using a native WFP fence and independent Windows
 //! management provider queries. No request data is executed as code.
 pub mod appearance;
+pub(crate) mod desktop;
 pub mod driver_refs;
 pub mod elevation;
 

@@ -27,7 +27,9 @@ uuid = { workspace = true, features = ["std", "v4", "v5"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
+    "Data_Xml_Dom",
     "Foundation",
+    "UI_Notifications",
     "UI_ViewManagement",
     "Wdk_System_SystemInformation",
     "Wdk_System_SystemServices",

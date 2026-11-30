@@ -25,7 +25,7 @@ fn command(path: &str) -> Command {
     cmd
 }
 
-fn status(cmd: &mut Command, timeout: Duration) -> io::Result<ExitStatus> {
+pub(crate) fn status(cmd: &mut Command, timeout: Duration) -> io::Result<ExitStatus> {
     let deadline = Instant::now() + timeout;
     let mut child = cmd.process_group(0).spawn()?;
     let err = loop {

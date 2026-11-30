@@ -5,7 +5,10 @@ use super::network::{
 };
 use crate::{
     i18n::t,
-    kit::ui::{FluentInfoBar, InfoSeverity},
+    kit::{
+        chart::measured_peer_traffic,
+        ui::{FluentInfoBar, InfoSeverity},
+    },
     shell::MainView,
 };
 use etd_contract::{QueryKind, v1::TrafficStats};
@@ -41,7 +44,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .flex_col()
         .gap_2();
 
-    if let Some(err) = query_error_for(store, &entry.id, QueryKind::Traffic) {
+    let error = query_error_for(store, &entry.id, QueryKind::Traffic);
+    let failed = error.is_some();
+    if let Some(err) = error {
         box_el = box_el.child(
             FluentInfoBar::new(
                 "traffic-query-error",
@@ -55,8 +60,12 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             .render(cx),
         );
     }
+    if traffic.is_some() && (!super::overview::current(store) || failed) {
+        box_el = box_el.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+    }
 
     match traffic {
+        None if failed => {}
         None => {
             box_el = box_el.child(
                 div()
@@ -87,6 +96,11 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     .font_medium()
                     .child(totals),
             );
+            if stats.peers.is_empty() {
+                box_el = box_el.child(div().text_sm().child(t!("UI3-detail.data.no_peer_traffic")));
+            } else {
+                box_el = box_el.child(measured_peer_traffic("traffic-by-peer", &stats.peers, cx));
+            }
             for peer in &stats.peers {
                 let row = t!(
                     "UI3-detail.network.peer_traffic",
@@ -113,7 +127,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     box_el.into_any_element()
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;

@@ -1,25 +1,52 @@
 //! Sortable columns and virtualized, variable-height row details.
-use crate::{kit::ui::keyboard_focus, theme};
+use crate::{
+    kit::{
+        theme_transition::{self, Arrival, DELETE_FADE, Move},
+        ui::keyboard_focus,
+    },
+    theme,
+};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, ParentElement as _, Pixels, Render, Role, SharedString,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
+    ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
+use std::time::Instant;
 
+#[derive(PartialEq)]
 pub struct Column {
     pub label: SharedString,
     pub width: Pixels,
 }
 
+#[derive(PartialEq)]
 pub struct Row {
     pub cells: Vec<SharedString>,
     pub details: Option<SharedString>,
+}
+
+/// Optional metadata for a live table with responsive columns and changing peers.
+/// Stable column names keep sorting attached to the same field across resizes.
+#[derive(PartialEq)]
+pub(crate) struct Presentation {
+    pub columns: Vec<&'static str>,
+    pub rows: Vec<RowStyle>,
+    pub movement: Move,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct RowStyle {
+    pub accent: bool,
+    pub leaving: Option<Instant>,
+    pub numeric: Vec<Option<u64>>,
 }
 
 pub struct DataTable {
     id: &'static str,
     columns: Vec<Column>,
     rows: Vec<Row>,
+    row_ids: Vec<SharedString>,
+    presentation: Option<Presentation>,
     order: Vec<usize>,
     sort: Option<(usize, bool)>,
     selected: Option<usize>,
@@ -41,23 +68,55 @@ impl DataTable {
             hovered: None,
             list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
             rows,
+            row_ids: vec![],
+            presentation: None,
             height,
         }
     }
 
     fn sort_column(&mut self, col: usize) {
         let descending = self.sort == Some((col, false));
-        self.order.sort_by(|&left, &right| {
-            let cmp = self.rows[left]
-                .cells
-                .get(col)
-                .cmp(&self.rows[right].cells.get(col));
-            if descending { cmp.reverse() } else { cmp }
-        });
         self.sort = Some((col, descending));
+        self.apply_sort();
         self.list.remeasure();
         if let Some(pos) = self.order.iter().position(|ix| Some(*ix) == self.selected) {
             self.list.scroll_to_reveal_item(pos);
+        }
+    }
+
+    fn apply_sort(&mut self) {
+        let Some((col, descending)) = self.sort else {
+            return;
+        };
+        self.order.sort_by(|&left, &right| {
+            let number = |row: usize| {
+                self.presentation
+                    .as_ref()?
+                    .rows
+                    .get(row)?
+                    .numeric
+                    .get(col)?
+                    .as_ref()
+                    .copied()
+            };
+            let cmp = match (number(left), number(right)) {
+                (Some(a), Some(b)) => a.cmp(&b),
+                _ => self.rows[left]
+                    .cells
+                    .get(col)
+                    .cmp(&self.rows[right].cells.get(col)),
+            };
+            if descending { cmp.reverse() } else { cmp }
+        });
+    }
+
+    // A click may belong to a frame rendered before the latest host poll.
+    fn current_row(&self, index: usize, key: Option<&SharedString>) -> Option<usize> {
+        match key {
+            Some(key) if self.row_ids.get(index) != Some(key) => {
+                self.row_ids.iter().position(|current| current == key)
+            }
+            _ => (index < self.rows.len()).then_some(index),
         }
     }
 
@@ -101,6 +160,8 @@ impl DataTable {
         let data = &self.rows[row];
         let expanded = self.expanded == Some(row);
         let selected = self.selected == Some(row);
+        let style = self.presentation.as_ref().and_then(|p| p.rows.get(row));
+        let key = self.row_ids.get(row).cloned();
         let mut cells = div().flex().flex_row().items_center();
         for (ix, col) in self.columns.iter().enumerate() {
             let mut cell = div()
@@ -123,31 +184,64 @@ impl DataTable {
                     theme::text_secondary(cx),
                 ));
             }
+            let cell_id = self
+                .presentation
+                .as_ref()
+                .and_then(|p| p.columns.get(ix))
+                .zip(key.as_ref())
+                .map(|(column, key)| gpui_kit::ElementId::from(format!("{key}-{column}")))
+                .unwrap_or_else(|| ("cell", ix).into());
+            let value = data.cells.get(ix).cloned().unwrap_or_default();
             cells = cells.child(
-                cell.id(("cell", ix))
+                cell.id(cell_id)
+                    .test_support()
                     .role(Role::Cell)
-                    .children(data.cells.get(ix).cloned()),
+                    .aria_label(value.clone())
+                    .child(div().min_w_0().truncate().child(value)),
             );
         }
         let handle = focus.clone();
-        let fill = if selected || self.hovered == Some(row) {
+        let fill = if style.is_some_and(|r| r.accent) {
+            use gpui_kit::component::ActiveTheme as _;
+            cx.theme().primary.opacity(if self.hovered == Some(row) {
+                0.18
+            } else {
+                0.10
+            })
+        } else if selected || self.hovered == Some(row) {
             theme::subtle_fill_secondary(cx)
         } else {
             gpui_kit::transparent_black()
         };
         let fill = super::implicit::background(
-            (gpui_kit::ElementId::from((self.id, row)), "fill"),
+            (
+                key.clone()
+                    .map(gpui_kit::ElementId::from)
+                    .unwrap_or_else(|| (self.id, row).into()),
+                "fill",
+            ),
             fill,
             window,
             cx,
         );
+        let id = self
+            .row_ids
+            .get(row)
+            .cloned()
+            .map(gpui_kit::ElementId::from)
+            .unwrap_or_else(|| (self.id, row).into());
+        let click_key = key.clone();
+        let hover_key = key.clone();
         let mut item = div()
-            .id((self.id, row))
+            .id(id)
             .test_support()
             .role(Role::Row)
             .aria_selected(selected)
             .bg(fill)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let Some(row) = this.current_row(row, hover_key.as_ref()) else {
+                    return;
+                };
                 if *hovered {
                     this.hovered = Some(row);
                 } else if this.hovered == Some(row) {
@@ -158,18 +252,131 @@ impl DataTable {
             .border_b_1()
             .border_color(theme::card_stroke(cx))
             .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(row) = this.current_row(row, click_key.as_ref()) else {
+                    return;
+                };
                 handle.focus(window, cx);
                 this.toggle(row);
                 cx.notify();
             }))
             .child(cells);
+        if !self.row_ids.is_empty() {
+            item = item.aria_label(
+                data.cells
+                    .iter()
+                    .map(|s| s.as_ref())
+                    .collect::<Vec<&str>>()
+                    .join(" · "),
+            );
+        }
         if data.details.is_some() {
             item = item.aria_expanded(expanded);
+        }
+        if let (Some(key), Some(presentation), Some(style)) = (key, &self.presentation, style) {
+            if let Some(details) = data.details.clone() {
+                let details_id = SharedString::from(format!("{key}-details"));
+                let body = div()
+                    .id(details_id.clone())
+                    .test_support()
+                    .px_4()
+                    .pb_2()
+                    .text_sm()
+                    .child(details);
+                item = item.child(super::motion::expander_content(
+                    details_id,
+                    expanded,
+                    body.into_any_element(),
+                ));
+            }
+            let item = item.into_any_element();
+            if cx.reduce_motion() {
+                return item;
+            }
+            let item = if let Some(left) = style.leaving {
+                window.request_animation_frame();
+                let age = cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(left);
+                div()
+                    .opacity(theme_transition::leaving_opacity(age, DELETE_FADE).unwrap_or(0.))
+                    .child(item)
+                    .into_any_element()
+            } else {
+                theme_transition::arrive(key.clone(), Arrival::Added, item)
+            };
+            return theme_transition::reposition(key, presentation.movement, item);
         }
         if expanded {
             item = item.child(div().px_4().pb_2().text_sm().children(data.details.clone()));
         }
         item.into_any_element()
+    }
+}
+
+/// A polled table retains its sorting and selected row across data updates.
+/// Each scope identifies a distinct data set, such as a network's routes.
+#[derive(IntoElement)]
+pub(crate) struct LiveTable {
+    pub id: &'static str,
+    pub scope: SharedString,
+    pub columns: Vec<Column>,
+    pub rows: Vec<(SharedString, Row)>,
+    pub height: Pixels,
+    pub presentation: Presentation,
+}
+
+impl RenderOnce for LiveTable {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let presentation = Some(self.presentation);
+        let table = window.use_keyed_state(format!("{}-{}", self.id, self.scope), cx, |_, _| {
+            DataTable::new(self.id, vec![], vec![], self.height)
+        });
+        let (ids, rows): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
+        let old = table.read(cx);
+        if old.rows != rows
+            || old.row_ids != ids
+            || old.columns != self.columns
+            || old.presentation != presentation
+            || old.height != self.height
+        {
+            table.update(cx, |t, cx| {
+                let remap = |current: Option<usize>| {
+                    current
+                        .and_then(|i| t.row_ids.get(i))
+                        .and_then(|id| ids.iter().position(|next| next == id))
+                };
+                let selected = remap(t.selected);
+                let expanded = remap(t.expanded);
+                let hovered = remap(t.hovered);
+                t.selected = selected.or((!rows.is_empty()).then_some(0));
+                t.expanded = expanded;
+                t.hovered = hovered;
+                if let (Some(old), Some(next)) = (&t.presentation, &presentation) {
+                    t.sort = t.sort.and_then(|(index, descending)| {
+                        let key = old.columns.get(index)?;
+                        next.columns
+                            .iter()
+                            .position(|c| c == key)
+                            .map(|col| (col, descending))
+                    });
+                }
+                t.presentation = presentation;
+                if t.rows.len() != rows.len() {
+                    t.list.reset(rows.len());
+                } else {
+                    t.list.remeasure();
+                }
+                t.height = self.height;
+                t.columns = self.columns;
+                t.order = (0..rows.len()).collect();
+                t.rows = rows;
+                t.row_ids = ids;
+                t.apply_sort();
+                cx.notify();
+            });
+        }
+        table
     }
 }
 
@@ -185,7 +392,12 @@ impl Render for DataTable {
             .flex()
             .flex_row();
         for (ix, col) in self.columns.iter().enumerate() {
-            let key = SharedString::from(format!("{id}-column-{ix}"));
+            let key = self
+                .presentation
+                .as_ref()
+                .and_then(|p| p.columns.get(ix))
+                .map(|slug| SharedString::from(format!("{id}-header-{slug}")))
+                .unwrap_or_else(|| SharedString::from(format!("{id}-column-{ix}")));
             let mut button = div()
                 .id(key.clone())
                 .test_support()

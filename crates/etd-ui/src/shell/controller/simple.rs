@@ -103,9 +103,11 @@ impl UiController {
             }
             cx.notify();
         });
+        if previous != Some(mode) {
+            self.close_members(cx);
+        }
         if mode == UiMode::Pro {
             self.leave_room_ui(cx);
-            self.close_members(cx);
             // Stop the members-only watch before starting the professional watch.
             self.sync_members(cx);
             if previous != Some(UiMode::Pro) {
@@ -256,12 +258,33 @@ impl UiController {
     }
 
     pub(crate) fn open_members(&self, cx: &mut App) {
+        if self.model.read(cx).mode == Some(UiMode::Simple) {
+            self.open_members_window(members::Columns::Simple, cx);
+        }
+    }
+
+    pub(crate) fn open_pro_members(&self, selected: &InstanceId, cx: &mut App) {
+        let model = self.model.read(cx);
+        if model.mode == Some(UiMode::Pro)
+            && !model.choosing_privilege
+            && model.active_section == crate::model::Section::Instances
+            && model.selected_instance.as_ref() == Some(selected)
+            && model.store.instance(selected).is_some()
+            && model
+                .store
+                .has_capability(etd_contract::capability::QUERY_NODES)
+        {
+            self.open_members_window(members::Columns::Full, cx);
+        }
+    }
+
+    fn open_members_window(&self, columns: members::Columns, cx: &mut App) {
         if let Some(h) = *self.members_window.borrow()
             && h.update(cx, |_, w, _| w.activate_window()).is_ok()
         {
             return;
         }
-        if let Ok(handle) = members::open(self.clone(), cx) {
+        if let Ok(handle) = members::open(self.clone(), columns, cx) {
             *self.members_window.borrow_mut() = Some(handle);
             let ctrl = self.clone();
             let subscription = cx.on_window_closed(move |cx, id| {
@@ -272,10 +295,12 @@ impl UiController {
                 {
                     ctrl.members_window.borrow_mut().take();
                     ctrl.member_close_subscription.borrow_mut().take();
+                    ctrl.sync_pro_watches(cx);
                     ctrl.sync_members(cx);
                 }
             });
             *self.member_close_subscription.borrow_mut() = Some(subscription);
+            self.sync_pro_watches(cx);
             self.sync_members(cx);
         }
     }

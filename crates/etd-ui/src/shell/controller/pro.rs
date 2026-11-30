@@ -14,8 +14,14 @@ use gpui_kit::App;
 pub(super) struct ProWatches {
     /// A narrow window can show the navigation list without the selected page.
     content_hidden: bool,
-    network: Option<InstanceId>,
+    network: Option<NetworkWatch>,
     logs: Option<LogTarget>,
+}
+
+#[derive(Clone, PartialEq)]
+enum NetworkWatch {
+    All(InstanceId),
+    Nodes(InstanceId),
 }
 
 impl UiController {
@@ -51,9 +57,31 @@ impl UiController {
         } else {
             None
         };
-        if network != previous.network && self.try_send_command(UserCommand::Watch(network.clone()))
-        {
-            previous.network = network;
+        // The actor has one management poller. Prefer the complete visible
+        // page, or poll only nodes when the floating window is its sole owner.
+        let watch = network.map(NetworkWatch::All).or_else(|| {
+            let id = m.selected_instance.as_ref()?;
+            (m.mode == Some(UiMode::Pro)
+                && !m.choosing_privilege
+                && !window.is_exiting()
+                && self.members_window().is_some()
+                && m.store.instance(id).is_some()
+                && m.store
+                    .has_capability(etd_contract::capability::QUERY_NODES))
+            .then(|| NetworkWatch::Nodes(id.clone()))
+        });
+        if watch != previous.network {
+            let command = match &watch {
+                Some(NetworkWatch::All(id)) => UserCommand::Watch(Some(id.clone())),
+                Some(NetworkWatch::Nodes(id)) => UserCommand::WatchMembers(Some(id.clone())),
+                None if matches!(previous.network, Some(NetworkWatch::Nodes(_))) => {
+                    UserCommand::WatchMembers(None)
+                }
+                None => UserCommand::Watch(None),
+            };
+            if self.try_send_command(command) {
+                previous.network = watch;
+            }
         }
         if logs != previous.logs && self.try_send_command(UserCommand::WatchLogs(logs.clone())) {
             previous.logs = logs;

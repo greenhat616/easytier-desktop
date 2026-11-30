@@ -23,10 +23,25 @@ use crate::{
     vm::simple::other_member_ipv4,
 };
 
-pub(crate) fn open(controller: UiController, cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Columns {
+    Simple,
+    Full,
+}
+
+pub(crate) fn open(
+    controller: UiController,
+    columns: Columns,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    let initial_title = title(controller.model.read(cx), columns);
     let options = popout::window_options(
-        &title(controller.model.read(cx)),
-        px(420.),
+        &initial_title,
+        if columns == Columns::Full {
+            px(1020.)
+        } else {
+            px(420.)
+        },
         px(520.),
         size(px(320.), px(240.)),
         cx,
@@ -37,33 +52,61 @@ pub(crate) fn open(controller: UiController, cx: &mut App) -> anyhow::Result<Any
         cx.new(|cx| {
             cx.observe(&controller.model, |_, _, cx| cx.notify())
                 .detach();
-            MembersWindow(controller)
+            MembersWindow {
+                controller,
+                columns,
+                title: initial_title,
+            }
         })
     })?;
     Ok(handle)
 }
 
-struct MembersWindow(UiController);
+struct MembersWindow {
+    controller: UiController,
+    columns: Columns,
+    title: String,
+}
 
-fn title(model: &UiModel) -> String {
-    let room = model
-        .simple_instance
+fn title(model: &UiModel, columns: Columns) -> String {
+    let selection = match columns {
+        Columns::Simple => &model.simple_instance,
+        Columns::Full => &model.selected_instance,
+    };
+    let room = selection
         .as_ref()
         .and_then(|id| model.store.instances.get(id))
         .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
         .map(|spec| spec.network_name.as_str())
         .filter(|name| !name.is_empty());
     match room {
+        Some(room) if columns == Columns::Full => t!("UI3-detail.nodes.room_title", room = room),
         Some(room) => t!("UI3-detail.members.room_title", room = room),
+        None if columns == Columns::Full => t!("UI3-detail.network.nodes").to_owned(),
         None => t!("UI3-detail.members.title").to_owned(),
     }
 }
 
 impl Render for MembersWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.0.model.read(cx);
+        let model = self.controller.model.read(cx);
+        let pro = self.columns == Columns::Full;
+        let current_title = title(model, self.columns);
+        if self.title != current_title {
+            window.set_window_title(&current_title);
+            self.title = current_title;
+        }
+        let content = if pro {
+            crate::pages::pro::nodes::panel(model, cx)
+        } else {
+            list(&self.controller.model, cx)
+        };
         crate::i18n::root()
-            .id("simple-members-window")
+            .id(if pro {
+                "pro-members-window"
+            } else {
+                "simple-members-window"
+            })
             .test_support()
             .size_full()
             .flex()
@@ -71,20 +114,25 @@ impl Render for MembersWindow {
             .bg(popout::surface(cx))
             .text_color(cx.theme().foreground)
             .child(popout::title_bar(
-                "simple-members-title",
+                if pro {
+                    "pro-members-title"
+                } else {
+                    "simple-members-title"
+                },
                 "fluent/people-community.svg",
-                title(model),
+                self.title.clone(),
                 t!("control.close"),
                 Rc::new(|_, window, _| window.remove_window()),
                 window,
                 cx,
             ))
             .child(crate::kit::layout::scroll_viewer_fill(
-                "simple-members-scroll",
-                div()
-                    .p_3()
-                    .child(list(&self.0.model, cx))
-                    .into_any_element(),
+                if pro {
+                    "pro-members-scroll"
+                } else {
+                    "simple-members-scroll"
+                },
+                div().p_3().child(content).into_any_element(),
                 window,
                 cx,
             ))
@@ -186,6 +234,7 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                 });
             return panel
                 .child(MemberRows {
+                    columns: Columns::Simple,
                     room,
                     nodes,
                     show_join_hint,
@@ -210,17 +259,14 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
         MembersState::Disconnected => t!("UI3-detail.members.disconnected"),
         MembersState::Unsupported => t!("UI3-detail.members.unsupported"),
         MembersState::Pending => t!("UI3-detail.members.pending"),
-        MembersState::Unavailable => match model
-            .simple_instance
-            .as_ref()
-            .and_then(|id| model.store.instances.get(id))
-            .and_then(|entry| entry.status.as_ref())
-            .map(|status| status.management())
-        {
-            Some(ManagementAccess::DenyAll) => t!("UI3-detail.members.denied"),
-            Some(ManagementAccess::LifecycleOnly) => t!("UI3-detail.members.lifecycle_only"),
-            _ => t!("UI3-detail.members.unavailable"),
-        },
+        MembersState::Unavailable => management_reason(
+            model
+                .simple_instance
+                .as_ref()
+                .and_then(|id| model.store.instances.get(id))
+                .and_then(|entry| entry.status.as_ref())
+                .map(|status| status.management()),
+        ),
         MembersState::Loading => t!("UI3-detail.members.loading"),
     };
     panel
@@ -233,27 +279,48 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn management_reason(access: Option<ManagementAccess>) -> &'static str {
+    match access {
+        Some(ManagementAccess::DenyAll) => t!("UI3-detail.members.denied"),
+        Some(ManagementAccess::LifecycleOnly) => t!("UI3-detail.members.lifecycle_only"),
+        Some(ManagementAccess::Pending) => t!("UI3-detail.members.pending"),
+        _ => t!("UI3-detail.members.unavailable"),
+    }
+}
+
+pub(crate) fn full_rows(room: &str, nodes: &[Node]) -> AnyElement {
+    MemberRows {
+        room: room.to_owned().into(),
+        columns: Columns::Full,
+        nodes: nodes.to_vec(),
+        show_join_hint: false,
+    }
+    .into_any_element()
+}
+
 #[derive(IntoElement)]
 struct MemberRows {
+    columns: Columns,
     room: SharedString,
     nodes: Vec<Node>,
     show_join_hint: bool,
 }
 
-struct MemberRow {
-    node: Node,
-    left_at: Option<Instant>,
+#[derive(Clone)]
+pub(crate) struct MemberRow {
+    pub(crate) node: Node,
+    pub(crate) left_at: Option<Instant>,
 }
 
 struct MemberMotion {
-    rows: Vec<MemberRow>,
+    rows: Rc<Vec<MemberRow>>,
     movement: Move,
 }
 
 impl MemberMotion {
     fn new() -> Self {
         Self {
-            rows: Vec::new(),
+            rows: Rc::default(),
             movement: Move::make_room(),
         }
     }
@@ -274,7 +341,8 @@ impl MemberMotion {
         let previous_ids: BTreeSet<_> = self.rows.iter().map(|r| r.node.peer_id).collect();
         let mut leaving = Vec::new();
         let mut closed_gap = false;
-        for (index, mut row) in self.rows.drain(..).enumerate() {
+        let rows = Rc::make_mut(&mut self.rows);
+        for (index, mut row) in rows.drain(..).enumerate() {
             if live_ids.contains(&row.node.peer_id) {
                 continue;
             }
@@ -295,11 +363,11 @@ impl MemberMotion {
             left_at: None,
         });
         for (index, row) in leaving {
-            let before = index.saturating_sub(self.rows.len());
-            self.rows.extend(live.by_ref().take(before));
-            self.rows.push(row);
+            let before = index.saturating_sub(rows.len());
+            rows.extend(live.by_ref().take(before));
+            rows.push(row);
         }
-        self.rows.extend(live);
+        rows.extend(live);
     }
 }
 
@@ -313,14 +381,29 @@ impl gpui_kit::RenderOnce for MemberRows {
             cx,
             |_, _| MemberMotion::new(),
         );
-        self.nodes.retain(|node| !node.is_self);
+        let full = self.columns == Columns::Full;
+        let table = full.then(|| crate::pages::pro::nodes::NodeTable::new(&self.room, window, cx));
+        if !full {
+            self.nodes.retain(|node| !node.is_self);
+        }
         let count = self.nodes.iter().filter_map(other_member_ipv4).count();
         let now = cx.background_executor().now();
         let reduced = cx.reduce_motion();
         motion.update(cx, |motion, _| motion.update(self.nodes, now, reduced));
+        if let Some(table) = table {
+            let (snapshots, movement) = {
+                let state = motion.read(cx);
+                if !reduced && state.rows.iter().any(|row| row.left_at.is_some()) {
+                    window.request_animation_frame();
+                }
+                (state.rows.clone(), state.movement)
+            };
+            return table.render(&snapshots, movement, window, cx);
+        }
         let motion = motion.read(cx);
         let heading = t!("UI3-detail.members.online", count = count);
-        let mut rows = div().w_full().min_w_0().flex().flex_col().gap_2().child(
+        let mut rows = div().w_full().min_w_0().flex().flex_col();
+        rows = rows.gap_2().child(
             div()
                 .id("simple-members-count")
                 .test_support()
@@ -347,7 +430,7 @@ impl gpui_kit::RenderOnce for MemberRows {
                     .child(message),
             );
         }
-        for row in &motion.rows {
+        for row in motion.rows.iter() {
             let item = member_row(&row.node, cx);
             let key = SharedString::from(format!("members-{}-{}", self.room, row.node.peer_id));
             let item = if reduced {
@@ -366,7 +449,7 @@ impl gpui_kit::RenderOnce for MemberRows {
                 theme_transition::reposition(key, motion.movement, item)
             });
         }
-        rows
+        rows.into_any_element()
     }
 }
 
@@ -460,6 +543,7 @@ mod tests {
                 .collect();
             MemberRows {
                 room: "test-room".into(),
+                columns: Columns::Simple,
                 nodes,
                 show_join_hint: false,
             }

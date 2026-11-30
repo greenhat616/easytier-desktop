@@ -50,9 +50,24 @@ pub fn stat_card(
     value: SharedString,
     cx: &App,
 ) -> AnyElement {
+    stat_card_with_note(id, label, value, None, cx)
+}
+
+pub(crate) fn stat_card_with_note(
+    id: &'static str,
+    label: SharedString,
+    value: SharedString,
+    note: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let summary = match &note {
+        Some(note) => format!("{label} · {value} · {note}"),
+        None => format!("{label} · {value}"),
+    };
     div()
         .id(id)
         .test_support()
+        .aria_label(summary)
         .min_w(px(140.))
         .flex_1()
         .flex()
@@ -70,5 +85,11 @@ pub fn stat_card(
                 .child(label),
         )
         .child(div().text_size(px(28.)).font_semibold().child(value))
+        .children(note.map(|note| {
+            div()
+                .text_xs()
+                .text_color(theme::text_secondary(cx))
+                .child(note)
+        }))
         .into_any_element()
 }

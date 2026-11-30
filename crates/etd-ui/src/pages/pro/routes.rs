@@ -1,18 +1,21 @@
-//! Management data for the selected network.
-
+//! The selected host's route table. A failed refresh can retain the last routes.
 use super::network::{
     empty_selection, query_error_for, render_management_unavailable, selected_entry,
 };
 use crate::{
     i18n::t,
-    kit::ui::{FluentInfoBar, InfoSeverity},
+    kit::{
+        table::{Column, LiveTable, Presentation, Row, RowStyle},
+        theme_transition::Move,
+        ui::{FluentInfoBar, InfoSeverity},
+    },
     shell::MainView,
 };
-use etd_contract::{QueryKind, v1::Route};
+use etd_contract::QueryKind;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::ActiveTheme as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, component::ActiveTheme as _,
+    div, px,
 };
 
 #[inline(never)]
@@ -25,23 +28,25 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     if !entry.management_available() {
         return render_management_unavailable("page-routes", entry, cx);
     }
-    let theme = cx.theme();
-    let routes: Option<&[Route]> = store
+    let routes = store
         .watched
         .as_ref()
         .filter(|w| w.id == entry.id)
         .and_then(|w| w.routes.as_deref());
-
-    let mut box_el = div()
+    let error = query_error_for(store, &entry.id, QueryKind::Routes);
+    let mut body = div()
         .id("page-routes")
         .test_support()
         .aria_label(t!("UI3-detail.network.routes_page"))
         .flex()
         .flex_col()
         .gap_2();
-
-    if let Some(err) = query_error_for(store, &entry.id, QueryKind::Routes) {
-        box_el = box_el.child(
+    if routes.is_some() && (error.is_some() || !super::overview::current(store)) {
+        body = body.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+    }
+    let failed = error.is_some();
+    if let Some(err) = error {
+        body = body.child(
             FluentInfoBar::new(
                 "routes-query-error",
                 InfoSeverity::Error,
@@ -54,56 +59,108 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             .render(cx),
         );
     }
-
-    match routes {
-        None => {
-            box_el = box_el.child(
+    let Some(routes) = routes.filter(|r| !r.is_empty()) else {
+        let hint = if routes.is_some() {
+            Some(t!("UI3-detail.network.no_routes_reported"))
+        } else if !failed {
+            Some(t!("UI3-detail.network.waiting_for_route_table"))
+        } else {
+            None
+        };
+        return body
+            .children(hint.map(|hint| {
                 div()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("UI3-detail.network.waiting_for_route_table")),
-            );
-        }
-        Some([]) => {
-            box_el = box_el.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("UI3-detail.network.no_routes_reported")),
-            );
-        }
-        Some(list) => {
-            for route in list {
-                let latency_ms = route.path_latency_us as f64 / 1000.0;
-                let summary = t!(
-                    "UI3-detail.network.route_summary",
-                    name = route.hostname,
-                    address = route.ipv4_cidr,
-                    hop = route.next_hop_peer_id,
-                    cost = route.cost,
-                    latency = format!("{latency_ms:.1}"),
-                    proxy = if route.proxy_cidrs.is_empty() {
-                        "—".to_owned()
-                    } else {
-                        route.proxy_cidrs.join(t!("host.list_separator"))
-                    }
-                );
-                box_el = box_el.child(
-                    div()
-                        .id(SharedString::from(format!("route-row-{}", route.peer_id)))
-                        .test_support()
-                        .aria_label(SharedString::from(summary.clone()))
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(crate::theme::card_stroke(cx))
-                        .bg(crate::theme::card_fill(cx))
-                        .text_sm()
-                        .child(summary),
-                );
-            }
-        }
-    }
-
-    box_el.into_any_element()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint)
+            }))
+            .into_any_element();
+    };
+    let columns = [
+        (t!("UI3-detail.data.destination"), 160.),
+        (t!("UI3-detail.data.ipv4"), 140.),
+        (t!("UI3-detail.data.proxy"), 150.),
+        (t!("UI3-detail.data.next_hop"), 110.),
+        (t!("UI3-detail.data.cost"), 76.),
+        (t!("UI3-detail.data.path_latency"), 130.),
+    ]
+    .into_iter()
+    .map(|(label, width)| Column {
+        label: label.into(),
+        width: px(width),
+    })
+    .collect();
+    let mut styles = Vec::with_capacity(routes.len());
+    let rows = routes
+        .iter()
+        .map(|r| {
+            styles.push(RowStyle {
+                accent: false,
+                leaving: None,
+                numeric: vec![
+                    None,
+                    None,
+                    None,
+                    Some(r.next_hop_peer_id.into()),
+                    Some(r.cost.into()),
+                    Some(r.path_latency_us.into()),
+                ],
+            });
+            let destination = if r.hostname.is_empty() {
+                format!("#{}", r.peer_id)
+            } else {
+                format!("{} (#{})", r.hostname, r.peer_id)
+            };
+            let latency = if r.path_latency_us == 0 {
+                "—".into()
+            } else {
+                t!(
+                    "UI3-detail.members.latency",
+                    ms = format!("{:.2}", f64::from(r.path_latency_us) / 1000.)
+                )
+            };
+            (
+                format!("route-row-{}", r.peer_id).into(),
+                Row {
+                    cells: vec![
+                        destination.into(),
+                        if r.ipv4_cidr.is_empty() {
+                            "—".into()
+                        } else {
+                            r.ipv4_cidr.clone().into()
+                        },
+                        if r.proxy_cidrs.is_empty() {
+                            "—".into()
+                        } else {
+                            r.proxy_cidrs.join(t!("host.list_separator")).into()
+                        },
+                        format!("#{}", r.next_hop_peer_id).into(),
+                        r.cost.to_string().into(),
+                        latency.into(),
+                    ],
+                    details: None,
+                },
+            )
+        })
+        .collect();
+    body.child(LiveTable {
+        id: "routes-table",
+        scope: entry.id.0.clone().into(),
+        columns,
+        rows,
+        height: px(routes.len().clamp(1, 10) as f32 * 42.),
+        presentation: Presentation {
+            columns: vec![
+                "destination",
+                "ipv4",
+                "proxy",
+                "next-hop",
+                "cost",
+                "latency",
+            ],
+            rows: styles,
+            movement: Move::reposition(0),
+        },
+    })
+    .into_any_element()
 }

@@ -67,6 +67,7 @@ fn selected_room_sends_join_and_leave_only_while_enabled(cx: &mut TestAppContext
     let mut watch = WatchedInstance::new(room);
     let node = |id, name: &str| Node {
         peer_id: id,
+        ipv4_cidr: format!("10.0.0.{id}/24"),
         hostname: name.into(),
         ..Default::default()
     };

@@ -10,6 +10,14 @@ pub struct NodeDiff {
     pub left: Vec<Node>,
 }
 
+/// The lobby, peer count and presence notifications count the same room peers.
+pub fn other_member_ipv4(node: &Node) -> Option<std::net::Ipv4Addr> {
+    if node.is_self {
+        return None;
+    }
+    node.ipv4_cidr.split('/').next()?.parse().ok()
+}
+
 /// Presence in successive host snapshots. A reconnect, room switch, failed
 /// poll or new kernel epoch starts a fresh baseline.
 pub fn member_changes(previous: &StateStore, current: &StateStore, room: &InstanceId) -> NodeDiff {
@@ -53,7 +61,7 @@ pub fn node_list_diff(previous: Option<&[Node]>, current: Option<&[Node]>) -> No
     fn by_id(nodes: &[Node]) -> BTreeMap<u32, &Node> {
         nodes
             .iter()
-            .filter(|n| !n.is_self)
+            .filter(|n| other_member_ipv4(n).is_some())
             .map(|n| (n.peer_id, n))
             .collect()
     }
@@ -80,9 +88,23 @@ mod tests {
     fn node(peer_id: u32, is_self: bool) -> Node {
         Node {
             peer_id,
+            ipv4_cidr: format!("10.0.0.{peer_id}/24"),
             is_self,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn address_assignment_joins_but_unaddressed_relay_changes_are_silent() {
+        let member = node(2, false);
+        let mut relay = member.clone();
+        relay.ipv4_cidr.clear();
+        let empty = Some(&[][..]);
+        let pending = Some(std::slice::from_ref(&relay));
+        let assigned = Some(std::slice::from_ref(&member));
+        assert_eq!(node_list_diff(empty, pending), NodeDiff::default());
+        assert_eq!(node_list_diff(pending, empty), NodeDiff::default());
+        assert_eq!(node_list_diff(pending, assigned).joined, [member]);
     }
 
     #[test]

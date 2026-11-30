@@ -34,7 +34,7 @@ fn state_detail(store: &StateStore, instance: Option<&InstanceId>) -> String {
             lines.push(status.message.clone());
         }
         if let Some(code) = status.last_exit.as_ref().and_then(|exit| exit.code) {
-            lines.push(t!("simple.exit_code", code = code));
+            lines.push(t!("UI1-ui.exit_code", code = code));
         }
     }
     if let Some(notice) = &entry.notice
@@ -57,13 +57,13 @@ pub(super) fn status(
     let model = view.controller.model.read(cx);
     let plain = |message| Diagnostic::new(message, "");
     let (severity, diagnostic) = match state {
-        SimpleBanner::ChooseHost => (Informational, plain(t!("simple.choose_host"))),
-        SimpleBanner::HostPending => (Informational, plain(t!("simple.host_pending"))),
-        SimpleBanner::HostReconnecting => (Warning, plain(t!("simple.host_reconnecting"))),
+        SimpleBanner::ChooseHost => (Informational, plain(t!("UI1-ui.choose_host"))),
+        SimpleBanner::HostPending => (Informational, plain(t!("UI1-ui.host_pending"))),
+        SimpleBanner::HostReconnecting => (Warning, plain(t!("UI1-ui.host_reconnecting"))),
         SimpleBanner::HostUnverified => (
             Error,
             Diagnostic::new(
-                t!("simple.host_unverified"),
+                t!("UI1-ui.host_unverified"),
                 model.store.unverified_host.as_deref().unwrap_or_default(),
             ),
         ),
@@ -81,46 +81,46 @@ pub(super) fn status(
             };
             (
                 Error,
-                Diagnostic::new(t!("simple.upgrade_required"), detail),
+                Diagnostic::new(t!("UI1-ui.upgrade_required"), detail),
             )
         }
-        SimpleBanner::SessionExited => (Warning, plain(t!("simple.session_exited"))),
+        SimpleBanner::SessionExited => (Warning, plain(t!("UI1-ui.session_exited"))),
         SimpleBanner::LaunchFailed(failure) => {
             let summary = if failure.kind == LaunchFailureKind::ElevationDenied {
-                t!("simple.consent_declined")
+                t!("UI1-ui.consent_declined")
             } else {
                 host::launch_failure(failure)
             };
             (Error, Diagnostic::new(summary, &failure.message))
         }
-        SimpleBanner::HostSelfCheck => (Informational, plain(t!("simple.host_self_check"))),
-        SimpleBanner::HostDiagnostic => (Error, plain(t!("simple.host_diagnostic"))),
-        SimpleBanner::HostShuttingDown => (Warning, plain(t!("simple.host_stopping"))),
-        SimpleBanner::HostSwitchBlocked => (Warning, plain(t!("simple.host_switch_blocked"))),
-        SimpleBanner::UnknownHostPhase => (Warning, plain(t!("simple.unknown_host_state"))),
+        SimpleBanner::HostSelfCheck => (Informational, plain(t!("UI1-ui.host_self_check"))),
+        SimpleBanner::HostDiagnostic => (Error, plain(t!("UI1-ui.host_diagnostic"))),
+        SimpleBanner::HostShuttingDown => (Warning, plain(t!("UI1-ui.host_stopping"))),
+        SimpleBanner::HostSwitchBlocked => (Warning, plain(t!("UI1-ui.host_switch_blocked"))),
+        SimpleBanner::UnknownHostPhase => (Warning, plain(t!("UI1-ui.unknown_host_state"))),
         SimpleBanner::JoinNotApplied(reason) => (
             Warning,
             plain(match reason {
-                SimpleJoinFailure::PrivilegedHostRequired => t!("simple.join_privileged"),
-                SimpleJoinFailure::ActiveSession => t!("simple.join_active_session"),
-                SimpleJoinFailure::HostOrRoleMismatch => t!("simple.join_host_or_role"),
-                SimpleJoinFailure::RoomAlreadyActive => t!("simple.join_room_active"),
+                SimpleJoinFailure::PrivilegedHostRequired => t!("UI1-ui.join_privileged"),
+                SimpleJoinFailure::ActiveSession => t!("UI1-ui.join_active_session"),
+                SimpleJoinFailure::HostOrRoleMismatch => t!("UI1-ui.join_host_or_role"),
+                SimpleJoinFailure::RoomAlreadyActive => t!("UI1-ui.join_room_active"),
             }),
         ),
         SimpleBanner::PermissionDenied => (Error, plain(t!("error.permission_denied"))),
-        SimpleBanner::Starting => (Informational, plain(t!("simple.joining"))),
-        SimpleBanner::ManagementUnavailable => (Informational, plain(t!("simple.members_pending"))),
+        SimpleBanner::Starting => (Informational, plain(t!("UI1-ui.joining"))),
+        SimpleBanner::ManagementUnavailable => (Informational, plain(t!("UI1-ui.members_pending"))),
         SimpleBanner::Stopping | SimpleBanner::Reclaiming => {
-            (Informational, plain(t!("simple.disconnecting")))
+            (Informational, plain(t!("UI2-lobby.disconnecting")))
         }
         SimpleBanner::Backoff {
             next_restart_unix_ms,
         } => {
             let seconds = retry_seconds(*next_restart_unix_ms);
             let summary = if seconds == 0 {
-                t!("simple.retry_pending").to_owned()
+                t!("UI1-ui.retry_pending").to_owned()
             } else {
-                t!("simple.retry_in", seconds = seconds)
+                t!("UI1-ui.retry_in", seconds = seconds)
             };
             (
                 Warning,
@@ -136,11 +136,11 @@ pub(super) fn status(
         | SimpleBanner::Waiting
         | SimpleBanner::UnknownInstance => {
             let (level, summary) = match state {
-                SimpleBanner::GaveUp => (Error, t!("simple.gave_up")),
-                SimpleBanner::Quarantined => (Error, t!("simple.quarantined")),
-                SimpleBanner::CutUnconfirmed => (Warning, t!("simple.unconfirmed")),
-                SimpleBanner::Waiting => (Informational, t!("simple.waiting")),
-                _ => (Warning, t!("simple.unknown_network_state")),
+                SimpleBanner::GaveUp => (Error, t!("UI1-ui.gave_up")),
+                SimpleBanner::Quarantined => (Error, t!("UI1-ui.quarantined")),
+                SimpleBanner::CutUnconfirmed => (Warning, t!("UI1-ui.unconfirmed")),
+                SimpleBanner::Waiting => (Informational, t!("UI1-ui.waiting")),
+                _ => (Warning, t!("UI1-ui.unknown_network_state")),
             };
             (
                 level,
@@ -156,7 +156,7 @@ pub(super) fn status(
             (
                 Warning,
                 Diagnostic {
-                    summary: t!("simple.operation_unconfirmed", reason = diagnostic.summary),
+                    summary: t!("UI1-ui.operation_unconfirmed", reason = diagnostic.summary),
                     details: diagnostic.details,
                 },
             )

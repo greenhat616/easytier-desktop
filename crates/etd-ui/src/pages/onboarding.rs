@@ -22,21 +22,21 @@ pub(crate) fn mode(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             div()
                 .text_2xl()
                 .font_semibold()
-                .child(t!("onboard.welcome")),
+                .child(t!("UI1-ui.onboard.welcome")),
         )
-        .child(div().text_sm().child(t!("onboard.mode_hint")));
+        .child(div().text_sm().child(t!("UI1-ui.onboard.mode_hint")));
     for (id, mode, label, detail) in [
         (
             "onboarding-simple",
             UiMode::Simple,
-            t!("simple.mode"),
-            t!("onboard.simple_detail"),
+            t!("UI2-settings.mode"),
+            t!("UI1-ui.onboard.simple_detail"),
         ),
         (
             "onboarding-pro",
             UiMode::Pro,
-            t!("simple.pro_mode"),
-            t!("onboard.pro_detail"),
+            t!("UI1-ui.pro_mode"),
+            t!("UI1-ui.onboard.pro_detail"),
         ),
     ] {
         let button = action_button(
@@ -63,7 +63,7 @@ pub(crate) fn mode(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     }
     form.child(action_button(
         "onboarding-next",
-        t!("onboard.next"),
+        t!("UI1-ui.onboard.next"),
         BtnStyle::new(ButtonVariant::Primary, Size::Medium).full_width(),
         cx.listener(move |this, _, window, cx| this.controller.select_mode(choice, window, cx)),
     ))
@@ -82,9 +82,9 @@ pub(crate) fn privilege(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
             div()
                 .text_2xl()
                 .font_semibold()
-                .child(t!("onboard.privilege")),
+                .child(t!("UI1-ui.onboard.privilege")),
         )
-        .child(div().text_sm().child(t!("onboard.service_detail")));
+        .child(div().text_sm().child(t!("UI1-ui.onboard.service_detail")));
     if let Some(InstallStatus::Failed(error)) = &m.install_status {
         form = form.child(
             FluentInfoBar::new(
@@ -127,7 +127,7 @@ pub(crate) fn privilege(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
     if !session && m.onboarding_mode == UiMode::Pro {
         form = form.child(action_button(
             "onboarding-pro-without-service",
-            t!("onboard.pro_without_service"),
+            t!("UI1-ui.onboard.pro_without_service"),
             BtnStyle::new(ButtonVariant::Default, Size::Small)
                 .full_width()
                 .disabled(busy),
@@ -136,7 +136,7 @@ pub(crate) fn privilege(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
     }
     form.child(action_button(
         "onboarding-back",
-        t!("simple.back"),
+        t!("UI1-ui.back"),
         BtnStyle::new(ButtonVariant::Ghost, Size::Small).disabled(busy),
         cx.listener(|this, _, w, cx| {
             this.controller.model.update(cx, |m, cx| {

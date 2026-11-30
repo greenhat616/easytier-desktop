@@ -1,7 +1,7 @@
 //! Offscreen captures of the product at its simple-mode window sizes.
 //! Store snapshots drive the real views. The native tray cannot open in this
 //! renderer, so S6 draws the menu received by the fake backend as a Fluent menu.
-use super::{FakeInstaller, FakeTray, connected_store, make_entry};
+use super::harness::{FakeInstaller, FakeTray, connected_store, make_entry};
 use etd_app::{
     AppBridge, Failure, HostLink, LaunchFailure, LaunchFailureKind, Operation, OperationKind,
     OperationStatus, StateStore, SyncState, TrayMenu, WatchedInstance,

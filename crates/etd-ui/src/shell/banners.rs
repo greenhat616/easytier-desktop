@@ -63,7 +63,7 @@ pub fn render_header(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     HostMode::User => t!("host.user_host"),
                     HostMode::Service => t!("host.system_service"),
                     HostMode::ElevatedSession => t!("host.elevated_session"),
-                    _ => t!("network.unspecified"),
+                    _ => t!("UI3-detail.network.unspecified"),
                 }
             ),
             HostLink::LaunchFailed(_) => t!("host.launch_failed").to_owned(),

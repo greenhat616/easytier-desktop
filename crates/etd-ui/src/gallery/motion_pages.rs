@@ -658,7 +658,7 @@ pub(super) fn theme_transitions_page(
         }))
         .child(button(
             "add-delete-delete",
-            t!("network.delete"),
+            t!("UI3-detail.network.delete"),
             cx,
             |this, cx| {
                 if !this.motion.list.is_empty() {

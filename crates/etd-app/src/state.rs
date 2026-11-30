@@ -2,7 +2,7 @@
 //!
 //! [`StateStore`] is the whole read model of the UI: views bind to it and
 //! never talk to the host themselves. It never holds a network secret.
-use crate::pro::telemetry::{LoadState, LogBuffer, ThroughputSeries};
+use crate::pro::telemetry::{LoadState, LogBuffer, SessionExitHistory, ThroughputSeries};
 use crate::{LaunchError, Profile, SessionRefusal};
 use etd_client::CallError;
 use etd_contract::v1::{
@@ -455,6 +455,8 @@ pub struct StateStore {
     /// Complete notice history for the current host session, separate from
     /// the short banner queue. Shared by snapshots; never persisted.
     pub session_notices: Arc<Vec<NoticeEntry>>,
+    /// Recent timestamped instance exits for the current host session.
+    pub session_exits: SessionExitHistory,
     pub operations: Vec<Operation>,
     pub profiles: Vec<Profile>,
     /// Loading or saving the profile library failed.

@@ -1,4 +1,5 @@
 //! Professional navigation, host permissions and confirmation guards.
+use super::telemetry::SessionExitHistory;
 use crate::{
     HostLink, InstanceCondition, InstanceEntry, StateStore, SyncState, ui_prefs::UiPreferences,
 };
@@ -260,6 +261,8 @@ pub struct ProVm {
     pub read_only: Option<ReadOnlyReason>,
     pub host_hint: Option<HostHint>,
     pub cleanup_count: usize,
+    /// Recent exit events for the professional session event list.
+    pub session_exits: SessionExitHistory,
     /// Role, host state and capability allow selection; UI also needs a core.
     pub can_select_core: bool,
     /// Access permission; saving additionally requires a current loaded list.
@@ -462,6 +465,7 @@ impl ProVm {
             read_only,
             host_hint,
             cleanup_count: cleanup_count(store),
+            session_exits: store.session_exits.clone(),
             can_select_core: admin && store.has_capability(capability::ADMIN_CORES),
             can_set_allow_list: admin && access,
             can_purge: admin && store.has_capability(capability::ADMIN_PURGE),

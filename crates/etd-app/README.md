@@ -103,6 +103,9 @@ lines; switching tabs or disconnecting cancels the previous stream and discards
 late results. Log text is excluded from Debug output.
 The event page can show `session_notices` for the current host session,
 independently of the short banner queue.
+The `session_exits` history retains the last 200 timestamped exit events
+in stream order (including repeated exits from one instance); it is also
+available on `ProVm` and excluded from Debug output and persistence.
 
 `LoadCores` and `LoadAllowList` distinguish idle, loading, loaded and failed
 states. The three administration mutations share the ordinary receipt/revision

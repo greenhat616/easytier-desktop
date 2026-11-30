@@ -168,6 +168,7 @@ fn apply_payload(store: &mut StateStore, at_unix_ms: i64, payload: Payload) {
         Payload::ReclaimReport(report) => store.reclaim = report,
         Payload::HostPhase(change) => store.phase = change.phase(),
         Payload::InstanceExited(exited) => {
+            store.session_exits.push(at_unix_ms, exited.clone());
             if let Some(instance) = store
                 .instances
                 .get_mut(&InstanceId(exited.instance_id.clone()))

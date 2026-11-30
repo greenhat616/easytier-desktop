@@ -1,10 +1,14 @@
 //! Bounded, in-memory data for the professional-mode detail and admin pages.
 
 use crate::Failure;
-use etd_contract::{InstanceId, LogLine, v1::TrafficStats};
+use etd_contract::{
+    InstanceId, LogLine,
+    v1::{InstanceExited, TrafficStats},
+};
 use std::{
     collections::VecDeque,
     fmt,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -59,6 +63,49 @@ impl LogBuffer {
         }
         self.lines.push_back(line);
         self.error = None;
+    }
+}
+
+/// Maximum instance exits retained for the current host session.
+pub const SESSION_EXIT_LIMIT: usize = 200;
+
+/// An exit event and its event-stream timestamp, not a snapshot observation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionExitEntry {
+    pub at_unix_ms: i64,
+    pub exited: InstanceExited,
+}
+
+impl fmt::Debug for SessionExitEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionExitEntry").finish_non_exhaustive()
+    }
+}
+
+/// Bounded, in-memory exit history, shared cheaply with view snapshots.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SessionExitHistory(Arc<VecDeque<SessionExitEntry>>);
+
+impl fmt::Debug for SessionExitHistory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionExitHistory")
+            .field("entry_count", &self.0.len())
+            .finish()
+    }
+}
+
+impl SessionExitHistory {
+    /// Accepted exit events in stream order (oldest first).
+    pub fn entries(&self) -> &VecDeque<SessionExitEntry> {
+        &self.0
+    }
+
+    pub(crate) fn push(&mut self, at_unix_ms: i64, exited: InstanceExited) {
+        let entries = Arc::make_mut(&mut self.0);
+        if entries.len() == SESSION_EXIT_LIMIT {
+            entries.pop_front();
+        }
+        entries.push_back(SessionExitEntry { at_unix_ms, exited });
     }
 }
 

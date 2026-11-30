@@ -84,7 +84,9 @@ no "Open log folder" entry in the UI yet.
 | `shell/controller.rs` | `UiController`: applies `WindowAction`s, pumps tray events, runs the exit gate. When GPUI quits without our exit command (logoff or shutdown; on macOS also Quit from the Dock), its quit hook runs the gate with `ExitReason::SessionEnd`, blocking under the gate's deadlines because the process ends right after. |
 | `vm/model.rs` | `UiModel`; detail tabs Nodes / Routes / Traffic are gated on host capabilities. |
 | `pages/editor.rs` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
-| `shell/mod.rs` | `MainView`, sidebar, section switch. |
+| `shell/mod.rs` | Routes first run, the simple lobby and the professional workspace. |
+| `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
+| `shell/controller/simple.rs` | Persists mode and room selection, submits join requests and updates the members subscription and tray. |
 | `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
 | `pages/instances.rs` | Instance list and detail panel (Overview plus capability-gated pages). |
 | `pages/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
@@ -96,6 +98,25 @@ no "Open log folder" entry in the UI yet.
 
 The `#[inline(never)]` helpers returning `AnyElement` are deliberate: unoptimised debug
 builds otherwise overflow the 1 MiB main-thread stack on Windows.
+
+### Simple mode
+
+First run offers Simple and Professional modes. Simple mode opens a 360-pixel-wide lobby.
+The user installs the service or, on a supported Windows account, approves an elevated
+session when connecting. Choosing the session option in onboarding saves that choice.
+
+Joining a room sends the room name, local device name, servers and optional password.
+For a new room the app applies the game preset and requests Running together.
+Editing an existing room preserves fields managed by professional mode. The password
+stays in memory. Settings shows service status and offers language, theme, mode and
+disconnect-on-quit preferences. The elevated session always disconnects on quit.
+
+The lobby and optional 420 × 520 members window display IP, latency and connection
+path. They share a three-second nodes subscription while either members view is open.
+Stopping other networks requires confirming their names and IDs on the current host.
+The simple tray menu shows room status, copies the current IP and disconnects the
+selected room. Closing the main window hides it when a tray is available. Quitting
+uses the exit gate and the saved disconnect preference.
 
 ### Languages and the component gallery
 
@@ -158,7 +179,8 @@ under a unique `.bad` name. A newer file version stays intact.
 cargo nextest run -p etd-ui
 ```
 
-`tests/view_binding.rs` is the single integration test file. It runs the real `MainView`
+The Linux gallery workflow captures simple-mode states in English, Simplified Chinese and
+the expanded pseudo-locale using fake host data. The `view_binding` suite runs the real `MainView`
 and `UiController` in GPUI's headless `TestAppContext`, with a fake tray, fake installer
 and fakes from `etd-testkit`, and covers: live theme switching, instance conditions
 (waiting, gave up, cut unconfirmed), capability-gated pages, that the editor never stores

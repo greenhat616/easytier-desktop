@@ -1,7 +1,9 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+mod simple;
 use crate::i18n::t;
+use etd_app::ui_prefs::UiMode;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
@@ -81,6 +83,10 @@ pub struct UiController {
     window_tray: Rc<RefCell<WindowTray>>,
     tray_driver: Rc<RefCell<TrayDriver<BoxedTray>>>,
     active_window: Rc<RefCell<Option<(u64, AnyWindowHandle)>>>,
+    members_window: Rc<RefCell<Option<AnyWindowHandle>>>,
+    member_close_subscription: Rc<RefCell<Option<gpui_kit::Subscription>>>,
+    watched_members: Rc<RefCell<Option<InstanceId>>>,
+    shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
     exit_gate: ExitGate,
     exit_hook: ExitHook,
 }
@@ -119,7 +125,17 @@ impl UiController {
         exit_hook: ExitHook,
         cx: &mut App,
     ) -> Result<Self> {
-        let model = cx.new(|_| UiModel::new(is_elevated));
+        let mut ui = UiModel::new(is_elevated);
+        if let Some(prefs) = crate::theme::desktop_preferences(cx) {
+            ui.mode = prefs.mode;
+            ui.language = prefs.language;
+            ui.simple_instance = prefs.simple_instance.map(|id| InstanceId(id.to_string()));
+            ui.pick_on_entry = ui.simple_instance.is_none();
+            ui.disconnect_on_exit = prefs.disconnect_on_exit;
+            ui.service_installed =
+                crate::composition::installed_service_binary().is_some_and(|p| p.is_file());
+        }
+        let model = cx.new(|_| ui);
 
         let (window_tray, initial_action) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
@@ -144,6 +160,10 @@ impl UiController {
             window_tray: Rc::new(RefCell::new(window_tray)),
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
+            members_window: Default::default(),
+            member_close_subscription: Default::default(),
+            watched_members: Default::default(),
+            shown_menu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         };
@@ -187,7 +207,13 @@ impl UiController {
         .detach();
 
         // Kick off auto-connect probe against installed service or running user host.
-        controller.send_command(UserCommand::AutoConnect);
+        let m = controller.model.read(cx);
+        if m.mode == Some(UiMode::Pro) {
+            controller.send_command(UserCommand::AutoConnect);
+        } else if m.mode == Some(UiMode::Simple) {
+            controller.connect_if_idle(cx);
+        }
+        controller.sync_simple(cx);
 
         Ok(controller)
     }
@@ -226,6 +252,10 @@ impl UiController {
             window_tray: Rc::new(RefCell::new(window_tray)),
             tray_driver: Rc::new(RefCell::new(tray_driver)),
             active_window: Rc::new(RefCell::new(None)),
+            members_window: Default::default(),
+            member_close_subscription: Default::default(),
+            watched_members: Default::default(),
+            shown_menu: Default::default(),
             exit_gate: ExitGate::new(ExitDeadlines::default()),
             exit_hook,
         }
@@ -248,11 +278,14 @@ impl UiController {
         });
 
         let new_selected = self.model.read(cx).selected_instance.clone();
-        if new_selected != previous_selected {
+        if self.model.read(cx).mode == Some(UiMode::Pro) && new_selected != previous_selected {
             self.send_command(UserCommand::Watch(new_selected));
         }
 
-        if let Some(summary) = maybe_summary {
+        self.sync_simple(cx);
+        if let Some(summary) =
+            maybe_summary.filter(|_| self.model.read(cx).mode != Some(UiMode::Simple))
+        {
             let lost = self.tray_driver.borrow_mut().show(&summary);
             if let Some(input) = lost {
                 self.handle_window_input(input, cx);
@@ -264,6 +297,11 @@ impl UiController {
     pub fn poll_tray(&self, cx: &mut App) {
         let inputs = self.tray_driver.borrow_mut().poll();
         for input in inputs {
+            if let WindowInput::Tray(etd_app::TrayEvent::Menu(id)) = &input
+                && self.handle_simple_tray(id, cx)
+            {
+                continue;
+            }
             self.handle_window_input(input, cx);
         }
     }
@@ -271,6 +309,7 @@ impl UiController {
     pub fn select_section(&self, section: Section, cx: &mut App) {
         self.model.update(cx, |m, cx| {
             m.active_section = section;
+            m.simple_settings = false;
             cx.notify();
         });
     }
@@ -327,15 +366,7 @@ impl UiController {
     /// once. Choosing the session form connects, which shows the one UAC
     /// prompt; nothing prompts later without a Connect.
     pub fn choose_host(&self, choice: HostChoice, cx: &mut App) {
-        if let Some(file) = self.choice_file.borrow().as_ref()
-            && let Err(error) = file.save(choice)
-        {
-            tracing::warn!(%error, "could not save the host choice");
-        }
-        self.model.update(cx, |m, cx| {
-            m.host_choice = Some(choice);
-            cx.notify();
-        });
+        self.remember_host(choice, cx);
         match choice {
             HostChoice::Service => self.request_service_install(cx),
             HostChoice::ElevatedSession => {
@@ -408,10 +439,22 @@ impl UiController {
             cx.update(|cx| match result {
                 Ok(()) => {
                     ctrl.model.update(cx, |m, cx| {
+                        m.service_installed = true;
                         m.install_status = Some(InstallStatus::Succeeded);
                         cx.notify();
                     });
-                    ctrl.send_command(UserCommand::Connect(HostMode::Service));
+                    if ctrl.model.read(cx).choosing_privilege {
+                        ctrl.remember_host(HostChoice::Service, cx);
+                        ctrl.finish_mode(cx);
+                        ctrl.sync_simple(cx);
+                        if let Some((_, h)) = *ctrl.active_window.borrow() {
+                            let _ = h.update(cx, |_, window, cx| ctrl.resize_for_mode(window, cx));
+                        }
+                    } else if ctrl.model.read(cx).mode == Some(UiMode::Simple) {
+                        ctrl.connect_if_idle(cx);
+                    } else {
+                        ctrl.send_command(UserCommand::Connect(HostMode::Service));
+                    }
                 }
                 Err(message) => {
                     ctrl.model.update(cx, |m, cx| {
@@ -441,11 +484,20 @@ impl UiController {
                 cx.notify();
             });
         }
-        let action = self.window_tray.borrow_mut().handle(input);
+        let action = self.next_window_action(input, cx);
         if let Some(action) = action
             && let Err(error) = self.perform_window_action(action, cx)
         {
             tracing::warn!(?action, %error, "window action failed");
+        }
+        self.sync_members(cx);
+        action
+    }
+
+    fn next_window_action(&self, input: WindowInput, cx: &mut App) -> Option<WindowAction> {
+        let action = self.window_tray.borrow_mut().handle(input);
+        if matches!(action, Some(WindowAction::BeginExit(_))) {
+            self.prepare_simple_exit(cx);
         }
         action
     }
@@ -522,7 +574,11 @@ impl UiController {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1080.), px(720.)),
+                if self.model.read(cx).mode == Some(UiMode::Pro) {
+                    size(px(1080.), px(720.))
+                } else {
+                    size(px(360.), px(620.))
+                },
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -565,6 +621,7 @@ impl UiController {
                             .is_some_and(|(active_gen, _)| active_gen == closed_gen);
                         if is_this {
                             *close_ctrl.active_window.borrow_mut() = None;
+                            close_ctrl.sync_members(cx);
                         }
                         true
                     }
@@ -611,11 +668,7 @@ impl UiController {
         if self.exit_gate.is_triggered() {
             return;
         }
-        // Only marks the state table as exiting: the gate cannot wait for a task.
-        let _ = self
-            .window_tray
-            .borrow_mut()
-            .handle(WindowInput::ExitRequested(ExitReason::SessionEnd));
+        self.next_window_action(WindowInput::ExitRequested(ExitReason::SessionEnd), cx);
         let mut steps = OptionalRuntime(self.runtime.borrow_mut().take());
         let tray_driver = self.tray_driver.clone();
         let gate = self.exit_gate.clone();

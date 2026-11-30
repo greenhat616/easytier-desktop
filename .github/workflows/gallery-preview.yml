@@ -3,7 +3,7 @@ name: Fluent gallery preview
 on:
   workflow_dispatch:
   push:
-    branches: ['wbs/FL*']
+    branches: ['wbs/FL*', 'wbs/UI1-ui']
 
 permissions:
   contents: read
@@ -42,6 +42,10 @@ jobs:
         run: |
           cargo test --locked -p etd-ui --lib gallery::tests::capture_gallery_screenshots -- --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding capture_product_layout_screenshots -- --ignored --nocapture
+          cargo test --locked -p etd-ui --test view_binding simple_gallery::capture_simple_screenshots -- --exact --ignored --nocapture
+          for locale in en zh-CN pseudo; do
+            test -s "$GALLERY_SCREENSHOT_DIR/simple-$locale-s1-connected.png"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: fluent-gallery

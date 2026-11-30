@@ -61,7 +61,7 @@ pub fn render_instances_workspace(view: &MainView, cx: &mut Context<MainView>) -
 fn render_instance_list(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let border = cx.theme().border;
     let muted_fg = cx.theme().muted_foreground;
-    let (instances, unapplied_profiles, selected_id) = {
+    let (instances, unapplied_profiles, selected_id, simple_id) = {
         let model = view.controller.model.read(cx);
         let store = &model.store;
         let instances: Vec<_> = store.instances.values().cloned().collect();
@@ -75,6 +75,7 @@ fn render_instance_list(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
             instances,
             unapplied_profiles,
             model.selected_instance.clone(),
+            model.simple_instance.clone(),
         )
     };
 
@@ -97,7 +98,12 @@ fn render_instance_list(view: &MainView, cx: &mut Context<MainView>) -> AnyEleme
     } else {
         for entry in &instances {
             let is_selected = selected_id.as_ref() == Some(&entry.id);
-            children.push(render_instance_card(entry, is_selected, cx));
+            children.push(render_instance_card(
+                entry,
+                is_selected,
+                simple_id.as_ref() == Some(&entry.id),
+                cx,
+            ));
         }
     }
 
@@ -202,6 +208,7 @@ fn render_profile_row(profile: &Profile, cx: &mut Context<MainView>) -> AnyEleme
 fn render_instance_card(
     entry: &InstanceEntry,
     is_selected: bool,
+    is_simple: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let (card_bg, card_border) = crate::kit::ui::list_selection_surface(is_selected, cx);
@@ -288,6 +295,9 @@ fn render_instance_card(
                 .child(badge),
         );
 
+    if is_simple {
+        card = card.child(div().text_xs().child(t!("simple.mode")));
+    }
     if let Some(detail) = render_card_status_detail(entry, cx) {
         card = card.child(detail);
     }

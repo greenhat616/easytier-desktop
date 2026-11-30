@@ -1,0 +1,393 @@
+//! The single-room lobby. The app view model owns state and allowed actions,
+//! while this view owns editing, disclosure and translations.
+#[path = "banner.rs"]
+mod banner;
+#[path = "form.rs"]
+mod form;
+
+pub(crate) use form::RoomForm;
+
+use std::time::Duration;
+
+use etd_app::{
+    UserCommand,
+    simple::{
+        SimpleView,
+        vm::{SimpleAction, SimpleBanner, SimplePhase, SimpleVm},
+    },
+};
+use etd_contract::{Desired, HostMode};
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    div, px,
+};
+
+use crate::{
+    i18n::t,
+    kit::{
+        connected::{ConnectedConfig, connected, prepare},
+        theme_transition::{Arrival, arrive},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, progress_ring},
+    },
+    shell::MainView,
+};
+
+const ROOM_TITLE: &str = "simple-room-title";
+
+#[inline(never)]
+pub(crate) fn render(
+    view: &mut MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let model = view.controller.model.read(cx);
+    let vm = model.simple_vm();
+    let instance = model.simple_instance.clone();
+    let spec = instance
+        .as_ref()
+        .and_then(|id| model.store.instance(id))
+        .and_then(|entry| entry.desired.as_ref()?.spec.as_ref());
+    let has_secret = spec.is_some_and(|spec| spec.network_secret_set);
+    let fields = spec.map(SimpleView::from_spec);
+    view.simple_form.sync(instance, fields, window, cx);
+    let connected_now = vm.phase == SimplePhase::Connected;
+    if connected_now && !view.simple_form.was_connected {
+        view.simple_form.clear_password(window, cx);
+        prepare(ROOM_TITLE, ConnectedConfig::Direct, cx);
+    }
+    view.simple_form.was_connected = connected_now;
+    let mut body = div()
+        .id("simple-lobby")
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_3();
+    if let Some(state) = vm.banner.as_ref() {
+        body = body.child(banner::status(state, view, cx));
+    }
+    // A single outstanding timer updates the retry countdown only while a
+    // backoff banner is actually rendered. Closing the window ends the task.
+    if matches!(vm.banner, Some(SimpleBanner::Backoff { next_restart_unix_ms }) if banner::retry_seconds(next_restart_unix_ms) > 0)
+        && !view.simple_form.timer_pending
+    {
+        view.simple_form.timer_pending = true;
+        let entity = cx.entity().downgrade();
+        let timer = cx.background_executor().timer(Duration::from_secs(1));
+        window
+            .spawn(cx, async move |cx| {
+                timer.await;
+                entity
+                    .update(cx, |view, cx| {
+                        view.simple_form.timer_pending = false;
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .detach();
+    }
+    body = body
+        .children(banner::maintenance(view, cx))
+        .children(banner::notice(view, cx));
+    if !vm.other_running.is_empty() || view.simple_form.stop_plan.is_some() {
+        body = body.child(other_networks(view, &vm, cx));
+    }
+    if vm.advanced_settings != 0 {
+        body = body.child(
+            FluentInfoBar::new(
+                "simple-advanced",
+                InfoSeverity::Informational,
+                t!("simple.advanced", count = vm.advanced_settings),
+            )
+            .status()
+            .render(cx),
+        );
+    }
+    if let Some(error) = &view.simple_form.error {
+        body = body.child(
+            FluentInfoBar::new("simple-validation", InfoSeverity::Error, error.message())
+                .render(cx),
+        );
+    }
+    let show_form = !connected_now
+        && (vm.room_name.is_none()
+            || matches!(vm.action, SimpleAction::Connect)
+            || vm.phase == SimplePhase::Lobby);
+    let entered_name = view.simple_form.room.read(cx).value();
+    let title = if vm.phase == SimplePhase::Connecting {
+        vm.room_name
+            .as_deref()
+            .or_else(|| (!entered_name.trim().is_empty()).then_some(entered_name.trim()))
+    } else {
+        vm.room_name.as_deref().filter(|_| !show_form)
+    }
+    .unwrap_or_else(|| t!("simple.join_room"))
+    .to_owned();
+    let heading = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(room_title(title))
+        .children((vm.phase == SimplePhase::Connecting).then(|| {
+            if cx.reduce_motion() {
+                div()
+                    .id("simple-connecting-ring")
+                    .test_support()
+                    .role(gpui_kit::Role::ProgressIndicator)
+                    .aria_label(t!("host.connecting"))
+                    .size(px(20.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(cx.theme().primary)
+                    .into_any_element()
+            } else {
+                progress_ring(
+                    "simple-connecting-ring",
+                    t!("host.connecting"),
+                    Size::Medium,
+                )
+            }
+        }));
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .flex_shrink_0()
+        .child(entrance(
+            "simple-heading-entrance",
+            0,
+            heading.into_any_element(),
+        ));
+    if show_form {
+        content = content.child(entrance(
+            "simple-fields-entrance",
+            1,
+            form::fields(view, vm.action != SimpleAction::Connect, has_secret, cx),
+        ));
+    } else if connected_now {
+        content = content.child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("simple.connected")),
+        );
+    }
+    content = content.child(entrance(
+        "simple-action-entrance",
+        2,
+        primary(&vm, view, cx),
+    ));
+    if show_form {
+        content = content.child(entrance(
+            "simple-identity-entrance",
+            3,
+            form::identity(&view.simple_form, vm.action != SimpleAction::Connect, cx),
+        ));
+    }
+    if connected_now {
+        content = content
+            .child(action_button(
+                "simple-open-members",
+                t!("simple.pop_members"),
+                BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
+                cx.listener(|view, _, _, cx| view.controller.open_members(cx)),
+            ))
+            .child(super::members::list(&view.controller.model, cx));
+    }
+    if matches!(vm.banner, Some(SimpleBanner::HostReconnecting)) {
+        content = content.opacity(0.65);
+    }
+    body.child(content).into_any_element()
+}
+
+fn entrance(id: &'static str, order: usize, content: AnyElement) -> AnyElement {
+    arrive(
+        id,
+        Arrival::Entrance {
+            order,
+            stagger: true,
+        },
+        content,
+    )
+}
+
+fn room_title(label: String) -> AnyElement {
+    div()
+        .h(px(36.))
+        .flex_1()
+        .min_w_0()
+        .child(connected(ROOM_TITLE, move |_, _| {
+            div()
+                .flex()
+                .size_full()
+                .items_center()
+                .text_lg()
+                .font_semibold()
+                .child(label.clone())
+                .into_any_element()
+        }))
+        .into_any_element()
+}
+
+#[inline(never)]
+fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let model = view.controller.model.read(cx);
+    let id = model.simple_instance.clone();
+    let host = model.simple_host();
+    let action = vm.action.clone();
+    let label = match &action {
+        SimpleAction::Connect
+            if matches!(
+                vm.banner,
+                Some(SimpleBanner::LaunchFailed(_) | SimpleBanner::SessionExited)
+            ) =>
+        {
+            t!("host.retry")
+        }
+        SimpleAction::Connect => t!("simple.connect"),
+        SimpleAction::Disconnect => t!("simple.disconnect"),
+        SimpleAction::RetryStart | SimpleAction::RetryOperation(_) => t!("host.retry"),
+        SimpleAction::RetryReclaim => t!("operation.retry_reclaim"),
+        SimpleAction::RetryConfirmStop => t!("network.retry_confirm"),
+        SimpleAction::None => match vm.phase {
+            SimplePhase::Connecting => t!("host.connecting"),
+            SimplePhase::Disconnecting => t!("simple.disconnecting"),
+            SimplePhase::Connected => t!("simple.disconnect"),
+            _ => t!("simple.connect"),
+        },
+    };
+    let mut style = BtnStyle::new(ButtonVariant::Primary, Size::Medium)
+        .full_width()
+        .disabled(action == SimpleAction::None);
+    if action == SimpleAction::Connect
+        && host == Some(HostMode::ElevatedSession)
+        && !model
+            .store
+            .negotiated
+            .as_ref()
+            .is_some_and(|n| n.host_mode == HostMode::ElevatedSession)
+    {
+        style = style.icon("fluent/shield.svg");
+    }
+    action_button(
+        "simple-primary",
+        label,
+        style,
+        cx.listener(move |view, _, _, cx| {
+            // A snapshot can change between a paint and the activation event.
+            let model = view.controller.model.read(cx);
+            if model.simple_instance != id || model.simple_vm().action != action {
+                return;
+            }
+            if action == SimpleAction::Connect {
+                if model.needs_service_selection() {
+                    // Recover the service snapshot before allocating a room.
+                    view.controller
+                        .send_command(UserCommand::Connect(HostMode::Service));
+                    return;
+                }
+                if let Some((fields, password)) = view.simple_form.submit(cx) {
+                    view.controller.simple_join(fields, password, cx);
+                    // The first join allocates its instance here. This is the same
+                    // room, even if UAC is declined before any Apply took place.
+                    view.simple_form.selected =
+                        view.controller.model.read(cx).simple_instance.clone();
+                }
+                cx.notify();
+                return;
+            }
+            if let SimpleAction::RetryOperation(request) = &action {
+                view.controller
+                    .send_command(UserCommand::RetryOperation(request.clone()));
+                return;
+            }
+            let Some(instance) = id.clone() else { return };
+            let command = match action {
+                SimpleAction::Disconnect => UserCommand::SetDesired {
+                    instance,
+                    desired: Desired::Stopped,
+                },
+                SimpleAction::RetryStart => UserCommand::RetryStart(instance),
+                SimpleAction::RetryReclaim => UserCommand::RetryReclaim(instance),
+                SimpleAction::RetryConfirmStop => UserCommand::RetryConfirmStop(instance),
+                _ => return,
+            };
+            view.controller.send_command(command);
+        }),
+    )
+}
+
+fn other_networks(view: &MainView, vm: &SimpleVm, cx: &mut Context<MainView>) -> AnyElement {
+    if let Some(plan) = &view.simple_form.stop_plan {
+        let store = &view.controller.model.read(cx).store;
+        let networks = plan
+            .ids()
+            .iter()
+            .map(
+                |id| match store.instance(id).map(|entry| entry.display_name()) {
+                    Some(name) if !name.is_empty() && name != id.as_str() => {
+                        format!("{name} ({})", id.as_str())
+                    }
+                    _ => id.as_str().to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cancel = action_button(
+            "simple-stop-cancel",
+            t!("editor.cancel"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small),
+            cx.listener(|view, _, _, cx| {
+                view.simple_form.stop_plan = None;
+                cx.notify();
+            }),
+        );
+        let confirm = action_button(
+            "simple-stop-confirm",
+            t!("simple.stop_all"),
+            BtnStyle::new(ButtonVariant::Primary, Size::Small),
+            cx.listener(|view, _, _, cx| {
+                if let Some(plan) = view.simple_form.stop_plan.take() {
+                    view.controller
+                        .send_command(UserCommand::StopOtherNetworks(plan));
+                }
+                cx.notify();
+            }),
+        );
+        return FluentInfoBar::new(
+            "simple-stop-plan",
+            InfoSeverity::Warning,
+            t!("simple.stop_confirm", networks = networks),
+        )
+        .actions([cancel, confirm])
+        .render(cx);
+    }
+    let count = vm.other_running.len();
+    let stop = action_button(
+        "simple-stop-others",
+        t!("simple.stop_all"),
+        BtnStyle::new(ButtonVariant::Default, Size::Small)
+            .outline()
+            .disabled(!vm.can_stop_other_networks),
+        cx.listener(|view, _, _, cx| {
+            let model = view.controller.model.read(cx);
+            view.simple_form.stop_plan = etd_app::simple::vm::confirm_stop_other_networks(
+                &model.store,
+                model.simple_instance.as_ref(),
+            );
+            cx.notify();
+        }),
+    );
+    FluentInfoBar::new(
+        "simple-other-networks",
+        InfoSeverity::Informational,
+        t!("simple.others", count = count),
+    )
+    .actions([stop])
+    .status()
+    .render(cx)
+}

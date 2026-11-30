@@ -5,8 +5,8 @@ mod common;
 use common::*;
 use etd_app::reducer::{Reduced, apply_connection, apply_event, apply_snapshot};
 use etd_app::window_tray::{
-    ExitReason, TrayDriver, TraySummary, Visibility, WindowAction, WindowInput, WindowTray,
-    tray_menu, tray_summary,
+    ExitReason, TrayCounts, TrayDriver, TraySummary, Visibility, WindowAction, WindowInput,
+    WindowTray, tray_counts, tray_menu, tray_summary,
 };
 use etd_app::{
     StateStore, SyncState, TrayBackend, TrayError, TrayEvent, TrayIndicator, TrayMenu, menu_id,
@@ -204,7 +204,7 @@ fn connected() -> ConnectionState {
     }))
 }
 
-fn indicator_for(states: &[InstanceState]) -> TrayIndicator {
+fn store_for(states: &[InstanceState]) -> StateStore {
     let mut store = StateStore::default();
     apply_connection(&mut store, connected());
     let views = states
@@ -213,7 +213,33 @@ fn indicator_for(states: &[InstanceState]) -> TrayIndicator {
         .map(|(n, state)| view(n as u32, Desired::Running, *state))
         .collect();
     apply_snapshot(&mut store, snapshot(1, 0, views));
-    tray_summary(&store).unwrap().indicator
+    store
+}
+
+fn indicator_for(states: &[InstanceState]) -> TrayIndicator {
+    tray_summary(&store_for(states)).unwrap().indicator
+}
+
+#[test]
+fn structured_counts_match_the_fallback_summary() {
+    use InstanceState::*;
+    let mut store = store_for(&[
+        ReadyBasic, ReadyFull, Starting, GaveUp, Backoff, Waiting, Stopped,
+    ]);
+    store.reclaim.candidates.push(Default::default());
+    store.reclaim.conflicts.push(Default::default());
+    let counts = tray_counts(&store).unwrap();
+    assert_eq!(
+        counts,
+        TrayCounts {
+            running: 2,
+            connecting: 1,
+            failed: 1,
+            attention: 4
+        }
+    );
+    assert_eq!(counts.indicator(), tray_summary(&store).unwrap().indicator);
+    assert_eq!(tray_counts(&StateStore::default()), None);
 }
 
 #[test]
@@ -221,6 +247,15 @@ fn the_indicator_shows_the_worst_instance() {
     use InstanceState::*;
     assert_eq!(indicator_for(&[]), TrayIndicator::Idle);
     assert_eq!(indicator_for(&[Stopped]), TrayIndicator::Idle);
+    assert_eq!(indicator_for(&[Starting]), TrayIndicator::Connecting);
+    assert_eq!(
+        indicator_for(&[ReadyFull, Starting]),
+        TrayIndicator::Connecting
+    );
+    assert_eq!(
+        indicator_for(&[Starting, Quarantined]),
+        TrayIndicator::Error
+    );
     assert_eq!(indicator_for(&[ReadyBasic]), TrayIndicator::Connected);
     assert_eq!(
         indicator_for(&[ReadyFull, CutUnconfirmed]),

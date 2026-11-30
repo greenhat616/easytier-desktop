@@ -253,6 +253,7 @@ impl UiController {
 
     fn service_removed(&self, cx: &mut App) {
         self.cancel_startup_reconnect();
+        self.leave_room_ui(cx);
         let session = self.model.read(cx).session_form_available();
         let choice = session.then_some(HostChoice::ElevatedSession);
         let choice_error = self.choice_file.borrow().as_ref().and_then(|file| {
@@ -265,6 +266,7 @@ impl UiController {
         crate::theme::update_preferences(
             |p| {
                 p.simple_instance = None;
+                p.simple_owned_instance = None;
                 p.reconnect_at_boot = false;
                 if !session {
                     p.mode = None;

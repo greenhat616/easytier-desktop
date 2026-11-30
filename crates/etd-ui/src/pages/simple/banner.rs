@@ -104,6 +104,7 @@ pub(super) fn status(
                 SimpleJoinFailure::PrivilegedHostRequired => t!("UI1-ui.join_privileged"),
                 SimpleJoinFailure::ActiveSession => t!("UI1-ui.join_active_session"),
                 SimpleJoinFailure::HostOrRoleMismatch => t!("UI1-ui.join_host_or_role"),
+                SimpleJoinFailure::RoomIdentityChanged => t!("UI2-lobby.join_identity_changed"),
                 SimpleJoinFailure::RoomAlreadyActive => t!("UI1-ui.join_room_active"),
             }),
         ),

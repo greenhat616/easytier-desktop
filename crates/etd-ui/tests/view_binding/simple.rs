@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-fn harness(cx: &mut TestAppContext) -> TestHarness {
+pub(super) fn harness(cx: &mut TestAppContext) -> TestHarness {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let harness = TestHarness::new(cx, Box::new(tray), installer, false);

@@ -69,6 +69,9 @@ pub struct UiModel {
     pub simple_settings: bool,
     pub settings_page: SettingsPage,
     pub(crate) settings_returning: bool,
+    /// Verified connected room names, newest first.
+    pub recent_rooms: Vec<String>,
+    pub first_connect_tip: bool,
     pub simple_instance: Option<InstanceId>,
     /// First consecutive successful members sample with no other peers, shared by both views.
     pub(crate) empty_members_since: Option<(InstanceId, std::time::Instant)>,
@@ -114,6 +117,8 @@ impl UiModel {
             simple_settings: false,
             settings_page: SettingsPage::Root,
             settings_returning: false,
+            recent_rooms: Vec::new(),
+            first_connect_tip: false,
             simple_instance: None,
             empty_members_since: None,
             pick_on_entry: true,

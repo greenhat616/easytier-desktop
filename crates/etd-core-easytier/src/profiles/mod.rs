@@ -6,7 +6,7 @@
 //! that matches no profile runs lifecycle-only on a user host and is refused
 //! on a privileged one.
 use etd_contract::capability;
-use etd_core_api::{AdapterProfile, CoreDescriptor};
+use etd_core_api::{AdapterProfile, CoreDescriptor, Privilege};
 
 /// What this crate knows about one kernel build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +115,15 @@ pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str]
     ]
 }
 
+/// Privilege-aware entry for the driver. Today's verified rows are all
+/// kernel-local; neither privilege gets any of the proof-gated rows.
+pub(crate) fn config_capabilities_for_privilege(
+    profile: Option<&Profile>,
+    _privilege: Privilege,
+) -> &'static [&'static str] {
+    config_capabilities(profile)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +171,25 @@ mod tests {
             assert_eq!(by_id(profile.id), Some(profile));
         }
         assert!(by_id("9.9.9-0000000").is_none());
+    }
+
+    #[test]
+    fn driver_advertises_current_profile_rows_for_both_privileges() {
+        use etd_core_api::CoreDriver;
+        for descriptor in [
+            core("2.7.1", "c97f36b"),
+            core("2.7.1", "0d9c52b1"),
+            core("2.7.1", "0123456"),
+        ] {
+            for privilege in [Privilege::System, Privilege::User] {
+                assert_eq!(
+                    crate::EasyTierDriver
+                        .config_capabilities(&descriptor, privilege)
+                        .as_slice(),
+                    config_capabilities(find(&descriptor))
+                );
+            }
+        }
     }
 
     #[test]

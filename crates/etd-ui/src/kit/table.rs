@@ -179,6 +179,9 @@ impl Render for DataTable {
         let mut header = div()
             .id((gpui_kit::ElementId::from(id), "header"))
             .role(Role::Row)
+            .text_color(theme::text_secondary(cx))
+            .border_b_1()
+            .border_color(theme::card_stroke(cx))
             .flex()
             .flex_row();
         for (ix, col) in self.columns.iter().enumerate() {

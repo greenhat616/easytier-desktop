@@ -2231,7 +2231,6 @@ pub(super) fn kit_page(
     window: &Window,
     cx: &mut Context<Gallery>,
 ) -> Vec<AnyElement> {
-    let mut body = Vec::new();
     let content = match page {
         Specimen::Index => {
             return Specimen::PAGES
@@ -2395,7 +2394,5 @@ pub(super) fn kit_page(
             ))
             .into_any_element(),
     };
-    body.push(specimen_link("kit-back", Specimen::Index, cx));
-    body.push(content);
-    body
+    vec![content]
 }

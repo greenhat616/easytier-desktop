@@ -1,109 +1,86 @@
+//! S4 settings overview; leaf pages own the controls of each group.
+use super::{settings_appearance, settings_connection, settings_identity, settings_service};
 use crate::{
     i18n::t,
-    kit::{
-        controls::fluent_radio_group,
-        ui::{BtnStyle, action_button, settings_switch, theme_menu},
-    },
+    kit::ui::{FluentInfoBar, InfoSeverity},
+    model::SettingsPage,
     shell::MainView,
 };
-use etd_app::ui_prefs::{LanguagePreference, UiMode};
-use etd_contract::HostMode;
+use etd_app::ui_prefs::UiMode;
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement as _, Styled as _,
-    component::{Size, StyledExt as _, button::ButtonVariant},
+    component::{ActiveTheme as _, StyledExt as _},
     div,
 };
 
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let m = view.controller.model.read(cx);
-    let lang = m.language;
-    let service = if m
-        .store
-        .negotiated
-        .as_ref()
-        .is_some_and(|n| n.host_mode == HostMode::Service)
-        && m.store.link == etd_app::HostLink::Connected
-    {
-        t!("UI2-settings.service_running")
-    } else if m.service_installed {
-        t!("UI2-settings.service_installed")
-    } else {
-        t!("UI2-settings.service_absent")
-    };
-    let langs = [
-        LanguagePreference::FollowSystem,
-        LanguagePreference::ZhCn,
-        LanguagePreference::En,
-    ];
-    let group = fluent_radio_group(
-        "simple-language",
-        t!("UI2-settings.language"),
-        &[
-            t!("theme.follow_system"),
-            t!("UI2-settings.chinese"),
-            t!("UI2-settings.english"),
-        ],
-        langs.iter().position(|l| *l == lang).unwrap_or(0),
-        false,
-        cx.listener(move |this, index, _, cx| this.controller.language(langs[*index], cx)),
-        cx,
-    );
-    let (id, label, target) = if m.mode == Some(UiMode::Pro) {
-        (
-            "pro-simple-mode",
-            t!("UI2-settings.switch_simple"),
-            UiMode::Simple,
-        )
-    } else {
-        (
-            "simple-switch-pro",
-            t!("UI2-settings.switch_pro"),
-            UiMode::Pro,
-        )
-    };
-    let mode = action_button(
-        id,
-        label,
-        BtnStyle::new(ButtonVariant::Default, Size::Medium).full_width(),
-        cx.listener(move |this, _, w, cx| {
-            this.simple_form.clear_password(w, cx);
-            this.editor.clear_secret(w, cx);
-            this.controller.select_mode(target, w, cx);
-        }),
-    );
+pub(super) fn title(page: SettingsPage) -> &'static str {
+    match page {
+        SettingsPage::Root => t!("UI2-settings.settings"),
+        SettingsPage::Name => t!("UI2-settings.my_name"),
+        SettingsPage::Servers => t!("UI2-settings.servers"),
+        SettingsPage::Service => t!("host.system_service"),
+        SettingsPage::Cleanup => t!("UI2-settings.cleanup"),
+    }
+}
+
+pub(super) fn group(title: &'static str, content: AnyElement, cx: &gpui_kit::App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_4()
-        .child(mode)
-        .children((m.mode == Some(UiMode::Simple)).then(|| {
-            let required = m.session_disconnect_required();
-            settings_switch(
-                "simple-disconnect-on-exit",
-                t!("UI2-settings.disconnect_on_exit"),
-                required || m.disconnect_on_exit,
-                required,
-                cx.listener(|this, checked: &bool, _, cx| {
-                    if this.controller.model.read(cx).session_disconnect_required() {
-                        return;
-                    }
-                    crate::theme::update_preferences(|p| p.disconnect_on_exit = *checked, cx);
-                    this.controller.model.update(cx, |m, cx| {
-                        m.disconnect_on_exit = *checked;
-                        cx.notify();
-                    });
-                }),
-            )
-        }))
-        .child(group)
-        .child(theme_menu(cx))
+        .gap_1()
         .child(
             div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().font_semibold().child(t!("host.system_service")))
-                .child(service),
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
         )
+        .child(content)
         .into_any_element()
+}
+
+#[inline(never)]
+pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let simple = view.controller.model.read(cx).mode == Some(UiMode::Simple);
+    let error = view
+        .controller
+        .model
+        .read(cx)
+        .settings_platform_error
+        .clone();
+    let mut body = div().flex().flex_col().gap_3();
+    if let Some(error) = error {
+        body = body.child(
+            FluentInfoBar::new(
+                "settings-platform-error",
+                InfoSeverity::Error,
+                error.summary,
+            )
+            .details(error.details)
+            .render(cx),
+        );
+    }
+    if simple {
+        body = body.child(group(
+            t!("UI2-settings.identity_group"),
+            settings_identity::overview(view, cx),
+            cx,
+        ));
+        body = body.child(group(
+            t!("UI2-settings.startup_group"),
+            settings_connection::render(view, cx),
+            cx,
+        ));
+    }
+    body = body.child(group(
+        t!("UI2-settings.appearance_group"),
+        settings_appearance::render(view, cx),
+        cx,
+    ));
+    body.child(group(
+        t!("UI2-settings.maintenance_group"),
+        settings_service::overview(view, cx),
+        cx,
+    ))
+    .into_any_element()
 }

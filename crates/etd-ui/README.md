@@ -60,7 +60,7 @@ to the same file synchronously, then runs the default hook. A debug build also l
 stdout; a release build (no console on Windows) logs to stdout only if the folder cannot
 be opened. No network secret reaches these events: the store strips it from every spec,
 and the host redacts its own errors. Panic messages are written as they are. There is
-no "Open log folder" entry in the UI yet.
+an "Open log folder" entry in S4, unavailable until UI2-os supplies its native adapter.
 
 ## Dependencies and boundaries
 
@@ -108,8 +108,21 @@ session when connecting. Choosing the session option in onboarding saves that ch
 Joining a room sends the room name, local device name, servers and optional password.
 For a new room the app applies the game preset and requests Running together.
 Editing an existing room preserves fields managed by professional mode. The password
-stays in memory. Settings shows service status and offers language, theme, mode and
-disconnect-on-quit preferences. The elevated session always disconnects on quit.
+stays in memory. S4 Settings contains name and server subpages sharing the room form,
+startup/quit preferences, member notification preference, language, theme, mode,
+service status, installation and confirmed removal, and a link to pending cleanup.
+The elevated session always disconnects on quit. Opt-in startup reconnect opens the
+remembered host if needed and joins only the existing verified stopped room. The
+service independently restores rooms left running. Desktop login startup, member
+notifications and open-log-folder controls report unavailable until the UI2-os port
+has its real platform adapter. Tests inject a fake; neither setting runs a system
+operation on the developer desktop.
+
+Service removal stops all rooms and removes their service-side saved state; the UI
+keeps its secret-free profile library and returns to per-connection mode if supported,
+otherwise first run. Removal is explicitly confirmed and executed through the protected
+installed host with platform authorization. Failures retain service state in the UI
+and show a diagnostic with Details.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.

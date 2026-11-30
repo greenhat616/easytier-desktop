@@ -23,6 +23,7 @@ use gpui_kit::{ClipboardItem, Window};
 
 impl UiController {
     pub(crate) fn select_mode(&self, mode: UiMode, window: &mut Window, cx: &mut App) {
+        self.cancel_startup_reconnect();
         self.model.update(cx, |m, cx| {
             m.onboarding_mode = mode;
             m.simple_settings = false;
@@ -32,10 +33,14 @@ impl UiController {
         if (m.mode.is_none() || mode == UiMode::Simple)
             && !m.service_installed
             && m.host_choice.is_none()
-            && m.store
-                .negotiated
-                .as_ref()
-                .is_none_or(|n| n.host_mode != HostMode::Service)
+            && (matches!(
+                m.uninstall_status,
+                Some(crate::model::InstallStatus::Succeeded)
+            ) || m.store.link != etd_app::HostLink::Connected
+                || m.store
+                    .negotiated
+                    .as_ref()
+                    .is_none_or(|n| n.host_mode != HostMode::Service))
         {
             self.model.update(cx, |m, cx| {
                 m.choosing_privilege = true;
@@ -190,6 +195,7 @@ impl UiController {
     }
 
     pub(crate) fn simple_join(&self, view: SimpleView, password: Option<Secret>, cx: &mut App) {
+        self.cancel_startup_reconnect();
         let m = self.model.read(cx);
         let Some(host) = m.simple_host() else {
             return;
@@ -213,6 +219,9 @@ impl UiController {
     pub(crate) fn simple_settings(&self, open: bool, cx: &mut App) {
         self.model.update(cx, |m, cx| {
             m.simple_settings = open;
+            m.settings_page = crate::model::SettingsPage::Root;
+            m.settings_returning = false;
+            m.confirm_service_uninstall = false;
             cx.notify();
         });
         self.sync_members(cx);

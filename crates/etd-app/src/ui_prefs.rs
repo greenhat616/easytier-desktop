@@ -57,12 +57,110 @@ pub struct UiPreferences {
     pub language: LanguagePreference,
     pub theme: ThemePreference,
     pub launch_at_login: bool,
-    /// UI choice; only the service host can restore a network at boot.
+    /// Reconnect the last selected room when the app opens. The serialized
+    /// legacy field name is retained; this does not change host boot policy.
     pub reconnect_at_boot: bool,
     /// UI choice; session-form hosts always disconnect at UI exit.
     pub disconnect_on_exit: bool,
     pub member_notifications: bool,
     pub recent_rooms: Vec<String>,
+}
+
+/// One step of the opt-in startup reconnect. A session host must be opened
+/// first so a missing remembered instance never creates a passwordless room.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartupJoinAction {
+    Wait,
+    Skip,
+    OpenHost(crate::UserCommand),
+    Join(crate::UserCommand),
+}
+
+/// Plan an app-start reconnect from the verified host snapshot, not a saved
+/// password or incomplete profile. `host_requested` prevents repeat prompts.
+pub fn startup_join_action(
+    store: &crate::StateStore,
+    selected: Option<&etd_contract::InstanceId>,
+    host: Option<etd_contract::HostMode>,
+    host_requested: bool,
+) -> StartupJoinAction {
+    use crate::{
+        HostLink, InstanceCondition, SyncState, UserCommand,
+        simple::{
+            SimpleView,
+            vm::{can_control, privileged_host},
+        },
+    };
+    use StartupJoinAction::{Join, OpenHost, Skip, Wait};
+    use etd_contract::{Desired, HostMode, HostPhase};
+    let Some(id) = selected else {
+        return Skip;
+    };
+    let Some(host) = host.filter(|mode| privileged_host(*mode)) else {
+        return Wait;
+    };
+    if store.unverified_host.is_some()
+        || store.session_host_exited
+        || store.simple_connecting.is_some()
+    {
+        return Skip;
+    }
+    match store.link {
+        HostLink::Connected => {
+            if store.sync != SyncState::Synced {
+                return Wait;
+            }
+            if store
+                .negotiated
+                .as_ref()
+                .is_none_or(|n| n.host_mode != host)
+            {
+                // Do not abandon any already connected host on startup.
+                return Skip;
+            }
+            if store.phase == HostPhase::SelfCheck {
+                return Wait;
+            }
+            if store.phase != HostPhase::Serving || !can_control(store) {
+                return Skip;
+            }
+            let Some(entry) = store.instance(id) else {
+                return Skip;
+            };
+            if entry.condition() != InstanceCondition::Stopped
+                || entry.desired_state() != Desired::Stopped
+            {
+                return Skip;
+            }
+            let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) else {
+                return Skip;
+            };
+            Join(UserCommand::ConnectSimple {
+                host,
+                instance: id.clone(),
+                view: SimpleView::from_spec(spec),
+                password: None,
+            })
+        }
+        HostLink::NoHost | HostLink::Idle | HostLink::Closed => {
+            if host == HostMode::Service || host_requested {
+                return Wait;
+            }
+            if store
+                .profiles
+                .iter()
+                .any(|profile| &profile.instance_id == id)
+            {
+                OpenHost(UserCommand::Connect(host))
+            } else if store.link == HostLink::NoHost {
+                Skip
+            } else {
+                Wait
+            }
+        }
+        HostLink::Launching(_) | HostLink::Connecting => Wait,
+        _ => Skip,
+    }
 }
 
 impl UiPreferences {

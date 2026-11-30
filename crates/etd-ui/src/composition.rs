@@ -349,6 +349,15 @@ pub trait ServiceInstaller: Send + Sync {
     /// Runs `etd-host install --allow-user <current-user>` (blocking; called on a
     /// background executor off the GPUI UI thread).
     fn install(&self) -> Result<(), Diagnostic>;
+
+    /// Stops and removes the installed service after explicit confirmation.
+    /// Called off the UI thread. An adapter without removal support refuses.
+    fn uninstall(&self) -> Result<(), Diagnostic> {
+        Err(Diagnostic::new(
+            t!("UI2-settings.uninstall_unavailable"),
+            "",
+        ))
+    }
 }
 
 /// Real platform service installer that runs the sibling `etd-host install`.
@@ -410,6 +419,37 @@ impl ServiceInstaller for PlatformServiceInstaller {
             return run_direct(&binary, &args);
         }
         run_elevated(&binary, &args)
+    }
+
+    fn uninstall(&self) -> Result<(), Diagnostic> {
+        // Resolve the installed protected path, never an executable from
+        // a profile, the current directory, or the user's chosen input.
+        let binary = installed_service_binary()
+            .filter(|path| path.is_file())
+            .ok_or_else(|| Diagnostic::new(t!("UI2-settings.uninstall_binary_missing"), ""))?;
+        let args = ["uninstall".to_owned()];
+        let result = if self.elevated {
+            run_direct(&binary, &args)
+        } else {
+            run_elevated(&binary, &args)
+        };
+        result.map_err(|error| {
+            Diagnostic::new(
+                t!("UI2-settings.uninstall_failed"),
+                error.details.unwrap_or(error.summary),
+            )
+        })?;
+        // Windows may hand the final image deletion to a protected helper;
+        // success means the service and its state are gone, not that the
+        // helper has already deleted its own executable.
+        match etd_sysfx_os::service::service_state_exists() {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Diagnostic::new(t!("UI2-settings.uninstall_incomplete"), "")),
+            Err(error) => Err(Diagnostic::new(
+                t!("UI2-settings.uninstall_unverified"),
+                error.to_string(),
+            )),
+        }
     }
 }
 

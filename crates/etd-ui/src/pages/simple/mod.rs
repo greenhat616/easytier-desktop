@@ -31,6 +31,7 @@ use crate::{
         page_transition::{PageTransition, page_frame},
         ui::{BtnStyle, action_button},
     },
+    model::SettingsPage,
     pages::onboarding,
     shell::{MainView, banners},
 };
@@ -53,6 +54,21 @@ const PRIVILEGE: usize = 1;
 const PICK: usize = 2;
 const LOBBY: usize = 3;
 const SETTINGS: usize = 4;
+const SETTINGS_NAME: usize = 5;
+const SETTINGS_SERVERS: usize = 6;
+const SETTINGS_SERVICE: usize = 7;
+const SETTINGS_CLEANUP: usize = 8;
+
+fn settings_route(page: usize) -> Option<SettingsPage> {
+    Some(match page {
+        SETTINGS => SettingsPage::Root,
+        SETTINGS_NAME => SettingsPage::Name,
+        SETTINGS_SERVERS => SettingsPage::Servers,
+        SETTINGS_SERVICE => SettingsPage::Service,
+        SETTINGS_CLEANUP => SettingsPage::Cleanup,
+        _ => return None,
+    })
+}
 
 pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let m = view.controller.model.read(cx);
@@ -61,7 +77,13 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     } else if m.mode.is_none() {
         MODE
     } else if m.simple_settings {
-        SETTINGS
+        match m.settings_page {
+            SettingsPage::Root => SETTINGS,
+            SettingsPage::Name => SETTINGS_NAME,
+            SettingsPage::Servers => SETTINGS_SERVERS,
+            SettingsPage::Service => SETTINGS_SERVICE,
+            SettingsPage::Cleanup => SETTINGS_CLEANUP,
+        }
     } else if m.pick_on_entry
         && m.store.sync == etd_app::SyncState::Synced
         && matches!(
@@ -74,7 +96,7 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         LOBBY
     };
     let entity = cx.entity();
-    let transition = if matches!(page, MODE | PRIVILEGE) {
+    let transition = if matches!(page, MODE | PRIVILEGE) || settings_route(page).is_some() {
         PageTransition::SlideFromRight
     } else {
         PageTransition::Entrance
@@ -83,7 +105,7 @@ pub(crate) fn frame(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         "simple-frame",
         page,
         transition,
-        matches!(page, MODE | LOBBY),
+        matches!(page, MODE | LOBBY) || (page == SETTINGS && m.settings_returning),
         move |page, window, cx| entity.update(cx, |view, cx| render_page(page, view, window, cx)),
     );
     crate::i18n::root()
@@ -114,6 +136,10 @@ fn render_page(
         MODE => onboarding::mode(view, cx),
         PRIVILEGE => onboarding::privilege(view, cx),
         SETTINGS => settings::render(view, cx),
+        SETTINGS_NAME => settings_identity::render_for(view, SettingsPage::Name, cx),
+        SETTINGS_SERVERS => settings_identity::render_for(view, SettingsPage::Servers, cx),
+        SETTINGS_SERVICE => settings_service::render(view, cx),
+        SETTINGS_CLEANUP => crate::pages::reclaim::render_reclaim_view(view, cx),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };
@@ -126,7 +152,7 @@ fn render_page(
         .gap_3()
         .child(content);
     let mut outer = div().size_full().flex().flex_col().min_h_0().min_w_0();
-    if matches!(page, LOBBY | PICK | SETTINGS) {
+    if matches!(page, LOBBY | PICK) || settings_route(page).is_some() {
         let mut header = div()
             .w_full()
             .flex()
@@ -137,15 +163,21 @@ fn render_page(
             .py_2()
             .border_b_1()
             .border_color(crate::theme::card_stroke(cx));
-        if page == SETTINGS {
+        if let Some(settings_page) = settings_route(page) {
             header = header
                 .child(action_button(
                     "simple-settings-back",
                     t!("UI1-ui.back"),
                     BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
-                    cx.listener(|this, _, _, cx| this.controller.simple_settings(false, cx)),
+                    cx.listener(move |this, _, _, cx| {
+                        if settings_page == SettingsPage::Root {
+                            this.controller.simple_settings(false, cx);
+                        } else {
+                            this.controller.settings_page(SettingsPage::Root, cx);
+                        }
+                    }),
                 ))
-                .child(div().font_semibold().child(t!("UI2-settings.settings")));
+                .child(div().font_semibold().child(settings::title(settings_page)));
         } else {
             header = header
                 .child(
@@ -181,6 +213,7 @@ fn render_page(
                 .flex_1()
                 .min_h_0()
                 .id(("simple-scroll", page))
+                .test_support()
                 .overflow_y_scroll()
                 .child(content),
         )

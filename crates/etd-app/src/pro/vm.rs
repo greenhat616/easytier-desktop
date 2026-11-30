@@ -5,7 +5,7 @@ use crate::{
 use etd_client::CallError;
 use etd_contract::{
     Desired, HostMode, HostPhase, InstanceId, RequestId, Revision, Role, capability,
-    v1::NoticeLevel,
+    v1::{NoticeLevel, ReclaimStatus},
 };
 
 /// Why changing host state is not currently possible.
@@ -165,7 +165,9 @@ pub struct NetworkRow {
     pub dot: StatusDot,
     pub simple: bool,
     pub saved_only: bool,
-    pub node_count: Option<usize>,
+    /// Non-self peers with an assigned virtual IPv4; only the watched
+    /// network has a count, and only while its node query is available.
+    pub peer_count: Option<usize>,
     pub action: NetworkAction,
     /// A prior mutation whose outcome is unknown; UI may use RetryOperation.
     pub retry_operation: Option<RequestId>,
@@ -257,12 +259,26 @@ pub struct ProVm {
     pub system_pages: Vec<SystemPage>,
     pub read_only: Option<ReadOnlyReason>,
     pub host_hint: Option<HostHint>,
+    pub cleanup_count: usize,
     /// Role, host state and capability allow selection; UI also needs a core.
     pub can_select_core: bool,
     /// Access permission; saving additionally requires a current loaded list.
     pub can_set_allow_list: bool,
     /// Permission to offer confirmation, not permission to purge without it.
     pub can_purge: bool,
+}
+
+/// Actionable reclaim items: individually confirmable candidates and
+/// quarantined generations that need retry. Conflicts are display-only;
+/// awaiting-confirmation generations are already counted by their candidates.
+pub fn cleanup_count(store: &StateStore) -> usize {
+    store.reclaim.candidates.len()
+        + store
+            .reclaim
+            .instances
+            .iter()
+            .filter(|item| item.status() == ReclaimStatus::Quarantined)
+            .count()
 }
 
 impl ProVm {
@@ -290,7 +306,7 @@ impl ProVm {
                     dot: if fresh { dot(entry) } else { StatusDot::Stale },
                     simple: simple(&entry.id),
                     saved_only: false,
-                    node_count: (fresh && entry.management_available())
+                    peer_count: (fresh && entry.management_available())
                         .then(|| {
                             store
                                 .watched
@@ -301,7 +317,21 @@ impl ProVm {
                                             .iter()
                                             .all(|(k, _)| *k != etd_contract::QueryKind::Nodes)
                                 })
-                                .and_then(|w| w.nodes.as_ref().map(Vec::len))
+                                .and_then(|w| {
+                                    w.nodes.as_ref().map(|nodes| {
+                                        nodes
+                                            .iter()
+                                            .filter(|node| {
+                                                !node.is_self
+                                                    && node.ipv4_cidr.split('/').next().is_some_and(
+                                                        |ip| {
+                                                            ip.parse::<std::net::Ipv4Addr>().is_ok()
+                                                        },
+                                                    )
+                                            })
+                                            .count()
+                                    })
+                                })
                         })
                         .flatten(),
                     action: if read_only.is_none() && !pending(store, &entry.id) {
@@ -345,14 +375,19 @@ impl ProVm {
                     },
                     condition: InstanceCondition::Unknown,
                     desired: Desired::Unspecified,
-                    dot: StatusDot::Idle,
+                    dot: if fresh {
+                        StatusDot::Idle
+                    } else {
+                        StatusDot::Stale
+                    },
                     simple: simple(&p.instance_id),
-                    saved_only: true,
-                    node_count: None,
+                    saved_only: fresh,
+                    peer_count: None,
                     action: NetworkAction::None,
                     retry_operation: None,
                 }),
         );
+        networks.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         let mut tabs = vec![NetworkTab::Overview];
         for (cap, tab) in [
             (capability::QUERY_NODES, NetworkTab::Nodes),
@@ -391,10 +426,10 @@ impl ProVm {
             Some(HostHint::SessionExited)
         } else {
             match store.link {
-                HostLink::NoHost | HostLink::Idle => Some(HostHint::NoHost),
+                HostLink::NoHost | HostLink::Idle | HostLink::Closed => Some(HostHint::NoHost),
                 HostLink::LaunchFailed(_) => Some(HostHint::LaunchFailed),
                 HostLink::Launching(_) | HostLink::Connecting => Some(HostHint::Connecting),
-                HostLink::Reconnecting { .. } | HostLink::Closed => Some(HostHint::Reconnecting),
+                HostLink::Reconnecting { .. } => Some(HostHint::Reconnecting),
                 HostLink::UpgradeRequired { .. } => Some(HostHint::UpgradeRequired),
                 HostLink::Connected => match store.phase {
                     HostPhase::SelfCheck => Some(HostHint::SelfCheck),
@@ -426,6 +461,7 @@ impl ProVm {
             system_pages,
             read_only,
             host_hint,
+            cleanup_count: cleanup_count(store),
             can_select_core: admin && store.has_capability(capability::ADMIN_CORES),
             can_set_allow_list: admin && access,
             can_purge: admin && store.has_capability(capability::ADMIN_PURGE),

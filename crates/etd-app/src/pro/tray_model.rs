@@ -1,5 +1,5 @@
 //! Professional tray rows and aggregate status; no native menu dependencies.
-use super::vm::{NetworkAction, action, pending, read_only_reason};
+use super::vm::{NetworkAction, action, cleanup_count, pending, read_only_reason};
 use crate::{
     HostLink, InstanceCondition, StateStore, TrayIndicator, UserCommand,
     window_tray::{TrayCounts, tray_counts},
@@ -26,7 +26,8 @@ pub struct ProTrayModel {
 }
 
 impl ProTrayModel {
-    /// Transitional, paused and read-only rows cannot be toggled.
+    /// Paused, unreclaimable and read-only rows cannot be toggled. Starting,
+    /// waiting and backoff rows can still be stopped.
     pub fn derive(store: &StateStore) -> Self {
         let counts = tray_counts(store);
         let mutable = read_only_reason(store).is_none();
@@ -51,17 +52,11 @@ impl ProTrayModel {
                     checked: entry.desired_state() == Desired::Running,
                     enabled: mutable
                         && !pending(store, &entry.id)
-                        && matches!(
-                            entry.condition(),
-                            InstanceCondition::Stopped
-                                | InstanceCondition::Running
-                                | InstanceCondition::RunningBasic
-                        )
                         && matches!(action(entry), NetworkAction::Start | NetworkAction::Stop),
                     condition: entry.condition(),
                 })
                 .collect(),
-            pending_cleanup: store.reclaim.candidates.len() + store.reclaim.conflicts.len(),
+            pending_cleanup: cleanup_count(store),
         }
     }
 

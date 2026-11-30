@@ -2,7 +2,11 @@
 
 use crate::Failure;
 use etd_contract::{InstanceId, LogLine, v1::TrafficStats};
-use std::{collections::VecDeque, fmt};
+use std::{
+    collections::VecDeque,
+    fmt,
+    time::{Duration, Instant},
+};
 
 /// A single visible log stream. Host logs are independent of any instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,12 +72,27 @@ pub enum LoadState<T> {
     Failed(Failure),
 }
 
-/// A measured interval ending at the host's query timestamp, in bytes/second.
+/// A measured interval in bytes/second, with a chart timestamp. When the
+/// host clock is missing or moves backwards, the chart time advances by
+/// the local monotonic elapsed time instead.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThroughputSample {
     pub at_unix_ms: i64,
     pub rx_bytes_per_second: f64,
     pub tx_bytes_per_second: f64,
+    /// Do not draw a line from the preceding sample to this one.
+    pub gap_before: bool,
+    received_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Observation {
+    epoch: u64,
+    host_at: i64,
+    chart_at: i64,
+    received_at: Instant,
+    rx: u64,
+    tx: u64,
 }
 
 /// Five minutes of samples for a single watched instance/epoch. Missing or
@@ -81,10 +100,13 @@ pub struct ThroughputSample {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThroughputSeries {
     pub samples: VecDeque<ThroughputSample>,
-    previous: Option<(u64, i64, u64, u64)>,
+    previous: Option<Observation>,
+    baseline_valid: bool,
+    gap_pending: bool,
+    warned_clock_fallback: bool,
 }
 
-const WINDOW_MS: i64 = 300_000;
+const WINDOW: Duration = Duration::from_secs(300);
 const MAX_SAMPLES: usize = 300;
 
 impl ThroughputSeries {
@@ -93,35 +115,82 @@ impl ThroughputSeries {
         *self = Self::default();
     }
 
-    /// Consumes a successful cumulative query in the current generation.
-    pub fn observe(&mut self, epoch: u64, at_unix_ms: i64, stats: &TrafficStats) {
-        let next = (epoch, at_unix_ms, stats.rx_bytes, stats.tx_bytes);
-        let Some((old_epoch, old_at, rx, tx)) = self.previous.replace(next) else {
-            return;
-        };
-        let dt = at_unix_ms.saturating_sub(old_at);
-        if old_epoch != epoch
-            || dt <= 0
-            || dt > WINDOW_MS
-            || stats.rx_bytes < rx
-            || stats.tx_bytes < tx
-        {
-            self.samples.clear();
-            return;
-        }
-        let seconds = dt as f64 / 1000.0;
-        self.samples.push_back(ThroughputSample {
-            at_unix_ms,
-            rx_bytes_per_second: (stats.rx_bytes - rx) as f64 / seconds,
-            tx_bytes_per_second: (stats.tx_bytes - tx) as f64 / seconds,
-        });
+    /// A failed query invalidates the rate baseline, not recent history.
+    /// Keep the last counters only to detect a reset across the gap.
+    pub fn gap(&mut self, now: Instant) {
+        self.baseline_valid = false;
+        self.gap_pending = true;
+        self.prune(now);
+    }
+
+    fn prune(&mut self, now: Instant) {
         while self.samples.len() > MAX_SAMPLES
             || self
                 .samples
                 .front()
-                .is_some_and(|s| at_unix_ms.saturating_sub(s.at_unix_ms) > WINDOW_MS)
+                .is_some_and(|s| now.saturating_duration_since(s.received_at) > WINDOW)
         {
             self.samples.pop_front();
         }
+    }
+
+    /// Consumes a cumulative query and its local monotonic receipt time.
+    /// The explicit time input lets tests drive clock fallback without sleeping.
+    pub fn observe(&mut self, epoch: u64, at_unix_ms: i64, now: Instant, stats: &TrafficStats) {
+        self.prune(now);
+        let previous = self.previous;
+        let mut next = Observation {
+            epoch,
+            host_at: at_unix_ms,
+            chart_at: at_unix_ms,
+            received_at: now,
+            rx: stats.rx_bytes,
+            tx: stats.tx_bytes,
+        };
+        let Some(old) = previous else {
+            self.previous = Some(next);
+            self.baseline_valid = true;
+            return;
+        };
+        if old.epoch != epoch || next.rx < old.rx || next.tx < old.tx {
+            self.samples.clear();
+            self.previous = Some(next);
+            self.baseline_valid = true;
+            self.gap_pending = false;
+            return;
+        }
+        let elapsed = now.saturating_duration_since(old.received_at);
+        if next.chart_at <= old.chart_at {
+            let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+            next.chart_at = old.chart_at.saturating_add(elapsed_ms.max(1));
+        }
+        self.previous = Some(next);
+        if !std::mem::replace(&mut self.baseline_valid, true) {
+            return;
+        }
+        let host_dt = at_unix_ms.saturating_sub(old.host_at);
+        let dt = if host_dt > 0 {
+            Duration::from_millis(host_dt as u64)
+        } else {
+            if !self.warned_clock_fallback {
+                tracing::debug!(
+                    "traffic query clock did not advance; measuring with the local monotonic clock"
+                );
+                self.warned_clock_fallback = true;
+            }
+            elapsed
+        };
+        if dt.is_zero() || dt > WINDOW || elapsed > WINDOW {
+            self.gap_pending = true;
+            return;
+        }
+        self.samples.push_back(ThroughputSample {
+            at_unix_ms: next.chart_at,
+            rx_bytes_per_second: (next.rx - old.rx) as f64 / dt.as_secs_f64(),
+            tx_bytes_per_second: (next.tx - old.tx) as f64 / dt.as_secs_f64(),
+            gap_before: std::mem::take(&mut self.gap_pending),
+            received_at: now,
+        });
+        self.prune(now);
     }
 }

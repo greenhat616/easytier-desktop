@@ -45,7 +45,7 @@ use std::{
     io,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -1644,19 +1644,23 @@ impl Actor {
                 Some(query_response::Result::Routes(list)) => watched.routes = Some(list.routes),
                 Some(query_response::Result::Traffic(stats)) => {
                     if let Some(epoch) = epoch {
-                        watched
-                            .throughput
-                            .observe(epoch, response.at_unix_ms, &stats);
+                        watched.throughput.observe(
+                            epoch,
+                            response.at_unix_ms,
+                            Instant::now(),
+                            &stats,
+                        );
                     } else {
                         watched.throughput.reset();
                     }
                     watched.traffic = Some(stats);
                 }
+                None if kind == QueryKind::Traffic => watched.throughput.gap(Instant::now()),
                 None => {}
             },
             Err(error) => {
                 if kind == QueryKind::Traffic {
-                    watched.throughput.reset();
+                    watched.throughput.gap(Instant::now());
                 }
                 let failure = Failure(error);
                 if failure.code() == Some(ErrorCode::ManagementUnavailable) {

@@ -94,7 +94,9 @@ named room before queueing and again before dispatch, never adding rooms.
 Professional `Watch(Some(id))` polls the visible network's supported queries,
 clearing data on selection, generation or connection changes. Traffic rates are
 derived from adjacent cumulative samples and their timestamps, never persisted;
-failed or discontinuous samples reset the five-minute history. `WatchLogs`
+query gaps preserve recent history and break the plotted line. Epoch changes,
+counter resets, selection and connection changes clear the history.
+Non-advancing host timestamps fall back to local monotonic time. `WatchLogs`
 follows the visible host or network log, retaining at most 500 host-redacted
 lines; switching tabs or disconnecting cancels the previous stream and discards
 late results. Log text is excluded from Debug output.

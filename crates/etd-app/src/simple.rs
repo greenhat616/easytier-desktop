@@ -1,5 +1,8 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
+pub mod tray_model;
+pub mod vm;
+
 use crate::{ApplyDraft, Secret, SecretFreeSpec, SecretInput};
 use base64::{
     Engine as _,

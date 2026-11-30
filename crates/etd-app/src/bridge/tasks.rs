@@ -146,12 +146,19 @@ pub(super) async fn follow_events(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QueryScope {
+    All,
+    Members,
+}
+
 pub(super) async fn poll_queries(
     watch: u64,
     instance: InstanceId,
     client: Arc<dyn HostClient>,
     inbox: mpsc::Sender<Msg>,
     config: BridgeConfig,
+    scope: QueryScope,
 ) {
     use etd_contract::capability;
     loop {
@@ -162,6 +169,9 @@ pub(super) async fn poll_queries(
                 (QueryKind::Routes, capability::QUERY_ROUTES),
                 (QueryKind::Traffic, capability::QUERY_TRAFFIC),
             ] {
+                if scope == QueryScope::Members && kind != QueryKind::Nodes {
+                    continue;
+                }
                 if !negotiated.has_capability(name) {
                     continue;
                 }
@@ -177,6 +187,68 @@ pub(super) async fn poll_queries(
                 }
             }
         }
-        sleep(config.query_interval).await;
+        sleep(match scope {
+            QueryScope::All => config.query_interval,
+            QueryScope::Members => Duration::from_secs(3),
+        })
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_contract::HostMode;
+    use etd_testkit::fakes::host::{FakeHostClient, HostCall};
+
+    #[tokio::test(start_paused = true)]
+    async fn members_poll_nodes_only_every_three_seconds_and_cancel_without_a_trailing_query() {
+        let host = Arc::new(FakeHostClient::new(HostMode::Service));
+        let instance = InstanceId("room".into());
+        let (tx, mut rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let task = spawn_cancellable(
+            cancel.clone(),
+            poll_queries(
+                1,
+                instance.clone(),
+                host.clone(),
+                tx,
+                BridgeConfig::default(),
+                QueryScope::Members,
+            ),
+        );
+        assert!(matches!(
+            rx.recv().await,
+            Some(Msg::Queried {
+                kind: QueryKind::Nodes,
+                ..
+            })
+        ));
+        tokio::task::yield_now().await;
+        let start = tokio::time::Instant::now();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(Msg::Queried {
+                kind: QueryKind::Nodes,
+                ..
+            })
+        ));
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+        cancel.cancel();
+        task.await.unwrap();
+        tokio::time::advance(Duration::from_secs(9)).await;
+        let calls = host.calls();
+        assert_eq!(
+            calls,
+            [
+                HostCall::Query(instance.clone(), QueryKind::Nodes),
+                HostCall::Query(instance, QueryKind::Nodes)
+            ]
+        );
     }
 }

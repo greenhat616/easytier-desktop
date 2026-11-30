@@ -199,7 +199,7 @@ fn report_failure(code: u32, report: &CleanupReport) -> Diagnostic {
             CauseClass::Error => {
                 errors = true;
                 findings.push(t!("session.report_error").to_owned());
-                t!("gallery.error")
+                t!("session.error")
             }
             CauseClass::SweepUnverified => {
                 findings.push(sweep_summary(

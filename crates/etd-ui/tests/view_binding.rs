@@ -42,6 +42,9 @@ use gpui_kit::{
     test::{TestAppContextExt as _, TestWindowExt as _},
 };
 
+#[path = "view_binding/simple_gallery.rs"]
+mod simple_gallery;
+
 type TrayUpdates = Arc<Mutex<Vec<(TrayIndicator, String)>>>;
 
 #[derive(Default)]
@@ -50,6 +53,7 @@ struct FakeTray {
     installed: Arc<AtomicBool>,
     removed: Arc<AtomicUsize>,
     updates: TrayUpdates,
+    menu: Arc<Mutex<TrayMenu>>,
     events: VecDeque<TrayEvent>,
 }
 
@@ -63,6 +67,7 @@ impl FakeTray {
                 installed: Arc::new(AtomicBool::new(false)),
                 removed: removed.clone(),
                 updates: updates.clone(),
+                menu: Default::default(),
                 events: VecDeque::new(),
             },
             removed,
@@ -79,11 +84,12 @@ impl FakeTray {
 }
 
 impl TrayBackend for FakeTray {
-    fn install(&mut self, _: &str, _: &TrayMenu) -> Result<(), TrayError> {
+    fn install(&mut self, _: &str, menu: &TrayMenu) -> Result<(), TrayError> {
         if self.unavailable {
             return Err(TrayError::Unavailable("no tray on test desktop".into()));
         }
         self.installed.store(true, Ordering::SeqCst);
+        *self.menu.lock().unwrap() = menu.clone();
         Ok(())
     }
 
@@ -98,7 +104,8 @@ impl TrayBackend for FakeTray {
         Ok(())
     }
 
-    fn set_menu(&mut self, _: &TrayMenu) -> Result<(), TrayError> {
+    fn set_menu(&mut self, menu: &TrayMenu) -> Result<(), TrayError> {
+        *self.menu.lock().unwrap() = menu.clone();
         Ok(())
     }
 
@@ -140,6 +147,13 @@ impl ServiceInstaller for FakeInstaller {
                 summary: "Installation failed".into(),
                 details: Some(reason),
             })
+    }
+}
+
+struct StaticFactory(Arc<FakeHostClient>);
+impl HostClientFactory for StaticFactory {
+    fn connect(&self, _: &HostTarget) -> Arc<dyn HostClient> {
+        self.0.clone()
     }
 }
 
@@ -1129,13 +1143,6 @@ async fn trayless_fallback_keeps_window_and_exit_gate_runs_before_quit(cx: &mut 
 
     // Part 2: Real AppRuntime + FakeHostClient(User) runs ExitGate (releasing lease,
     // stopping subscriptions/tokio, removing tray) strictly BEFORE invoking quit hook.
-    struct StaticFactory(Arc<FakeHostClient>);
-    impl HostClientFactory for StaticFactory {
-        fn connect(&self, _: &HostTarget) -> Arc<dyn HostClient> {
-            self.0.clone()
-        }
-    }
-
     let client = Arc::new(FakeHostClient::new(HostMode::User));
     let launcher = Arc::new(FakeHostLauncher::default());
     launcher.script_probe(Ok(Some(FakeHostLauncher::target(HostMode::User))));
@@ -1207,13 +1214,6 @@ async fn trayless_fallback_keeps_window_and_exit_gate_runs_before_quit(cx: &mut 
 
 #[gpui_kit::test]
 fn session_end_runs_the_exit_gate_without_quitting_again(cx: &mut TestAppContext) {
-    struct StaticFactory(Arc<FakeHostClient>);
-    impl HostClientFactory for StaticFactory {
-        fn connect(&self, _: &HostTarget) -> Arc<dyn HostClient> {
-            self.0.clone()
-        }
-    }
-
     let client = Arc::new(FakeHostClient::new(HostMode::User));
     let launcher = Arc::new(FakeHostLauncher::default());
     launcher.script_probe(Ok(Some(FakeHostLauncher::target(HostMode::User))));
@@ -1530,3 +1530,6 @@ fn capture_product_layout_screenshots() {
             .unwrap();
     }
 }
+
+#[path = "view_binding/simple.rs"]
+mod simple;

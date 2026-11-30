@@ -1,0 +1,299 @@
+//! Simple-mode summaries use typed VM states. Technical messages remain in Details.
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use etd_app::{HostLink, LaunchFailureKind, StateStore, simple::vm::SimpleBanner};
+use etd_contract::{ErrorCode, InstanceId, v1::NoticeLevel};
+use gpui_kit::{
+    AnyElement, App, Context,
+    component::{Size, button::ButtonVariant},
+};
+
+use crate::{
+    i18n::{Diagnostic, host, t},
+    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    model::InstallStatus,
+    shell::MainView,
+};
+
+pub(super) fn retry_seconds(at: i64) -> u64 {
+    let timestamp = Duration::from_millis(at.max(0) as u64);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let left = timestamp.saturating_sub(now);
+    left.as_secs() + u64::from(left.subsec_nanos() != 0)
+}
+
+fn state_detail(store: &StateStore, instance: Option<&InstanceId>) -> String {
+    let Some(entry) = instance.and_then(|id| store.instances.get(id)) else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    if let Some(status) = &entry.status {
+        if !status.message.is_empty() {
+            lines.push(status.message.clone());
+        }
+        if let Some(code) = status.last_exit.as_ref().and_then(|exit| exit.code) {
+            lines.push(t!("simple.exit_code", code = code));
+        }
+    }
+    if let Some(notice) = &entry.notice
+        && !notice.message.is_empty()
+        && !lines.contains(&notice.message)
+    {
+        lines.push(notice.message.clone());
+    }
+    lines.join("\n")
+}
+
+#[inline(never)]
+pub(super) fn status(
+    state: &SimpleBanner,
+    view: &MainView,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    use InfoSeverity::{Error, Informational, Warning};
+    use etd_app::simple::vm::SimpleJoinFailure;
+    let model = view.controller.model.read(cx);
+    let plain = |message| Diagnostic::new(message, "");
+    let (severity, diagnostic) = match state {
+        SimpleBanner::ChooseHost => (Informational, plain(t!("simple.choose_host"))),
+        SimpleBanner::HostPending => (Informational, plain(t!("simple.host_pending"))),
+        SimpleBanner::HostReconnecting => (Warning, plain(t!("simple.host_reconnecting"))),
+        SimpleBanner::HostUnverified => (
+            Error,
+            Diagnostic::new(
+                t!("simple.host_unverified"),
+                model.store.unverified_host.as_deref().unwrap_or_default(),
+            ),
+        ),
+        SimpleBanner::UpgradeRequired => {
+            let detail = match model.store.link {
+                HostLink::UpgradeRequired {
+                    host_major,
+                    host_minor,
+                } => t!(
+                    "host.contract_incompatible",
+                    host_major = host_major,
+                    host_minor = host_minor
+                ),
+                _ => String::new(),
+            };
+            (
+                Error,
+                Diagnostic::new(t!("simple.upgrade_required"), detail),
+            )
+        }
+        SimpleBanner::SessionExited => (Warning, plain(t!("simple.session_exited"))),
+        SimpleBanner::LaunchFailed(failure) => {
+            let summary = if failure.kind == LaunchFailureKind::ElevationDenied {
+                t!("simple.consent_declined")
+            } else {
+                host::launch_failure(failure)
+            };
+            (Error, Diagnostic::new(summary, &failure.message))
+        }
+        SimpleBanner::HostSelfCheck => (Informational, plain(t!("simple.host_self_check"))),
+        SimpleBanner::HostDiagnostic => (Error, plain(t!("simple.host_diagnostic"))),
+        SimpleBanner::HostShuttingDown => (Warning, plain(t!("simple.host_stopping"))),
+        SimpleBanner::HostSwitchBlocked => (Warning, plain(t!("simple.host_switch_blocked"))),
+        SimpleBanner::UnknownHostPhase => (Warning, plain(t!("simple.unknown_host_state"))),
+        SimpleBanner::JoinNotApplied(reason) => (
+            Warning,
+            plain(match reason {
+                SimpleJoinFailure::PrivilegedHostRequired => t!("simple.join_privileged"),
+                SimpleJoinFailure::ActiveSession => t!("simple.join_active_session"),
+                SimpleJoinFailure::HostOrRoleMismatch => t!("simple.join_host_or_role"),
+                SimpleJoinFailure::RoomAlreadyActive => t!("simple.join_room_active"),
+            }),
+        ),
+        SimpleBanner::PermissionDenied => (Error, plain(t!("error.permission_denied"))),
+        SimpleBanner::Starting => (Informational, plain(t!("simple.joining"))),
+        SimpleBanner::ManagementUnavailable => (Informational, plain(t!("simple.members_pending"))),
+        SimpleBanner::Stopping | SimpleBanner::Reclaiming => {
+            (Informational, plain(t!("simple.disconnecting")))
+        }
+        SimpleBanner::Backoff {
+            next_restart_unix_ms,
+        } => {
+            let seconds = retry_seconds(*next_restart_unix_ms);
+            let summary = if seconds == 0 {
+                t!("simple.retry_pending").to_owned()
+            } else {
+                t!("simple.retry_in", seconds = seconds)
+            };
+            (
+                Warning,
+                Diagnostic::new(
+                    summary,
+                    state_detail(&model.store, model.simple_instance.as_ref()),
+                ),
+            )
+        }
+        SimpleBanner::GaveUp
+        | SimpleBanner::Quarantined
+        | SimpleBanner::CutUnconfirmed
+        | SimpleBanner::Waiting
+        | SimpleBanner::UnknownInstance => {
+            let (level, summary) = match state {
+                SimpleBanner::GaveUp => (Error, t!("simple.gave_up")),
+                SimpleBanner::Quarantined => (Error, t!("simple.quarantined")),
+                SimpleBanner::CutUnconfirmed => (Warning, t!("simple.unconfirmed")),
+                SimpleBanner::Waiting => (Informational, t!("simple.waiting")),
+                _ => (Warning, t!("simple.unknown_network_state")),
+            };
+            (
+                level,
+                Diagnostic::new(
+                    summary,
+                    state_detail(&model.store, model.simple_instance.as_ref()),
+                ),
+            )
+        }
+        SimpleBanner::OperationFailed(error) => (Error, host::failure(error)),
+        SimpleBanner::OperationUnconfirmed(error) => {
+            let diagnostic = host::failure(error);
+            (
+                Warning,
+                Diagnostic {
+                    summary: t!("simple.operation_unconfirmed", reason = diagnostic.summary),
+                    details: diagnostic.details,
+                },
+            )
+        }
+    };
+    let installing = matches!(model.install_status, Some(InstallStatus::InProgress));
+    let mut banner = FluentInfoBar::new("simple-status-banner", severity, diagnostic.summary)
+        .details(diagnostic.details);
+    if severity == Informational {
+        banner = banner.status();
+    }
+    let offer_install = matches!(
+        state,
+        SimpleBanner::HostUnverified
+            | SimpleBanner::UpgradeRequired
+            | SimpleBanner::JoinNotApplied(SimpleJoinFailure::PrivilegedHostRequired)
+    ) || matches!(state, SimpleBanner::LaunchFailed(f) if matches!(f.kind, LaunchFailureKind::ElevationDenied | LaunchFailureKind::Unsupported | LaunchFailureKind::NotInstalled))
+        || matches!(state, SimpleBanner::OperationFailed(f) if f.code() == Some(ErrorCode::CoreUnavailable));
+    if matches!(state, SimpleBanner::ChooseHost) {
+        banner = banner.actions([action_button(
+            "simple-choose-host",
+            t!("session.choose"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
+            cx.listener(|view, _, window, cx| {
+                view.controller
+                    .select_mode(etd_app::ui_prefs::UiMode::Simple, window, cx)
+            }),
+        )]);
+    } else if offer_install {
+        banner = banner.actions([action_button(
+            "simple-install-service",
+            t!("host.install_system_service"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small)
+                .outline()
+                .loading(installing),
+            cx.listener(|v, _, _, cx| v.controller.request_service_install(cx)),
+        )]);
+    } else if matches!(
+        state,
+        SimpleBanner::SessionExited | SimpleBanner::LaunchFailed(_)
+    ) {
+        let all = matches!(state, SimpleBanner::LaunchFailed(f) if f.kind == LaunchFailureKind::OtherUsersLeftovers);
+        if all || matches!(state, SimpleBanner::SessionExited) {
+            banner = banner.actions([action_button(
+                "simple-clean-up",
+                t!("session.clean_up"),
+                BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
+                cx.listener(move |v, _, _, cx| v.controller.request_session_cleanup(all, cx)),
+            )]);
+        } else if matches!(state, SimpleBanner::LaunchFailed(f) if f.kind == LaunchFailureKind::ServiceInstalled)
+        {
+            banner = banner.actions([action_button(
+                "simple-use-service",
+                t!("host.connect_service"),
+                BtnStyle::new(ButtonVariant::Default, Size::Small).outline(),
+                cx.listener(|v, _, _, _| {
+                    v.controller.send_command(etd_app::UserCommand::Connect(
+                        etd_contract::HostMode::Service,
+                    ))
+                }),
+            )]);
+        }
+    }
+    banner.render(cx)
+}
+
+pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let model = view.controller.model.read(cx);
+    let id = model.simple_instance.as_ref().map(InstanceId::as_str);
+    let entry = model.store.notices.iter().rev().find(|item| {
+        item.notice.instance_id.is_empty() || Some(item.notice.instance_id.as_str()) == id
+    })?;
+    if view.simple_form.dismissed_notice.as_ref() == Some(entry) {
+        return None;
+    }
+    let diagnostic = host::notice(&entry.notice);
+    let severity = match entry.notice.level() {
+        NoticeLevel::Error => InfoSeverity::Error,
+        NoticeLevel::Warning => InfoSeverity::Warning,
+        _ => InfoSeverity::Informational,
+    };
+    let entry = entry.clone();
+    let close = action_button(
+        "simple-dismiss-notice",
+        t!("host.dismiss"),
+        BtnStyle::new(ButtonVariant::Ghost, Size::Small)
+            .icon("fluent/dismiss.svg")
+            .icon_only(),
+        cx.listener(move |view, _, _, cx| {
+            view.simple_form.dismissed_notice = Some(entry.clone());
+            cx.notify();
+        }),
+    );
+    Some(
+        FluentInfoBar::new("simple-notice", severity, diagnostic.summary)
+            .details(diagnostic.details)
+            .close(close)
+            .render(cx),
+    )
+}
+
+/// Report failures from the out-of-process service installer and session cleaner.
+pub(super) fn maintenance(view: &MainView, cx: &App) -> Vec<AnyElement> {
+    use crate::{i18n::cleanup, model::CleanupStatus};
+    let model = view.controller.model.read(cx);
+    let mut banners = Vec::new();
+    if let Some(InstallStatus::Failed(diagnostic)) = &model.install_status {
+        banners.push(
+            FluentInfoBar::new(
+                "simple-install-failed",
+                InfoSeverity::Error,
+                diagnostic.summary.clone(),
+            )
+            .title(t!("host.install_failed"))
+            .details(diagnostic.details.clone())
+            .render(cx),
+        );
+    }
+    if let Some(CleanupStatus::Finished(result)) = &model.cleanup_status {
+        let (severity, title, diagnostic) = match result {
+            Ok(done) => (
+                InfoSeverity::Success,
+                t!("session.cleanup_done"),
+                cleanup::done(done),
+            ),
+            Err(error) => (
+                InfoSeverity::Error,
+                t!("session.cleanup_failed"),
+                cleanup::failure(error),
+            ),
+        };
+        banners.push(
+            FluentInfoBar::new("simple-cleanup-result", severity, diagnostic.summary)
+                .title(title)
+                .details(diagnostic.details)
+                .render(cx),
+        );
+    }
+    banners
+}

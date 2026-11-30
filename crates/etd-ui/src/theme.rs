@@ -38,6 +38,7 @@ struct FluentChrome {
     mica_active: bool,
     preference: ThemePreference,
     preferences: Option<UiPreferencesStore>,
+    desktop_preferences: Option<etd_app::ui_prefs::UiPreferences>,
     preference_notice: Option<PreferenceNotice>,
 }
 
@@ -84,10 +85,16 @@ pub fn init(cx: &mut App) {
 fn load_preferences(store: Option<UiPreferencesStore>, cx: &mut App) {
     let chrome = cx.global_mut::<FluentChrome>();
     match store.as_ref().map(UiPreferencesStore::load) {
-        Some(Ok(prefs)) => chrome.preference = prefs.theme,
+        Some(Ok(prefs)) => {
+            chrome.preference = prefs.theme;
+            chrome.desktop_preferences = Some(prefs);
+        }
         Some(Err(error)) => chrome.preference_notice = Some(PreferenceNotice::Failed(error)),
         None => chrome.preference_notice = Some(PreferenceNotice::Unavailable),
     }
+    chrome
+        .desktop_preferences
+        .get_or_insert_with(Default::default);
     chrome.preferences = store;
 }
 
@@ -100,6 +107,25 @@ pub(crate) fn init_gallery(preference: ThemePreference, cx: &mut App) {
     apply_theme(cx.window_appearance(), cx);
     #[cfg(target_os = "windows")]
     windows::init(cx);
+}
+
+pub(crate) fn desktop_preferences(cx: &App) -> Option<&etd_app::ui_prefs::UiPreferences> {
+    cx.try_global::<FluentChrome>()?
+        .desktop_preferences
+        .as_ref()
+}
+
+pub(crate) fn update_preferences(
+    change: impl Fn(&mut etd_app::ui_prefs::UiPreferences),
+    cx: &mut App,
+) {
+    let chrome = cx.global_mut::<FluentChrome>();
+    if let Some(prefs) = chrome.desktop_preferences.as_mut() {
+        change(prefs);
+    }
+    if let Some(store) = &chrome.preferences {
+        chrome.preference_notice = store.update(change).err().map(PreferenceNotice::Failed);
+    }
 }
 
 pub(crate) fn preference(cx: &App) -> ThemePreference {
@@ -135,6 +161,7 @@ pub(crate) fn reset_corrupt_preferences(window: &mut Window, cx: &mut App) {
         Ok((backup, prefs)) => {
             chrome.preference_notice = backup.map(PreferenceNotice::Restored);
             chrome.preference = prefs.theme;
+            chrome.desktop_preferences = Some(prefs);
         }
         Err(error) => chrome.preference_notice = Some(PreferenceNotice::Failed(error)),
     }

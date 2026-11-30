@@ -8,7 +8,7 @@ use crate::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
-    model::{Section, SettingsPage},
+    model::{ReclaimNotice, Section, SettingsPage},
     theme,
 };
 use etd_app::{
@@ -69,7 +69,6 @@ impl RenderOnce for ReportPage {
             ReportView {
                 page: self,
                 review: None,
-                review_expired: false,
                 candidates: Default::default(),
             }
         })
@@ -79,7 +78,6 @@ impl RenderOnce for ReportPage {
 struct ReportView {
     page: ReportPage,
     review: Option<Review>,
-    review_expired: bool,
     candidates: rows::CandidateRows,
 }
 
@@ -194,18 +192,27 @@ impl ReportView {
                     action: *action as i32,
                 })
                 .collect();
-            if self
+            let result = self
                 .page
                 .controller
-                .try_send_command(UserCommand::ResolveCandidates { guard, decisions })
-            {
-                self.page.controller.model.update(cx, |m, cx| {
-                    m.candidate_decisions.clear();
-                    cx.notify();
-                });
-            }
-        } else {
-            self.review_expired = true;
+                .queue_command(UserCommand::ResolveCandidates { guard, decisions });
+            self.page.controller.model.update(cx, |m, cx| {
+                match result {
+                    Ok(()) => {
+                        m.candidate_decisions.clear();
+                        m.reclaim_notice = None;
+                    }
+                    Err(error) => {
+                        let notice = if error.is_full() {
+                            ReclaimNotice::QueueFull
+                        } else {
+                            ReclaimNotice::QueueClosed
+                        };
+                        m.reclaim_notice = Some((m.store.reclaim_generation, notice));
+                    }
+                }
+                cx.notify();
+            });
         }
         cx.notify();
     }
@@ -227,25 +234,14 @@ impl ReportView {
             .gap_2();
         if open {
             for (id, action) in &shown.choices {
-                let report = &m.store.reclaim;
-                let identity = report
-                    .candidates
-                    .iter()
-                    .find(|c| &c.candidate_id == id)
-                    .map(|c| &c.identity)
-                    .or_else(|| {
-                        report
-                            .conflicts
-                            .iter()
-                            .find(|c| &c.conflict_id == id)
-                            .map(|c| &c.identity)
-                    });
-                if let Some(identity) = identity {
-                    body = body.child(if *action == CandidateAction::Delete {
-                        t!("UI3-reclaim.reclaim.review_delete", object = identity)
-                    } else {
-                        t!("UI3-reclaim.reclaim.review_keep", object = identity)
-                    });
+                if let Some(line) = self.review_line(m, id, *action) {
+                    body = body.child(
+                        div()
+                            .id(SharedString::from(format!("cleanup-review-{id}")))
+                            .test_support()
+                            .aria_label(line.clone())
+                            .child(line),
+                    );
                 }
             }
         }
@@ -284,7 +280,6 @@ impl ReportView {
                     .disabled(!self.can_review(m, &shown)),
                 cx.listener(move |this, _, _, cx| {
                     if this.can_review(this.page.controller.model.read(cx), &shown) {
-                        this.review_expired = false;
                         this.review = Some(shown.clone());
                         cx.notify();
                     }
@@ -330,7 +325,6 @@ impl Render for ReportView {
         let report = &m.store.reclaim;
         if self.review.as_ref().is_some_and(|r| !self.can_review(m, r)) {
             self.review = None;
-            self.review_expired = true;
         }
         let header = div()
             .flex()
@@ -368,22 +362,26 @@ impl Render for ReportView {
         if !self.page.compact {
             page = page.size_full().p_5().overflow_y_scroll();
         }
-        if self.review_expired
-            || m.store
-                .operations
-                .iter()
-                .rev()
-                .find(|op| op.kind == etd_app::OperationKind::ResolveCandidates)
-                .is_some_and(|op| op.status == etd_app::OperationStatus::ReportChanged)
+        if let Some((generation, notice)) = m.reclaim_notice
+            && generation == m.store.reclaim_generation
         {
-            page = page.child(
-                FluentInfoBar::new(
-                    "cleanup-report-changed",
-                    InfoSeverity::Warning,
-                    t!("UI3-reclaim.reclaim.changed"),
-                )
-                .render(cx),
-            );
+            let (id, message) = match notice {
+                ReclaimNotice::Changed => {
+                    ("cleanup-report-changed", t!("UI3-reclaim.reclaim.changed"))
+                }
+                ReclaimNotice::Disconnected => (
+                    "cleanup-disconnected",
+                    t!("UI3-reclaim.reclaim.disconnected"),
+                ),
+                ReclaimNotice::QueueFull => {
+                    ("cleanup-send-failed", t!("UI3-reclaim.reclaim.queue_full"))
+                }
+                ReclaimNotice::QueueClosed => (
+                    "cleanup-send-failed",
+                    t!("UI3-reclaim.reclaim.queue_closed"),
+                ),
+            };
+            page = page.child(FluentInfoBar::new(id, InfoSeverity::Warning, message).render(cx));
         }
         if report.generated_unix_ms > 0
             && let Ok(stamp) = jiff::Timestamp::from_millisecond(report.generated_unix_ms)
@@ -394,12 +392,36 @@ impl Render for ReportView {
                     .text_color(theme::text_secondary(cx))
                     .child(t!(
                         "UI3-reclaim.reclaim.generated",
-                        time = stamp.strftime("%F %T UTC")
+                        time = jiff::ZonedDateTime::new(stamp, jiff::tz::TimeZone::system())
+                            .strftime("%F %T %:z")
                     )),
             );
         }
         let active = self.page.active(m);
         let can_resolve = active && m.can_resolve_candidates();
+        if (!report.candidates.is_empty() || !report.conflicts.is_empty())
+            && let Some(n) = &m.store.negotiated
+        {
+            let hint = if !m.store.has_capability(capability::RECLAIM_CANDIDATES)
+                || !m.store.has_capability(capability::RECLAIM)
+            {
+                Some(t!("UI3-reclaim.reclaim.capability_required"))
+            } else if n.role != etd_contract::Role::Admin {
+                Some(t!("UI3-reclaim.reclaim.admin_required"))
+            } else {
+                None
+            };
+            if let Some(hint) = hint {
+                page = page.child(
+                    div()
+                        .id("cleanup-permission-hint")
+                        .test_support()
+                        .aria_label(hint)
+                        .text_sm()
+                        .child(hint),
+                );
+            }
+        }
         self.candidates.sync(&m.store, window, cx);
         if !self.candidates.rows.is_empty() {
             page = page.child(self.candidate_table(m, can_resolve, cx));

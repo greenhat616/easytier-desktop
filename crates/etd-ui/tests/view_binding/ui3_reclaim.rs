@@ -145,6 +145,14 @@ fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
         );
 
         window.render_frame(cx);
+        assert_eq!(
+            window.find("cleanup-review-cand-1").label(),
+            Some("Delete · Firewall rule · EasyTier etd-abc - UDP · Office LAN · generation 2")
+        );
+        assert_eq!(
+            window.find("cleanup-review-conf-1").label(),
+            Some("Keep · Changed object · Network adapter · etd-q1")
+        );
         window.click("cleanup-confirm-primary", cx);
 
         // Retry reclaim for quarantined instance q1.
@@ -332,6 +340,10 @@ fn simple_cleanup_hides_network_and_confirms_the_selected_object(cx: &mut TestAp
         assert!(w.try_find("candidate-network-cand-1").is_none());
         w.click("candidate-keep-cand-1", cx);
         w.click("btn-submit-candidate-decisions", cx);
+        assert_eq!(
+            w.find("cleanup-review-cand-1").label(),
+            Some("Keep · Firewall rule · EasyTier etd-abc - UDP")
+        );
         w.click("cleanup-confirm-primary", cx);
     })
     .unwrap();
@@ -367,6 +379,112 @@ fn removed_candidate_fades_without_accepting_input_then_leaves_the_table(cx: &mu
         w.render_frame(cx);
         assert!(w.try_find("candidate-row-cand-1").is_none());
         assert!(w.find("candidate-row-cand-2").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn changed_selections_are_explained_before_review_and_reselection_clears_the_notice(
+    cx: &mut TestAppContext,
+) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = report_store();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("nav-reclaim", cx);
+        w.click("candidate-keep-cand-1", cx);
+    })
+    .unwrap();
+    store.revision += 1;
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.find("cleanup-report-changed").visible());
+        w.click("candidate-keep-cand-1", cx);
+        assert!(w.try_find("cleanup-report-changed").is_none());
+    })
+    .unwrap();
+    store.link = etd_app::HostLink::Closed;
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.find("cleanup-disconnected").visible());
+        assert!(w.try_find("cleanup-report-changed").is_none());
+    })
+    .unwrap();
+    store.reclaim = Default::default();
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("cleanup-disconnected").is_none())
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn reduced_motion_removes_rows_immediately_and_conflicts_still_explain_permission(
+    cx: &mut TestAppContext,
+) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = report_store();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("nav-reclaim", cx);
+        assert!(w.find("candidate-row-cand-1").visible());
+    })
+    .unwrap();
+    store.reclaim.candidates.clear();
+    store.negotiated.as_mut().unwrap().role = etd_contract::Role::Viewer;
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("candidate-row-cand-1").is_none());
+        assert_eq!(
+            w.find("cleanup-permission-hint").label(),
+            Some("An administrator must confirm these choices.")
+        );
+    })
+    .unwrap();
+    let session = store.negotiated.as_mut().unwrap();
+    session.role = etd_contract::Role::Admin;
+    session
+        .capabilities
+        .retain(|cap| cap != capability::RECLAIM_CANDIDATES);
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert_eq!(
+            w.find("cleanup-permission-hint").label(),
+            Some("This background service does not support cleanup decisions.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn closed_command_queue_explains_unsent_cleanup_and_keeps_the_choices(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = report_store();
+    store.reclaim.instances.clear();
+    store.reclaim.candidates.truncate(1);
+    store.reclaim.conflicts.clear();
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(store, cx);
+    let window = h.window;
+    drop(h);
+    cx.update_window(window, |_, w, cx| {
+        w.click("nav-reclaim", cx);
+        w.click("candidate-keep-cand-1", cx);
+        w.click("btn-submit-candidate-decisions", cx);
+        w.click("cleanup-confirm-primary", cx);
+        assert!(w.find("cleanup-send-failed").visible());
+        assert_ne!(
+            w.find("btn-submit-candidate-decisions").disabled(),
+            Some(true)
+        );
     })
     .unwrap();
 }

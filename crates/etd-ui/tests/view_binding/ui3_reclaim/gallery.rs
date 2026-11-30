@@ -81,6 +81,8 @@ fn captures(folder: Option<&Path>) {
                 w.render_frame(cx);
                 assert!(w.find("candidate-delete-cand-1").visible());
                 assert_eq!(w.try_find("candidate-network-cand-1").is_none(), compact);
+                let instance = w.find("reclaim-instance-q1-2");
+                assert_eq!(instance.label().unwrap().contains("Office LAN"), !compact);
             })
             .unwrap();
             if let Some(folder) = folder {

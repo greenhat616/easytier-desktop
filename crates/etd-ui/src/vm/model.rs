@@ -53,6 +53,14 @@ pub enum SettingsPage {
     Cleanup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReclaimNotice {
+    Changed,
+    Disconnected,
+    QueueFull,
+    QueueClosed,
+}
+
 /// Typed result of the session cleanup, localized when displayed.
 #[derive(Debug, Clone)]
 pub enum CleanupStatus {
@@ -103,6 +111,8 @@ pub struct UiModel {
     pub detail_tab: DetailTab,
     /// Changes whenever callbacks from the previous cleanup report must expire.
     pub(crate) reclaim_generation: u64,
+    /// Feedback for a particular authoritative report, shared by both layouts.
+    pub(crate) reclaim_notice: Option<(u64, ReclaimNotice)>,
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
@@ -149,6 +159,7 @@ impl UiModel {
             selected_instance: None,
             detail_tab: DetailTab::Overview,
             reclaim_generation: 0,
+            reclaim_notice: None,
             candidate_decisions: BTreeMap::new(),
             install_status: None,
             ui_elevation: None,

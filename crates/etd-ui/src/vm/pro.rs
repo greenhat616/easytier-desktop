@@ -1,6 +1,6 @@
 //! Professional workspace navigation, host banners and reclaim decisions.
 
-use super::model::{DetailTab, Section, UiModel};
+use super::model::{DetailTab, ReclaimNotice, Section, UiModel};
 use crate::i18n::t;
 use etd_app::{HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind, StateStore};
 use etd_app::{
@@ -187,17 +187,46 @@ impl UiModel {
                 .as_ref()
                 .map(|n| (n.host_mode, n.stream_id.as_str()))
         }
-        if previous.reclaim_generation != next.reclaim_generation
+        let replaced = previous.reclaim_generation != next.reclaim_generation
             || previous.reclaim != next.reclaim
-            || previous.revision != next.revision
             || previous.connection_generation != next.connection_generation
-            || session(previous) != session(next)
+            || session(previous) != session(next);
+        let mut invalidated_choices = false;
+        if replaced
+            || previous.revision != next.revision
             || can_resolve_candidates(previous) != can_resolve_candidates(next)
             || etd_app::pro::vm::read_only_reason(previous)
                 != etd_app::pro::vm::read_only_reason(next)
         {
             self.reclaim_generation += 1;
+            invalidated_choices = !self.candidate_decisions.is_empty();
             self.candidate_decisions.clear();
+        }
+        let rejected = next.operations.iter().any(|op| {
+            op.kind == etd_app::OperationKind::ResolveCandidates
+                && op.status == etd_app::OperationStatus::ReportChanged
+                && previous
+                    .operation(&op.request_id)
+                    .is_none_or(|old| old.status != op.status)
+        });
+        if next.reclaim.candidates.is_empty() && next.reclaim.conflicts.is_empty() {
+            self.reclaim_notice = None;
+            return;
+        }
+        let disconnected = next.session_host_exited || next.link != HostLink::Connected;
+        let lost_after_refusal = disconnected
+            && self
+                .reclaim_notice
+                .is_some_and(|(_, n)| n == ReclaimNotice::Changed);
+        if invalidated_choices || rejected || lost_after_refusal {
+            let notice = if disconnected {
+                ReclaimNotice::Disconnected
+            } else {
+                ReclaimNotice::Changed
+            };
+            self.reclaim_notice = Some((next.reclaim_generation, notice));
+        } else if replaced {
+            self.reclaim_notice = None;
         }
     }
 
@@ -247,6 +276,7 @@ impl UiModel {
 
     /// Records a per-item decision for a candidate (`Delete` or `Keep`).
     pub fn set_candidate_decision(&mut self, candidate_id: String, action: CandidateAction) {
+        self.reclaim_notice = None;
         if self.candidate_decisions.get(&candidate_id) == Some(&action) {
             self.candidate_decisions.remove(&candidate_id);
         } else {
@@ -342,6 +372,39 @@ mod tests {
         assert_eq!(model.active_section, Section::Instances);
         assert!(!model.pro_vm().system_pages.contains(&SystemPage::Access));
         assert_eq!(model.simple_instance, Some(id));
+    }
+
+    #[test]
+    fn rejected_cleanup_notice_is_consumed_once_for_its_report() {
+        use etd_app::{Operation, OperationKind, OperationStatus};
+        use etd_contract::{RequestId, v1::Candidate};
+        let mut store = connected_store(&[
+            capability::INSTANCES,
+            capability::RECLAIM,
+            capability::RECLAIM_CANDIDATES,
+        ]);
+        store.reclaim_generation = 7;
+        store.reclaim.candidates.push(Candidate {
+            candidate_id: "item".into(),
+            ..Default::default()
+        });
+        let mut model = UiModel::new(false);
+        model.apply_store(store.clone());
+        store.operations.push(Operation {
+            request_id: RequestId("rejected".into()),
+            kind: OperationKind::ResolveCandidates,
+            instance: None,
+            status: OperationStatus::ReportChanged,
+        });
+        model.apply_store(store.clone());
+        assert_eq!(model.reclaim_notice, Some((7, ReclaimNotice::Changed)));
+        model.set_candidate_decision("item".into(), CandidateAction::Keep);
+        model.apply_store(store.clone());
+        assert_eq!(model.reclaim_notice, None);
+        store.reclaim.candidates.clear();
+        store.reclaim_generation += 1;
+        model.apply_store(store);
+        assert_eq!(model.reclaim_notice, None);
     }
 
     #[test]

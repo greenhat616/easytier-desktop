@@ -162,6 +162,35 @@ fn cell(col: usize, header: bool, content: AnyElement) -> AnyElement {
 }
 
 impl ReportView {
+    pub(super) fn review_line(
+        &self,
+        m: &UiModel,
+        id: &str,
+        action: CandidateAction,
+    ) -> Option<String> {
+        let report = &m.store.reclaim;
+        let object = if let Some(row) = report.candidates.iter().find(|c| c.candidate_id == id) {
+            let mut object = format!("{} · {}", kind(&row.kind), row.identity);
+            if !self.page.compact {
+                object.push_str(" · ");
+                object.push_str(&network(m, &row.instance_id, row.epoch));
+            }
+            object
+        } else {
+            let row = report.conflicts.iter().find(|c| c.conflict_id == id)?;
+            t!(
+                "UI3-reclaim.reclaim.review_conflict",
+                kind = kind(&row.kind),
+                object = row.identity
+            )
+        };
+        Some(if action == CandidateAction::Delete {
+            t!("UI3-reclaim.reclaim.review_delete", object = object)
+        } else {
+            t!("UI3-reclaim.reclaim.review_keep", object = object)
+        })
+    }
+
     #[inline(never)]
     pub(super) fn candidate_table(
         &self,
@@ -219,7 +248,7 @@ impl ReportView {
                 row
             });
         }
-        let mut section = div()
+        let section = div()
             .id("reclaim-candidates-section")
             .flex_shrink_0()
             .flex()
@@ -231,18 +260,6 @@ impl ReportView {
                     .text_sm()
                     .child(t!("UI3-reclaim.reclaim.candidate_help")),
             );
-        if !enabled
-            && m.store
-                .negotiated
-                .as_ref()
-                .is_some_and(|n| n.role != etd_contract::Role::Admin)
-        {
-            section = section.child(
-                div()
-                    .text_sm()
-                    .child(t!("UI3-reclaim.reclaim.admin_required")),
-            );
-        }
         section
             .child(
                 div()
@@ -419,8 +436,11 @@ impl ReportView {
             ReclaimStatus::AwaitingConfirmation => t!("UI3-reclaim.reclaim.awaiting_confirmation"),
             _ => t!("UI3-detail.network.unspecified"),
         };
-        let name = network(m, &i.instance_id, i.epoch);
-        let title = format!("{name} · {status}");
+        let title = if self.page.compact {
+            status.to_owned()
+        } else {
+            format!("{} · {status}", network(m, &i.instance_id, i.epoch))
+        };
         let mut row = div()
             .id(SharedString::from(format!(
                 "reclaim-instance-{}-{}",

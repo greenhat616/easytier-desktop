@@ -2,6 +2,7 @@
 //! management provider queries. No request data is executed as code.
 pub mod appearance;
 pub mod driver_refs;
+pub mod elevation;
 
 /// Uninstall: remove the service host's volatile boot marker (see
 /// `registry::remove_machine_boot_marker`).
@@ -11,19 +12,32 @@ pub fn remove_service_boot_marker() -> Result<(), crate::OsError> {
         message: e.message,
     })
 }
-/// Whether firewall cleanup supports this Windows build (doc#17 v2, ruling
-/// msg#1980), for doctor. `Ok`: how it was accepted, "listed" or
-/// "self-checked". `Err` carries [`FIREWALL_UNSUPPORTED_BUILD`] when the
-/// build is unlisted and its read-only self-check failed.
-pub fn firewall_cleanup_supported() -> Result<&'static str, crate::OsError> {
+/// Whether firewall cleanup is available on this Windows build (doc#27
+/// section 3), for doctor and the launch gate. `Ok`: how the build was
+/// accepted, "listed" or "self-checked: T=.. X=.. U=.. R=.. C=.. A=..".
+/// `Err`: the message starts with the cause, as every firewall error's
+/// does: `fw_<reason> build=<n>: <details>`. `fw_unavailable` is decided
+/// for the life of the process (the 2.27 rule layout does not read this
+/// build); every other reason may pass and is asked again on the next call.
+/// On an unlisted build the first call runs the read-only self-check in a
+/// child process and may take a few seconds.
+pub fn firewall_cleanup_supported() -> Result<String, crate::OsError> {
     native::firewall_supported().map_err(|e| crate::OsError::Os {
         code: e.code,
         message: e.message,
     })
 }
-/// The message prefix of the error firewall operations fail with on an
-/// untested Windows build.
-pub const FIREWALL_UNSUPPORTED_BUILD: &str = native::UNSUPPORTED_BUILD;
+/// Note which account started this process. The host calls it first thing,
+/// while the process that started it is still there: an unlisted build's
+/// firewall self-check is not run by a host that another account started.
+pub fn note_host_starter() {
+    native::note_starter();
+}
+/// `etd-host fw-selfcheck`, the child of the self-check: read the firewall
+/// store read-only and print one result line.
+pub fn firewall_selfcheck_child() {
+    native::firewall_selfcheck_child();
+}
 /// Disposable CI runners only: one management request answered by the
 /// native operations, for the parity gate.
 #[cfg(feature = "ci-test-fixtures")]
@@ -201,6 +215,23 @@ fn registry_value_key(key: &ObjectKey) -> Result<(&str, &str), WinError> {
 fn magic_key(key: &ObjectKey) -> bool {
     matches!(key, ObjectKey::Registry { key, value: None } if key.eq_ignore_ascii_case(r"HKLM\SOFTWARE\EasyTier\MagicDNS"))
 }
+/// The id of the firewall rule an effect has on record, if it is ours.
+fn recorded_rule_id(e: &Effect) -> Option<String> {
+    let Some(Credential::Opaque { value }) = e.observation.as_ref()?.credential.as_ref() else {
+        return None;
+    };
+    match e.kind {
+        EffectKind::WinFirewallRule => {
+            (!value.starts_with("foreign-group:")).then(|| value.clone())
+        }
+        EffectKind::WinProgramFirewallRule => serde_json::from_str::<Value>(value)
+            .ok()?
+            .get("id")?
+            .as_str()
+            .map(str::to_owned),
+        _ => None,
+    }
+}
 fn rule_query(kind: EffectKind) -> Option<&'static str> {
     match kind {
         EffectKind::WinFirewallRule | EffectKind::WinProgramFirewallRule => Some("firewall"),
@@ -309,9 +340,19 @@ fn foreign_program_rule(o: &Observation) -> Observation {
     Observation { key, ..o.clone() }
 }
 async fn observe_kind(kind: EffectKind, key: &ObjectKey) -> Result<Option<Observation>, WinError> {
+    observe_recorded(kind, key, None).await
+}
+/// [`observe_kind`] for an effect on record. `recorded`: the id of its
+/// firewall rule, so that the rule counts as absent only when the registry
+/// agrees with the rule list (doc#27 section 3.3).
+async fn observe_recorded(
+    kind: EffectKind,
+    key: &ObjectKey,
+    recorded: Option<String>,
+) -> Result<Option<Observation>, WinError> {
     if let Some(op) = rule_query(kind) {
         let name = rule_name(key)?;
-        let mut rows = query(json!({"op":op,"name":name}))
+        let mut rows = query(json!({"op":op,"name":name,"recorded":recorded}))
             .await?
             .into_iter()
             .filter(|v| {
@@ -433,7 +474,7 @@ impl Reclaimer for WindowsReclaimer {
         self.0.default_rank()
     }
     async fn probe(&self, e: &Effect) -> Probe {
-        match observe_kind(self.0, &e.key).await {
+        match observe_recorded(self.0, &e.key, recorded_rule_id(e)).await {
             Ok(Some(o)) => Probe::Present(o),
             Ok(None) => Probe::Absent,
             Err(e) => Probe::Indeterminate(e.to_string()),
@@ -443,7 +484,7 @@ impl Reclaimer for WindowsReclaimer {
         if e.kind != self.0 {
             return Err(ReclaimError::CredentialMismatch);
         }
-        let Some(found) = observe_kind(self.0, &e.key)
+        let Some(found) = observe_recorded(self.0, &e.key, recorded_rule_id(e))
             .await
             .map_err(WinError::reclaim)?
         else {

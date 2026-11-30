@@ -45,6 +45,9 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
+mod results;
+pub use results::{RESULT_LIMIT, read_cleanup_result};
+pub(super) use results::{remove_cleanup_results, write_cleanup_result};
 mod session;
 pub use session::{
     ProcessPin, SessionEnd, SessionToken, driver_image_allowed, elevated_session_token,

@@ -32,9 +32,89 @@ ever executed as code.
 
 System queries and changes use native APIs only (IP Helper, CfgMgr, WFP, registry, SCM,
 ToolHelp, and FirewallAPI.dll's flat functions for firewall rules); no host form starts a
-helper process or uses COM (doc#17, ES2N). Firewall cleanup runs on Windows builds the
-gate has passed on (20348, 26100, 26200) and on any other build whose read-only self-check
-passes; otherwise it reports "firewall cleanup not supported on this Windows build".
+helper process or uses COM (doc#17, ES2N).
+
+**Firewall rules and the Windows build (doc#27).** Rules are read through a hand-written
+layout of `FW_RULE` at binary version 2.27; no SDK header declares it. On the builds the
+gate has passed on (20348, 26100, 26200) it is used as it is. On any other build it is
+judged first, read-only:
+
+- The host starts its own image as `etd-host fw-selfcheck` (a hidden command) and reads
+  one line from it. A layout that does not fit can fault or damage the heap, so the host
+  never reads through it before a verdict. The child runs without a window, with a fixed
+  environment, in a job that ends it with the host, for at most 10 s.
+- The child reads every rule and counts: rules with a status [MS-FASP] does not list,
+  rules with a usable status (OK, or partially ignored: Windows ships such rules), usable
+  rules whose id, direction and strings read, and readable rules whose direction, name,
+  group and application agree with the registry value of the same id
+  (`FirewallPolicy\FirewallRules`). The layout is accepted unless more than a tenth of
+  the statuses are unlisted, fewer than nine tenths of the usable rules read, fewer than
+  20 readable rules (or all of them, if fewer) have a comparable registry value, or fewer
+  than nine tenths of those agree. Rules of a package or a user carry no weight: anybody
+  can add them.
+- Only a verdict is remembered, for the life of the process: accepted, or not readable
+  (also when the child faults). A stopped firewall service, a timeout, a killed child or
+  a verdict about another FirewallAPI.dll version than the one loaded is answered as
+  such and asked again on the next call. Nothing is written to disk.
+- The child never has the host's rights. It is started under a restricted copy of the
+  host's own token: `BUILTIN\Administrators` deny-only, no privileges, Medium
+  integrity. Reading the rule store needs no more. So whatever file is started, it
+  runs with no more rights than the user who could have put it there. What that user
+  can still do is make the check of their own host say something false; rules are
+  still deleted only by their recorded id.
+- Only SYSTEM and Administrators can open the child process, and nothing below High
+  integrity can read or write it, so the user's other processes cannot make it print a
+  result of their own. (A host without administrator rights cannot set that on the
+  process.) This covers the process and its first thread. The threads the child starts
+  later take their access list from its token, which names the user, and stay open to
+  the user's processes: on Windows Server 2022 and 2025 the child does not start
+  (STATUS_DLL_INIT_FAILED) under any default access list that takes rights from the
+  user. A process of the same user can therefore still make the child print a result of
+  its own. That gains a wrong verdict about the user's own machine and nothing else.
+- A host that another account started does not run the check. After a UAC prompt
+  answered with another administrator's password the host is that administrator, and
+  the child would be that account in a folder the person at the desktop may write. The
+  host compares its own user with the user of the process that started it (for a UAC
+  start, the process that asked), by SID, without looking up an account name. It reads
+  that once, when it starts, and keeps it, so a user interface closed later changes
+  nothing. If the process could not be opened then, the check is never run. The result is
+  `fw_check_interrupted`. The service is exempt.
+- As a second line, the child is started from the file the host itself runs from. In the portable
+  layout the image is in a folder the user can write, and the path the host was started
+  with may run through a junction the user can point elsewhere; a file put in its place
+  would otherwise be started with the host's administrator token. For each start the
+  host opens its running image by the name the kernel has for it, takes that file's
+  final path (no link or junction left in it), opens the path without write or delete
+  sharing, and requires the same volume and file id as the running image. It keeps
+  that handle until the child exists, so the file cannot be renamed, deleted or
+  rewritten in between and no folder above it can be renamed. The handle is not kept
+  longer: an upgrade renames a running image. This cannot be complete: a running image
+  that is not held can be renamed between asking for its name and opening it, which is
+  why the child has no rights worth taking.
+
+On every listing and deletion, whatever the build: a rule that could be ours (its id is
+on record, its name starts with `EasyTier `, or its group is EasyTier; a package's or a
+user's rule only by a recorded id) whose status is not usable or whose fields do not
+read stops the operation. A foreign one is skipped. A recorded rule that the list does
+not hold is absent only if the registry does not hold it either. A deletion passes the
+id on record, not a string read from the rule.
+
+Every firewall error starts with its cause, `fw_<reason> build=<n> rule="<name>": ...`,
+and the app words what the user sees from it:
+
+| Reason | Meaning | Remembered |
+|---|---|---|
+| `fw_unavailable` | The layout does not read this build's rules (by the counts, or the child faulted), FirewallAPI.dll lacks a function, or the build is not 64-bit Windows 10/11. Never from the status of a call | For the life of the process |
+| `fw_service_stopped` | The firewall service cannot be reached | No |
+| `fw_check_interrupted` | The self-check gave no verdict (timeout, killed child, start failure, image not verified, nothing to judge by) | No |
+| `fw_timeout` | A call outlived its bound; its outcome is unknown | No |
+| `fw_list_incomplete` | The rule list cannot be trusted to hold every rule of ours | No |
+| `fw_rule_damaged` | A rule that could be ours cannot be read | No |
+| `fw_rule_changed` | The rule is not the one on record; not deleted | No |
+| `fw_still_present` | The rule is still there after its deletion | No |
+
+While cleanup is unavailable the host refuses to start a network whose plan has
+firewall rules, so it never creates a rule it could not remove.
 
 **Host form.** Derived from the host's own token, never configured: a SYSTEM token is
 the system service; any other elevated token is the elevated session (doc#13), whose

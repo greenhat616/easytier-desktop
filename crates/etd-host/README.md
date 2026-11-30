@@ -21,7 +21,8 @@ that embeds the trusted kernel table. Binary only.
 | `resume-service` | Re-enable a service disabled by an uninstall that stopped before reclaim finished. |
 | `reclaim [--mode ...] [--all --purge]` | Reclaim ownership records while the host is stopped. `--purge` also removes product records and every configuration and requires `--all`, its explicit switch; `--all` alone changes nothing. |
 | `remove-core <version> [--mode ...]` | Reclaim a kernel's binary-scoped records, then delete it from the store. |
-| `doctor` | Print version, directories, adapter availability and, on Windows, whether firewall cleanup supports this build (listed, self-checked, or not supported with the reason); no privileges needed. |
+| `doctor` | Print version, directories, adapter availability and, on Windows, whether firewall cleanup is available on this build (listed, self-checked with its counts, not available, or undetermined, each with the reason); no privileges needed. |
+| `fw-selfcheck` (hidden) | Windows: the host's own child. Reads the firewall store read-only, prints one result line and exits; see etd-sysfx-os `docs/platforms.md`. |
 | `--console-ctrl <pid>` (hidden) | Windows graceful-stop helper; see `etd_proc::console_ctrl`. |
 
 Flows, locks, paths and the per-OS install steps are described in
@@ -106,6 +107,18 @@ cargo nextest run -p etd-host
 - `cli.rs`: `--help` and `doctor` work unprivileged; unknown commands and `--purge`
   without `--all` are rejected; the elevated session mode parses without any path
   option, `--all-users` only with it, and on Unix it is refused as Windows-only.
+- `fw_selfcheck.rs` (Windows, CI runners only, ignored elsewhere): the firewall
+  self-check with the real FirewallAPI.dll and child process. The runner's build is
+  treated as unlisted (`ETD_CI_FW`, a `ci-test-fixtures` knob): its store is accepted;
+  the child has none of the host's rights (Administrators deny-only, Medium integrity)
+  and reads the same counts; the user's own token cannot open the child or its first
+  thread; a host that another account started does not run the check; a running image renamed back and forth with another file
+  gives a verdict or none;
+  a faulting child makes cleanup unavailable; a stalled one is undetermined; files
+  planted beside the image are not loaded and the child ends with the host; while the
+  child is being started the image cannot be renamed, deleted or rewritten, nor its
+  folders renamed, and afterwards it can (an upgrade does); a file put in the image's
+  place, or behind a junction that is flipped during the check, is never started.
 - `session_e2e.rs` (Windows, privileged, `ETD_HOST_CI_INSTALL=1`): refusals for a
   non-conforming session root, a leftover service state directory, a registered
   service and a junction in the tree; a real run with handshake, `install` and

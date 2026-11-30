@@ -87,6 +87,26 @@ impl NativeDesktop {
             .find(|(f, _)| *f == feature)
             .map(|(_, error)| error)
     }
+
+    fn toast_result(&self, result: Result<(), DesktopError>) -> Result<(), Diagnostic> {
+        result.map_err(|error| {
+            use UnavailableReason::{
+                MissingShortcut, NoNotificationService, NotificationsDisabled,
+                NotificationsDisabledByPolicy, NotificationsDisabledForUser,
+            };
+            if let DesktopError::Unavailable(
+                cause @ (NotificationsDisabled
+                | NotificationsDisabledForUser
+                | NotificationsDisabledByPolicy
+                | MissingShortcut
+                | NoNotificationService),
+            ) = error
+            {
+                let _ = self.toast_failure.set(DesktopError::Unavailable(cause));
+            }
+            diagnostic(error)
+        })
+    }
 }
 
 fn reason(error: &DesktopError) -> &'static str {
@@ -131,12 +151,7 @@ impl DesktopPlatform for NativeDesktop {
             .map_or_else(|| t!("UI2-settings.platform_unavailable"), reason)
     }
     fn show_toast(&self, title: &str, body: &str) -> Result<(), Diagnostic> {
-        desktop::show_toast(title, body).map_err(|error| {
-            if let DesktopError::Unavailable(cause) = error {
-                let _ = self.toast_failure.set(DesktopError::Unavailable(cause));
-            }
-            diagnostic(error)
-        })
+        self.toast_result(desktop::show_toast(title, body))
     }
     fn launch_at_login(&self) -> Result<bool, Diagnostic> {
         desktop::launch_at_login().map_err(diagnostic)
@@ -160,4 +175,25 @@ fn unavailable() -> Diagnostic {
 pub(crate) fn log_folder() -> Option<std::path::PathBuf> {
     directories::ProjectDirs::from("", "", "EasyTierDesk")
         .map(|dirs| dirs.data_local_dir().join("logs"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_timeout_keeps_notifications_available_for_the_next_delivery() {
+        let desktop = NativeDesktop {
+            unavailable: Vec::new(),
+            toast_failure: OnceLock::new(),
+        };
+        let feature = DesktopFeature::MemberNotifications;
+        let timeout = DesktopError::Unavailable(UnavailableReason::DesktopTimeout);
+        assert!(desktop.toast_result(Err(timeout)).is_err());
+        assert!(desktop.supports(feature));
+        assert!(desktop.toast_result(Ok(())).is_ok());
+        let disabled = DesktopError::Unavailable(UnavailableReason::NotificationsDisabled);
+        assert!(desktop.toast_result(Err(disabled)).is_err());
+        assert!(!desktop.supports(feature));
+    }
 }

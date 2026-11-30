@@ -93,8 +93,6 @@ pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str]
         return &[];
     }
     &[
-        capability::CONFIG_SECURE_MODE,
-        capability::CONFIG_CREDENTIAL,
         capability::CONFIG_DHCP_IPV4_CIDR,
         capability::CONFIG_DEFAULT_PROTOCOL,
         capability::CONFIG_STUN_SERVERS,
@@ -110,9 +108,10 @@ pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str]
         capability::CONFIG_DISABLE_QUIC_INPUT,
         capability::CONFIG_UDP_FEC,
         capability::CONFIG_PROXY_NETWORK_MAPPING,
-        capability::CONFIG_MANAGED_CREDENTIALS,
+        // Secure mode, credential join and managed credentials remain
+        // locked until runner proof covers the entire publication path.
         // IPv6, manual routes, mapped listeners, UPnP, hole-punching
-        // controls and port whitelists are implemented but proof-gated.
+        // controls and port whitelists are also proof-gated.
     ]
 }
 
@@ -163,5 +162,26 @@ mod tests {
             assert_eq!(by_id(profile.id), Some(profile));
         }
         assert!(by_id("9.9.9-0000000").is_none());
+    }
+
+    #[test]
+    fn rows_without_runner_proof_are_never_advertised() {
+        for profile in ALL {
+            let rows = config_capabilities(Some(profile));
+            for locked in [
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+                capability::CONFIG_MANAGED_CREDENTIALS,
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_MANUAL_ROUTES,
+                capability::CONFIG_MAPPED_LISTENERS,
+                capability::CONFIG_DISABLE_UPNP,
+                capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+                capability::CONFIG_PORT_WHITELIST,
+            ] {
+                assert!(!rows.contains(&locked));
+            }
+        }
+        assert!(config_capabilities(None).is_empty());
     }
 }

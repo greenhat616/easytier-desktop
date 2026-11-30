@@ -38,7 +38,9 @@ crates and this adapter serve both.
 ### Identify and profiles
 
 The two exact 2.7.1 profiles expose the verified contract 1.1 configuration
-rows. Static IPv6, manual routes, mapped listeners, UPnP, TCP/symmetric
+rows. Secure mode, credential join and managed credentials remain locked
+pending redaction proof on the real host publication path. Static IPv6,
+manual routes, mapped listeners, UPnP, TCP/symmetric
 hole-punching controls and port whitelists remain unadvertised pending runner
 proof of their effects. The adapter refuses any active unadvertised row instead
 of rendering it as an older default. No UI controls are enabled by this change.

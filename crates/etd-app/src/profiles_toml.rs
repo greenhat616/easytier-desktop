@@ -148,7 +148,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(|| ProfileError::Corrupt("`version` is not a version number".into()))?,
     };
-    let profiles = match version {
+    let mut profiles = match version {
         0 => {
             let document: DocumentV0 =
                 toml::from_str(text).map_err(|error| corrupt(text, &error))?;
@@ -173,6 +173,10 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
             });
         }
     };
+    for profile in &mut profiles {
+        etd_contract::redact_config_secrets(&mut profile.spec);
+        etd_contract::clear_secret_hints(&mut profile.spec);
+    }
     if version == 1
         && profiles
             .iter()
@@ -384,6 +388,9 @@ struct StoredFlags {
 impl TryFrom<&Profile> for StoredProfile {
     type Error = ProfileError;
     fn try_from(profile: &Profile) -> Result<Self, Self::Error> {
+        let mut spec = profile.spec.clone();
+        etd_contract::redact_config_secrets(&mut spec);
+        etd_contract::clear_secret_hints(&mut spec);
         let NetworkSpec {
             display_name,
             network_name,
@@ -417,7 +424,7 @@ impl TryFrom<&Profile> for StoredProfile {
             tcp_whitelist,
             udp_whitelist,
             managed_credentials,
-        } = profile.spec.clone();
+        } = spec;
         let (ipv4_cidr, dhcp) = match ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (Some(cidr), None),
             Some(Ipv4::Dhcp(dhcp)) => (None, Some(dhcp)),

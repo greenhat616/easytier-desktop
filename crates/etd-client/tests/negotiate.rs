@@ -110,6 +110,7 @@ async fn active_config_is_not_sent_to_a_host_without_the_row() {
     use etd_contract::v1::StringList;
     let host = ScriptedHost::start();
     host.set_capabilities(&[capability::INSTANCES]);
+    host.edit_welcome(|welcome| welcome.minor = 0);
     let client = connected(&host).await;
     let mut request = apply("extended", 0);
     request.spec.as_mut().unwrap().stun_servers = Some(StringList::default());
@@ -118,6 +119,20 @@ async fn active_config_is_not_sent_to_a_host_without_the_row() {
         matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_STUN_SERVERS)
     );
     assert!(host.calls().iter().all(|call| call.method != "Apply"));
+}
+
+#[tokio::test]
+async fn stale_config_capabilities_do_not_block_a_guarded_host() {
+    use etd_contract::v1::StringList;
+    let host = ScriptedHost::start();
+    host.edit_welcome(|welcome| welcome.minor = 1);
+    host.set_capabilities(&[capability::INSTANCES]);
+    let client = connected(&host).await;
+    let mut request = apply("extended", 0);
+    request.spec.as_mut().unwrap().stun_servers = Some(StringList::default());
+    request.understood_config_capabilities = vec![capability::CONFIG_STUN_SERVERS.into()];
+    client.apply(request).await.unwrap();
+    assert!(host.calls().iter().any(|call| call.method == "Apply"));
 }
 
 #[tokio::test]

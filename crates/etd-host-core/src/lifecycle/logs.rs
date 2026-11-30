@@ -29,7 +29,7 @@ impl Secrets {
             next.push(secret.as_bytes().to_vec());
         }
         let keys = etd_contract::configuration_secrets(spec);
-        self.key_material = !keys.is_empty();
+        self.key_material = etd_contract::has_sensitive_config(spec);
         for key in keys {
             next.push(key.as_bytes().to_vec());
             next.push(key.trim().as_bytes().to_vec());
@@ -82,12 +82,65 @@ impl Secrets {
         all
     }
 
+    /// Opaque diagnostics cannot be proven free of every possible key
+    /// encoding. For key-bearing configurations, retain only their typed
+    /// envelope (state, notice code, source, etc.), not the message.
     pub(crate) fn redact(&self, text: &str) -> String {
+        if self.key_material && !text.is_empty() {
+            return "diagnostic withheld for key-bearing configuration".into();
+        }
         String::from_utf8_lossy(&redact_bytes(text.as_bytes(), &self.patterns())).into_owned()
+    }
+
+    pub(crate) fn interface_name(&self, text: &str) -> String {
+        if self.key_material {
+            String::new()
+        } else {
+            self.redact(text)
+        }
+    }
+
+    pub(crate) fn address(&self, text: &str) -> Option<String> {
+        if !self.key_material {
+            return Some(self.redact(text));
+        }
+        let (address, prefix) = text.split_once('/')?;
+        let address: std::net::IpAddr = address.parse().ok()?;
+        let prefix: u8 = prefix.parse().ok()?;
+        (prefix <= if address.is_ipv4() { 32 } else { 128 }).then(|| format!("{address}/{prefix}"))
     }
 
     pub(crate) fn redact_query(&self, query: &mut etd_contract::v1::QueryResponse) {
         use etd_contract::v1::query_response::Result;
+        if self.key_material {
+            // Numeric fields and validated addresses are the only values
+            // that need not carry untrusted arbitrary kernel strings.
+            match &mut query.result {
+                Some(Result::Nodes(nodes)) => {
+                    for node in &mut nodes.nodes {
+                        node.hostname.clear();
+                        node.version.clear();
+                        node.nat_type.clear();
+                        node.tunnels.clear();
+                        node.ipv4_cidr = self.address(&node.ipv4_cidr).unwrap_or_default();
+                        node.ipv6_cidr = self.address(&node.ipv6_cidr).unwrap_or_default();
+                    }
+                }
+                Some(Result::Routes(routes)) => {
+                    for route in &mut routes.routes {
+                        route.hostname.clear();
+                        route.ipv4_cidr = self.address(&route.ipv4_cidr).unwrap_or_default();
+                        route.proxy_cidrs = route
+                            .proxy_cidrs
+                            .iter()
+                            .filter_map(|cidr| self.address(cidr))
+                            .collect();
+                    }
+                }
+                Some(Result::Traffic(_)) | None => {}
+            }
+            return;
+        }
         let redact = |value: &mut String| *value = self.redact(value);
         match &mut query.result {
             Some(Result::Nodes(nodes)) => {

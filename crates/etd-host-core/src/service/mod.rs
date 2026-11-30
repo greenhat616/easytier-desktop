@@ -1123,9 +1123,7 @@ impl HostService for ContractService {
             .collect();
         // Advertise only configuration rows supported by verified profiles
         // on this host. A failed kernel-store read grants no new capabilities.
-        if self.inner.handle.view().snapshot.phase() == HostPhase::Serving
-            && let Ok(entries) = self.inner.store.list().await
-        {
+        if let Ok(entries) = self.inner.store.list().await {
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)

@@ -219,7 +219,7 @@ pub fn configuration_secrets(spec: &crate::NetworkSpec) -> Vec<&str> {
     result
 }
 
-/// Strip write-only values before publishing or retaining a client-side spec.
+/// Strip write-only values and URI userinfo before publishing or retaining a client-side spec.
 /// Preserve existing presence hints when the sender has already redacted it.
 pub fn redact_config_secrets(spec: &mut crate::NetworkSpec) {
     use crate::v1::secure_mode::KeySource;
@@ -251,6 +251,46 @@ pub fn redact_config_secrets(spec: &mut crate::NetworkSpec) {
             }
         }
     }
+    for uri in spec
+        .peers
+        .iter_mut()
+        .chain(&mut spec.listeners)
+        .chain(&mut spec.mapped_listeners)
+    {
+        *uri = without_uri_userinfo(uri);
+    }
+}
+
+/// Removes userinfo from the URI authority, including malformed scheme-less
+/// input. Keep the endpoint and its path, but never export its credentials.
+pub fn without_uri_userinfo(uri: &str) -> String {
+    let (prefix, rest) = uri.find("://").map_or(("", uri), |i| uri.split_at(i + 3));
+    // Malformed special-scheme URLs can be normalized by their eventual
+    // parser (for example, extra leading slashes). Do not keep credentials.
+    let rest = rest.trim_start_matches(['/', '\\']);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if let Some((_, host)) = authority.rsplit_once('@') {
+        format!("{prefix}{host}{tail}")
+    } else {
+        uri.to_owned()
+    }
+}
+
+/// These configurations can produce unrecognized secret representations in
+/// diagnostics. Consumers must not publish opaque kernel/host text for them.
+pub fn has_sensitive_config(spec: &crate::NetworkSpec) -> bool {
+    spec.secure_mode.is_some()
+        || spec
+            .managed_credentials
+            .as_ref()
+            .is_some_and(|list| !list.values.is_empty())
+        || spec
+            .peers
+            .iter()
+            .chain(&spec.listeners)
+            .chain(&spec.mapped_listeners)
+            .any(|uri| without_uri_userinfo(uri) != *uri)
 }
 
 /// Clear output-only markers; they never supply values or affect launch plans.
@@ -348,5 +388,19 @@ mod tests {
         assert_eq!(spec, once);
         clear_secret_hints(&mut spec);
         assert!(!spec.managed_credentials.as_ref().unwrap().values[0].secret_set);
+    }
+
+    #[test]
+    fn outward_spec_drops_uri_credentials_without_changing_the_endpoint() {
+        let mut spec = NetworkSpec {
+            peers: vec!["https://synthetic%40name:synthetic%2Fvalue@example.invalid/path".into()],
+            listeners: vec!["tcp://dummy@127.0.0.1:11010".into()],
+            mapped_listeners: vec!["udp://dummy@127.0.0.1:11010".into()],
+            ..Default::default()
+        };
+        redact_config_secrets(&mut spec);
+        assert_eq!(spec.peers, ["https://example.invalid/path"]);
+        assert_eq!(spec.listeners, ["tcp://127.0.0.1:11010"]);
+        assert_eq!(spec.mapped_listeners, ["udp://127.0.0.1:11010"]);
     }
 }

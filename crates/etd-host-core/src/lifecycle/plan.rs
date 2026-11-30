@@ -371,15 +371,32 @@ pub(crate) async fn replay(
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
     let mut secrets = super::logs::Secrets::default();
     secrets.remember(spec);
+    let stable_feature = |value: String| {
+        if !secrets.key_material
+            || etd_contract::configured_capabilities(spec).contains(&value.as_str())
+        {
+            value
+        } else {
+            "kernel.configuration".into()
+        }
+    };
     PlanFailure::Core(match error {
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
         CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
-            feature,
+            feature: stable_feature(feature),
             reason: secrets.redact(&reason),
         },
-        CoreError::UnmodelledEffects { features } => CoreError::UnmodelledEffects { features },
+        CoreError::UnmodelledEffects { features } => CoreError::UnmodelledEffects {
+            features: features.into_iter().map(stable_feature).collect(),
+        },
         CoreError::GuardUnavailable(guard) => CoreError::GuardUnavailable(guard),
-        CoreError::NoProfile { version } => CoreError::NoProfile { version },
+        CoreError::NoProfile { version } => CoreError::NoProfile {
+            version: if secrets.key_material {
+                "unavailable".into()
+            } else {
+                version
+            },
+        },
         _ if secrets.key_material => CoreError::Unsupported("kernel planning failed".into()),
         other => other,
     })
@@ -523,6 +540,75 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_bearing_plan_errors_never_keep_opaque_diagnostics() {
+        use base64::{
+            Engine as _,
+            engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        };
+        use etd_contract::v1::{
+            CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+            secure_mode::KeySource,
+        };
+        let raw = std::array::from_fn(|i| (i + 19) as u8);
+        let key = STANDARD.encode(raw);
+        let public = URL_SAFE_NO_PAD.encode(
+            x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(raw)).to_bytes(),
+        );
+        let inputs = [
+            NetworkSpec {
+                secure_mode: Some(SecureMode {
+                    key_source: Some(KeySource::OwnKeys(OwnKeys {
+                        private_key: Some(key.clone()),
+                        ..Default::default()
+                    })),
+                }),
+                ..Default::default()
+            },
+            NetworkSpec {
+                secure_mode: Some(SecureMode {
+                    key_source: Some(KeySource::Credential(CredentialJoin {
+                        secret: Some(key.clone()),
+                        secret_set: false,
+                    })),
+                }),
+                ..Default::default()
+            },
+            NetworkSpec {
+                managed_credentials: Some(ManagedCredentials {
+                    values: vec![ManagedCredential {
+                        credential_secret: Some(key.clone()),
+                        ..Default::default()
+                    }],
+                }),
+                ..Default::default()
+            },
+        ];
+        // An opaque representation intentionally unlike the remembered key.
+        let opaque = format!(
+            "{public}\n{}",
+            key.chars()
+                .map(|c| format!("\\u{:04x}", u32::from(c)))
+                .collect::<String>()
+        );
+        for spec in inputs {
+            let failure = core_plan_error(CoreError::InvalidSpec(opaque.clone()), &spec);
+            let detail = failure.detail(&InstanceId("instance".into()));
+            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+            assert!(!detail.message.contains(&opaque));
+            let failure = core_plan_error(
+                CoreError::FeatureRejected {
+                    feature: opaque.clone(),
+                    reason: opaque.clone(),
+                },
+                &spec,
+            );
+            let detail = failure.detail(&InstanceId("instance".into()));
+            assert_eq!(detail.features, ["kernel.configuration"]);
+            assert!(!detail.message.contains(&opaque));
+        }
+    }
 
     #[test]
     fn retaining_keys_requires_the_same_identity_and_source() {

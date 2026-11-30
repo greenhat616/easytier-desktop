@@ -181,6 +181,7 @@ fn deny_all_whitelist_admits_no_client() {
         &runtime_dir(),
         "127.0.0.1:15999".parse().unwrap(),
         ManagementGuard::DenyAll,
+        false,
     );
     let args: Vec<_> = cmd.args.iter().map(|a| a.to_string_lossy()).collect();
     let i = args

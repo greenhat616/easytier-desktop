@@ -293,7 +293,12 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        if let Some(spec) = &req.spec {
+        // A 1.0 host may silently discard unknown fields. A 1.1 host has
+        // the authoritative commit guard, and its Welcome can become stale
+        // while a core is installed or recovery finishes.
+        if session.negotiated.minor < 1
+            && let Some(spec) = &req.spec
+        {
             for name in etd_contract::configured_capabilities(spec) {
                 negotiate::require(&session.negotiated, name)?;
             }

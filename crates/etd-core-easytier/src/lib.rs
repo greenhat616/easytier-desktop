@@ -32,6 +32,8 @@ impl CoreDriver for EasyTierDriver {
         core: &CoreDescriptor,
         _privilege: Privilege,
     ) -> Vec<&'static str> {
+        // The advertised rows are kernel-local even without TUN. Revisit
+        // the privilege/platform matrix when owned-interface rows unlock.
         profiles::config_capabilities(profiles::find(core)).to_vec()
     }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {

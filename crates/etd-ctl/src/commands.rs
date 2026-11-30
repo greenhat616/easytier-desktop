@@ -236,6 +236,8 @@ impl Ctl {
         let instance_id = args.instance.unwrap_or_else(|| new_request_id().0);
         let flag = format!("--instance {instance_id}");
         let spec = parsed.spec;
+        let rows = etd_contract::configured_capabilities(&spec);
+        let key_bearing = etd_contract::has_sensitive_config(&spec);
         let secrets: Vec<String> = spec
             .network_secret
             .iter()
@@ -244,7 +246,13 @@ impl Ctl {
             .filter(|secret| !secret.is_empty())
             .map(str::to_owned)
             .collect();
-        let header = self.header(args.replay).await?;
+        let header = self.header(args.replay).await.map_err(|error| {
+            if key_bearing {
+                error.withheld(&rows)
+            } else {
+                error
+            }
+        })?;
         let request = ApplyRequest {
             header: Some(header.clone()),
             instance_id: instance_id.clone(),
@@ -258,9 +266,13 @@ impl Ctl {
             })
             .await
             .map_err(|error| {
-                secrets
-                    .iter()
-                    .fold(error, |error, secret| error.scrubbed(secret))
+                if key_bearing {
+                    error.withheld(&rows)
+                } else {
+                    secrets
+                        .iter()
+                        .fold(error, |error, secret| error.scrubbed(secret))
+                }
             })?;
         output::receipt(&receipt, &instance_id, self.json)
     }

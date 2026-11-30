@@ -696,6 +696,10 @@ mod tests {
     proptest! {
         #[test]
         fn merging_keeps_every_hidden_field(old in spec(), edits in spec()) {
+            let mut old = old;
+            let mut edits = edits;
+            etd_contract::redact_config_secrets(&mut old);
+            etd_contract::redact_config_secrets(&mut edits);
             let id = InstanceId("existing".into());
             let mut store = StateStore::default();
             apply_snapshot(&mut store, HostSnapshot {

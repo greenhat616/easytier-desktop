@@ -86,15 +86,34 @@ async fn launch_ready_query(secure: bool) {
     ctx.inputs.core.version = descriptor.version.clone();
     ctx.inputs.core.proto_revision = descriptor.proto_revision.clone();
     ctx.inputs.core.profile = Some(profile.id);
-    let plan = driver.plan_launch(&ctx).unwrap();
-    if secure {
-        assert!(
-            plan.command
-                .args
-                .windows(2)
-                .any(|args| args[0] == "--file-log-level" && args[1] == "off")
-        );
-    }
+    let plan = if secure {
+        // Test the native parser/runtime without advertising a key-bearing
+        // capability in the actual production planner. This is a test-only
+        // fixture, not proof of the real host publication path.
+        assert!(matches!(
+            driver.plan_launch(&ctx),
+            Err(etd_core_api::CoreError::FeatureRejected { .. })
+        ));
+        let settings =
+            etd_core_easytier::plan::spec::Settings::from_spec(&ctx.inputs.spec).unwrap();
+        let text = etd_core_easytier::plan::spec::render_toml(
+            &settings,
+            &ctx.instance,
+            etd_core_easytier::plan::Platform::current(),
+            &ctx.inputs.interface_name,
+        )
+        .unwrap();
+        ctx.inputs.spec.secure_mode = None;
+        ctx.inputs.spec.managed_credentials = None;
+        let mut plan = driver.plan_launch(&ctx).unwrap();
+        plan.files[0].contents = text.into_bytes();
+        plan.command
+            .args
+            .extend(["--file-log-level".into(), "off".into()]);
+        plan
+    } else {
+        driver.plan_launch(&ctx).unwrap()
+    };
     for file in plan.files {
         std::fs::write(file.path, file.contents).unwrap();
     }

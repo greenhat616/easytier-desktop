@@ -2153,10 +2153,10 @@ impl Supervisor {
         match result {
             Ok((session, info)) => {
                 if let Some(name) = info.interface_name {
-                    self.status.interface_name = self.secrets.redact(&name);
+                    self.status.interface_name = self.secrets.interface_name(&name);
                 }
                 if let Some(cidr) = info.ipv4_cidr {
-                    self.status.addresses = vec![self.secrets.redact(&cidr)];
+                    self.status.addresses = self.secrets.address(&cidr).into_iter().collect();
                 }
                 live.session = Some(session);
                 let presence = *self.presence.borrow();
@@ -2173,13 +2173,13 @@ impl Supervisor {
     fn on_core_event(&mut self, epoch: Epoch, kind: CoreEventKind) {
         match kind {
             CoreEventKind::InterfaceReady { name } => {
-                self.status.interface_name = self.secrets.redact(&name);
+                self.status.interface_name = self.secrets.interface_name(&name);
                 self.publish();
             }
             CoreEventKind::AddressChanged { ipv4_cidr } => {
                 self.status.addresses = ipv4_cidr
                     .into_iter()
-                    .map(|cidr| self.secrets.redact(&cidr))
+                    .filter_map(|cidr| self.secrets.address(&cidr))
                     .collect();
                 self.publish();
             }

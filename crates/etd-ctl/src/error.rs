@@ -162,6 +162,28 @@ impl CtlError {
         self
     }
 
+    /// A key-bearing request must not reflect opaque host strings even when
+    /// their encoding is unknown. Keep typed error codes and known row IDs.
+    pub fn withheld(mut self, rows: &[&str]) -> Self {
+        const WITHHELD: &str = "diagnostic withheld for key-bearing configuration";
+        if let Self::Call(error) | Self::Unknown(error, _) = &mut self {
+            match error {
+                CallError::Unavailable(text)
+                | CallError::Transport(text)
+                | CallError::HostNotVerified(text) => *text = WITHHELD.into(),
+                CallError::Rejected(detail) => {
+                    detail.message = WITHHELD.into();
+                    detail
+                        .features
+                        .retain(|feature| rows.contains(&feature.as_str()));
+                    detail.instance_id.clear();
+                }
+                _ => {}
+            }
+        }
+        self
+    }
+
     /// Extra advice for a human reader.
     pub fn hint(&self) -> Option<String> {
         match self {

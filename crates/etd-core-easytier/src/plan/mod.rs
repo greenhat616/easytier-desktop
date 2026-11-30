@@ -89,7 +89,7 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
         &inputs.runtime_dir,
         inputs.management,
         inputs.guard,
-        !etd_contract::configuration_secrets(&inputs.spec).is_empty(),
+        etd_contract::has_sensitive_config(&inputs.spec),
     );
     let config = PlannedFile {
         path: inputs.runtime_dir.join(command::CONFIG_FILE),

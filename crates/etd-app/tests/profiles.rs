@@ -141,10 +141,12 @@ fn version_two_preserves_extended_rows_but_never_key_material() {
     let store = store_in(dir.path());
     let mut spec = full_spec();
     let marker = "synthetic-profile-value".to_owned();
+    let public_marker = format!("{marker}-public");
+    let managed_marker = format!("{marker}-managed");
     spec.secure_mode = Some(v1::SecureMode {
         key_source: Some(v1::secure_mode::KeySource::OwnKeys(v1::OwnKeys {
             private_key: Some(marker.clone()),
-            public_key: Some(marker.clone()),
+            public_key: Some(public_marker.clone()),
             private_key_set: true,
             public_key_set: true,
         })),
@@ -152,7 +154,7 @@ fn version_two_preserves_extended_rows_but_never_key_material() {
     spec.managed_credentials = Some(v1::ManagedCredentials {
         values: vec![v1::ManagedCredential {
             credential_id: "credential-id".into(),
-            credential_secret: Some(marker.clone()),
+            credential_secret: Some(managed_marker.clone()),
             secret_set: true,
             expiry_unix: 123456,
             reusable: Some(true),
@@ -177,6 +179,7 @@ fn version_two_preserves_extended_rows_but_never_key_material() {
     let text = fs::read_to_string(store.path()).unwrap();
     assert!(text.starts_with("version = 2\n"));
     assert!(!text.contains(&marker));
+    assert!(!text.contains(&public_marker) && !text.contains(&managed_marker));
     assert!(!text.contains("private_key"));
     assert!(!text.contains("credential_secret"));
     let expected = spec.secure_mode.as_mut().unwrap();
@@ -194,6 +197,29 @@ fn version_two_preserves_extended_rows_but_never_key_material() {
             .unwrap()
             .starts_with("version = 1\n")
     );
+}
+
+#[test]
+fn credential_join_and_uri_userinfo_never_enter_profile_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let synthetic = uuid::Uuid::new_v4().to_string();
+    let spec = NetworkSpec {
+        peers: vec![format!("https://{synthetic}@example.invalid/path")],
+        secure_mode: Some(v1::SecureMode {
+            key_source: Some(v1::secure_mode::KeySource::Credential(v1::CredentialJoin {
+                secret: Some(synthetic.clone()),
+                secret_set: true,
+            })),
+        }),
+        ..Default::default()
+    };
+    store.save(&[profile("a", spec)]).unwrap();
+    let text = fs::read_to_string(store.path()).unwrap();
+    assert!(!text.contains(&synthetic));
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded[0].spec.peers, ["https://example.invalid/path"]);
+    assert!(etd_contract::configuration_secrets(&loaded[0].spec).is_empty());
 }
 
 #[test]
@@ -388,6 +414,8 @@ proptest! {
         };
         let saved = vec![profile("a", spec)];
         store.save(&saved).unwrap();
-        prop_assert_eq!(store.load().unwrap(), saved);
+        let mut expected = saved;
+        etd_contract::redact_config_secrets(&mut expected[0].spec);
+        prop_assert_eq!(store.load().unwrap(), expected);
     }
 }

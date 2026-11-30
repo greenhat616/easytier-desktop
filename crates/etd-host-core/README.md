@@ -48,6 +48,9 @@ Frozen items (see `src/lib.rs`) are marked (F).
   transaction, replies with the receipt and sends `Command::Committed`. The
   orchestrator then executes pending tickets oldest first, always from the committed
   desired state as it is now.
+  A stopped Apply using contract 1.1 rows also requires a valid plan; failure
+  to allocate a management port refuses the save rather than persisting an
+  unvalidated configuration.
 - **Lifecycle.** One supervisor task per instance owns its kernel process. Each start
   is a new generation `(instance, epoch)` whose side effects are planned and recorded
   before any of them happens; every exit goes through reclaim, and a restart is only
@@ -90,7 +93,7 @@ Frozen items (see `src/lib.rs`) are marked (F).
 | `lifecycle/machine` | Allowed state edges. |
 | `lifecycle/plan` | Planning a generation, guard choice, replay of a committed generation. |
 | `lifecycle/view` | Publisher of gap-free events and the `HostView`; secret redaction. |
-| `lifecycle/logs` | Bounded per-instance and host log books; secret representation and URI-userinfo redaction. Unstructured kernel output is not retained for key-bearing generations. |
+| `lifecycle/logs` | Bounded per-instance and host log books. Configurations with keys or URI userinfo omit opaque diagnostic text and retain only typed status/notice/query data; pattern matching is not proof of arbitrary encodings. |
 | `supervisor` | Per-instance state machine: launch, readiness, stop, cut, reclaim, backoff, quarantine. |
 | `boot` | Startup self-check and re-sweep. |
 | `fence_seq` | Management-port fence install and verification. |

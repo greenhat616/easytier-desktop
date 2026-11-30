@@ -71,3 +71,24 @@ pub fn command(
         cwd: Some(runtime_dir.to_owned()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_material_disables_the_raw_file_logger() {
+        let plan = command(
+            Path::new("kernel"),
+            Path::new("epoch"),
+            "127.0.0.1:15999".parse().unwrap(),
+            ManagementGuard::Unguarded,
+            true,
+        );
+        assert!(
+            plan.args
+                .windows(2)
+                .any(|args| args[0] == "--file-log-level" && args[1] == "off")
+        );
+    }
+}

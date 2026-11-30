@@ -30,6 +30,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
     let _ = harness.drain_commands();
 
     // 1. Create a new network: enter secret + apply suggested 11010 listeners.
+    let secret = etd_app::new_instance_id().0;
     cx.update_window(harness.window, |_, window, cx| {
         window.click("btn-new-network", cx);
         window.click("editor-display-name", cx);
@@ -37,7 +38,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         window.click("editor-network-name", cx);
         window.input("alpha-net", cx);
         window.click("editor-network-secret", cx);
-        window.input("ephemeral-secret-99", cx);
+        window.input(&secret, cx);
         click_scrolled(
             window,
             "network-editor-scroll",
@@ -57,10 +58,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
     assert_eq!(draft.spec.get().display_name, "Mesh Alpha");
     assert_eq!(draft.spec.get().network_name, "alpha-net");
     assert_eq!(draft.spec.get().network_secret, None);
-    assert_eq!(
-        draft.secret,
-        SecretInput::Set(Secret::new("ephemeral-secret-99"))
-    );
+    assert_eq!(draft.secret, SecretInput::Set(Secret::new(secret)));
     assert_eq!(draft.desired, Desired::Running);
 
     let expected_listeners: Vec<String> = SUGGESTED_LISTENERS
@@ -130,6 +128,84 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
         })
         .expect("expected Apply on clear");
     assert_eq!(clear_draft.secret, SecretInput::Clear);
+}
+
+#[gpui_kit::test]
+fn leaving_the_editor_section_scrubs_the_secret_and_rejects_a_stale_submit(
+    cx: &mut TestAppContext,
+) {
+    stale_submit_after_leaving_editor(cx, false);
+}
+
+#[gpui_kit::test]
+fn leaving_pro_mode_scrubs_the_editor_secret_and_rejects_a_stale_submit(cx: &mut TestAppContext) {
+    stale_submit_after_leaving_editor(cx, true);
+}
+
+fn stale_submit_after_leaving_editor(cx: &mut TestAppContext, leave_mode: bool) {
+    use etd_app::ui_prefs::UiMode;
+    use etd_ui::Section;
+
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::RECLAIM]),
+        cx,
+    );
+    let secret = etd_app::new_instance_id().0;
+    cx.update_window(harness.window, |_, window, cx| {
+        window.click("btn-new-network", cx);
+        window.click("editor-network-name", cx);
+        window.input("draft-network", cx);
+        window.click("editor-network-secret", cx);
+        window.input(&secret, cx);
+        let editor = &harness.view.read(cx).editor;
+        assert!(editor.network_secret.read(cx).value().as_ref() == secret.as_str());
+
+        if leave_mode {
+            // Keep the underlying Editor section to exercise the independent mode guard.
+            harness.controller.model.update(cx, |model, cx| {
+                model.mode = Some(UiMode::Simple);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("simple-lobby").visible());
+            assert_eq!(
+                harness.controller.model.read(cx).active_section,
+                Section::Editor
+            );
+        } else {
+            window.click("nav-reclaim", cx);
+            assert_eq!(
+                harness.controller.model.read(cx).active_section,
+                Section::Reclaim
+            );
+        }
+        assert!(window.try_find("editor-submit-start").is_none());
+        assert!(
+            harness
+                .view
+                .read(cx)
+                .editor
+                .network_secret
+                .read(cx)
+                .value()
+                .is_empty()
+        );
+
+        // A click captured by the departed editor must recheck the current route.
+        harness.view.update(cx, |view, cx| {
+            view.submit_editor(Desired::Running, window, cx)
+        });
+    })
+    .unwrap();
+    assert!(
+        !harness
+            .drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
+    );
 }
 
 #[gpui_kit::test]

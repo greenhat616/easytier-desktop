@@ -117,7 +117,20 @@ impl MainView {
         cx.notify();
     }
 
+    fn editor_is_current(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        let m = self.controller.model.read(cx);
+        m.mode == Some(UiMode::Pro)
+            && !m.choosing_privilege
+            && !m.simple_settings
+            && m.active_section == Section::Editor
+            && (window.viewport_size().width >= px(700.) || self.narrow_detail)
+    }
+
     pub fn submit_editor(&mut self, desired: Desired, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor_is_current(window, cx) {
+            self.editor.clear_secret(window, cx);
+            return;
+        }
         let store = &self.controller.model.read(cx).store;
         if store.session_host_exited || etd_app::pro::vm::read_only_reason(store).is_some() {
             return;
@@ -239,6 +252,14 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .last_page
+            .as_ref()
+            .is_some_and(|(page, _)| *page == Section::Editor)
+            && !self.editor_is_current(window, cx)
+        {
+            self.editor.clear_secret(window, cx);
+        }
         let model = self.controller.model.read(cx);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
@@ -267,6 +288,7 @@ impl Render for MainView {
             .text_color(foreground)
             .overflow_hidden();
         if narrow && !self.narrow_detail {
+            self.last_page = None;
             return root
                 .flex_col()
                 .child(header)

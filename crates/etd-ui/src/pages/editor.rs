@@ -85,11 +85,7 @@ impl NetworkEditorState {
             network_name: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t!("UI3-editor.required_network_name"))
             }),
-            network_secret: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("UI3-editor.secret_hint"))
-                    .masked(true)
-            }),
+            network_secret: Self::secret_input(window, cx),
             hostname: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(t!("UI3-editor.optional_hostname"))
             }),
@@ -234,9 +230,17 @@ impl NetworkEditorState {
         self.use_smoltcp = flags.is_some_and(|f| f.use_smoltcp);
     }
 
-    /// Scrubs the secret input field immediately.
+    fn secret_input(window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("UI3-editor.secret_hint"))
+                .masked(true)
+        })
+    }
+
+    /// Discard the value, reveal state and undo history together.
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {
-        set_input(&self.network_secret, "", window, cx);
+        self.network_secret = Self::secret_input(window, cx);
     }
 
     /// Fills the listeners field with the upstream 11010 suggested listener set

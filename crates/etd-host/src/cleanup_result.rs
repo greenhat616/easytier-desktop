@@ -12,7 +12,12 @@
 //! Classes: `open_record`, `candidate`, `conflict`, `generation`,
 //! `sweep_unverified`, `refused`, `error`. A left-in-place item is
 //! `{"standing":"not_proven_ours"|"shared_driver"|"preexisting_driver","text":"…"}`.
-//! `omitted` and `left_omitted` count what was left out to fit. The UI
+//! `omitted` and `left_omitted` count what was left out to fit.
+//! `"firewall_fallback"?:"…"` is present only when firewall rules went
+//! through the PowerShell fallback: the description
+//! `etd_sysfx_os::windows::firewall_fallback_active` gives. It is optional
+//! within version 1: a file without it is the same as before, and the
+//! reader that ships with this writer accepts both. The UI
 //! (etd-app `cleanup_report`) rejects anything else.
 // main.rs uses the writer on Windows only (the elevated session form);
 // tests that include host.rs do not use it.
@@ -211,6 +216,9 @@ struct Document<'a> {
     left_in_place: &'a [Left],
     #[serde(skip_serializing_if = "is_zero")]
     left_omitted: usize,
+    /// How firewall rules were handled when not natively (doc#27 Phase 2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    firewall_fallback: Option<&'a str>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -237,9 +245,14 @@ pub fn render(
     exit_code: u8,
     causes: Vec<Cause>,
     left_in_place: Vec<Left>,
+    firewall_fallback: Option<String>,
     limit: usize,
 ) -> Vec<u8> {
     let (causes_total, left_total) = (causes.len(), left_in_place.len());
+    let firewall_fallback = firewall_fallback.map(|mut text| {
+        shorten(&mut text, 300);
+        text
+    });
     let mut causes = causes;
     let mut left = left_in_place;
     causes.truncate(MAX_LINES);
@@ -254,6 +267,7 @@ pub fn render(
             omitted: causes_total - causes.len(),
             left_in_place: &left,
             left_omitted: left_total - left.len(),
+            firewall_fallback: firewall_fallback.as_deref(),
         })
         .expect("a result serializes");
         if document.len() <= limit || (causes.is_empty() && left.is_empty()) {
@@ -300,7 +314,14 @@ pub fn publish(nonce: &str, result: &anyhow::Result<()>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     );
-    let document = render(nonce, exit_code, causes(result), left, RESULT_LIMIT);
+    let document = render(
+        nonce,
+        exit_code,
+        causes(result),
+        left,
+        etd_sysfx_os::windows::firewall_fallback_active(),
+        RESULT_LIMIT,
+    );
     if let Err(error) = NativeHostFilesystem.write_cleanup_result(&document) {
         eprintln!("etd-host: the clean-up result for the app was not written: {error}");
     }
@@ -402,6 +423,7 @@ mod tests {
                 standing: LeftStanding::NotProvenOurs,
                 text: "left in place: driver service wintun; found, not proven ours".into(),
             }],
+            None,
             64 * 1024,
         );
         let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
@@ -436,7 +458,7 @@ mod tests {
                 text: format!("{n} {}", "y".repeat(400)),
             })
             .collect();
-        let document = render(NONCE, 1, causes, left, 64 * 1024);
+        let document = render(NONCE, 1, causes, left, None, 64 * 1024);
         assert!(document.len() <= 64 * 1024, "{}", document.len());
         let value: serde_json::Value = serde_json::from_slice(&document).unwrap();
         let kept = value["causes"].as_array().unwrap().len();
@@ -451,8 +473,21 @@ mod tests {
             "no marker among the causes"
         );
         // Nothing omitted: no field.
-        let small = render(NONCE, 1, Vec::new(), Vec::new(), 64 * 1024);
-        assert!(!String::from_utf8(small).unwrap().contains("omitted"));
+        let small = render(NONCE, 1, Vec::new(), Vec::new(), None, 64 * 1024);
+        let small = String::from_utf8(small).unwrap();
+        assert!(!small.contains("omitted") && !small.contains("firewall_fallback"));
+        // The fallback, when used, travels as one field.
+        let fallback = r"PowerShell fallback (pwsh 7.6.10, C:\Program Files\PowerShell\7\pwsh.exe): the firewall rules of this Windows build cannot be read reliably";
+        let value: serde_json::Value = serde_json::from_slice(&render(
+            NONCE,
+            0,
+            Vec::new(),
+            Vec::new(),
+            Some(fallback.into()),
+            64 * 1024,
+        ))
+        .unwrap();
+        assert_eq!(value["firewall_fallback"], fallback);
         // A multi-byte text is cut on a character boundary.
         let mut text = "é".repeat(150);
         shorten(&mut text, 201);

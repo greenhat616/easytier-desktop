@@ -107,6 +107,12 @@ cargo nextest run -p etd-host
 - `cli.rs`: `--help` and `doctor` work unprivileged; unknown commands and `--purge`
   without `--all` are rejected; the elevated session mode parses without any path
   option, `--all-users` only with it, and on Unix it is refused as Windows-only.
+- `fw_fallback_service.rs` (Windows, the fallback workflow's runners only): the service
+  installed from the test build, told through its own environment that the Windows
+  build cannot be read (`ETD_CI_FW`, a `ci-test-fixtures` knob), removes a firewall
+  rule of ours that a crashed generation left, through pwsh as LocalSystem; the shell
+  is gone once idle and nothing is left when the service stops; `etd-host reclaim`
+  as LocalSystem then removes another through Windows PowerShell and says so.
 - `fw_selfcheck.rs` (Windows, CI runners only, ignored elsewhere): the firewall
   self-check with the real FirewallAPI.dll and child process. The runner's build is
   treated as unlisted (`ETD_CI_FW`, a `ci-test-fixtures` knob): its store is accepted;
@@ -114,6 +120,9 @@ cargo nextest run -p etd-host
   and reads the same counts; the user's own token cannot open the child or its first
   thread; a host that another account started does not run the check; a running image renamed back and forth with another file
   gives a verdict or none;
+  rules of a package or a user, also with registry text no rule has, do not move the
+  verdict; with the verdict "unreadable" (a knob) doctor as LocalSystem names the
+  PowerShell fallback and under the runner's token says why PowerShell is not used;
   a faulting child makes cleanup unavailable; a stalled one is undetermined; files
   planted beside the image are not loaded and the child ends with the host; while the
   child is being started the image cannot be renamed, deleted or rewritten, nor its

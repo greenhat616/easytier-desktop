@@ -60,7 +60,9 @@ pub(super) fn service_stopped(e: &WinError) -> bool {
 /// image and starting the child; with `token` the child says nothing unless
 /// it runs without the host's rights; `otheruser` has another account
 /// start the host and `parent` only says who did; `openchild` checks who
-/// can open the child and its first thread. Never in a product build.
+/// can open the child and its first thread. `unreadable` and `crashed`
+/// stand in for the child's verdict or crash; `nopwsh` and `nopowershell`
+/// take a candidate of the fallback away. Never in a product build.
 #[cfg(feature = "ci-test-fixtures")]
 pub(super) fn ci(knob: &str) -> bool {
     crate::ci_test_fixtures_build();
@@ -288,7 +290,7 @@ fn read(api: Api, dll: &str) -> Report {
     let rules = match store.seen() {
         Ok(rules) => rules,
         Err(ListError::Structure(what)) => return Report::new(Kind::Unreadable, what, dll),
-        Err(ListError::Call(e)) => return failed(&e, dll),
+        Err(ListError::Call(e) | ListError::Fault(e)) => return failed(&e, dll),
     };
     drop(store);
     let stored = match super::Hklm::open().and_then(|key| super::Stored::all(&key)) {
@@ -335,6 +337,21 @@ fn heap_damaged() -> bool {
 pub(super) fn run() -> Outcome {
     if ci("checkdelay") {
         std::thread::sleep(Duration::from_secs(4));
+    }
+    // CI fixtures standing in for a build the layout does not read: the
+    // verdict "unreadable", or a crash, without a child (a test binary has
+    // no `fw-selfcheck` of its own).
+    if ci("crashed") {
+        return Outcome::Crashed(FAULTS[0]);
+    }
+    if ci("unreadable") {
+        let dll = crate::windows::driver_refs::windows_dir()
+            .map(|dir| dir.join("System32").join("FirewallAPI.dll"))
+            .and_then(|path| file_version(&path));
+        return match dll {
+            Ok(dll) => Outcome::Reported(Report::new(Kind::Unreadable, "ci: forced", &dll)),
+            Err(e) => Outcome::Interrupted(e.message),
+        };
     }
     if let Err(why) = same_user() {
         return Outcome::Interrupted(why);
@@ -578,11 +595,13 @@ fn guard_holds(child: HANDLE, first_thread: u32) -> io::Result<()> {
 
 /// A job that kills its processes when the handle closes: the child never
 /// outlives the host.
-struct Job(HANDLE);
+pub(super) struct Job(HANDLE);
 // SAFETY: a job handle may be used and closed from any thread.
 unsafe impl Send for Job {}
+// SAFETY: every use of the handle is a system call that takes it by value.
+unsafe impl Sync for Job {}
 impl Job {
-    fn new() -> io::Result<Self> {
+    pub(super) fn new() -> io::Result<Self> {
         use ::windows::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -603,10 +622,36 @@ impl Job {
         }?;
         Ok(job)
     }
-    fn assign(&self, child: HANDLE) -> io::Result<()> {
+    pub(super) fn assign(&self, child: HANDLE) -> io::Result<()> {
         // SAFETY: both handles are open for the call.
         unsafe { ::windows::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child) }?;
         Ok(())
+    }
+    /// End every process of the job now.
+    pub(super) fn terminate(&self) -> io::Result<()> {
+        // SAFETY: an open job handle.
+        unsafe { ::windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1) }?;
+        Ok(())
+    }
+    /// How many processes of the job are still running.
+    pub(super) fn active(&self) -> io::Result<u32> {
+        use ::windows::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: an open job handle; the buffer is the structure of this
+        // information class, of the stated size.
+        unsafe {
+            QueryInformationJobObject(
+                Some(self.0),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+        }?;
+        Ok(info.ActiveProcesses)
     }
 }
 impl Drop for Job {
@@ -672,20 +717,29 @@ impl Drop for Inherit {
     }
 }
 
-fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
+pub(super) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().chain(Some(0)).collect()
 }
 
 /// A started child: ended when dropped, if it still runs.
-struct Child(OwnedHandle);
+pub(super) struct Child(OwnedHandle);
 impl Child {
-    fn handle(&self) -> HANDLE {
+    pub(super) fn new(process: OwnedHandle) -> Self {
+        Self(process)
+    }
+    pub(super) fn handle(&self) -> HANDLE {
         HANDLE(self.0.as_raw_handle())
+    }
+    /// End it now, if it still runs.
+    pub(super) fn end(&self) {
+        // SAFETY: an open process handle; ending an ended process fails
+        // without effect.
+        let _ = unsafe { ::windows::Win32::System::Threading::TerminateProcess(self.handle(), 1) };
     }
     /// The exit status once the child has ended; `None` at `deadline`. The
     /// status is the NTSTATUS a faulting process ends with, as it is.
-    fn wait(&self, deadline: Instant) -> Option<u32> {
+    pub(super) fn wait(&self, deadline: Instant) -> Option<u32> {
         use ::windows::Win32::{
             Foundation::WAIT_OBJECT_0,
             System::Threading::{GetExitCodeProcess, WaitForSingleObject},
@@ -705,9 +759,7 @@ impl Child {
 }
 impl Drop for Child {
     fn drop(&mut self) {
-        // SAFETY: an open process handle; ending an ended process fails
-        // without effect.
-        let _ = unsafe { ::windows::Win32::System::Threading::TerminateProcess(self.handle(), 1) };
+        self.end();
     }
 }
 

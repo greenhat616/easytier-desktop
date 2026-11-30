@@ -307,6 +307,8 @@ impl From<LaunchError> for CleanupError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanupDone {
     pub left_in_place: cleanup_report::LeftInPlace,
+    /// The Details line saying firewall rules went through PowerShell.
+    pub firewall_fallback: Option<String>,
 }
 
 impl CleanupDone {
@@ -321,7 +323,9 @@ impl CleanupDone {
 
     /// Lines for the Details expander.
     pub fn details(&self) -> Vec<String> {
-        self.left_in_place.details()
+        let mut lines = self.left_in_place.details();
+        lines.extend(self.firewall_fallback.clone());
+        lines
     }
 }
 
@@ -381,9 +385,10 @@ pub fn reclaim_session_leftovers(
         .ok()
         .and_then(|content| cleanup_report::parse(&content, &nonce, code, !all_users));
     match code {
-        0 => Ok(CleanupDone {
-            left_in_place: report.map(|r| r.left_in_place).unwrap_or_default(),
-        }),
+        0 => Ok(report.map_or_else(CleanupDone::default, |r| CleanupDone {
+            left_in_place: r.left_in_place,
+            firewall_fallback: r.firewall_fallback,
+        })),
         code => {
             Err(refusal_of(code)
                 .map_or(CleanupError::Failed { code, report }, CleanupError::Refused))

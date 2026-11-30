@@ -12,9 +12,9 @@ mod reg;
 mod scm;
 
 pub(super) use fw::{
-    SHUTDOWN_WAIT,
+    FALLBACK_PREFIX, SHUTDOWN_WAIT,
     check::{child as firewall_selfcheck_child, note_starter},
-    quiesce, shutdown,
+    fallback_active as firewall_fallback_active, quiesce, shutdown,
 };
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row
@@ -35,6 +35,11 @@ fn setting(request: &Value, key: &str) -> Result<SettingValue, WinError> {
 
 /// One management request, answered with the rows the worker printed.
 pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
+    // CI fixtures: a request that names a shell goes through the fallback.
+    #[cfg(feature = "ci-test-fixtures")]
+    if request.get("shell").is_some() {
+        return fw::ci_fallback(request);
+    }
     let sweep = Sweep(request["sweep"].as_bool() == Some(true));
     let one = |v: Value| Ok(vec![v]);
     match field(request, "op")? {
@@ -90,7 +95,8 @@ pub(super) fn run(request: &Value) -> Result<Vec<Value>, WinError> {
 }
 
 /// Whether firewall cleanup is available on this Windows build, and how the
-/// build was accepted: "listed", or "self-checked: " and the counts.
+/// build was accepted: "listed", "self-checked: " and the counts, or
+/// [`FALLBACK_PREFIX`], the shell and why the native path is not used.
 pub(super) fn firewall_supported() -> Result<String, WinError> {
     fw::supported().map(|acceptance| acceptance.to_string())
 }

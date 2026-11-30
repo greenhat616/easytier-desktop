@@ -440,6 +440,8 @@ invoking user's SID. It contains:
 - the "left in place" items, each with its standing (not proven ours, shared driver,
   pre-existing driver);
 - counts of causes and items left out to fit (`omitted`, `left_omitted`).
+- `firewall_fallback`, only when firewall rules went through the PowerShell fallback: which
+  shell and why. It is optional within version 1, so a file without it is unchanged.
 
 Nothing else goes in: no credentials or observations. With `--all-users` it holds other
 users' SIDs, instance ids and paths, readable by the invoking administrator's

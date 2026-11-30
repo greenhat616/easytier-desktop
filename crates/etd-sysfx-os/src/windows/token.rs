@@ -441,6 +441,18 @@ pub(super) fn thread_identity() -> Result<ProbeIdentity, WinError> {
     Ok(identity)
 }
 
+/// CI only: this process's TokenElevationType (1 default, 2 full, 3
+/// limited).
+#[cfg(feature = "ci-test-fixtures")]
+pub(super) fn elevation_type() -> Result<u32, WinError> {
+    let info = token_info(
+        &own_token(TOKEN_QUERY)?,
+        ::windows::Win32::Security::TokenElevationType,
+    )?;
+    // The value is the first 32 bits of the buffer.
+    Ok(info.first().map_or(0, |low| (*low & 0xFFFF_FFFF) as u32))
+}
+
 /// This process's own token, read the same way. `impersonating` is false:
 /// it is a primary token.
 pub(super) fn process_identity() -> Result<ProbeIdentity, WinError> {

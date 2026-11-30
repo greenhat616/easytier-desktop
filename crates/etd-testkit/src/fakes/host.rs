@@ -35,6 +35,12 @@ pub enum HostCall {
     Receipt(RequestId),
     Query(InstanceId, QueryKind),
     ReleaseLease(LeaseRelease),
+    Logs(StreamLogsRequest),
+    Cores,
+    AllowList,
+    SelectCore(SelectCoreRequest),
+    SetAllowList(SetAllowListRequest),
+    PurgeAllData(PurgeAllDataRequest),
 }
 
 impl HostCall {
@@ -47,6 +53,9 @@ impl HostCall {
                 | Self::RetryReclaim(_)
                 | Self::RetryStart(_)
                 | Self::ResolveCandidates(_)
+                | Self::SelectCore(_)
+                | Self::SetAllowList(_)
+                | Self::PurgeAllData(_)
         )
     }
 }
@@ -61,6 +70,11 @@ pub enum MutationReply {
     LoseReply(CallError),
     /// No answer at all.
     Hang,
+}
+
+struct LogSubscriber {
+    target: String,
+    tx: mpsc::UnboundedSender<Result<LogLine, CallError>>,
 }
 
 struct Inner {
@@ -79,6 +93,9 @@ struct Inner {
     release: Result<bool, CallError>,
     release_hangs: bool,
     calls: Vec<HostCall>,
+    log_subscribers: Vec<LogSubscriber>,
+    cores: ListCoresResponse,
+    allow_list: Vec<AllowEntry>,
 }
 
 pub struct FakeHostClient {
@@ -138,6 +155,9 @@ impl FakeHostClient {
                 release: Ok(true),
                 release_hangs: false,
                 calls: Vec::new(),
+                log_subscribers: Vec::new(),
+                cores: ListCoresResponse::default(),
+                allow_list: Vec::new(),
             }),
             connection,
         }
@@ -263,6 +283,34 @@ impl FakeHostClient {
         self.lock().queries.insert(kind as i32, reply);
     }
 
+    /// Sets the core inventory returned by the next read.
+    pub fn set_cores(&self, cores: ListCoresResponse) {
+        self.lock().cores = cores;
+    }
+
+    /// Sets the allow list returned by the next read.
+    pub fn set_allow_entries(&self, entries: Vec<AllowEntry>) {
+        self.lock().allow_list = entries;
+    }
+
+    /// Delivers a single scripted redacted line to every active fake stream.
+    pub fn emit_log(&self, line: LogLine) {
+        self.lock().log_subscribers.retain(|subscriber| {
+            !subscriber.tx.is_closed()
+                && (subscriber.target != line.instance_id
+                    || subscriber.tx.send(Ok(line.clone())).is_ok())
+        });
+    }
+
+    /// Counts active log streams; drops abandoned senders.
+    pub fn log_subscriber_count(&self) -> usize {
+        let mut inner = self.lock();
+        inner
+            .log_subscribers
+            .retain(|subscriber| !subscriber.tx.is_closed());
+        inner.log_subscribers.len()
+    }
+
     /// The reply to `release_lease`: whether the host exits, or an error.
     pub fn set_release(&self, reply: Result<bool, CallError>) {
         self.lock().release = reply;
@@ -307,7 +355,7 @@ impl FakeHostClient {
         header: Option<MutationHeader>,
     ) -> Result<Receipt, CallError> {
         let content = format!("{call:?}");
-        self.connected(call)?;
+        self.connected(call.clone())?;
         let header = header.ok_or_else(|| CallError::Transport("missing header".into()))?;
         let reply = {
             let mut inner = self.lock();
@@ -333,6 +381,15 @@ impl FakeHostClient {
                 return Err(CallError::Conflict { current });
             }
             inner.snapshot.revision += 1;
+            match call {
+                HostCall::SelectCore(request) => {
+                    inner.cores.default_version = request.version.clone();
+                    inner.snapshot.default_core_version = request.version;
+                }
+                HostCall::SetAllowList(request) => inner.allow_list = request.entries,
+                HostCall::PurgeAllData(_) => inner.snapshot.instances.clear(),
+                _ => {}
+            }
             let receipt = Receipt {
                 request_id: header.request_id.clone(),
                 revision: inner.snapshot.revision,
@@ -348,10 +405,6 @@ impl FakeHostClient {
             Some(error) => Err(error),
             None => Ok(receipt),
         }
-    }
-
-    fn unscripted(what: &str) -> CallError {
-        CallError::Unsupported(format!("the fake host does not implement {what}"))
     }
 }
 
@@ -444,8 +497,19 @@ impl HostClient for FakeHostClient {
             .unwrap_or_else(|| Ok(QueryResponse::default()))
     }
 
-    fn logs(&self, _: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
-        stream::iter([Err(Self::unscripted("logs"))]).boxed()
+    fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
+        let target = req.instance_id.clone();
+        if let Err(error) = self.connected(HostCall::Logs(req)) {
+            return stream::iter([Err(error)]).boxed();
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.lock()
+            .log_subscribers
+            .push(LogSubscriber { target, tx });
+        stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        })
+        .boxed()
     }
 
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError> {
@@ -486,22 +550,31 @@ impl HostClient for FakeHostClient {
     }
 
     async fn allow_list(&self) -> Result<GetAllowListResponse, CallError> {
-        Err(Self::unscripted("allow_list"))
+        self.connected(HostCall::AllowList)?;
+        let inner = self.lock();
+        Ok(GetAllowListResponse {
+            entries: inner.allow_list.clone(),
+            revision: inner.snapshot.revision,
+        })
     }
 
-    async fn set_allow_list(&self, _: SetAllowListRequest) -> Result<Receipt, CallError> {
-        Err(Self::unscripted("set_allow_list"))
+    async fn set_allow_list(&self, req: SetAllowListRequest) -> Result<Receipt, CallError> {
+        let header = req.header.clone();
+        self.mutate(HostCall::SetAllowList(req), header).await
     }
 
     async fn cores(&self) -> Result<ListCoresResponse, CallError> {
-        Err(Self::unscripted("cores"))
+        self.connected(HostCall::Cores)?;
+        Ok(self.lock().cores.clone())
     }
 
-    async fn select_core(&self, _: SelectCoreRequest) -> Result<Receipt, CallError> {
-        Err(Self::unscripted("select_core"))
+    async fn select_core(&self, req: SelectCoreRequest) -> Result<Receipt, CallError> {
+        let header = req.header.clone();
+        self.mutate(HostCall::SelectCore(req), header).await
     }
 
-    async fn purge_all_data(&self, _: PurgeAllDataRequest) -> Result<Receipt, CallError> {
-        Err(Self::unscripted("purge_all_data"))
+    async fn purge_all_data(&self, req: PurgeAllDataRequest) -> Result<Receipt, CallError> {
+        let header = req.header.clone();
+        self.mutate(HostCall::PurgeAllData(req), header).await
     }
 }

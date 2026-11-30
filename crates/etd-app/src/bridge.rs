@@ -18,6 +18,10 @@ use crate::{
     AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
     OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
     WatchedInstance, new_instance_id,
+    pro::{
+        telemetry::{LoadState, LogTarget},
+        vm::{AdminGuard, PurgeConfirmation},
+    },
     reducer::{self, Reduced},
     scrub_secret,
     simple::{
@@ -30,17 +34,19 @@ use crate::{
     },
 };
 use etd_client::{CallError, ConnectionState, HostClient, new_request_id};
-use etd_contract::v1::{LeaseRelease, query_response};
+use etd_contract::v1::{
+    AllowEntry, GetAllowListResponse, LeaseRelease, ListCoresResponse, query_response,
+};
 use etd_contract::{
     CandidateDecision, Desired, ErrorCode, Event, HostMode, HostPhase, HostSnapshot, InstanceId,
-    NetworkSpec, QueryKind, QueryResponse, Receipt, RequestId,
+    LogLine, NetworkSpec, QueryKind, QueryResponse, Receipt, RequestId,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
     sync::Arc,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -49,6 +55,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod professional;
 mod request;
 mod tasks;
 
@@ -155,6 +162,26 @@ pub enum UserCommand {
     /// Poll nodes only at three-second intervals while either simple window
     /// is visible. None cancels the poll immediately.
     WatchMembers(Option<InstanceId>),
+    /// Follow one redacted log stream. None immediately cancels it.
+    WatchLogs(Option<LogTarget>),
+    /// Read available bundled cores; permitted for viewers.
+    LoadCores,
+    /// Read the system service's current allow list and revision.
+    LoadAllowList,
+    /// Select a version from the trusted host store for future generations.
+    SelectCore {
+        version: String,
+        guard: AdminGuard,
+    },
+    /// Replace the loaded allow list at its confirmed revision.
+    SetAllowList {
+        entries: Vec<AllowEntry>,
+        guard: AdminGuard,
+    },
+    /// Requires the UI's explicit second confirmation.
+    PurgeAllData {
+        confirmation: PurgeConfirmation,
+    },
     /// Exit intent: stop this simple instance on the service host only,
     /// after any already-queued Apply. Session lease release is separate.
     DisconnectSimpleOnExit(InstanceId),
@@ -325,6 +352,7 @@ enum Msg {
     Connection {
         session: u64,
         state: ConnectionState,
+        observed: watch::Receiver<ConnectionState>,
     },
     Unverified {
         session: u64,
@@ -358,6 +386,18 @@ enum Msg {
         kind: QueryKind,
         result: Result<QueryResponse, CallError>,
     },
+    Log {
+        watch: u64,
+        result: Result<LogLine, CallError>,
+    },
+    Cores {
+        load: u64,
+        result: Result<ListCoresResponse, CallError>,
+    },
+    AllowList {
+        load: u64,
+        result: Result<GetAllowListResponse, CallError>,
+    },
     Saved {
         error: Option<String>,
     },
@@ -369,6 +409,8 @@ struct Session {
     client: Arc<dyn HostClient>,
     cancel: CancellationToken,
     resync: watch::Sender<u64>,
+    /// Receiver at the exact handshake version already applied by the actor.
+    observed_connection: Option<watch::Receiver<ConnectionState>>,
 }
 
 // A join is never persisted or published. Secret's Debug is redacted; this
@@ -412,7 +454,13 @@ struct Actor {
     stop_retry: BTreeMap<InstanceId, RequestId>,
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
+    watch_epoch: Option<u64>,
+    pro_watch: Option<InstanceId>,
     member_watch: Option<InstanceId>,
+    log_intent: Option<LogTarget>,
+    log_watch: Option<(u64, CancellationToken)>,
+    cores_load: Option<(u64, CancellationToken)>,
+    allow_list_load: Option<(u64, CancellationToken)>,
     simple_join: Option<SimpleJoin>,
     profiles: ProfileWriter,
     profiles_writable: bool,
@@ -482,7 +530,13 @@ impl Actor {
             stop_retry: BTreeMap::new(),
             forget_on_accept: BTreeMap::new(),
             watch: None,
+            watch_epoch: None,
+            pro_watch: None,
             member_watch: None,
+            log_intent: None,
+            log_watch: None,
+            cores_load: None,
+            allow_list_load: None,
             simple_join: None,
             profiles: ProfileWriter {
                 queue,
@@ -527,6 +581,8 @@ impl Actor {
             }
             self.advance_simple_join();
             self.refresh_members_watch();
+            self.refresh_pro_watch();
+            self.refresh_logs();
             self.dispatch();
             self.publish();
         }
@@ -591,7 +647,10 @@ impl Actor {
             launch.abort();
         }
         self.member_watch = None;
+        self.pro_watch = None;
         self.stop_watch();
+        self.log_intent = None;
+        self.clear_professional_reads();
         let lease = self.session.as_ref().and_then(|session| {
             let mode = session
                 .client
@@ -692,11 +751,42 @@ impl Actor {
             UserCommand::DismissOperation(id) => self.dismiss(&id),
             UserCommand::Watch(instance) => {
                 self.member_watch = None;
-                self.start_watch(instance, QueryScope::All);
+                self.pro_watch = instance;
+                if self.watch.as_ref().is_some_and(|(_, id, scope, _)| {
+                    *scope != QueryScope::All || self.pro_watch.as_ref() != Some(id)
+                }) {
+                    self.stop_watch();
+                }
             }
             UserCommand::WatchMembers(instance) => {
+                self.pro_watch = None;
                 self.member_watch = instance;
                 self.stop_watch_if_not_members_target();
+            }
+            UserCommand::WatchLogs(target) => {
+                let changed = self.log_intent != target;
+                self.log_intent = target;
+                if changed
+                    || self.log_intent.is_none()
+                    || self
+                        .store
+                        .logs
+                        .as_ref()
+                        .is_some_and(|buffer| buffer.error.is_some())
+                {
+                    self.stop_logs();
+                }
+            }
+            UserCommand::LoadCores => self.load_cores(),
+            UserCommand::LoadAllowList => self.load_allow_list(),
+            UserCommand::SelectCore { version, guard } => {
+                self.enqueue_admin(Intent::SelectCore(version, guard))
+            }
+            UserCommand::SetAllowList { entries, guard } => {
+                self.enqueue_admin(Intent::SetAllowList(entries, guard))
+            }
+            UserCommand::PurgeAllData { confirmation } => {
+                self.enqueue_admin(Intent::PurgeAllData(confirmation))
             }
             UserCommand::StopOtherNetworks(plan) => {
                 for id in plan.ids() {
@@ -1080,6 +1170,16 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
+            if self
+                .retained
+                .get(&id)
+                .and_then(Request::admin_guard)
+                .is_some_and(|(guard, cap)| !guard.permits(&self.store, cap))
+            {
+                self.store.set_operation_status(&id, OperationStatus::Unconfirmed(Failure(unavailable("the confirmed administrative host or revision changed; a new confirmation is required"))));
+                self.look_up_unconfirmed();
+                return;
+            }
             let (kind, instance) = (op.kind, op.instance.clone());
             self.resend(id, kind, instance);
         }
@@ -1098,7 +1198,11 @@ impl Actor {
     // --------------------------------------------------------- mutations
 
     fn fail_job(&mut self, job: Job, reason: &str) {
-        let failure = Failure(unavailable(reason));
+        self.fail_job_with(job, unavailable(reason));
+    }
+
+    fn fail_job_with(&mut self, job: Job, error: CallError) {
+        let failure = Failure(error);
         let status = match job.body {
             // Never sent, so the outcome is known.
             Body::New(_) => {
@@ -1118,8 +1222,14 @@ impl Actor {
             // never wait for a stale/different host to become usable again.
             if let Some(job) = self.queue.pop_front_if(|job| {
                 matches!(&job.body, Body::New(Intent::StopOther(id, guard)) if !guard.permits(&self.store, id))
+                    || matches!(&job.body, Body::New(intent) if !intent.admin_permitted(&self.store))
+                    || matches!(&job.body, Body::Resend(request) if request.admin_guard().is_some_and(|(guard, cap)| !guard.permits(&self.store, cap)))
             }) {
-                self.fail_job(job, "the confirmed other network or host connection changed");
+                let error = match &job.body {
+                    Body::New(intent) => intent.admin_failure(&self.store),
+                    Body::Resend(request) => request.admin_guard().and_then(|(guard, cap)| guard.failure(&self.store, cap)),
+                }.unwrap_or_else(|| unavailable("the confirmed other network or host connection changed"));
+                self.fail_job_with(job, error);
                 continue;
             }
             if let Some(job) = self.queue.pop_front_if(|job| {
@@ -1157,6 +1267,7 @@ impl Actor {
             let Some(job) = self.queue.pop_front() else {
                 break;
             };
+            let resending = matches!(&job.body, Body::Resend(_));
             let request = match job.body {
                 Body::New(Intent::SimpleApply {
                     mut draft,
@@ -1188,12 +1299,36 @@ impl Actor {
                 Body::New(intent) => intent.into_request(&job.id, self.store.revision),
                 Body::Resend(request) => request,
             };
+            let connection = if request.admin_guard().is_some() {
+                let Some(connection) = self.current_connection() else {
+                    let failure = Failure(unavailable("the confirmed host connection changed"));
+                    let status = if resending {
+                        OperationStatus::Unconfirmed(failure)
+                    } else {
+                        OperationStatus::Failed(failure)
+                    };
+                    self.store.set_operation_status(&job.id, status);
+                    self.dirty = true;
+                    continue;
+                };
+                connection
+            } else {
+                client.connection()
+            };
             self.store
                 .set_operation_status(&job.id, OperationStatus::Sending);
             self.dirty = true;
             let (id, inbox, config) = (job.id.clone(), self.inbox.clone(), self.config);
             let task = tokio::spawn(async move {
-                let outcome = execute(client.as_ref(), &request, &id, config).await;
+                let outcome = execute(
+                    client.as_ref(),
+                    &request,
+                    &id,
+                    config,
+                    connection,
+                    resending,
+                )
+                .await;
                 let _ = inbox
                     .send(Msg::Finished {
                         session,
@@ -1224,11 +1359,24 @@ impl Actor {
         self.retained.remove(id);
         self.stop_retry.retain(|_, stop| stop != id);
         // A later start supersedes a stop still waiting to be confirmed.
-        if let Some((OperationKind::Start | OperationKind::RetryStart, Some(instance))) = finished {
-            self.stop_retry.remove(&instance);
+        if let Some((OperationKind::Start | OperationKind::RetryStart, Some(instance))) = &finished
+        {
+            self.stop_retry.remove(instance);
         }
         if let Some(instance) = self.forget_on_accept.remove(id) {
             self.delete_profile(&instance);
+        }
+        match finished {
+            Some((OperationKind::SelectCore, _)) => {
+                self.load_cores();
+                self.request_resync();
+            }
+            Some((OperationKind::SetAllowList, _)) => self.load_allow_list(),
+            Some((OperationKind::PurgeAllData, _)) => {
+                self.clear_professional_reads();
+                self.request_resync();
+            }
+            _ => {}
         }
     }
 
@@ -1263,6 +1411,7 @@ impl Actor {
                 }
             }
             Outcome::Unconfirmed(error) => {
+                let admin = request.admin_guard().is_some();
                 self.store
                     .set_operation_status(&id, OperationStatus::Unconfirmed(Failure(error)));
                 match stop_of {
@@ -1270,6 +1419,9 @@ impl Actor {
                     None => {
                         self.retained.insert(id, request);
                     }
+                }
+                if admin && self.current_connection().is_some() {
+                    self.look_up_unconfirmed();
                 }
             }
         }
@@ -1305,6 +1457,17 @@ impl Actor {
             .operations
             .iter()
             .filter(|op| matches!(op.status, OperationStatus::Unconfirmed(_)))
+            .filter(|op| {
+                self.retained
+                    .get(&op.request_id)
+                    .and_then(Request::admin_guard)
+                    .is_none_or(|(guard, _)| {
+                        self.store
+                            .negotiated
+                            .as_ref()
+                            .is_some_and(|n| n.stream_id == guard.stream_id)
+                    })
+            })
             .map(|op| op.request_id.clone())
             .collect();
         if ids.is_empty() {
@@ -1336,6 +1499,7 @@ impl Actor {
 
     fn close_session(&mut self) {
         self.stop_watch();
+        self.clear_professional_reads();
         self.relaunching = false;
         if let Some(session) = self.session.take() {
             session.cancel.cancel();
@@ -1380,6 +1544,7 @@ impl Actor {
             client,
             cancel,
             resync,
+            observed_connection: None,
         });
     }
 
@@ -1486,6 +1651,7 @@ impl Actor {
             cancel.cancel();
         }
         self.store.watched = None;
+        self.watch_epoch = None;
     }
 
     fn stop_watch_if_not_members_target(&mut self) {
@@ -1530,7 +1696,13 @@ impl Actor {
     }
 
     fn start_watch(&mut self, instance: Option<InstanceId>, scope: QueryScope) {
+        let epoch = instance
+            .as_ref()
+            .and_then(|id| self.store.instance(id))
+            .and_then(|entry| entry.status.as_ref())
+            .map(|status| status.epoch);
         if let Some(id) = &instance
+            && self.watch_epoch == epoch
             && self
                 .watch
                 .as_ref()
@@ -1560,9 +1732,42 @@ impl Actor {
             ),
         ));
         self.watch = Some((watch, instance, scope, cancel));
+        self.watch_epoch = epoch;
+        self.dirty = true;
+    }
+
+    fn refresh_pro_watch(&mut self) {
+        let target = self
+            .pro_watch
+            .as_ref()
+            .filter(|id| {
+                !self.exiting
+                    && self.store.link == HostLink::Connected
+                    && self.store.sync == SyncState::Synced
+                    && self.store.unverified_host.is_none()
+                    && self.store.instances.contains_key(*id)
+            })
+            .cloned();
+        if let Some(id) = target {
+            self.start_watch(Some(id), QueryScope::All);
+        } else if self
+            .watch
+            .as_ref()
+            .is_some_and(|(_, _, scope, _)| *scope == QueryScope::All)
+        {
+            self.stop_watch();
+            self.dirty = true;
+        }
     }
 
     fn on_query(&mut self, kind: QueryKind, result: Result<QueryResponse, CallError>) {
+        let epoch = self
+            .store
+            .watched
+            .as_ref()
+            .and_then(|w| self.store.instance(&w.id))
+            .and_then(|e| e.status.as_ref())
+            .map(|s| s.epoch);
         let Some(watched) = self.store.watched.as_mut() else {
             return;
         };
@@ -1571,10 +1776,26 @@ impl Actor {
             Ok(response) => match response.result {
                 Some(query_response::Result::Nodes(list)) => watched.nodes = Some(list.nodes),
                 Some(query_response::Result::Routes(list)) => watched.routes = Some(list.routes),
-                Some(query_response::Result::Traffic(stats)) => watched.traffic = Some(stats),
+                Some(query_response::Result::Traffic(stats)) => {
+                    if let Some(epoch) = epoch {
+                        watched.throughput.observe(
+                            epoch,
+                            response.at_unix_ms,
+                            Instant::now(),
+                            &stats,
+                        );
+                    } else {
+                        watched.throughput.reset();
+                    }
+                    watched.traffic = Some(stats);
+                }
+                None if kind == QueryKind::Traffic => watched.throughput.gap(Instant::now()),
                 None => {}
             },
             Err(error) => {
+                if kind == QueryKind::Traffic {
+                    watched.throughput.gap(Instant::now());
+                }
                 let failure = Failure(error);
                 if failure.code() == Some(ErrorCode::ManagementUnavailable) {
                     match kind {
@@ -1699,24 +1920,33 @@ impl Actor {
                     }
                 }
             }
-            Msg::Connection { session, state } => {
+            Msg::Connection {
+                session,
+                state,
+                observed,
+            } => {
                 if !self.session_is(session) {
                     return;
                 }
-                let was_connected = self.store.link == HostLink::Connected;
-                // A creation receipt from an earlier connection/run is not
-                // provenance for a later room-switch retirement.
-                let same_run = matches!(&state, ConnectionState::Connected(n) if self.store.negotiated.as_ref().is_some_and(|old| old.stream_id == n.stream_id && old.host_mode == n.host_mode));
-                if was_connected && !same_run {
+                if let Some(current) = self.session.as_mut() {
+                    current.observed_connection = Some(observed);
+                }
+                let connected = matches!(&state, ConnectionState::Connected(_));
+                // Every new handshake observation advances our connection
+                // generation, even for the same run. Do not transfer room
+                // creation provenance across that boundary.
+                if self.store.link == HostLink::Connected {
                     self.store.simple_create = None;
                     self.dirty = true;
                 }
                 let reduced = reducer::apply_connection(&mut self.store, state);
+                self.clear_professional_reads();
+                self.stop_watch();
                 if self.store.link == HostLink::Connected {
                     self.store.session_host_exited = false;
                 }
                 self.on_reduced(reduced);
-                if !was_connected && self.store.link == HostLink::Connected {
+                if connected {
                     self.store.connection_generation = Some(self.fresh_id());
                     self.look_up_unconfirmed();
                 }
@@ -1766,6 +1996,19 @@ impl Actor {
                 {
                     self.in_flight = None;
                 }
+                let outcome = if matches!(&outcome, Outcome::Accepted(_))
+                    && request.admin_guard().is_some_and(|(guard, _)| {
+                        self.store
+                            .negotiated
+                            .as_ref()
+                            .is_none_or(|n| n.stream_id != guard.stream_id)
+                    }) {
+                    Outcome::Unconfirmed(unavailable(
+                        "the administrative host changed before the receipt was confirmed",
+                    ))
+                } else {
+                    outcome
+                };
                 self.finish(id, *request, outcome);
                 self.dirty = true;
             }
@@ -1778,7 +2021,19 @@ impl Actor {
                     .store
                     .operation(&id)
                     .is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_)));
-                if self.session_is(session) && unconfirmed {
+                if self.session_is(session)
+                    && unconfirmed
+                    && self
+                        .retained
+                        .get(&id)
+                        .and_then(Request::admin_guard)
+                        .is_none_or(|(guard, _)| {
+                            self.store
+                                .negotiated
+                                .as_ref()
+                                .is_some_and(|n| n.stream_id == guard.stream_id)
+                        })
+                {
                     self.accept(&id, receipt);
                     self.dirty = true;
                 }
@@ -1788,12 +2043,59 @@ impl Actor {
                 kind,
                 result,
             } => {
-                if self
-                    .watch
-                    .as_ref()
-                    .is_some_and(|(id, _, _, _)| *id == watch)
+                if self.current_connection().is_some()
+                    && self.watch.as_ref().is_some_and(|(id, instance, _, _)| {
+                        *id == watch
+                            && self.store.link == HostLink::Connected
+                            && self.store.sync == SyncState::Synced
+                            && self
+                                .store
+                                .instance(instance)
+                                .and_then(|e| e.status.as_ref())
+                                .map(|s| s.epoch)
+                                == self.watch_epoch
+                    })
                 {
                     self.on_query(kind, result);
+                    self.dirty = true;
+                }
+            }
+            Msg::Log { watch, result } => {
+                if self.current_connection().is_some()
+                    && self.log_watch.as_ref().is_some_and(|(id, _)| *id == watch)
+                    && let Some(buffer) = self.store.logs.as_mut()
+                {
+                    match result {
+                        Ok(line) => buffer.push(line),
+                        Err(error) => buffer.error = Some(Failure(error)),
+                    }
+                    self.dirty = true;
+                }
+            }
+            Msg::Cores { load, result } => {
+                if self.current_connection().is_some()
+                    && self.cores_load.as_ref().is_some_and(|(id, _)| *id == load)
+                {
+                    self.cores_load = None;
+                    self.store.cores = match result {
+                        Ok(value) => LoadState::Loaded(value),
+                        Err(error) => LoadState::Failed(Failure(error)),
+                    };
+                    self.dirty = true;
+                }
+            }
+            Msg::AllowList { load, result } => {
+                if self.current_connection().is_some()
+                    && self
+                        .allow_list_load
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == load)
+                {
+                    self.allow_list_load = None;
+                    self.store.allow_list = match result {
+                        Ok(value) => LoadState::Loaded(value),
+                        Err(error) => LoadState::Failed(Failure(error)),
+                    };
                     self.dirty = true;
                 }
             }

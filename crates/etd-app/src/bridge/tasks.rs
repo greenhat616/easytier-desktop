@@ -37,7 +37,11 @@ pub(super) async fn follow_connection(
         let state = connection.borrow_and_update().clone();
         let down = matches!(state, ConnectionState::Reconnecting { .. });
         if inbox
-            .send(Msg::Connection { session, state })
+            .send(Msg::Connection {
+                session,
+                state,
+                observed: connection.clone(),
+            })
             .await
             .is_err()
         {

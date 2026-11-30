@@ -5,8 +5,7 @@ use super::model::{DetailTab, UiModel};
 use crate::i18n::t;
 use etd_app::{HostLink, InstanceCondition, LaunchFailure, LaunchFailureKind};
 use etd_contract::{
-    CandidateDecision, HostMode, InstanceId, QueryKind, capability,
-    v1::{CandidateAction, ReclaimStatus},
+    CandidateDecision, HostMode, InstanceId, QueryKind, capability, v1::CandidateAction,
 };
 
 impl DetailTab {
@@ -108,22 +107,9 @@ impl UiModel {
                 .is_some_and(failure_is_elevated_refusal)
     }
 
-    /// Number of actionable items in the reclaim report (candidates + conflicts +
-    /// quarantined/awaiting instances).
+    /// Number of actionable cleanup items, shared with the professional tray.
     pub fn reclaim_attention_count(&self) -> usize {
-        let quarantined = self
-            .store
-            .reclaim
-            .instances
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.status(),
-                    ReclaimStatus::Quarantined | ReclaimStatus::AwaitingConfirmation
-                )
-            })
-            .count();
-        self.store.reclaim.candidates.len() + self.store.reclaim.conflicts.len() + quarantined
+        etd_app::pro::vm::cleanup_count(&self.store)
     }
 
     /// Records a per-item decision for a candidate (`Delete` or `Keep`).

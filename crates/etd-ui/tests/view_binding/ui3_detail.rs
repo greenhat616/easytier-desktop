@@ -194,6 +194,7 @@ fn nodes_routes_traffic_pages_hide_when_capability_absent(cx: &mut TestAppContex
                 tx_bytes: 4096,
             }],
         }),
+        throughput: Default::default(),
         errors: Vec::new(),
     });
     harness.push_store(store.clone(), cx);

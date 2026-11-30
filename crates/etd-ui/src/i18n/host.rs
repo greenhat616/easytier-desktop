@@ -61,6 +61,9 @@ pub(crate) fn operation(kind: OperationKind) -> &'static str {
         OperationKind::RetryStart => t!("operation.retry_start"),
         OperationKind::RetryReclaim => t!("operation.retry_reclaim"),
         OperationKind::ResolveCandidates => t!("operation.resolve_candidates"),
+        OperationKind::SelectCore => t!("operation.select_core"),
+        OperationKind::SetAllowList => t!("operation.set_allow_list"),
+        OperationKind::PurgeAllData => t!("operation.purge_all_data"),
     }
 }
 pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {

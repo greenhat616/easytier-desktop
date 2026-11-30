@@ -1,17 +1,28 @@
 //! The requests the bridge sends and how a lost reply is settled.
 use super::{ApplyDraft, BridgeConfig};
 use crate::{
-    OperationKind, SecretInput,
+    OperationKind, SecretInput, StateStore,
+    pro::{
+        telemetry::LoadState,
+        vm::{AdminGuard, PurgeConfirmation},
+    },
     simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
 };
-use etd_client::{CallError, HostClient};
+use etd_client::{CallError, ConnectionState, HostClient};
 use etd_contract::v1::{
-    ApplyRequest, MutationHeader, RemoveInstanceRequest, ResolveCandidatesRequest,
-    RetryReclaimRequest, RetryStartRequest, SetDesiredRequest,
+    AllowEntry, ApplyRequest, MutationHeader, PurgeAllDataRequest, RemoveInstanceRequest,
+    ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
+    SetAllowListRequest, SetDesiredRequest,
 };
-use etd_contract::{CandidateDecision, Desired, InstanceId, Receipt, RequestId, Revision};
+use etd_contract::{
+    CandidateDecision, Desired, HostMode, InstanceId, Receipt, RequestId, Revision, Role,
+    capability,
+};
 use std::time::Duration;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::watch,
+    time::{sleep, timeout},
+};
 
 /// What the user asked for, before it gets a request id's header.
 pub(super) enum Intent {
@@ -32,9 +43,35 @@ pub(super) enum Intent {
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
     Resolve(Vec<CandidateDecision>),
+    SelectCore(String, AdminGuard),
+    SetAllowList(Vec<AllowEntry>, AdminGuard),
+    PurgeAllData(PurgeConfirmation),
 }
 
 impl Intent {
+    pub(super) fn admin_permitted(&self, store: &StateStore) -> bool {
+        self.admin_failure(store).is_none()
+    }
+
+    pub(super) fn admin_failure(&self, store: &StateStore) -> Option<CallError> {
+        match self {
+            Self::SelectCore(_, guard) => guard.failure(store, capability::ADMIN_CORES),
+            Self::SetAllowList(_, guard) => {
+                guard.failure(store, capability::ADMIN_ALLOW_LIST).or_else(|| {
+                    if !store.negotiated.as_ref().is_some_and(|n| n.host_mode == HostMode::Service) {
+                        Some(CallError::Unsupported(capability::ADMIN_ALLOW_LIST.into()))
+                    } else if !matches!(&store.allow_list, LoadState::Loaded(list) if list.revision == guard.revision) {
+                        Some(unavailable("the allow list changed or has not been loaded; reload it before saving"))
+                    } else { None }
+                })
+            }
+            Self::PurgeAllData(confirmation) => {
+                confirmation.0.failure(store, capability::ADMIN_PURGE)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
             Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
@@ -49,6 +86,9 @@ impl Intent {
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
             Self::Resolve(_) => (OperationKind::ResolveCandidates, None),
+            Self::SelectCore(..) => (OperationKind::SelectCore, None),
+            Self::SetAllowList(..) => (OperationKind::SetAllowList, None),
+            Self::PurgeAllData(_) => (OperationKind::PurgeAllData, None),
         }
     }
 
@@ -57,6 +97,13 @@ impl Intent {
         request_id: &RequestId,
         expected_revision: Revision,
     ) -> Request {
+        // The confirmation covers this revision, never a newer one obtained
+        // while another mutation was in flight.
+        let expected_revision = match &self {
+            Self::SelectCore(_, guard) | Self::SetAllowList(_, guard) => guard.revision,
+            Self::PurgeAllData(confirmation) => confirmation.0.revision,
+            _ => expected_revision,
+        };
         let header = Some(MutationHeader {
             request_id: request_id.0.clone(),
             expected_revision,
@@ -106,6 +153,19 @@ impl Intent {
             Self::Resolve(decisions) => {
                 Request::Resolve(ResolveCandidatesRequest { header, decisions })
             }
+            Self::SelectCore(version, guard) => {
+                Request::SelectCore(SelectCoreRequest { header, version }, guard)
+            }
+            Self::SetAllowList(entries, guard) => {
+                Request::SetAllowList(SetAllowListRequest { header, entries }, guard)
+            }
+            Self::PurgeAllData(confirmation) => Request::PurgeAllData(
+                PurgeAllDataRequest {
+                    header,
+                    confirm: true,
+                },
+                confirmation.0,
+            ),
         }
     }
 }
@@ -162,10 +222,32 @@ pub(super) enum Request {
     RetryStart(RetryStartRequest),
     RetryReclaim(RetryReclaimRequest),
     Resolve(ResolveCandidatesRequest),
+    SelectCore(SelectCoreRequest, AdminGuard),
+    SetAllowList(SetAllowListRequest, AdminGuard),
+    PurgeAllData(PurgeAllDataRequest, AdminGuard),
 }
 
 impl Request {
+    pub(super) fn admin_guard(&self) -> Option<(&AdminGuard, &'static str)> {
+        match self {
+            Self::SelectCore(_, guard) => Some((guard, capability::ADMIN_CORES)),
+            Self::SetAllowList(_, guard) => Some((guard, capability::ADMIN_ALLOW_LIST)),
+            Self::PurgeAllData(_, guard) => Some((guard, capability::ADMIN_PURGE)),
+            _ => None,
+        }
+    }
+
+    fn same_admin_host(&self, client: &dyn HostClient) -> bool {
+        self.admin_guard().is_none_or(|(guard, cap)| {
+            matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
+                if n.stream_id == guard.stream_id && n.role == Role::Admin && n.has_capability(cap))
+        })
+    }
+
     async fn send(&self, client: &dyn HostClient) -> Result<Receipt, CallError> {
+        if !self.same_admin_host(client) {
+            return Err(unavailable("the confirmed administrative host changed"));
+        }
         match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
             Self::SetDesired(request) => client.set_desired(request).await,
@@ -173,6 +255,9 @@ impl Request {
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,
             Self::Resolve(request) => client.resolve_candidates(request).await,
+            Self::SelectCore(request, _) => client.select_core(request).await,
+            Self::SetAllowList(request, _) => client.set_allow_list(request).await,
+            Self::PurgeAllData(request, _) => client.purge_all_data(request).await,
         }
     }
 }
@@ -226,7 +311,19 @@ pub(super) async fn execute(
     request: &Request,
     id: &RequestId,
     config: BridgeConfig,
+    connection: watch::Receiver<ConnectionState>,
+    resending: bool,
 ) -> Outcome {
+    if !request.same_admin_host(client)
+        || (request.admin_guard().is_some() && connection.has_changed().unwrap_or(true))
+    {
+        let failure = unavailable("the confirmed administrative host changed");
+        return if resending {
+            Outcome::Unconfirmed(failure)
+        } else {
+            Outcome::Rejected(failure)
+        };
+    }
     let mut last = match limited(config.call_timeout, request.send(client)).await {
         Ok(receipt) => return Outcome::Accepted(receipt),
         Err(error) if outcome_unknown(&error) => error,
@@ -236,8 +333,23 @@ pub(super) async fn execute(
     for _ in 0..config.recovery_attempts {
         sleep(delay).await;
         delay = doubled(delay, &config);
+        if !request.same_admin_host(client) {
+            if matches!(&*connection.borrow(), ConnectionState::Connected(_)) {
+                return Outcome::Unconfirmed(last);
+            }
+            // Receipt lookup may still succeed when this host reconnects.
+            continue;
+        }
         match limited(config.call_timeout, client.receipt(id.clone())).await {
             Ok(Some(receipt)) => return Outcome::Accepted(receipt),
+            // An old confirmation is not permission for a new connection.
+            // Only recover its receipt; a fresh confirmation is required to
+            // initiate a new request if there is no receipt.
+            Ok(None)
+                if request.admin_guard().is_some() && connection.has_changed().unwrap_or(true) =>
+            {
+                return Outcome::Unconfirmed(last);
+            }
             Ok(None) => match limited(config.call_timeout, request.send(client)).await {
                 Ok(receipt) => return Outcome::Accepted(receipt),
                 Err(error) if outcome_unknown(&error) => last = error,

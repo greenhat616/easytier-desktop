@@ -16,16 +16,20 @@
 //! once.
 use crate::{
     AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
-    OperationKind, OperationStatus, Profile, SecretInput, StateStore, SyncState, WatchedInstance,
-    new_instance_id,
+    OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
+    WatchedInstance, new_instance_id,
     reducer::{self, Reduced},
     scrub_secret,
+    simple::{
+        SimpleView,
+        vm::{can_control, host_switch_blocked, privileged_host},
+    },
 };
 use etd_client::{CallError, ConnectionState, HostClient, new_request_id};
 use etd_contract::v1::{LeaseRelease, query_response};
 use etd_contract::{
-    CandidateDecision, Desired, ErrorCode, Event, HostMode, HostSnapshot, InstanceId, NetworkSpec,
-    QueryKind, QueryResponse, Receipt, RequestId,
+    CandidateDecision, Desired, ErrorCode, Event, HostMode, HostPhase, HostSnapshot, InstanceId,
+    NetworkSpec, QueryKind, QueryResponse, Receipt, RequestId,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -45,7 +49,7 @@ mod request;
 mod tasks;
 
 use request::{Body, Intent, Job, Outcome, Request, execute, limited, unavailable};
-use tasks::{follow_connection, follow_events, poll_queries, spawn_cancellable};
+use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
 /// A spec that cannot carry a secret: construction removes it. A secret
 /// only travels as [`SecretInput`].
@@ -94,6 +98,14 @@ pub enum UserCommand {
     AutoConnect,
     /// Find or start a host of this form and connect to it.
     Connect(HostMode),
+    /// Join a simple room on an explicitly selected privileged host. The
+    /// actor waits for that host's current snapshot before constructing Apply.
+    ConnectSimple {
+        host: HostMode,
+        instance: InstanceId,
+        view: SimpleView,
+        password: Option<Secret>,
+    },
     /// Take a new snapshot.
     Refresh,
     /// Also saves the configuration, without its secret, to the profiles.
@@ -118,6 +130,12 @@ pub enum UserCommand {
     DismissOperation(RequestId),
     /// Poll the management pages of one instance (`None`: stop).
     Watch(Option<InstanceId>),
+    /// Poll nodes only at three-second intervals while either simple window
+    /// is visible. None cancels the poll immediately.
+    WatchMembers(Option<InstanceId>),
+    /// Exit intent: stop this simple instance on the service host only,
+    /// after any already-queued Apply. Session lease release is separate.
+    DisconnectSimpleOnExit(InstanceId),
     SaveProfile {
         instance_id: InstanceId,
         spec: SecretFreeSpec,
@@ -331,6 +349,15 @@ struct Session {
     resync: watch::Sender<u64>,
 }
 
+// A join is never persisted or published. Secret's Debug is redacted; this
+// internal value has no Debug at all and is dropped on failure/cancellation.
+struct SimpleJoin {
+    host: HostMode,
+    instance: InstanceId,
+    view: SimpleView,
+    password: Option<Secret>,
+}
+
 /// Saves profiles one at a time, always the newest list.
 struct ProfileWriter {
     queue: watch::Sender<(u64, Arc<Vec<Profile>>)>,
@@ -362,7 +389,8 @@ struct Actor {
     /// The stop to resend for "retry confirm".
     stop_retry: BTreeMap<InstanceId, RequestId>,
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
-    watch: Option<(u64, CancellationToken)>,
+    watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
+    simple_join: Option<SimpleJoin>,
     profiles: ProfileWriter,
     profiles_writable: bool,
     exiting: bool,
@@ -427,6 +455,7 @@ impl Actor {
             stop_retry: BTreeMap::new(),
             forget_on_accept: BTreeMap::new(),
             watch: None,
+            simple_join: None,
             profiles: ProfileWriter {
                 queue,
                 saved,
@@ -468,6 +497,7 @@ impl Actor {
                     }
                 }
             }
+            self.advance_simple_join();
             self.dispatch();
             self.publish();
         }
@@ -498,6 +528,9 @@ impl Actor {
                 while let Ok(command) = commands.try_recv() {
                     self.on_command(command);
                 }
+                // A join still waiting for a usable host must not run later
+                // simply because this application is quitting.
+                self.cancel_simple_join();
                 self.dispatch();
                 self.settle(release, reply);
             }
@@ -572,8 +605,28 @@ impl Actor {
         }
         self.dirty = true;
         match command {
-            UserCommand::AutoConnect => self.probe(),
-            UserCommand::Connect(mode) => self.connect(mode),
+            UserCommand::AutoConnect => {
+                if self.simple_join.is_none() {
+                    self.probe();
+                }
+            }
+            UserCommand::Connect(mode) => {
+                self.cancel_simple_join();
+                self.connect(mode);
+            }
+            UserCommand::ConnectSimple {
+                host,
+                instance,
+                view,
+                password,
+            } => {
+                self.connect_simple(SimpleJoin {
+                    host,
+                    instance,
+                    view,
+                    password,
+                });
+            }
             UserCommand::Refresh => self.request_resync(),
             UserCommand::Apply(draft) => {
                 self.save_profile(draft.instance_id.clone(), draft.spec.clone());
@@ -607,9 +660,202 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
-            UserCommand::Watch(instance) => self.start_watch(instance),
+            UserCommand::Watch(instance) => self.start_watch(instance, QueryScope::All),
+            UserCommand::WatchMembers(instance) => self.start_watch(instance, QueryScope::Members),
+            UserCommand::DisconnectSimpleOnExit(instance) => {
+                self.disconnect_simple_on_exit(instance)
+            }
             UserCommand::SaveProfile { instance_id, spec } => self.save_profile(instance_id, spec),
             UserCommand::DeleteProfile(instance) => self.delete_profile(&instance),
+        }
+    }
+
+    fn cancel_simple_join(&mut self) {
+        if self.simple_join.take().is_some() {
+            self.store.simple_connecting = None;
+            self.dirty = true;
+        }
+    }
+
+    fn connect_simple(&mut self, join: SimpleJoin) {
+        // A second click while in flight must not replace the first password
+        // or cause a second launch. The UI also disables the primary button.
+        if self.simple_join.is_some()
+            || self.store.operations.iter().any(|op| {
+                op.instance.as_ref() == Some(&join.instance)
+                    && matches!(
+                        op.status,
+                        OperationStatus::Queued | OperationStatus::Sending
+                    )
+            })
+            || self.store.operations.iter().rev().find(|op| op.instance.as_ref() == Some(&join.instance))
+                .is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_))
+                    || (op.kind == OperationKind::Apply
+                        && matches!(&op.status, OperationStatus::Accepted(receipt) if receipt.revision == self.store.revision)))
+        {
+            return;
+        }
+        if !privileged_host(join.host) {
+            self.record_simple_failure(join.instance, "simple mode requires a privileged host");
+            return;
+        }
+        if host_switch_blocked(
+            &self.store,
+            self.session.as_ref().map(|s| s.target.mode),
+            join.host,
+        ) {
+            self.record_simple_failure(join.instance, "a session host still has active networks");
+            return;
+        }
+        let already_connecting = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.target.mode == join.host)
+            && matches!(self.store.link, HostLink::Connecting | HostLink::Connected);
+        self.simple_join = Some(join);
+        if !already_connecting {
+            let mode = self.simple_join.as_ref().expect("join just stored").host;
+            self.connect(mode);
+        }
+        self.store.simple_connecting = self.simple_join.as_ref().map(|j| j.instance.clone());
+    }
+
+    fn record_simple_failure(&mut self, instance: InstanceId, reason: &str) {
+        self.store.put_operation(Operation {
+            request_id: new_request_id(),
+            kind: OperationKind::Apply,
+            instance: Some(instance),
+            status: OperationStatus::Failed(Failure(unavailable(reason))),
+        });
+        self.dirty = true;
+    }
+
+    fn advance_simple_join(&mut self) {
+        let Some(join) = self.simple_join.as_ref() else {
+            return;
+        };
+        // Never keep a user's password through a failed host handshake, an
+        // impersonator, a disconnected session or an explicit exit.
+        if self.exiting
+            || self.store.unverified_host.is_some()
+            || matches!(
+                self.store.link,
+                HostLink::NoHost
+                    | HostLink::LaunchFailed(_)
+                    | HostLink::Reconnecting { .. }
+                    | HostLink::UpgradeRequired { .. }
+                    | HostLink::Closed
+            )
+        {
+            self.cancel_simple_join();
+            return;
+        }
+        if self.store.link != HostLink::Connected || self.store.sync != SyncState::Synced {
+            return;
+        }
+        if self.store.negotiated.as_ref().map(|n| n.host_mode) != Some(join.host)
+            || !can_control(&self.store)
+        {
+            let instance = join.instance.clone();
+            self.cancel_simple_join();
+            self.record_simple_failure(
+                instance,
+                "host form or caller role does not permit this room",
+            );
+            return;
+        }
+        if self.store.phase == HostPhase::SelfCheck {
+            return;
+        }
+        if self.store.phase != HostPhase::Serving {
+            self.cancel_simple_join();
+            return;
+        }
+        let Some(join) = self.simple_join.take() else {
+            return;
+        };
+        self.store.simple_connecting = None;
+        self.dirty = true;
+        // Connecting to a host may discover that the saved room is already
+        // active or needs cleanup/retry. Do not restart or overwrite it.
+        if self.store.instance(&join.instance).is_some_and(|e| {
+            e.condition() != crate::InstanceCondition::Stopped
+                || e.desired_state() == Desired::Running
+        }) {
+            return;
+        }
+        // Compare against the latest host snapshot, not the saved profile or
+        // a stale UI copy. Hidden professional fields survive untouched.
+        let existing = self
+            .store
+            .instance(&join.instance)
+            .and_then(|e| e.desired.as_ref()?.spec.as_ref());
+        let (spec, secret) = match existing {
+            Some(spec) => join.view.merge(spec, join.password),
+            None => join.view.create_spec(join.password),
+        };
+        let draft = Box::new(ApplyDraft {
+            instance_id: join.instance,
+            spec: SecretFreeSpec::new(spec),
+            secret,
+            desired: Desired::Running,
+        });
+        self.save_profile(draft.instance_id.clone(), draft.spec.clone());
+        self.enqueue(Intent::Apply(draft));
+        self.dirty = true;
+    }
+
+    fn disconnect_simple_on_exit(&mut self, instance: InstanceId) {
+        // This actor-side check, rather than a possibly stale window model,
+        // orders the stop after any already-sent Apply and never stops a
+        // different service instance or a session-form host.
+        if self
+            .simple_join
+            .as_ref()
+            .is_some_and(|join| join.instance == instance)
+        {
+            self.cancel_simple_join();
+        }
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|s| s.target.mode != HostMode::Service)
+            || self.store.negotiated.as_ref().map(|n| n.host_mode) != Some(HostMode::Service)
+        {
+            return;
+        }
+        if self.store.operations.iter().any(|op| {
+            op.instance.as_ref() == Some(&instance)
+                && op.kind == OperationKind::Stop
+                && matches!(
+                    op.status,
+                    OperationStatus::Queued | OperationStatus::Sending
+                )
+        }) {
+            return;
+        }
+        if self.stop_retry.contains_key(&instance) {
+            self.retry_confirm_stop(instance);
+            return;
+        }
+        let active = self.store.instance(&instance).is_some_and(|e| {
+            e.desired_state() == Desired::Running
+                || e.condition() != crate::InstanceCondition::Stopped
+        });
+        let joining = self
+            .store
+            .operations
+            .iter()
+            .rev()
+            .find(|op| op.instance.as_ref() == Some(&instance))
+            .is_some_and(|op| {
+                matches!(
+                    op.kind,
+                    OperationKind::Apply | OperationKind::Start | OperationKind::RetryStart
+                ) && !matches!(op.status, OperationStatus::Failed(_))
+            });
+        if active || joining {
+            self.enqueue(Intent::SetDesired(instance, Desired::Stopped));
         }
     }
 
@@ -911,6 +1157,7 @@ impl Actor {
         self.close_session();
         self.store.reset_host_data();
         self.store.link = HostLink::Connecting;
+        self.store.simple_connecting = self.simple_join.as_ref().map(|j| j.instance.clone());
         let client = self.services.clients.connect(&target);
         let id = self.fresh_id();
         let cancel = self.subscriptions.child_token();
@@ -1038,7 +1285,7 @@ impl Actor {
     // ------------------------------------------------------------- watch
 
     fn stop_watch(&mut self) {
-        if let Some((_, cancel)) = self.watch.take() {
+        if let Some((_, _, _, cancel)) = self.watch.take() {
             cancel.cancel();
         }
         self.store.watched = None;
@@ -1051,7 +1298,17 @@ impl Actor {
         }
     }
 
-    fn start_watch(&mut self, instance: Option<InstanceId>) {
+    fn start_watch(&mut self, instance: Option<InstanceId>, scope: QueryScope) {
+        if let Some(id) = &instance
+            && self
+                .watch
+                .as_ref()
+                .is_some_and(|(_, current, current_scope, _)| {
+                    current == id && *current_scope == scope
+                })
+        {
+            return;
+        }
         self.stop_watch();
         let (Some(instance), Some(session)) = (instance, &self.session) else {
             return;
@@ -1062,9 +1319,16 @@ impl Actor {
         self.subscription_tasks.retain(|task| !task.is_finished());
         self.subscription_tasks.push(spawn_cancellable(
             cancel.clone(),
-            poll_queries(watch, instance, client, self.inbox.clone(), self.config),
+            poll_queries(
+                watch,
+                instance.clone(),
+                client,
+                self.inbox.clone(),
+                self.config,
+                scope,
+            ),
         ));
-        self.watch = Some((watch, cancel));
+        self.watch = Some((watch, instance, scope, cancel));
     }
 
     fn on_query(&mut self, kind: QueryKind, result: Result<QueryResponse, CallError>) {
@@ -1285,7 +1549,11 @@ impl Actor {
                 kind,
                 result,
             } => {
-                if self.watch.as_ref().is_some_and(|(id, _)| *id == watch) {
+                if self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|(id, _, _, _)| *id == watch)
+                {
                     self.on_query(kind, result);
                     self.dirty = true;
                 }

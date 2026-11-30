@@ -442,6 +442,9 @@ pub struct StateStore {
     /// Loading or saving the profile library failed.
     pub profile_error: Option<String>,
     pub watched: Option<WatchedInstance>,
+    /// An explicit simple-room join waiting for its privileged host snapshot.
+    /// The pending form and password are never published here.
+    pub simple_connecting: Option<InstanceId>,
 }
 
 impl StateStore {

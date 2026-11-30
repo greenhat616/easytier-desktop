@@ -21,6 +21,8 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `profiles_toml::TomlProfileStore` | Real profile store (TOML file). |
 | `ui_prefs::{UiPreferences, UiPreferencesStore}` | Secret-free UI preferences, atomic JSON replacement. |
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
+| `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
+| `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 
 `lib.rs`, `Cargo.toml` and the three frozen modules belong to the `freeze-v1` interface
@@ -50,6 +52,7 @@ set: change them only through an approved change request (see
 | `profiles_toml` | Versioned TOML profile library with atomic replace and migration. |
 | `ui_prefs` | UI mode, selected simple instance, language, theme, switches and recent room names. |
 | `simple` | Merge displayed fields without changing hidden professional settings; online preset for new rooms only; official and EasytierGame invitation formats. |
+| `simple::vm` / `simple::tray_model` | Pure simple-mode presentation, other running IDs, hidden-setting count, member availability, tray and exit intent. |
 | `notify` | Peer-id based node list changes, excluding self and ignoring unavailable samples. |
 
 ### gpui <-> tokio bridge
@@ -67,6 +70,16 @@ whose reply was lost is looked up by request id (up to `recovery_attempts`) and 
 ever resent unchanged, so it takes effect at most once. When a user host vanishes, the
 actor starts it again from reconnect attempt `relaunch_after` (default 2).
 
+Simple-mode `ConnectSimple` holds the user's password in memory while an
+explicitly selected service or elevated session connects. It waits for the
+host's current synchronized snapshot before enqueuing one running Apply. A new
+room uses the gaming preset; an existing stopped room merges only displayed
+settings. An active room is never restarted by a late join, and switching
+away from an active session-form host is refused so unrelated networks are
+not stopped by dropping its lease. A failed handshake, cancelled elevation,
+or exit discards the pending join. `WatchMembers(Some(id))` polls nodes only
+every three seconds; `None` cancels the task, and late results are ignored.
+
 ### Exit gate
 
 Every exit path goes through `ExitGate::run`, on the UI executor, before the toolkit is
@@ -74,7 +87,9 @@ told to quit. The order is fixed and runs once:
 
 1. **Settle instances**: apply commands already queued, wait for pending requests and
    profile writes, then give the lease back to a session-form host (user or elevated
-   session) with the requested `LeaseRelease`. A service host needs nothing.
+   session) with the requested `LeaseRelease`. For a simple room on a service,
+   `DisconnectSimpleOnExit` orders the selected room's stop after any pending
+   Apply when disconnect-on-exit is enabled; other service rooms are untouched.
 2. **Stop subscriptions**: cancel the event stream and query polling tasks.
 3. **Stop the tokio runtime** and join its thread without blocking the caller.
 4. **Quit the UI** (the caller's closure removes the tray icon and quits).
@@ -159,6 +174,8 @@ All tests are unprivileged and use fakes from `etd-testkit`; none touch the real
 - `tests/exit_gate.rs`: exit order, deadlines, run-once.
 - `tests/window_tray.rs`: the state table, plus proptest convergence under reordered
   events.
+- `tests/simple_vm.rs`: simple lobby states, host choice, selected room and
+  member/tray projections; bridge fake tests check join and quit ordering.
 - `tests/launcher.rs`: probe and ensure with scripted connectors and processes.
 - `tests/profiles.rs`: atomic replace, migration, never losing the original (proptest).
 

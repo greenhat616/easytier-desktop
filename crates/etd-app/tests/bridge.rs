@@ -9,6 +9,7 @@ use etd_app::{
     ExitReport, HostClientFactory, HostLink, HostTarget, InstanceCondition, LaunchError,
     LaunchFailureKind, OperationKind, OperationStatus, Profile, ProfileError, Secret, SecretInput,
     StateStore, SyncState, UserCommand,
+    simple::{SimpleView, online_preset, vm::quit_disconnect},
 };
 use etd_client::{CallError, HostClient};
 use etd_contract::v1::{ErrorDetail, LeaseRelease, Node, NodeList, query_response};
@@ -239,6 +240,213 @@ fn lost() -> CallError {
 }
 
 const RUNNING: (u32, Desired, InstanceState) = (1, Desired::Running, InstanceState::ReadyFull);
+
+#[test]
+fn simple_join_launches_chosen_host_and_applies_preset_once_then_quit_stops_that_room() {
+    let mut app = App::start(HostMode::Service);
+    app.host.set_snapshot(snapshot(
+        1,
+        0,
+        vec![view(1, Desired::Running, InstanceState::ReadyFull)],
+    ));
+    let instance = InstanceId(id(2));
+    let view = SimpleView::new_room("room".into(), "computer".into());
+    let password = uuid::Uuid::new_v4().to_string();
+    let command = UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: instance.clone(),
+        view: view.clone(),
+        password: Some(Secret::new(password.clone())),
+    };
+    assert!(!format!("{command:?}").contains(&password));
+    app.send(command.clone());
+    app.send(command); // duplicate while connecting must not launch/apply again
+    app.wait_operation(0, "joined", accepted);
+    assert_eq!(
+        app.launcher.calls(),
+        [LauncherCall::Ensure(HostMode::Service)]
+    );
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected one apply");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.desired(), Desired::Running);
+    let mut sent = request.spec.clone().unwrap();
+    assert!(sent.network_secret.as_deref() == Some(password.as_str()));
+    sent.network_secret = None;
+    let (expected, _) = view.create_spec(None);
+    assert_eq!(sent, expected);
+    assert_eq!(sent.ipv4, online_preset().ipv4);
+    app.wait("secret-free profile saved", |app, _| {
+        !app.profiles.profiles().is_empty()
+    });
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| p.spec.network_secret.is_none())
+    );
+
+    // The window may have missed the accepted Apply state. The actor checks
+    // its actual queue and service mode, then orders the stop after Apply.
+    app.send(quit_disconnect(&StateStore::default(), Some(&instance), true).unwrap());
+    let report = app.exit();
+    assert!(report.errors().next().is_none());
+    let calls = app.host.mutations();
+    assert!(
+        matches!(calls.as_slice(), [HostCall::Apply(_), HostCall::SetDesired(stop)]
+        if stop.instance_id == instance.0 && stop.desired() == Desired::Stopped)
+    );
+}
+
+#[test]
+fn simple_join_edits_latest_snapshot_and_does_not_apply_to_an_active_room() {
+    let mut app = App::start(HostMode::Service);
+    let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = existing.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.display_name = "custom label".into();
+    spec.proxy_cidrs.push("10.0.0.0/8".into());
+    spec.mtu = 1300;
+    let mut form = SimpleView::from_spec(spec);
+    form.hostname = "computer".into();
+    app.host.set_snapshot(snapshot(
+        1,
+        0,
+        vec![
+            existing,
+            view(2, Desired::Running, InstanceState::ReadyFull),
+        ],
+    ));
+    app.connect(HostMode::Service);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: form.clone(),
+        password: None,
+    });
+    app.wait_operation(0, "edited", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected one apply");
+    };
+    let spec = request.spec.as_ref().unwrap();
+    assert_eq!(spec.display_name, "custom label");
+    assert_eq!(spec.proxy_cidrs, ["10.0.0.0/8"]);
+    assert_eq!(spec.mtu, 1300);
+    assert_eq!(spec.hostname, "computer");
+    assert!(spec.network_secret.is_none());
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(2)),
+        view: form,
+        password: None,
+    });
+    // A following command is an actor acknowledgement; the active room
+    // join must not produce another Apply before it.
+    app.send(start(2));
+    app.wait_operation(1, "barrier", accepted);
+    assert!(matches!(
+        app.host.mutations().as_slice(),
+        [HostCall::Apply(_), HostCall::SetDesired(_)]
+    ));
+    app.exit();
+}
+
+#[test]
+fn declined_simple_elevation_drops_password_without_applying_or_using_user_host() {
+    let mut app = App::start(HostMode::ElevatedSession);
+    app.launcher
+        .script_ensure(Err(LaunchError::ElevationDenied));
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::ElevatedSession,
+        instance: InstanceId(id(1)),
+        view: SimpleView::new_room("room".into(), "computer".into()),
+        password: Some(Secret::new(uuid::Uuid::new_v4().to_string())),
+    });
+    app.wait("elevation declined", |_, state| {
+        matches!(&state.link,
+        HostLink::LaunchFailed(f) if f.kind == LaunchFailureKind::ElevationDenied)
+            && state.simple_connecting.is_none()
+    });
+    assert_eq!(
+        app.launcher.calls(),
+        [LauncherCall::Ensure(HostMode::ElevatedSession)]
+    );
+    assert!(app.host.mutations().is_empty());
+    assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn simple_join_does_not_abandon_an_active_user_host() {
+    let mut app = App::connected(HostMode::User, &[RUNNING]);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(2)),
+        view: SimpleView::new_room("room".into(), "computer".into()),
+        password: None,
+    });
+    app.wait_operation(0, "host switch refused", failed);
+    assert_eq!(app.launcher.calls(), [LauncherCall::Ensure(HostMode::User)]);
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn simple_join_refuses_user_form_even_if_requested() {
+    let mut app = App::start(HostMode::User);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::User,
+        instance: InstanceId(id(1)),
+        view: SimpleView::new_room("room".into(), "computer".into()),
+        password: None,
+    });
+    app.wait_operation(0, "unprivileged form refused", failed);
+    assert!(app.launcher.calls().is_empty());
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn simple_quit_on_elevated_session_releases_lease_without_service_stop() {
+    let mut app = App::connected(HostMode::ElevatedSession, &[RUNNING]);
+    app.send(quit_disconnect(&app.last, Some(&InstanceId(id(1))), true).unwrap());
+    let report = app.exit();
+    assert!(report.errors().next().is_none());
+    assert!(app.host.mutations().is_empty());
+    assert!(
+        app.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::ReleaseLease(LeaseRelease::StopInstances)))
+    );
+}
+
+#[test]
+fn simple_member_watch_is_nodes_only_and_none_clears_the_watch() {
+    let mut app = App::connected(HostMode::Service, &[RUNNING]);
+    app.host.set_query(
+        QueryKind::Nodes,
+        Ok(QueryResponse {
+            at_unix_ms: 0,
+            result: Some(query_response::Result::Nodes(NodeList {
+                nodes: vec![Node::default()],
+            })),
+        }),
+    );
+    app.send(UserCommand::WatchMembers(Some(InstanceId(id(1)))));
+    app.wait("member sample", |_, s| {
+        s.watched.as_ref().is_some_and(|w| w.nodes.is_some())
+    });
+    app.send(UserCommand::WatchMembers(None));
+    app.wait("watch stopped", |_, s| s.watched.is_none());
+    assert!(app.host.calls().iter().all(|c| !matches!(
+        c,
+        HostCall::Query(_, QueryKind::Routes | QueryKind::Traffic)
+    )));
+    app.exit();
+}
 
 #[test]
 fn events_reach_the_ui_and_reconnecting_keeps_the_data() {

@@ -107,6 +107,10 @@ impl UiController {
         self.desktop_platform.borrow().supports(feature)
     }
 
+    pub(crate) fn desktop_unavailable_hint(&self, feature: DesktopFeature) -> &'static str {
+        self.desktop_platform.borrow().unavailable_hint(feature)
+    }
+
     pub(crate) fn change_login_setting(&self, enabled: bool, cx: &mut App) {
         if !self.desktop_supports(DesktopFeature::LaunchAtLogin)
             || self.model.read(cx).settings_platform_busy
@@ -170,6 +174,7 @@ impl UiController {
             m.member_notifications = enabled;
             cx.notify();
         });
+        self.sync_members(cx);
     }
 
     pub(crate) fn reveal_logs(&self, cx: &mut App) {

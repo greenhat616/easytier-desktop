@@ -60,7 +60,7 @@ to the same file synchronously, then runs the default hook. A debug build also l
 stdout; a release build (no console on Windows) logs to stdout only if the folder cannot
 be opened. No network secret reaches these events: the store strips it from every spec,
 and the host redacts its own errors. Panic messages are written as they are. There is
-an "Open log folder" entry in S4, unavailable until UI2-os supplies its native adapter.
+an "Open log folder" entry in S4 that opens this directory in the desktop file manager.
 
 ## Dependencies and boundaries
 
@@ -86,7 +86,7 @@ an "Open log folder" entry in S4, unavailable until UI2-os supplies its native a
 | `pages/editor.rs` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
 | `shell/mod.rs` | Routes first run, the simple lobby and the professional workspace. |
 | `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
-| `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation, and the module reserved for desktop notifications. |
+| `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation and member notifications. |
 | `shell/banners.rs` | Header and banners: host reconnecting, "cut, unconfirmed" with retry, not installed (offer install), elevated user-host refusal, upgrade required, unverified host, keep-window notice, operations bar. |
 | `pages/instances.rs` | Instance list and detail panel (Overview plus capability-gated pages). |
 | `pages/reclaim.rs` | Reclaim report with per-item candidate decisions (Delete / Keep), conflict release, quarantine retries. |
@@ -123,10 +123,10 @@ startup/quit preferences, member notification preference, language, theme, mode,
 service status, installation and confirmed removal, and a link to pending cleanup.
 The elevated session always disconnects on quit. Opt-in startup reconnect opens the
 remembered host if needed and joins only the existing verified stopped room. The
-service independently restores rooms left running. Desktop login startup, member
-notifications and open-log-folder controls report unavailable until the UI2-os port
-has its real platform adapter. Tests inject a fake; neither setting runs a system
-operation on the developer desktop.
+service independently restores rooms left running. The desktop adapter reads back
+login startup after each change. Unavailable controls explain the cause. The MSI
+registers the Windows toast identity on its Start menu shortcut. Previews and UI
+tests use an injected platform.
 
 Service removal stops all rooms and removes their service-side saved state; the UI
 keeps its secret-free profile library and returns to per-connection mode if supported,
@@ -136,6 +136,8 @@ and show a diagnostic with Details.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.
+Enabling member notifications keeps this subscription active for the selected room
+while the UI is in the tray. The first sample after connecting starts the baseline.
 Stopping other networks requires confirming their names and IDs on the current host.
 The simple tray menu shows room status, copies the current IP and disconnects the
 selected room. Closing the main window hides it when a tray is available. Quitting

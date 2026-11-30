@@ -277,7 +277,7 @@ impl UiController {
         let active = m.mode == Some(UiMode::Simple)
             && !m.choosing_privilege
             && !self.window_tray.borrow().is_exiting()
-            && (lobby_visible || self.members_window().is_some());
+            && (lobby_visible || self.members_window().is_some() || self.notifications_enabled(cx));
         let next = if active {
             m.simple_instance.clone()
         } else {

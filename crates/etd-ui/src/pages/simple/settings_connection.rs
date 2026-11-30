@@ -23,7 +23,10 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         "settings-login-card",
         None,
         t!("UI2-settings.launch_at_login"),
-        (!login).then(|| t!("UI2-settings.platform_unavailable")),
+        (!login).then(|| {
+            view.controller
+                .desktop_unavailable_hint(DesktopFeature::LaunchAtLogin)
+        }),
         Some(login_switch),
         None,
         cx,

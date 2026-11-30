@@ -170,7 +170,9 @@ impl UiController {
             model,
             bridge: bridge.clone(),
             installer,
-            desktop_platform: Rc::new(RefCell::new(Arc::new(super::platform::UnavailableDesktop))),
+            desktop_platform: Rc::new(RefCell::new(Arc::new(
+                super::platform::UnavailableDesktop::Pending,
+            ))),
             startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
@@ -266,7 +268,9 @@ impl UiController {
             model,
             bridge,
             installer,
-            desktop_platform: Rc::new(RefCell::new(Arc::new(super::platform::UnavailableDesktop))),
+            desktop_platform: Rc::new(RefCell::new(Arc::new(
+                super::platform::UnavailableDesktop::Pending,
+            ))),
             startup_reconnect: Default::default(),
             cleaner: Rc::new(RefCell::new(None)),
             choice_file: Rc::new(RefCell::new(None)),
@@ -292,6 +296,7 @@ impl UiController {
 
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.
     pub fn apply_store(&self, store: etd_app::StateStore, cx: &mut App) {
+        self.notify_member_changes(&store, cx);
         let previous_selected = self.model.read(cx).selected_instance.clone();
         let maybe_summary = tray_counts(&store).map(crate::tray::localized_summary);
 

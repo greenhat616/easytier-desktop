@@ -113,7 +113,7 @@ def fixture_configuration(case, keys, network_secret, port):
 
 
 @contextmanager
-def peer(configuration, key, secret, grants, port, patterns, debug_results):
+def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1"):
     require_runner()
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
@@ -123,7 +123,7 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results):
         assert digest(binary) == os.environ["ETD_G2_SHA"], "fixture kernel digest differs"
         # Only test-owned materials/configuration and a loopback listener.
         content = [f'instance_name = "{uuid.uuid4()}"', f'instance_id = "{uuid.uuid4()}"',
-                   f'ipv4 = "{PEER_IP}/28"', f'listeners = ["tcp://127.0.0.1:{port}"]',
+                   f'ipv4 = "{PEER_IP}/28"', f'listeners = ["tcp://{address}:{port}"]',
                    'stun_servers = []', 'stun_servers_v6 = []', 'tcp_stun_servers = []',
                    '[network_identity]', f'network_name = {json.dumps(configuration["network_name"])}']
         if secret is not None:
@@ -145,7 +145,8 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results):
         # installed host retains its production logging policy.
         try:
             with log_path.open("wb") as log:
-                process = subprocess.Popen([binary, "-c", path, "--disable-env-parsing",
+                prefix = ["/usr/sbin/ip", "netns", "exec", namespace] if namespace else []
+                process = subprocess.Popen([*prefix, binary, "-c", path, "--disable-env-parsing",
                                             "--console-log-level", "debug", "--file-log-level", "debug",
                                             "--file-log-dir", root, "--rpc-portal", f"127.0.0.1:{local_port()}",
                                             "--rpc-portal-whitelist", "127.0.0.1/32"], cwd=root,

@@ -44,12 +44,25 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn start(binary: &Path, dir: &Path, config: &str, management: TcpListener) -> Self {
+    fn start(
+        binary: &Path,
+        dir: &Path,
+        config: &str,
+        management: TcpListener,
+        namespace: Option<&str>,
+    ) -> Self {
         fs::create_dir(dir).unwrap();
         let config_path = dir.join("config.toml");
         fs::write(&config_path, config).unwrap();
         let endpoint = CoreEndpoint(management.local_addr().unwrap());
-        let mut command = Command::new(binary);
+        let mut command = if let Some(namespace) = namespace {
+            // Only the disposable, two-endpoint test namespace from the runner.
+            let mut command = Command::new("/usr/sbin/ip");
+            command.args(["netns", "exec", namespace]).arg(binary);
+            command
+        } else {
+            Command::new(binary)
+        };
         command
             .arg("-c")
             .arg(config_path)
@@ -120,10 +133,7 @@ async fn sample(session: &dyn CoreSession, expected: &str) -> Option<(usize, usi
     ))
 }
 
-#[tokio::test]
-#[ignore = "runs two plain no-TUN peers only on isolated GitHub-hosted runners"]
-async fn qualify_plain_native_peer_fixture() {
-    let temp = runner_temp();
+fn staged_binary() -> PathBuf {
     let workspace = PathBuf::from(env::var_os("GITHUB_WORKSPACE").unwrap())
         .canonicalize()
         .unwrap();
@@ -146,6 +156,75 @@ async fn qualify_plain_native_peer_fixture() {
         hex == env::var("ETD_G2_SHA").unwrap(),
         "staged release digest differs"
     );
+    binary
+}
+
+// The listener's management stays on its own namespace loopback. This
+// helper verifies the exact disposable process/config before observing it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "internal child of the disposable namespace fixture"]
+async fn observe_private_namespace_listener() {
+    let temp = runner_temp();
+    let root = PathBuf::from(env::var_os("ETD_G2_NS_FIXTURE_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    assert!(root.starts_with(&temp));
+    let config = root.join("listener/config.toml");
+    assert!(config.is_file());
+    let pid: u32 = env::var("ETD_G2_NS_LISTENER_PID").unwrap().parse().unwrap();
+    let port: u16 = env::var("ETD_G2_NS_LISTENER_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(port != 0);
+    let binary = staged_binary();
+    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if fs::read_link(proc_dir.join("exe")).is_ok_and(|p| p == binary) {
+            let cmdline = fs::read(proc_dir.join("cmdline")).unwrap();
+            assert!(
+                cmdline
+                    .split(|b| *b == 0)
+                    .any(|arg| arg == config.as_os_str().as_encoded_bytes()),
+                "not the private fixture process"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "fixture process not identified");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let driver = EasyTierDriver;
+    let descriptor = driver.identify(&binary).await.unwrap();
+    let endpoint = CoreEndpoint(([127, 0, 0, 1], port).into());
+    let session = loop {
+        if let Ok(session) = driver.attach(&endpoint, &descriptor).await {
+            assert!(
+                session.wait_ready(deadline).await.is_ok(),
+                "fixture readiness failed"
+            );
+            break session;
+        }
+        assert!(Instant::now() < deadline, "fixture attach timed out");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    fs::write(root.join("listener-ready"), b"ready").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !root.join("listener-done").exists() && Instant::now() < deadline {
+        let summary = sample(session.as_ref(), "192.0.2.41").await;
+        let temp_summary = root.join("listener-summary.tmp");
+        fs::write(&temp_summary, serde_json::to_vec(&summary).unwrap()).unwrap();
+        fs::rename(temp_summary, root.join("listener-summary")).unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs two plain no-TUN peers only on isolated GitHub-hosted runners"]
+async fn qualify_plain_native_peer_fixture() {
+    let temp = runner_temp();
+    let binary = staged_binary();
     let driver = EasyTierDriver;
     let descriptor = driver
         .identify(&binary)
@@ -157,9 +236,28 @@ async fn qualify_plain_native_peer_fixture() {
         "plain-{}",
         root.path().file_name().unwrap().to_string_lossy()
     );
+    let namespace = env::var("ETD_G2_NETNS").ok();
+    if let Some(name) = &namespace {
+        assert!(cfg!(target_os = "linux"), "namespace control is Linux only");
+        assert!(
+            name.starts_with("etdqa-")
+                && name.len() == 14
+                && name[6..].bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid fixture namespace"
+        );
+    }
     let listener_port = reserve();
-    let dial = format!("tcp://{}", listener_port.local_addr().unwrap());
+    let dial = format!(
+        "tcp://{}:{}",
+        if namespace.is_some() {
+            "198.51.100.2"
+        } else {
+            "127.0.0.1"
+        },
+        listener_port.local_addr().unwrap().port()
+    );
     let management_a = reserve();
+    let listener_management_port = management_a.local_addr().unwrap().port();
     let management_b = reserve();
     // Same plain local topology as the installed-host fixture; both peers
     // deliberately use no-TUN so this standalone control owns no OS adapter.
@@ -176,13 +274,59 @@ async fn qualify_plain_native_peer_fixture() {
         &root.path().join("listener"),
         &listener_config,
         management_a,
+        namespace.as_deref(),
     );
-    let listener_session = listener.ready(&driver, &descriptor).await;
+    let mut observer = if let Some(namespace) = namespace.as_deref() {
+        let mut command = Command::new("/usr/sbin/ip");
+        command
+            .args(["netns", "exec", namespace])
+            .arg(env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "observe_private_namespace_listener"])
+            .env("ETD_G2_NS_FIXTURE_ROOT", root.path())
+            .env(
+                "ETD_G2_NS_LISTENER_PID",
+                listener.child.id().unwrap().to_string(),
+            )
+            .env(
+                "ETD_G2_NS_LISTENER_PORT",
+                listener_management_port.to_string(),
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let mut child = command
+            .spawn()
+            .expect("start namespace-local listener observer");
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while !root.path().join("listener-ready").is_file() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "fixture listener observer exited"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "fixture listener observer timed out"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Some(child)
+    } else {
+        None
+    };
+    let listener_session = if observer.is_none() {
+        Some(listener.ready(&driver, &descriptor).await)
+    } else {
+        None
+    };
     let mut dialer = Fixture::start(
         &binary,
         &root.path().join("dialer"),
         &dialer_config,
         management_b,
+        None,
     );
     let dialer_session = dialer.ready(&driver, &descriptor).await;
     let deadline = Instant::now() + Duration::from_secs(75);
@@ -192,7 +336,16 @@ async fn qualify_plain_native_peer_fixture() {
                 && dialer.child.try_wait().unwrap().is_none(),
             "fixture exited"
         );
-        let a = sample(listener_session.as_ref(), "192.0.2.41").await;
+        let a = if let Some(session) = &listener_session {
+            sample(session.as_ref(), "192.0.2.41").await
+        } else {
+            fs::read(root.path().join("listener-summary"))
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<Option<(usize, usize, bool)>>(&bytes).ok()
+                })
+                .flatten()
+        };
         let b = sample(dialer_session.as_ref(), "192.0.2.42").await;
         if a.is_some_and(|v| v.2) && b.is_some_and(|v| v.2) || Instant::now() >= deadline {
             break (a, b);
@@ -208,6 +361,14 @@ async fn qualify_plain_native_peer_fixture() {
     );
     drop(listener_session);
     drop(dialer_session);
+    if let Some(child) = &mut observer {
+        fs::write(root.path().join("listener-done"), b"done").unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("listener observer exit timed out")
+            .unwrap();
+        assert!(status.success(), "listener observer failed");
+    }
     listener
         .child
         .kill()

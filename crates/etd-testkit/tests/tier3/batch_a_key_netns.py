@@ -1,0 +1,85 @@
+"""Single bounded plain peer qualification in an isolated Linux test link."""
+from contextlib import contextmanager
+import json
+import os
+import sys
+import uuid
+
+from batch_a_key_baseline import run as installed_control
+from service import command, require_runner
+
+
+@contextmanager
+def local_topology():
+    require_runner()
+    assert sys.platform == "linux"
+    # Do not add an overlapping fixture address to a pre-existing interface.
+    existing = json.loads(command("/usr/sbin/ip", "-j", "addr", "show").stdout)
+    assert not any(info.get("local") in ("198.51.100.1", "198.51.100.2")
+                   for interface in existing for info in interface.get("addr_info", []))
+    suffix = uuid.uuid4().hex[:8]
+    namespace = f"etdqa-{suffix}"
+    host_link, peer_link = f"etdh{suffix}", f"etdp{suffix}"
+    created_namespace = False
+    created_link = False
+    try:
+        command("/usr/sbin/ip", "netns", "add", namespace)
+        created_namespace = True
+        command("/usr/sbin/ip", "link", "add", host_link, "type", "veth", "peer", "name", peer_link)
+        created_link = True
+        command("/usr/sbin/ip", "link", "set", peer_link, "netns", namespace)
+        command("/usr/sbin/ip", "addr", "add", "198.51.100.1/30", "dev", host_link)
+        command("/usr/sbin/ip", "link", "set", host_link, "up")
+        command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",
+                "addr", "add", "198.51.100.2/30", "dev", peer_link)
+        command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",
+                "link", "set", peer_link, "up")
+        command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",
+                "link", "set", "lo", "up")
+        # No default route, external endpoint or policy changes in the namespace.
+        routes = json.loads(command("/usr/sbin/ip", "netns", "exec", namespace,
+                                    "/usr/sbin/ip", "-j", "route", "show").stdout)
+        assert not any(route.get("dst") == "default" for route in routes)
+        yield namespace
+    finally:
+        # Only names we successfully created on this disposable runner.
+        errors = []
+        if created_namespace:
+            pids = command("/usr/sbin/ip", "netns", "pids", namespace, check=False)
+            errors.append(bool(pids.returncode or pids.stdout.strip()))
+        if created_link:
+            errors.append(command("/usr/sbin/ip", "link", "del", host_link,
+                                  check=False).returncode)
+        if created_namespace:
+            errors.append(command("/usr/sbin/ip", "netns", "del", namespace,
+                                  check=False).returncode)
+        assert not any(errors), "isolated fixture topology cleanup failed"
+
+
+def run():
+    require_runner()
+    with local_topology() as namespace:
+        print("isolated fixture topology ready", flush=True)
+        result = command(os.environ["ETD_G2_NATIVE_PEER_FIXTURE"], "--ignored", "--exact",
+                         "qualify_plain_native_peer_fixture", "--nocapture",
+                         env=dict(os.environ, ETD_G2_NETNS=namespace), check=False, timeout=180)
+        prefix = "native plain fixture aggregate: "
+        for line in result.stdout.splitlines():
+            if prefix in line:
+                value = json.loads(line.split(prefix, 1)[1])
+                # The standalone helper emits only fixed counts and verdicts.
+                print(prefix + json.dumps(value, sort_keys=True), flush=True)
+        if result.returncode != 0:
+            known = ("fixture listener observer exited", "fixture listener observer timed out",
+                     "fixture exited", "fixture readiness", "fixture attach timed out",
+                     "mutual plain peer not observed")
+            code = next((reason for reason in known if reason in result.stdout + result.stderr),
+                        "qualification did not complete")
+            print(f"isolated plain native qualification failed: {code}; installed control skipped", flush=True)
+            raise SystemExit(1)
+        print("isolated plain native qualification passed; starting installed control", flush=True)
+        installed_control(namespace)
+
+
+if __name__ == "__main__":
+    run()

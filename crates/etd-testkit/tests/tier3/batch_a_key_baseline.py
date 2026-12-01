@@ -37,19 +37,19 @@ def query_nodes(instance, request):
         }
 
 
-def peer_sockets(process, port):
+def peer_sockets(process, port, address="127.0.0.1"):
     """Read only the disposable fixture's own sockets, not other processes."""
     try:
         sockets = psutil.Process(process.pid).net_connections(kind="tcp")
     except (psutil.Error, OSError, NotImplementedError):
         return None, None
     matching = [conn for conn in sockets if conn.laddr
-                and conn.laddr.ip == "127.0.0.1" and conn.laddr.port == port]
+                and conn.laddr.ip == address and conn.laddr.port == port]
     return (any(conn.status == psutil.CONN_LISTEN for conn in matching),
             sum(conn.status == psutil.CONN_ESTABLISHED for conn in matching))
 
 
-def host_socket_counts(service, port):
+def host_socket_counts(service, port, address="127.0.0.1"):
     # Only the exact installed test kernel image, never arbitrary hosts.
     try:
         matching = [p for p in psutil.process_iter(["exe"])
@@ -57,7 +57,7 @@ def host_socket_counts(service, port):
         if len(matching) != 1:
             return None
         sockets = matching[0].net_connections(kind="tcp")
-        dial = [conn for conn in sockets if conn.raddr and conn.raddr.ip == "127.0.0.1"
+        dial = [conn for conn in sockets if conn.raddr and conn.raddr.ip == address
                 and conn.raddr.port == port]
         return {"total": len(dial),
                 "connecting": sum(conn.status == psutil.CONN_SYN_SENT for conn in dial),
@@ -295,11 +295,12 @@ def rendered_summary(service, instance, view, configuration, dial, observation):
         rendered.get("network_identity") == {"network_name": configuration["network_name"]})
 
 
-def run():
+def run(namespace=None):
     require_runner()
     configuration = spec()
     port = local_port()
-    dial = f"tcp://127.0.0.1:{port}"
+    address = "198.51.100.2" if namespace else "127.0.0.1"
+    dial = f"tcp://{address}:{port}"
     configuration.update(network_name=f"baseline-{uuid.uuid4()}",
                          peers=[dial], stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
     instance, request = str(uuid.uuid4()), str(uuid.uuid4())
@@ -337,10 +338,10 @@ def run():
         with redirect_stdout(capture), redirect_stderr(capture):
             with service.installed():
                 phase = "plain-peer-start"
-                with peer(configuration, None, None, [], port, (), debug_results) as process:
+                with peer(configuration, None, None, [], port, (), debug_results, namespace=namespace, address=address) as process:
                     def listening():
                         assert process.poll() is None, "fixture exited"
-                        listener, _ = peer_sockets(process, port)
+                        listener, _ = peer_sockets(process, port, address)
                         return listener is True
                     eventually("private loopback listener", listening, bool)
                     phase = "plain-host-start"
@@ -354,7 +355,7 @@ def run():
                     phase = "nodes-observation"
                     def observe():
                         assert process.poll() is None, "fixture exited"
-                        listener, established = peer_sockets(process, port)
+                        listener, established = peer_sockets(process, port, address)
                         observation["fixture_listener_matches_configured_dial"] = (
                             listener and configuration["peers"] == [dial]
                             if listener is not None else None)
@@ -362,7 +363,7 @@ def run():
                         if established is not None:
                             peak = observation["fixture_peak_established_connections"]
                             observation["fixture_peak_established_connections"] = max(peak or 0, established)
-                        dial_sockets = host_socket_counts(service, port)
+                        dial_sockets = host_socket_counts(service, port, address)
                         for state, name in (("total", "sockets"), ("connecting", "connecting"),
                                             ("established", "established"), ("other", "other")):
                             count = dial_sockets[state] if dial_sockets is not None else None
@@ -388,7 +389,8 @@ def run():
                         except Exception:
                             pass
                         try:
-                            linux_firewall_summary(service, port, observation)
+                            if namespace is None:
+                                linux_firewall_summary(service, port, observation)
                         except Exception:
                             pass
                     phase = "normal-stop"

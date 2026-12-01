@@ -197,3 +197,10 @@ fn batch_a_keys_session_managed_credentials() {
 fn batch_a_key_baseline() {
     run_script("batch_a_key_baseline.py", "service");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace on a disposable hosted runner"]
+fn batch_a_key_netns_baseline() {
+    run_script("batch_a_key_netns.py", "service");
+}

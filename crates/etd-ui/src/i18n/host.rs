@@ -128,6 +128,7 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
             t!("error.timeout")
         }
         CallError::Unavailable(_) => t!("error.unreachable"),
+        CallError::SessionChanged => t!("error.session_changed"),
         CallError::HostNotVerified(_) => t!("host.unverified_endpoint"),
         CallError::Unsupported(_) => t!("error.feature_rejected"),
         CallError::PermissionDenied { .. } => t!("error.permission_denied"),

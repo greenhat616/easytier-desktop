@@ -8,7 +8,7 @@ use crate::{
     },
     simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
 };
-use etd_client::{CallError, ConnectionState, HostClient};
+use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{
     AllowEntry, ApplyRequest, MutationHeader, PurgeAllDataRequest, RemoveInstanceRequest,
     ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
@@ -253,10 +253,11 @@ impl Request {
         })
     }
 
-    async fn send(&self, client: &dyn HostClient) -> Result<Receipt, CallError> {
-        if !self.same_admin_host(client) {
-            return Err(unavailable("the confirmed administrative host changed"));
-        }
+    async fn send(
+        &self,
+        client: &dyn HostClient,
+        expected: &watch::Receiver<ConnectionState>,
+    ) -> Result<Receipt, CallError> {
         match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
             Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
@@ -266,9 +267,21 @@ impl Request {
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,
             Self::Resolve(request) => client.resolve_candidates(request).await,
-            Self::SelectCore(request, _) => client.select_core(request).await,
-            Self::SetAllowList(request, _) => client.set_allow_list(request).await,
-            Self::PurgeAllData(request, _) => client.purge_all_data(request).await,
+            Self::SelectCore(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::SelectCore(request))
+                    .await
+            }
+            Self::SetAllowList(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::SetAllowList(request))
+                    .await
+            }
+            Self::PurgeAllData(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::PurgeAllData(request))
+                    .await
+            }
         }
     }
 }
@@ -328,16 +341,17 @@ pub(super) async fn execute(
     if !request.same_admin_host(client)
         || (request.admin_guard().is_some() && connection.has_changed().unwrap_or(true))
     {
-        let failure = unavailable("the confirmed administrative host changed");
+        let failure = CallError::SessionChanged;
         return if resending {
             Outcome::Unconfirmed(failure)
         } else {
             Outcome::Rejected(failure)
         };
     }
-    let mut last = match limited(config.call_timeout, request.send(client)).await {
+    let mut last = match limited(config.call_timeout, request.send(client, &connection)).await {
         Ok(receipt) => return Outcome::Accepted(receipt),
         Err(error) if outcome_unknown(&error) => error,
+        Err(error @ CallError::SessionChanged) if resending => return Outcome::Unconfirmed(error),
         Err(error) => return Outcome::Rejected(error),
     };
     let mut delay = config.retry_min;
@@ -361,9 +375,11 @@ pub(super) async fn execute(
             {
                 return Outcome::Unconfirmed(last);
             }
-            Ok(None) => match limited(config.call_timeout, request.send(client)).await {
+            Ok(None) => match limited(config.call_timeout, request.send(client, &connection)).await
+            {
                 Ok(receipt) => return Outcome::Accepted(receipt),
                 Err(error) if outcome_unknown(&error) => last = error,
+                Err(CallError::SessionChanged) => return Outcome::Unconfirmed(last),
                 // The first send may still commit between the lookup and this
                 // answer; a conflict is then about our own change.
                 Err(error) => {

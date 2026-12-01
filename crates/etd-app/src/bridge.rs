@@ -1181,13 +1181,14 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
-            if self
+            if let Some(error) = self
                 .retained
                 .get(&id)
                 .and_then(Request::admin_guard)
-                .is_some_and(|(guard, cap)| !guard.permits(&self.store, cap))
+                .and_then(|(guard, cap)| guard.failure(&self.store, cap))
             {
-                self.store.set_operation_status(&id, OperationStatus::Unconfirmed(Failure(unavailable("the confirmed administrative host or revision changed; a new confirmation is required"))));
+                self.store
+                    .set_operation_status(&id, OperationStatus::Unconfirmed(Failure(error)));
                 self.look_up_unconfirmed();
                 return;
             }
@@ -1327,7 +1328,7 @@ impl Actor {
             };
             let connection = if request.admin_guard().is_some() {
                 let Some(connection) = self.current_connection() else {
-                    let failure = Failure(unavailable("the confirmed host connection changed"));
+                    let failure = Failure(CallError::SessionChanged);
                     let status = if resending {
                         OperationStatus::Unconfirmed(failure)
                     } else {

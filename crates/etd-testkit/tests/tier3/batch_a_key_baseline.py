@@ -45,7 +45,7 @@ def peer_sockets(process, port):
             sum(conn.status == psutil.CONN_ESTABLISHED for conn in matching))
 
 
-def host_socket_count(service, port):
+def host_socket_counts(service, port):
     # Only the exact installed test kernel image, never arbitrary hosts.
     try:
         matching = [p for p in psutil.process_iter(["exe"])
@@ -53,8 +53,13 @@ def host_socket_count(service, port):
         if len(matching) != 1:
             return None
         sockets = matching[0].net_connections(kind="tcp")
-        return sum(bool(conn.raddr) and conn.raddr.ip == "127.0.0.1"
-                   and conn.raddr.port == port for conn in sockets)
+        dial = [conn for conn in sockets if conn.raddr and conn.raddr.ip == "127.0.0.1"
+                and conn.raddr.port == port]
+        return {"total": len(dial),
+                "connecting": sum(conn.status == psutil.CONN_SYN_SENT for conn in dial),
+                "established": sum(conn.status == psutil.CONN_ESTABLISHED for conn in dial),
+                "other": sum(conn.status not in (psutil.CONN_SYN_SENT, psutil.CONN_ESTABLISHED)
+                             for conn in dial)}
     except (psutil.Error, OSError, NotImplementedError):
         return None
 
@@ -72,13 +77,24 @@ def sandbox_summary(observation):
         return
     observation["linux_private_network_off"] = values["PrivateNetwork"] == "no"
     observation["linux_ip_deny_empty"] = not values["IPAddressDeny"].strip()
+    observation["linux_restrict_address_families_raw"] = values["RestrictAddressFamilies"]
     families = values["RestrictAddressFamilies"].split()
-    observation["linux_ipv4_family_allowed"] = (
-        not families or ("AF_INET" in families and not families[0].startswith("~")))
+    # Do not infer an address-family policy from an unknown representation.
+    if not families:
+        family_allowed = True
+    elif all(token.startswith("AF_") for token in families):
+        family_allowed = "AF_INET" in families
+    elif families[0].startswith("~") and all(
+            token.startswith("AF_") for token in [families[0][1:], *families[1:]]):
+        family_allowed = "AF_INET" not in [families[0][1:], *families[1:]]
+    else:
+        family_allowed = None
+    observation["linux_ipv4_family_allowed"] = family_allowed
     # These are the requested settings, not a packet-path permit verdict.
-    observation["linux_sandbox_unrestricted_for_checks"] = all(
-        observation[name] for name in ("linux_private_network_off", "linux_ip_deny_empty",
-                                       "linux_ipv4_family_allowed"))
+    verdicts = [observation[name] for name in ("linux_private_network_off", "linux_ip_deny_empty",
+                                               "linux_ipv4_family_allowed")]
+    observation["linux_sandbox_unrestricted_for_checks"] = (
+        all(verdicts) if all(value is not None for value in verdicts) else None)
 
 
 def own_policy_summary(service, port, observation):
@@ -154,6 +170,10 @@ def run():
                    "peer_connect_error_count": None,
                    "host_rendered_dial_match": None, "host_rendered_plain_identity_match": None,
                    "host_dial_sockets": None, "host_peak_dial_sockets": None,
+                   "host_dial_connecting": None, "host_peak_dial_connecting": None,
+                   "host_dial_established": None, "host_peak_dial_established": None,
+                   "host_dial_other": None, "host_peak_dial_other": None,
+                   "linux_restrict_address_families_raw": None,
                    "linux_private_network_off": None, "linux_ip_deny_empty": None,
                    "linux_ipv4_family_allowed": None, "linux_sandbox_unrestricted_for_checks": None,
                    "own_fence_declared_port_excludes_fixture": None,
@@ -191,11 +211,14 @@ def run():
                         if established is not None:
                             peak = observation["fixture_peak_established_connections"]
                             observation["fixture_peak_established_connections"] = max(peak or 0, established)
-                        dial_sockets = host_socket_count(service, port)
-                        observation["host_dial_sockets"] = dial_sockets
-                        if dial_sockets is not None:
-                            peak = observation["host_peak_dial_sockets"]
-                            observation["host_peak_dial_sockets"] = max(peak or 0, dial_sockets)
+                        dial_sockets = host_socket_counts(service, port)
+                        for state, name in (("total", "sockets"), ("connecting", "connecting"),
+                                            ("established", "established"), ("other", "other")):
+                            count = dial_sockets[state] if dial_sockets is not None else None
+                            observation[f"host_dial_{name}"] = count
+                            if count is not None:
+                                peak = observation[f"host_peak_dial_{name}"]
+                                observation[f"host_peak_dial_{name}"] = max(peak or 0, count)
                         result = query_nodes(instance, request)
                         if result is not None:
                             observation.update(result)

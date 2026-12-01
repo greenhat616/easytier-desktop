@@ -546,11 +546,14 @@ jobs:
           $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
+      - name: Qualify two independent plain native peers
+        id: native_fixture
+        run: cargo test --locked -p etd-core-easytier --test peer_fixture -- --ignored --exact qualify_plain_native_peer_fixture --nocapture
       - name: Native proof (administrator)
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && (success() || steps.native_fixture.outcome == 'failure') && runner.os == 'Windows' }}
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E "$env:ETD_G2_FILTER" --success-output immediate
       - name: Native proof (root)
-        if: runner.os != 'Windows'
+        if: ${{ !cancelled() && (success() || steps.native_fixture.outcome == 'failure') && runner.os != 'Windows' }}
         shell: bash
         run: |
           cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"

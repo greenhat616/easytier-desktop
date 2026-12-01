@@ -28,6 +28,10 @@ const EXPECTED: &[(&str, Role)] = &[
     ("ValidateApply", Role::Control),
     ("ApplyRuntime", Role::Control),
     ("ChangeStatus", Role::Viewer),
+    ("ImportToml", Role::Control),
+    ("CommitTomlImport", Role::Control),
+    ("ExportToml", Role::Control),
+    ("StreamKernelEvents", Role::Viewer),
 ];
 
 #[test]
@@ -70,7 +74,7 @@ fn streaming_shape() {
         .filter(|method| method.server_streaming)
         .map(|method| method.path.rsplit('/').next().unwrap())
         .collect();
-    assert_eq!(streaming, ["Subscribe", "StreamLogs"]);
+    assert_eq!(streaming, ["Subscribe", "StreamLogs", "StreamKernelEvents"]);
     assert!(method_roles().iter().all(|method| !method.client_streaming));
 }
 

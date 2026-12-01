@@ -1520,6 +1520,52 @@ impl HostService for ContractService {
             "Capability unavailable",
         ))
     }
+
+    async fn import_toml(
+        &self,
+        request: Request<ImportTomlRequest>,
+    ) -> Result<Response<ImportTomlResponse>, Status> {
+        self.guard(&request, "ImportToml")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn commit_toml_import(
+        &self,
+        request: Request<CommitTomlImportRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "CommitTomlImport")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn export_toml(
+        &self,
+        request: Request<ExportTomlRequest>,
+    ) -> Result<Response<ExportTomlResponse>, Status> {
+        self.guard(&request, "ExportToml")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    type StreamKernelEventsStream = BoxStream<'static, Result<KernelTimelineItem, Status>>;
+
+    async fn stream_kernel_events(
+        &self,
+        request: Request<StreamKernelEventsRequest>,
+    ) -> Result<Response<Self::StreamKernelEventsStream>, Status> {
+        self.guard(&request, "StreamKernelEvents")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
 }
 
 #[cfg(test)]

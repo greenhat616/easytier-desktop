@@ -416,3 +416,8 @@ acceptance receipt; runtime.status reports realization. Live changes depend on
 individually proven runtime.acl, runtime.port_forwards, runtime.portal_devices
 and runtime.hostname. config.console_log_level distinguishes requested and
 effective levels; deferred changes take effect at the next epoch.
+
+toml.import previews a bounded typed patch. toml.commit applies only present
+fields to a stopped and cleaned instance, with its expected revision. toml.export
+returns an allowlisted representation and omitted paths. events.kernel streams
+redacted events and explicit gaps, resumed by stream, instance, epoch and sequence.

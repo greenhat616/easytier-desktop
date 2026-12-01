@@ -112,6 +112,22 @@ async fn call(service: &ContractService, method: &str, role: Role) -> Option<ton
             .change_status(request(ChangeStatusRequest::default(), role))
             .await
             .err(),
+        "ImportToml" => service
+            .import_toml(request(ImportTomlRequest::default(), role))
+            .await
+            .err(),
+        "CommitTomlImport" => service
+            .commit_toml_import(request(CommitTomlImportRequest::default(), role))
+            .await
+            .err(),
+        "ExportToml" => service
+            .export_toml(request(ExportTomlRequest::default(), role))
+            .await
+            .err(),
+        "StreamKernelEvents" => service
+            .stream_kernel_events(request(StreamKernelEventsRequest::default(), role))
+            .await
+            .err(),
         _ => panic!("New method missing in test: {method}"),
     }
 }

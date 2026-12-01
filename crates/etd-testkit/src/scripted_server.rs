@@ -1096,4 +1096,38 @@ impl HostService for ScriptedService {
         self.enter("ChangeStatus", &request).await?;
         Err(Status::unimplemented("Capability unavailable"))
     }
+
+    async fn import_toml(
+        &self,
+        request: Request<ImportTomlRequest>,
+    ) -> Result<Response<ImportTomlResponse>, Status> {
+        self.enter("ImportToml", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn commit_toml_import(
+        &self,
+        request: Request<CommitTomlImportRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.enter("CommitTomlImport", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn export_toml(
+        &self,
+        request: Request<ExportTomlRequest>,
+    ) -> Result<Response<ExportTomlResponse>, Status> {
+        self.enter("ExportToml", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    type StreamKernelEventsStream = BoxStream<'static, Result<KernelTimelineItem, Status>>;
+
+    async fn stream_kernel_events(
+        &self,
+        request: Request<StreamKernelEventsRequest>,
+    ) -> Result<Response<Self::StreamKernelEventsStream>, Status> {
+        self.enter("StreamKernelEvents", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
 }

@@ -25,6 +25,7 @@ pub(crate) fn error_summary(code: ErrorCode) -> &'static str {
         ErrorCode::UnknownCandidate => t!("error.unknown_candidate"),
         ErrorCode::PortalConfigConsumed
         | ErrorCode::UnknownChangeTicket
+        | ErrorCode::KernelCursorResetRequired
         | ErrorCode::Unspecified => t!("error.unknown"),
     }
 }

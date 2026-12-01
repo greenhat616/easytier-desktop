@@ -387,7 +387,10 @@ secret_debug!(
     CredentialJoin,
     ManagedCredential,
     AclDeclaration,
-    ClaimPortalClientResponse
+    ClaimPortalClientResponse,
+    ImportTomlRequest,
+    ExportTomlResponse,
+    TomlPatch
 );
 
 // prost's skip_debug for NetworkSpec also removes Debug from its oneof.

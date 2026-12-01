@@ -121,4 +121,9 @@ pub mod capability {
     pub const RUNTIME_PORTAL_DEVICES: &str = "runtime.portal_devices";
     pub const RUNTIME_HOSTNAME: &str = "runtime.hostname";
     pub const CONFIG_CONSOLE_LOG_LEVEL: &str = "config.console_log_level";
+    // Typed TOML import/export and the kernel timeline.
+    pub const TOML_IMPORT: &str = "toml.import";
+    pub const TOML_COMMIT: &str = "toml.commit";
+    pub const TOML_EXPORT: &str = "toml.export";
+    pub const EVENTS_KERNEL: &str = "events.kernel";
 }

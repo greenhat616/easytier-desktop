@@ -144,6 +144,21 @@ service HostService {
   rpc ChangeStatus(ChangeStatusRequest) returns (ChangeStatusResponse) {
     option (required_role) = ROLE_VIEWER;
   }
+
+  rpc ImportToml(ImportTomlRequest) returns (ImportTomlResponse) {
+    option (required_role) = ROLE_CONTROL;
+  }
+  // Uses the same mutation receipt as Apply.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  rpc CommitTomlImport(CommitTomlImportRequest) returns (ApplyResponse) {
+    option (required_role) = ROLE_CONTROL;
+  }
+  rpc ExportToml(ExportTomlRequest) returns (ExportTomlResponse) {
+    option (required_role) = ROLE_CONTROL;
+  }
+  rpc StreamKernelEvents(StreamKernelEventsRequest) returns (stream KernelTimelineItem) {
+    option (required_role) = ROLE_VIEWER;
+  }
 }
 
 // ---------------------------------------------------------------- handshake
@@ -1024,6 +1039,8 @@ enum ErrorCode {
   ERROR_CODE_PORTAL_CONFIG_CONSUMED = 18;
 
   ERROR_CODE_UNKNOWN_CHANGE_TICKET = 19;
+
+  ERROR_CODE_KERNEL_CURSOR_RESET_REQUIRED = 20;
 }
 
 // Carried in the gRPC status details of every rejected call.
@@ -1316,4 +1333,94 @@ enum KernelLogLevel {
   KERNEL_LOG_LEVEL_INFO = 4;
   KERNEL_LOG_LEVEL_DEBUG = 5;
   KERNEL_LOG_LEVEL_TRACE = 6;
+}
+
+// Typed TOML import/export and the kernel timeline.
+
+message ImportTomlRequest {
+  string instance_id = 1;
+  string toml = 2;
+  uint64 expected_revision = 3;
+}
+message TomlForwardList {
+  repeated PortForward rules = 1;
+}
+message TomlPatch {
+  optional string hostname = 1;
+  oneof ipv4_mode {
+    string ipv4_cidr = 2;
+    bool dhcp = 3;
+  }
+  optional string ipv6_cidr = 4;
+  StringList peers = 5;
+  StringList listeners = 6;
+  StringList proxy_cidrs = 7;
+  TomlForwardList port_forwards = 8;
+  optional uint32 mtu = 9;
+  optional bool disable_relay_data = 10;
+  optional bool prefer_peer_relay = 11;
+}
+message ImportTomlResponse {
+  TomlPatch patch = 1;
+  repeated string changed_paths = 2;
+  uint64 revision = 3;
+}
+message CommitTomlImportRequest {
+  MutationHeader header = 1;
+  string instance_id = 2;
+  TomlPatch patch = 3;
+}
+message ExportTomlRequest {
+  string instance_id = 1;
+  uint64 expected_revision = 2;
+}
+message ExportTomlResponse {
+  string toml = 1;
+  repeated string omitted_paths = 2;
+  uint64 revision = 3;
+}
+message KernelCursor {
+  string stream_id = 1;
+  string instance_id = 2;
+  uint64 epoch = 3;
+  uint64 seq = 4;
+}
+message StreamKernelEventsRequest {
+  string instance_id = 1;
+  uint64 expected_epoch = 2;
+  KernelCursor after = 3;
+}
+enum TimelineKind {
+  TIMELINE_KIND_UNSPECIFIED = 0;
+  TIMELINE_KIND_PEER_UP = 1;
+  TIMELINE_KIND_PEER_DOWN = 2;
+  TIMELINE_KIND_CONNECTION_UP = 3;
+  TIMELINE_KIND_CONNECTION_DOWN = 4;
+  TIMELINE_KIND_INTERFACE_READY = 5;
+  TIMELINE_KIND_ADDRESS_CHANGED = 6;
+  TIMELINE_KIND_LISTENER_FAILED = 7;
+  TIMELINE_KIND_CONFIG_CHANGED = 8;
+  TIMELINE_KIND_CREDENTIAL_CHANGED = 9;
+}
+message KernelTimelineEvent {
+  TimelineKind kind = 1;
+  optional uint32 peer_id = 2;
+  int64 at_unix_ms = 3;
+}
+enum GapReason {
+  GAP_REASON_UNSPECIFIED = 0;
+  GAP_REASON_UPSTREAM_ROLLOVER = 1;
+  GAP_REASON_RETENTION = 2;
+  GAP_REASON_NEW_EPOCH = 3;
+  GAP_REASON_HOST_RESTART = 4;
+}
+message TimelineGap {
+  GapReason reason = 1;
+}
+message KernelTimelineItem {
+  KernelCursor cursor = 1;
+  oneof payload {
+    KernelTimelineEvent event = 2;
+    TimelineGap gap = 3;
+  }
 }

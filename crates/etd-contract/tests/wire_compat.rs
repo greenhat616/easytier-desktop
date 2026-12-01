@@ -423,6 +423,18 @@ all_messages! {
     ApplyRuntimeRequest => ApplyRuntimeRequest { proposed: Some(ApplyRequest::default()), expected_epoch: 4 },
     ChangeStatusRequest => ChangeStatusRequest { ticket: "t-1".into() },
     ChangeStatusResponse => ChangeStatusResponse { state: Realization::Pending as i32, instance_id: "net".into(), revision: 3, epoch: 4, error: ErrorCode::Unspecified as i32 },
+    ImportTomlRequest => ImportTomlRequest { instance_id: "net".into(), toml: "mtu = 1380".into(), expected_revision: 3 },
+    TomlForwardList => TomlForwardList { rules: vec![PortForward::default()] },
+    TomlPatch => TomlPatch { ipv4_mode: Some(toml_patch::Ipv4Mode::Dhcp(false)), peers: Some(StringList::default()), disable_relay_data: Some(false), ..Default::default() },
+    ImportTomlResponse => ImportTomlResponse { patch: Some(TomlPatch::default()), revision: 3, changed_paths: vec!["mtu".into()] },
+    CommitTomlImportRequest => CommitTomlImportRequest { header: header(), instance_id: "net".into(), patch: Some(TomlPatch::default()) },
+    ExportTomlRequest => ExportTomlRequest { instance_id: "net".into(), expected_revision: 3 },
+    ExportTomlResponse => ExportTomlResponse { toml: "mtu = 1380".into(), omitted_paths: vec!["network_secret".into()], revision: 3 },
+    KernelCursor => KernelCursor { stream_id: "stream".into(), instance_id: "net".into(), epoch: 4, seq: 12 },
+    StreamKernelEventsRequest => StreamKernelEventsRequest { instance_id: "net".into(), expected_epoch: 4, after: Some(KernelCursor::default()) },
+    KernelTimelineEvent => KernelTimelineEvent { kind: TimelineKind::PeerUp as i32, peer_id: Some(3), at_unix_ms: 1000 },
+    TimelineGap => TimelineGap { reason: GapReason::NewEpoch as i32 },
+    KernelTimelineItem => KernelTimelineItem { cursor: Some(KernelCursor::default()), payload: Some(kernel_timeline_item::Payload::Gap(TimelineGap { reason: GapReason::Retention as i32 })) },
     ErrorDetail => ErrorDetail {
         code: ErrorCode::RevisionConflict as i32, message: "stale".into(), current_revision: 14,
         features: vec!["magic_dns".into()], instance_id: "3f9a1c2e".into(), host_major: 1, host_minor: 0,
@@ -487,4 +499,54 @@ fn configuration_presence_survives_the_wire() {
         ..extended.clone()
     };
     assert_ne!(extended.encode_to_vec(), absent.encode_to_vec());
+}
+
+#[test]
+fn toml_patch_distinguishes_omission_from_explicit_defaults() {
+    for patch in [
+        TomlPatch {
+            hostname: Some(String::new()),
+            ..Default::default()
+        },
+        TomlPatch {
+            peers: Some(StringList::default()),
+            ..Default::default()
+        },
+        TomlPatch {
+            mtu: Some(0),
+            ..Default::default()
+        },
+        TomlPatch {
+            disable_relay_data: Some(false),
+            ..Default::default()
+        },
+        TomlPatch {
+            ipv4_mode: Some(toml_patch::Ipv4Mode::Dhcp(false)),
+            ..Default::default()
+        },
+    ] {
+        assert!(!patch.encode_to_vec().is_empty());
+        check(patch);
+    }
+}
+
+#[test]
+fn toml_debug_omits_raw_input_and_projected_text() {
+    let marker = format!("fixture-{}", 42);
+    let input = ImportTomlRequest {
+        toml: marker.clone(),
+        ..Default::default()
+    };
+    let exported = ExportTomlResponse {
+        toml: marker.clone(),
+        ..Default::default()
+    };
+    let committed = CommitTomlImportRequest {
+        patch: Some(TomlPatch {
+            hostname: Some(marker.clone()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(!format!("{input:?}{exported:?}{committed:?}").contains(&marker));
 }

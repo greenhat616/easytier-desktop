@@ -7,6 +7,10 @@ a native tray from `tray-icon` + `muda`. All views bind to `etd_app::StateStore`
 itself and never starts a kernel. Visual design is in progress: this README describes
 what exists today.
 
+The simple server settings and lobby identity fields can open a public-directory
+picker; loading, empty and failure states leave manual server entry available.
+Selecting a row edits only the in-memory server field.
+
 ## Running
 
 ```sh

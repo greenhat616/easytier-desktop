@@ -60,6 +60,7 @@ const SETTINGS_SERVICE: usize = 7;
 const SETTINGS_CLEANUP: usize = 8;
 const DIAGNOSE: usize = 9;
 const DIAGNOSE_CLEANUP: usize = 10;
+const PUBLIC_NODES: usize = 11;
 
 fn settings_route(page: usize) -> Option<SettingsPage> {
     Some(match page {
@@ -74,11 +75,14 @@ fn settings_route(page: usize) -> Option<SettingsPage> {
 
 pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let returning_from_diagnosis = std::mem::take(&mut view.diagnosis.returning);
+    let returning_from_servers = std::mem::take(&mut view.simple_form.public_nodes_returning);
     let m = view.controller.model.read(cx);
     let page = if m.choosing_privilege {
         PRIVILEGE
     } else if m.mode.is_none() {
         MODE
+    } else if view.simple_form.public_nodes_open {
+        PUBLIC_NODES
     } else if m.simple_settings {
         match m.settings_page {
             SettingsPage::Root => SETTINGS,
@@ -103,9 +107,11 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         LOBBY
     };
     let entity = cx.entity();
-    let transition = if matches!(page, MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP)
-        || settings_route(page).is_some()
-        || (page == LOBBY && returning_from_diagnosis)
+    let transition = if matches!(
+        page,
+        MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
+    ) || settings_route(page).is_some()
+        || (page == LOBBY && (returning_from_diagnosis || returning_from_servers))
     {
         PageTransition::SlideFromRight
     } else {
@@ -117,6 +123,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         transition,
         matches!(page, MODE | LOBBY)
             || (page == SETTINGS && m.settings_returning)
+            || (page == SETTINGS_SERVERS && returning_from_servers)
             || (page == DIAGNOSE && returning_from_diagnosis),
         move |page, window, cx| entity.update(cx, |view, cx| render_page(page, view, window, cx)),
     );
@@ -156,6 +163,7 @@ fn render_page(
             (page == DIAGNOSE_CLEANUP).then(|| cx.weak_entity()),
         ),
         DIAGNOSE => diagnose::render(view, cx),
+        PUBLIC_NODES => servers::render(view, cx),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };
@@ -168,7 +176,10 @@ fn render_page(
         .gap_3()
         .child(content);
     let mut outer = div().size_full().flex().flex_col().min_h_0().min_w_0();
-    if matches!(page, LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP) || settings_route(page).is_some()
+    if matches!(
+        page,
+        LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
+    ) || settings_route(page).is_some()
     {
         let mut header = div()
             .w_full()
@@ -180,7 +191,16 @@ fn render_page(
             .py_2()
             .border_b_1()
             .border_color(crate::theme::card_stroke(cx));
-        if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
+        if page == PUBLIC_NODES {
+            header = header
+                .child(action_button(
+                    "public-nodes-back",
+                    t!("UI1-ui.back"),
+                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
+                    cx.listener(|this, _, _, cx| servers::close(this, cx)),
+                ))
+                .child(div().font_semibold().child(t!("UI2-nodes.title")));
+        } else if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
             header = header
                 .child(action_button(
                     "diagnose-back",

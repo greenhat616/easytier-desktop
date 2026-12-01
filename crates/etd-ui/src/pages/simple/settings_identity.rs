@@ -111,5 +111,6 @@ pub(super) fn render_for(
                 .text_color(cx.theme().muted_foreground)
                 .child(t!("UI2-settings.server_hint"))
         }))
+        .children((page == SettingsPage::Servers).then(|| super::servers::open_button(false, cx)))
         .into_any_element()
 }

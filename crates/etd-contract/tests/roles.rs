@@ -22,6 +22,8 @@ const EXPECTED: &[(&str, Role)] = &[
     ("ListCores", Role::Viewer),
     ("SelectCore", Role::Admin),
     ("PurgeAllData", Role::Admin),
+    ("ClaimPortalClient", Role::Admin),
+    ("RegeneratePortalServerKey", Role::Admin),
 ];
 
 #[test]

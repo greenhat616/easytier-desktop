@@ -1034,4 +1034,20 @@ impl HostService for ScriptedService {
         )
         .await
     }
+
+    async fn claim_portal_client(
+        &self,
+        request: Request<ClaimPortalClientRequest>,
+    ) -> Result<Response<ClaimPortalClientResponse>, Status> {
+        self.enter("ClaimPortalClient", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn regenerate_portal_server_key(
+        &self,
+        request: Request<RegeneratePortalServerKeyRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.enter("RegeneratePortalServerKey", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
 }

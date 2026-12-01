@@ -122,6 +122,20 @@ async fn active_config_is_not_sent_to_a_host_without_the_row() {
 }
 
 #[tokio::test]
+async fn apply_refuses_present_1_2_rows_on_a_1_1_host() {
+    let host = ScriptedHost::start();
+    host.edit_welcome(|welcome| welcome.minor = 1);
+    host.set_capabilities(&[capability::INSTANCES]);
+    let client = connected(&host).await;
+    let mut request = apply("new-rows", 0);
+    request.spec.as_mut().unwrap().dns = Some(Default::default());
+    assert!(
+        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_DNS)
+    );
+    assert!(host.calls().iter().all(|call| call.method != "Apply"));
+}
+
+#[tokio::test]
 async fn stale_config_capabilities_do_not_block_a_guarded_host() {
     use etd_contract::v1::StringList;
     let host = ScriptedHost::start();

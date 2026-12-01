@@ -1,3 +1,16 @@
+enum .etd.v1.AclDirection.ACL_DIRECTION_FORWARD = 3
+enum .etd.v1.AclDirection.ACL_DIRECTION_IN = 1
+enum .etd.v1.AclDirection.ACL_DIRECTION_OUT = 2
+enum .etd.v1.AclDirection.ACL_DIRECTION_UNSPECIFIED = 0
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_ANY = 1
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_ICMP = 4
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_ICMPV6 = 5
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_TCP = 2
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_UDP = 3
+enum .etd.v1.AclProtocol.ACL_PROTOCOL_UNSPECIFIED = 0
+enum .etd.v1.AclVerdict.ACL_VERDICT_ALLOW = 2
+enum .etd.v1.AclVerdict.ACL_VERDICT_DROP = 3
+enum .etd.v1.AclVerdict.ACL_VERDICT_UNSPECIFIED = 0
 enum .etd.v1.CandidateAction.CANDIDATE_ACTION_DELETE = 1
 enum .etd.v1.CandidateAction.CANDIDATE_ACTION_KEEP = 2
 enum .etd.v1.CandidateAction.CANDIDATE_ACTION_UNSPECIFIED = 0
@@ -24,6 +37,7 @@ enum .etd.v1.ErrorCode.ERROR_CODE_INVALID_SPEC = 8
 enum .etd.v1.ErrorCode.ERROR_CODE_LEDGER_UNAVAILABLE = 13
 enum .etd.v1.ErrorCode.ERROR_CODE_MANAGEMENT_UNAVAILABLE = 16
 enum .etd.v1.ErrorCode.ERROR_CODE_PERMISSION_DENIED = 3
+enum .etd.v1.ErrorCode.ERROR_CODE_PORTAL_CONFIG_CONSUMED = 18
 enum .etd.v1.ErrorCode.ERROR_CODE_REQUEST_ID_REUSED = 6
 enum .etd.v1.ErrorCode.ERROR_CODE_REVISION_CONFLICT = 5
 enum .etd.v1.ErrorCode.ERROR_CODE_SINGLE_WRITER_TAKEN = 11
@@ -90,7 +104,38 @@ enum .etd.v1.Role.ROLE_VIEWER = 1
 enum .etd.v1.TransportProtocol.TRANSPORT_PROTOCOL_TCP = 1
 enum .etd.v1.TransportProtocol.TRANSPORT_PROTOCOL_UDP = 2
 enum .etd.v1.TransportProtocol.TRANSPORT_PROTOCOL_UNSPECIFIED = 0
+enum .etd.v1.ZoneRecordType.ZONE_RECORD_TYPE_A = 1
+enum .etd.v1.ZoneRecordType.ZONE_RECORD_TYPE_AAAA = 2
+enum .etd.v1.ZoneRecordType.ZONE_RECORD_TYPE_CNAME = 3
+enum .etd.v1.ZoneRecordType.ZONE_RECORD_TYPE_UNSPECIFIED = 0
 extend .google.protobuf.MethodOptions required_role = 50000 .etd.v1.Role
+field .etd.v1.AclChain.default_action = 4 single Enum .etd.v1.AclVerdict
+field .etd.v1.AclChain.description = 6 single String
+field .etd.v1.AclChain.direction = 2 single Enum .etd.v1.AclDirection
+field .etd.v1.AclChain.enabled = 3 single Bool
+field .etd.v1.AclChain.name = 1 single String
+field .etd.v1.AclChain.rules = 5 repeated Message .etd.v1.AclRule
+field .etd.v1.AclDeclaration.name = 1 single String
+field .etd.v1.AclDeclaration.secret = 2 optional String
+field .etd.v1.AclDeclaration.secret_set = 3 single Bool
+field .etd.v1.AclPolicy.chains = 1 repeated Message .etd.v1.AclChain
+field .etd.v1.AclPolicy.declares = 2 repeated Message .etd.v1.AclDeclaration
+field .etd.v1.AclPolicy.members = 3 repeated String
+field .etd.v1.AclRule.action = 6 single Enum .etd.v1.AclVerdict
+field .etd.v1.AclRule.burst = 14 single Uint32
+field .etd.v1.AclRule.description = 2 single String
+field .etd.v1.AclRule.destination_cidrs = 8 repeated String
+field .etd.v1.AclRule.destination_groups = 12 repeated String
+field .etd.v1.AclRule.destination_ports = 10 repeated Message .etd.v1.PortRange
+field .etd.v1.AclRule.enabled = 4 single Bool
+field .etd.v1.AclRule.name = 1 single String
+field .etd.v1.AclRule.packets_per_second = 13 single Uint32
+field .etd.v1.AclRule.priority = 3 optional Uint32
+field .etd.v1.AclRule.protocol = 5 single Enum .etd.v1.AclProtocol
+field .etd.v1.AclRule.source_cidrs = 7 repeated String
+field .etd.v1.AclRule.source_groups = 11 repeated String
+field .etd.v1.AclRule.source_ports = 9 repeated Message .etd.v1.PortRange
+field .etd.v1.AclRule.stateful = 15 single Bool
 field .etd.v1.AllowEntry.display_name = 3 single String
 field .etd.v1.AllowEntry.principal = 1 single Message .etd.v1.OsPrincipal
 field .etd.v1.AllowEntry.role = 2 single Enum .etd.v1.Role
@@ -109,6 +154,12 @@ field .etd.v1.Candidate.kind = 2 single String
 field .etd.v1.Candidate.origin = 4 single Enum .etd.v1.CandidateOrigin
 field .etd.v1.CandidateDecision.action = 2 single Enum .etd.v1.CandidateAction
 field .etd.v1.CandidateDecision.candidate_id = 1 single String
+field .etd.v1.ClaimPortalClientRequest.device_name = 4 single String
+field .etd.v1.ClaimPortalClientRequest.expected_epoch = 3 single Uint64
+field .etd.v1.ClaimPortalClientRequest.header = 1 single Message .etd.v1.MutationHeader
+field .etd.v1.ClaimPortalClientRequest.instance_id = 2 single String
+field .etd.v1.ClaimPortalClientResponse.client_config_utf8 = 2 single Bytes
+field .etd.v1.ClaimPortalClientResponse.receipt = 1 single Message .etd.v1.Receipt
 field .etd.v1.Conflict.conflict_id = 6 single String
 field .etd.v1.Conflict.effect_id = 5 single String
 field .etd.v1.Conflict.expected = 3 single String
@@ -116,6 +167,7 @@ field .etd.v1.Conflict.found = 4 single String
 field .etd.v1.Conflict.identity = 2 single String
 field .etd.v1.Conflict.kind = 1 single String
 field .etd.v1.CoreEntry.config_capabilities = 5 repeated String
+field .etd.v1.CoreEntry.operation_capabilities = 6 repeated String
 field .etd.v1.CoreEntry.proto_revision = 2 single String
 field .etd.v1.CoreEntry.sha256 = 3 single String
 field .etd.v1.CoreEntry.support = 4 single Enum .etd.v1.CoreSupport
@@ -129,6 +181,11 @@ field .etd.v1.DesiredChanged.ticket = 4 single String
 field .etd.v1.DesiredInstance.desired = 3 single Enum .etd.v1.Desired
 field .etd.v1.DesiredInstance.instance_id = 1 single String
 field .etd.v1.DesiredInstance.spec = 2 single Message .etd.v1.NetworkSpec
+field .etd.v1.DnsSpec.domain = 1 optional String
+field .etd.v1.DnsSpec.zones = 2 repeated Message .etd.v1.DnsZone
+field .etd.v1.DnsZone.origin = 1 single String
+field .etd.v1.DnsZone.records = 3 repeated Message .etd.v1.ZoneRecord
+field .etd.v1.DnsZone.ttl_seconds = 2 optional Uint32
 field .etd.v1.ErrorDetail.code = 1 single Enum .etd.v1.ErrorCode
 field .etd.v1.ErrorDetail.current_revision = 3 single Uint64
 field .etd.v1.ErrorDetail.features = 4 repeated String
@@ -248,9 +305,11 @@ field .etd.v1.NetworkFlags.prefer_peer_relay = 23 single Bool
 field .etd.v1.NetworkFlags.private_mode = 9 single Bool
 field .etd.v1.NetworkFlags.relay_all_peer_rpc = 7 single Bool
 field .etd.v1.NetworkFlags.use_smoltcp = 11 single Bool
+field .etd.v1.NetworkSpec.acl = 39 single Message .etd.v1.AclPolicy
 field .etd.v1.NetworkSpec.dhcp = 7 single Bool oneof=ipv4
 field .etd.v1.NetworkSpec.dhcp_ipv4_cidr = 24 optional String
 field .etd.v1.NetworkSpec.display_name = 1 single String
+field .etd.v1.NetworkSpec.dns = 41 single Message .etd.v1.DnsSpec
 field .etd.v1.NetworkSpec.enable_exit_node = 13 single Bool
 field .etd.v1.NetworkSpec.exit_nodes = 12 repeated String
 field .etd.v1.NetworkSpec.flags = 20 single Message .etd.v1.NetworkFlags
@@ -281,6 +340,7 @@ field .etd.v1.NetworkSpec.stun_servers_v6 = 31 single Message .etd.v1.StringList
 field .etd.v1.NetworkSpec.tcp_stun_servers = 32 single Message .etd.v1.StringList
 field .etd.v1.NetworkSpec.tcp_whitelist = 36 repeated String
 field .etd.v1.NetworkSpec.udp_whitelist = 37 repeated String
+field .etd.v1.NetworkSpec.vpn_portal = 40 single Message .etd.v1.PortalSpec
 field .etd.v1.Node.cost = 9 single Uint32
 field .etd.v1.Node.hostname = 2 single String
 field .etd.v1.Node.ipv4_cidr = 3 single String
@@ -313,6 +373,15 @@ field .etd.v1.PeerTraffic.tx_bytes = 3 single Uint64
 field .etd.v1.PortForward.bind = 2 single String
 field .etd.v1.PortForward.destination = 3 single String
 field .etd.v1.PortForward.protocol = 1 single Enum .etd.v1.TransportProtocol
+field .etd.v1.PortRange.first = 1 single Uint32
+field .etd.v1.PortRange.last = 2 single Uint32
+field .etd.v1.PortalDevice.groups = 3 repeated String
+field .etd.v1.PortalDevice.name = 1 single String
+field .etd.v1.PortalDevice.virtual_ipv4_cidr = 2 single String
+field .etd.v1.PortalSpec.devices = 3 repeated Message .etd.v1.PortalDevice
+field .etd.v1.PortalSpec.enabled = 1 single Bool
+field .etd.v1.PortalSpec.key_generation = 4 single Uint64
+field .etd.v1.PortalSpec.listen_socket = 2 single String
 field .etd.v1.ProxyNetwork.cidr = 1 single String
 field .etd.v1.ProxyNetwork.mapped_cidr = 2 optional String
 field .etd.v1.ProxyNetworks.values = 1 repeated Message .etd.v1.ProxyNetwork
@@ -334,6 +403,9 @@ field .etd.v1.ReclaimReport.conflicts = 4 repeated Message .etd.v1.Conflict
 field .etd.v1.ReclaimReport.generated_unix_ms = 1 single Int64
 field .etd.v1.ReclaimReport.instances = 2 repeated Message .etd.v1.InstanceReclaim
 field .etd.v1.ReclaimReport.notes = 5 repeated Message .etd.v1.Notice
+field .etd.v1.RegeneratePortalServerKeyRequest.expected_key_generation = 3 single Uint64
+field .etd.v1.RegeneratePortalServerKeyRequest.header = 1 single Message .etd.v1.MutationHeader
+field .etd.v1.RegeneratePortalServerKeyRequest.instance_id = 2 single String
 field .etd.v1.ReleaseLeaseRequest.instances = 1 single Enum .etd.v1.LeaseRelease
 field .etd.v1.ReleaseLeaseResponse.host_exiting = 1 single Bool
 field .etd.v1.RemoveInstanceRequest.header = 1 single Message .etd.v1.MutationHeader
@@ -393,18 +465,30 @@ field .etd.v1.Welcome.minor = 2 single Uint32
 field .etd.v1.Welcome.phase = 7 single Enum .etd.v1.HostPhase
 field .etd.v1.Welcome.role = 4 single Enum .etd.v1.Role
 field .etd.v1.Welcome.stream_id = 8 single String
+field .etd.v1.ZoneRecord.owner = 1 single String
+field .etd.v1.ZoneRecord.ttl_seconds = 3 optional Uint32
+field .etd.v1.ZoneRecord.type = 2 single Enum .etd.v1.ZoneRecordType
+field .etd.v1.ZoneRecord.value = 4 single String
 file etd/v1/host.proto
 file etd/v1/options.proto
+message .etd.v1.AclChain
+message .etd.v1.AclDeclaration
+message .etd.v1.AclPolicy
+message .etd.v1.AclRule
 message .etd.v1.AllowEntry
 message .etd.v1.ApplyRequest
 message .etd.v1.ApplyResponse
 message .etd.v1.Candidate
 message .etd.v1.CandidateDecision
+message .etd.v1.ClaimPortalClientRequest
+message .etd.v1.ClaimPortalClientResponse
 message .etd.v1.Conflict
 message .etd.v1.CoreEntry
 message .etd.v1.CredentialJoin
 message .etd.v1.DesiredChanged
 message .etd.v1.DesiredInstance
+message .etd.v1.DnsSpec
+message .etd.v1.DnsZone
 message .etd.v1.ErrorDetail
 message .etd.v1.Event
 message .etd.v1.EventCursor
@@ -437,6 +521,9 @@ message .etd.v1.OsPrincipal
 message .etd.v1.OwnKeys
 message .etd.v1.PeerTraffic
 message .etd.v1.PortForward
+message .etd.v1.PortRange
+message .etd.v1.PortalDevice
+message .etd.v1.PortalSpec
 message .etd.v1.ProxyNetwork
 message .etd.v1.ProxyNetworks
 message .etd.v1.PurgeAllDataRequest
@@ -445,6 +532,7 @@ message .etd.v1.QueryRequest
 message .etd.v1.QueryResponse
 message .etd.v1.Receipt
 message .etd.v1.ReclaimReport
+message .etd.v1.RegeneratePortalServerKeyRequest
 message .etd.v1.ReleaseLeaseRequest
 message .etd.v1.ReleaseLeaseResponse
 message .etd.v1.RemoveInstanceRequest
@@ -472,7 +560,9 @@ message .etd.v1.StringList
 message .etd.v1.SubscribeRequest
 message .etd.v1.TrafficStats
 message .etd.v1.Welcome
+message .etd.v1.ZoneRecord
 role /etd.v1.HostService/Apply = Some(Control)
+role /etd.v1.HostService/ClaimPortalClient = Some(Admin)
 role /etd.v1.HostService/GetAllowList = Some(Admin)
 role /etd.v1.HostService/GetReceipt = Some(Viewer)
 role /etd.v1.HostService/GetReclaimReport = Some(Viewer)
@@ -480,6 +570,7 @@ role /etd.v1.HostService/Handshake = Some(Viewer)
 role /etd.v1.HostService/ListCores = Some(Viewer)
 role /etd.v1.HostService/PurgeAllData = Some(Admin)
 role /etd.v1.HostService/Query = Some(Viewer)
+role /etd.v1.HostService/RegeneratePortalServerKey = Some(Admin)
 role /etd.v1.HostService/ReleaseLease = Some(Control)
 role /etd.v1.HostService/RemoveInstance = Some(Control)
 role /etd.v1.HostService/ResolveCandidates = Some(Admin)
@@ -492,6 +583,7 @@ role /etd.v1.HostService/Snapshot = Some(Viewer)
 role /etd.v1.HostService/StreamLogs = Some(Viewer)
 role /etd.v1.HostService/Subscribe = Some(Viewer)
 rpc .etd.v1.HostService.Apply(.etd.v1.ApplyRequest) returns (.etd.v1.ApplyResponse)
+rpc .etd.v1.HostService.ClaimPortalClient(.etd.v1.ClaimPortalClientRequest) returns (.etd.v1.ClaimPortalClientResponse)
 rpc .etd.v1.HostService.GetAllowList(.etd.v1.GetAllowListRequest) returns (.etd.v1.GetAllowListResponse)
 rpc .etd.v1.HostService.GetReceipt(.etd.v1.GetReceiptRequest) returns (.etd.v1.GetReceiptResponse)
 rpc .etd.v1.HostService.GetReclaimReport(.etd.v1.GetReclaimReportRequest) returns (.etd.v1.ReclaimReport)
@@ -499,6 +591,7 @@ rpc .etd.v1.HostService.Handshake(.etd.v1.Hello) returns (.etd.v1.Welcome)
 rpc .etd.v1.HostService.ListCores(.etd.v1.ListCoresRequest) returns (.etd.v1.ListCoresResponse)
 rpc .etd.v1.HostService.PurgeAllData(.etd.v1.PurgeAllDataRequest) returns (.etd.v1.PurgeAllDataResponse)
 rpc .etd.v1.HostService.Query(.etd.v1.QueryRequest) returns (.etd.v1.QueryResponse)
+rpc .etd.v1.HostService.RegeneratePortalServerKey(.etd.v1.RegeneratePortalServerKeyRequest) returns (.etd.v1.ApplyResponse)
 rpc .etd.v1.HostService.ReleaseLease(.etd.v1.ReleaseLeaseRequest) returns (.etd.v1.ReleaseLeaseResponse)
 rpc .etd.v1.HostService.RemoveInstance(.etd.v1.RemoveInstanceRequest) returns (.etd.v1.RemoveInstanceResponse)
 rpc .etd.v1.HostService.ResolveCandidates(.etd.v1.ResolveCandidatesRequest) returns (.etd.v1.ResolveCandidatesResponse)

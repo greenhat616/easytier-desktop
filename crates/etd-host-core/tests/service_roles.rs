@@ -85,6 +85,17 @@ async fn call(service: &ContractService, method: &str, role: Role) -> Option<ton
             .purge_all_data(request(PurgeAllDataRequest::default(), role))
             .await
             .err(),
+        "ClaimPortalClient" => service
+            .claim_portal_client(request(ClaimPortalClientRequest::default(), role))
+            .await
+            .err(),
+        "RegeneratePortalServerKey" => service
+            .regenerate_portal_server_key(request(
+                RegeneratePortalServerKeyRequest::default(),
+                role,
+            ))
+            .await
+            .err(),
         _ => panic!("New method missing in test: {method}"),
     }
 }

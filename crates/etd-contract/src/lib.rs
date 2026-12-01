@@ -22,7 +22,7 @@ pub use v1::{
 /// Contract major version; must match exactly between client and host.
 pub const VERSION_MAJOR: u32 = 1;
 /// Contract minor version; minor versions only add.
-pub const VERSION_MINOR: u32 = 1;
+pub const VERSION_MINOR: u32 = 2;
 /// gRPC metadata key every call carries, value `"<major>.<minor>"`.
 pub const VERSION_METADATA_KEY: &str = "etd-contract-version";
 /// Fully qualified gRPC service name.
@@ -100,4 +100,10 @@ pub mod capability {
     pub const CONFIG_MANUAL_ROUTES: &str = "config.manual_routes";
     pub const CONFIG_PORT_WHITELIST: &str = "config.port_whitelist";
     pub const CONFIG_MANAGED_CREDENTIALS: &str = "config.managed_credentials";
+    // Structured ACL, portal and DNS configuration.
+    pub const CONFIG_ACL: &str = "config.acl";
+    pub const CONFIG_VPN_PORTAL: &str = "config.vpn_portal";
+    pub const CONFIG_DNS: &str = "config.dns";
+    pub const PORTAL_CLAIM_CLIENT: &str = "portal.claim_client";
+    pub const PORTAL_REGENERATE_KEY: &str = "portal.regenerate_key";
 }

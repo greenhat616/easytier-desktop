@@ -23,7 +23,7 @@ pub(crate) fn error_summary(code: ErrorCode) -> &'static str {
         ErrorCode::HostNotServing => t!("error.host_not_serving"),
         ErrorCode::ManagementUnavailable => t!("error.management_unavailable"),
         ErrorCode::UnknownCandidate => t!("error.unknown_candidate"),
-        ErrorCode::Unspecified => t!("error.unknown"),
+        ErrorCode::PortalConfigConsumed | ErrorCode::Unspecified => t!("error.unknown"),
     }
 }
 fn notice_summary(code: &str) -> &'static str {

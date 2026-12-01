@@ -11,7 +11,7 @@ this crate, the root `buf.yaml`, the handshake and guard in `etd-host-core`
 | Constant | Value | Rule |
 | --- | --- | --- |
 | `VERSION_MAJOR` | `1` | Must match exactly between client and host |
-| `VERSION_MINOR` | `1` | Minor versions only add; nobody compares it |
+| `VERSION_MINOR` | `2` | Minor versions only add; nobody compares it |
 
 The Protobuf package name carries the major version (`etd.v1`). A major version is
 needed for any change that an existing peer could misread: removing, renumbering,
@@ -392,3 +392,16 @@ an incidental edit. A compatible change:
    `tests/roles.rs` for new methods;
 4. regenerates the baseline with `ETD_UPDATE_BASELINE=1`, and passes `buf lint` and
    `buf breaking` (above).
+
+## Contract 1.2
+
+The following additions reserve wire shapes and capability names. A name is offered
+only after the corresponding implementation and platform proof. The schema alone
+does not enable a feature.
+
+The rows config.acl, config.vpn_portal and config.dns are present even when empty
+or disabled. CoreEntry.operation_capabilities belongs to the exact kernel profile.
+Both portal.claim_client and portal.regenerate_key require ADMIN and a verified
+service/session management fence. A lost claim reply consumes the claim. Rotation
+requires stopped, cleaned resources and invalidates old devices. DNS edits take
+effect after restart.

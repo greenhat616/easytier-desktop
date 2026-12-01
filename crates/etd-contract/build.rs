@@ -11,6 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ".etd.v1.OwnKeys",
             ".etd.v1.CredentialJoin",
             ".etd.v1.ManagedCredential",
+            ".etd.v1.AclDeclaration",
+            ".etd.v1.ClaimPortalClientResponse",
         ])
         .file_descriptor_set_path(descriptor)
         .compile_protos(&protos, &["proto"])?;

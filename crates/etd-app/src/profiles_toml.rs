@@ -450,7 +450,15 @@ impl TryFrom<&Profile> for StoredProfile {
             tcp_whitelist,
             udp_whitelist,
             managed_credentials,
+            acl,
+            vpn_portal,
+            dns,
         } = spec;
+        if acl.is_some() || vpn_portal.is_some() || dns.is_some() {
+            return Err(ProfileError::Corrupt(
+                "profile format cannot store this configuration row".into(),
+            ));
+        }
         let (ipv4_cidr, dhcp) = match ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (Some(cidr), None),
             Some(Ipv4::Dhcp(dhcp)) => (None, Some(dhcp)),
@@ -563,6 +571,9 @@ impl TryFrom<StoredProfile> for Profile {
                 manual_routes: n.manual_routes.map(|values| v1::StringList { values }),
                 tcp_whitelist: n.tcp_whitelist,
                 udp_whitelist: n.udp_whitelist,
+                acl: None,
+                vpn_portal: None,
+                dns: None,
                 managed_credentials: n.managed_credentials.map(|values| v1::ManagedCredentials {
                     values: values.into_iter().map(Into::into).collect(),
                 }),

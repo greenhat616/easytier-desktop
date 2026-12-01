@@ -93,6 +93,9 @@ impl From<NetworkSpec> for Spec {
             tcp_whitelist,
             udp_whitelist,
             managed_credentials,
+            acl: _,
+            vpn_portal: _,
+            dns: _,
         } = value;
         Self {
             display_name,
@@ -205,6 +208,9 @@ impl From<Spec> for NetworkSpec {
             manual_routes: manual_routes.map(|values| v1::StringList { values }),
             tcp_whitelist,
             udp_whitelist,
+            acl: None,
+            vpn_portal: None,
+            dns: None,
             managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {
                 values: values.into_iter().map(Into::into).collect(),
             }),

@@ -1446,6 +1446,28 @@ impl HostService for ContractService {
             default_version,
         }))
     }
+
+    async fn claim_portal_client(
+        &self,
+        request: Request<ClaimPortalClientRequest>,
+    ) -> Result<Response<ClaimPortalClientResponse>, Status> {
+        self.guard(&request, "ClaimPortalClient")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn regenerate_portal_server_key(
+        &self,
+        request: Request<RegeneratePortalServerKeyRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "RegeneratePortalServerKey")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
 }
 
 #[cfg(test)]

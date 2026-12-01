@@ -42,6 +42,8 @@ service HostService {
   }
   // Create or replace an instance configuration, optionally changing its
   // desired state in the same transaction.
+  // Shared mutation receipt shape in the approved wire contract.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc Apply(ApplyRequest) returns (ApplyResponse) {
     option (required_role) = ROLE_CONTROL;
   }
@@ -110,6 +112,16 @@ service HostService {
   }
   // Stop every instance, reclaim, and drop all configuration.
   rpc PurgeAllData(PurgeAllDataRequest) returns (PurgeAllDataResponse) {
+    option (required_role) = ROLE_ADMIN;
+  }
+
+  rpc ClaimPortalClient(ClaimPortalClientRequest) returns (ClaimPortalClientResponse) {
+    option (required_role) = ROLE_ADMIN;
+  }
+
+  // Shared mutation receipt shape in the approved wire contract.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  rpc RegeneratePortalServerKey(RegeneratePortalServerKeyRequest) returns (ApplyResponse) {
     option (required_role) = ROLE_ADMIN;
   }
 }
@@ -373,6 +385,10 @@ message NetworkSpec {
   repeated string udp_whitelist = 37;
   // Absent retains the stored list; present replaces it, empty clears it.
   ManagedCredentials managed_credentials = 38;
+
+  AclPolicy acl = 39;
+  PortalSpec vpn_portal = 40;
+  DnsSpec dns = 41;
 }
 
 message DesiredInstance {
@@ -899,6 +915,8 @@ message CoreEntry {
   // Configuration capabilities verified for this exact kernel profile,
   // platform and host form. Intersect with Welcome.capabilities.
   repeated string config_capabilities = 5;
+
+  repeated string operation_capabilities = 6;
 }
 
 message ListCoresRequest {}
@@ -962,6 +980,8 @@ enum ErrorCode {
   ERROR_CODE_HOST_NOT_SERVING = 15;
   ERROR_CODE_MANAGEMENT_UNAVAILABLE = 16;
   ERROR_CODE_UNKNOWN_CANDIDATE = 17;
+
+  ERROR_CODE_PORTAL_CONFIG_CONSUMED = 18;
 }
 
 // Carried in the gRPC status details of every rejected call.
@@ -976,4 +996,112 @@ message ErrorDetail {
   // Set with VERSION_MISMATCH.
   uint32 host_major = 6;
   uint32 host_minor = 7;
+}
+
+// Structured ACL, portal and DNS configuration.
+
+message RegeneratePortalServerKeyRequest {
+  MutationHeader header = 1;
+  string instance_id = 2;
+  uint64 expected_key_generation = 3;
+}
+enum AclDirection {
+  ACL_DIRECTION_UNSPECIFIED = 0;
+  ACL_DIRECTION_IN = 1;
+  ACL_DIRECTION_OUT = 2;
+  ACL_DIRECTION_FORWARD = 3;
+}
+enum AclVerdict {
+  ACL_VERDICT_UNSPECIFIED = 0;
+  ACL_VERDICT_ALLOW = 2;
+  ACL_VERDICT_DROP = 3;
+}
+enum AclProtocol {
+  ACL_PROTOCOL_UNSPECIFIED = 0;
+  ACL_PROTOCOL_ANY = 1;
+  ACL_PROTOCOL_TCP = 2;
+  ACL_PROTOCOL_UDP = 3;
+  ACL_PROTOCOL_ICMP = 4;
+  ACL_PROTOCOL_ICMPV6 = 5;
+}
+message PortRange {
+  uint32 first = 1;
+  uint32 last = 2;
+}
+message AclRule {
+  string name = 1;
+  string description = 2;
+  optional uint32 priority = 3;
+  bool enabled = 4;
+  AclProtocol protocol = 5;
+  AclVerdict action = 6;
+  repeated string source_cidrs = 7;
+  repeated string destination_cidrs = 8;
+  repeated PortRange source_ports = 9;
+  repeated PortRange destination_ports = 10;
+  repeated string source_groups = 11;
+  repeated string destination_groups = 12;
+  uint32 packets_per_second = 13;
+  uint32 burst = 14;
+  bool stateful = 15;
+}
+message AclChain {
+  string name = 1;
+  AclDirection direction = 2;
+  bool enabled = 3;
+  AclVerdict default_action = 4;
+  repeated AclRule rules = 5;
+  string description = 6;
+}
+message AclDeclaration {
+  string name = 1;
+  optional string secret = 2;
+  bool secret_set = 3;
+}
+message AclPolicy {
+  repeated AclChain chains = 1;
+  repeated AclDeclaration declares = 2;
+  repeated string members = 3;
+}
+message PortalDevice {
+  string name = 1;
+  string virtual_ipv4_cidr = 2;
+  repeated string groups = 3;
+}
+message PortalSpec {
+  bool enabled = 1;
+  string listen_socket = 2;
+  repeated PortalDevice devices = 3;
+  uint64 key_generation = 4;
+}
+enum ZoneRecordType {
+  ZONE_RECORD_TYPE_UNSPECIFIED = 0;
+  ZONE_RECORD_TYPE_A = 1;
+  ZONE_RECORD_TYPE_AAAA = 2;
+  ZONE_RECORD_TYPE_CNAME = 3;
+}
+message ZoneRecord {
+  string owner = 1;
+  ZoneRecordType type = 2;
+  optional uint32 ttl_seconds = 3;
+  string value = 4;
+}
+message DnsZone {
+  string origin = 1;
+  optional uint32 ttl_seconds = 2;
+  repeated ZoneRecord records = 3;
+}
+message DnsSpec {
+  optional string domain = 1;
+  repeated DnsZone zones = 2;
+}
+message ClaimPortalClientRequest {
+  MutationHeader header = 1;
+  string instance_id = 2;
+  uint64 expected_epoch = 3;
+  string device_name = 4;
+}
+message ClaimPortalClientResponse {
+  Receipt receipt = 1;
+  bytes client_config_utf8 = 2;
 }

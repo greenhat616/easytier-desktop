@@ -220,6 +220,17 @@ impl TrayCounts {
 /// keeps showing what it showed before ("reconnecting" is a message in the
 /// window, not a tray state).
 pub fn tray_counts(store: &StateStore) -> Option<TrayCounts> {
+    network_tray_counts(store).map(|counts| counts.with_reclaim(store))
+}
+
+impl TrayCounts {
+    pub(crate) fn with_reclaim(mut self, store: &StateStore) -> Self {
+        self.attention += store.reclaim.candidates.len() + store.reclaim.conflicts.len();
+        self
+    }
+}
+
+pub(crate) fn network_tray_counts(store: &StateStore) -> Option<TrayCounts> {
     if store.link != HostLink::Connected || store.sync != SyncState::Synced {
         return None;
     }
@@ -238,7 +249,6 @@ pub fn tray_counts(store: &StateStore) -> Option<TrayCounts> {
             | InstanceCondition::Reclaiming => {}
         }
     }
-    counts.attention += store.reclaim.candidates.len() + store.reclaim.conflicts.len();
     Some(counts)
 }
 

@@ -28,7 +28,7 @@ pub(crate) const PRO_NETWORK_PREFIX: &str = "pro.network:";
 
 pub(crate) fn localized_summary(
     counts: etd_app::window_tray::TrayCounts,
-    pending_cleanup: Option<usize>,
+    pending_cleanup: usize,
 ) -> etd_app::window_tray::TraySummary {
     let mut parts = vec![t!("UI3-tray.running", count = counts.running)];
     if counts.connecting != 0 {
@@ -37,12 +37,13 @@ pub(crate) fn localized_summary(
     if counts.failed != 0 {
         parts.push(t!("UI3-tray.failed", count = counts.failed));
     }
-    match pending_cleanup {
-        Some(count) if count != 0 => parts.push(t!("UI3-tray.pending_cleanup", count = count)),
-        None if counts.attention != 0 => {
-            parts.push(t!("UI3-tray.attention", count = counts.attention))
-        }
-        _ => {}
+    if counts.attention == 1 {
+        parts.push(t!("UI3-tray.one_attention").into());
+    } else if counts.attention > 1 {
+        parts.push(t!("UI3-tray.attention", count = counts.attention));
+    }
+    if pending_cleanup > 0 {
+        parts.push(t!("UI3-tray.pending_cleanup", count = pending_cleanup));
     }
     etd_app::window_tray::TraySummary {
         indicator: counts.indicator(),
@@ -442,7 +443,7 @@ mod tests {
     #[test]
     fn tooltip_uses_all_nonzero_counts_and_their_indicator() {
         use etd_app::window_tray::TrayCounts;
-        let idle = localized_summary(TrayCounts::default(), None);
+        let idle = localized_summary(TrayCounts::default(), 0);
         assert_eq!(idle.tooltip, "EasyTier Desktop: 0 running");
         let active = localized_summary(
             TrayCounts {
@@ -451,7 +452,7 @@ mod tests {
                 failed: 3,
                 attention: 4,
             },
-            None,
+            0,
         );
         assert_eq!(
             active.tooltip,

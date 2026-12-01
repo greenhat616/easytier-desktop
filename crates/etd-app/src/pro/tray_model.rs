@@ -2,16 +2,17 @@
 use super::vm::{NetworkAction, action, cleanup_count, pending, read_only_reason};
 use crate::{
     HostLink, InstanceCondition, StateStore, TrayIndicator, UserCommand,
-    window_tray::{TrayCounts, tray_counts},
+    window_tray::{TrayCounts, network_tray_counts},
 };
 use etd_contract::{Desired, HostPhase, InstanceId};
 
-/// Native checkbox data for one host instance, not a saved-only profile.
+/// One host instance as shown in the professional tray.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProTrayRow {
     pub id: InstanceId,
     pub name: String,
     pub checked: bool,
+    /// Whether the tray may change the desired state.
     pub enabled: bool,
     pub condition: InstanceCondition,
 }
@@ -23,13 +24,16 @@ pub struct ProTrayModel {
     pub indicator: TrayIndicator,
     pub networks: Vec<ProTrayRow>,
     pub pending_cleanup: usize,
+    /// Networks in a condition that needs attention, excluding cleanup findings.
+    pub network_attention: usize,
 }
 
 impl ProTrayModel {
     /// Paused, unreclaimable and read-only rows cannot be toggled. Starting,
     /// waiting and backoff rows can still be stopped.
     pub fn derive(store: &StateStore) -> Self {
-        let counts = tray_counts(store);
+        let networks = network_tray_counts(store);
+        let counts = networks.map(|counts| counts.with_reclaim(store));
         let mutable = read_only_reason(store).is_none();
         Self {
             counts,
@@ -57,6 +61,7 @@ impl ProTrayModel {
                 })
                 .collect(),
             pending_cleanup: cleanup_count(store),
+            network_attention: networks.map_or(0, |counts| counts.attention),
         }
     }
 

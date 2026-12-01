@@ -269,14 +269,14 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
     harness.push_store(store.clone(), cx);
     let items = menu.lock().unwrap().items.clone();
     assert_eq!(items.len(), 7);
-    assert_eq!(items[0].label, "1 running");
+    assert_eq!(items[0].label, "1 network running");
     assert!(!items[0].enabled);
-    assert_eq!(items[1].label, "R&D");
-    assert!(items[1].checked && items[1].enabled);
+    assert!(items[1].label.starts_with("Lab ("));
+    assert!(!items[1].checked && items[1].enabled);
     assert_eq!(items[2].label, "Office");
     assert!(!items[2].checked && items[2].enabled);
-    assert!(items[3].label.starts_with("Lab ("));
-    assert!(!items[3].enabled);
+    assert_eq!(items[3].label, "R&D");
+    assert!(items[3].checked && items[3].enabled);
     assert_eq!(items[4].label, "Cleanup report (1 pending)");
     assert_eq!(
         updates.lock().unwrap().last().unwrap().1,
@@ -289,9 +289,8 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
             .push_back(TrayEvent::Menu(items[index].id.clone()))
     };
     harness.drain_commands();
-    click(1);
-    click(2);
     click(3);
+    click(2);
     cx.update(|cx| ctrl.poll_tray(cx));
     assert_eq!(
         harness.drain_commands(),
@@ -305,6 +304,26 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
                 desired: Desired::Running
             },
         ]
+    );
+
+    cx.update(|cx| ctrl.handle_window_input(WindowInput::CloseRequested, cx));
+    click(1);
+    cx.update(|cx| {
+        ctrl.poll_tray(cx);
+        assert_eq!(
+            ctrl.model.read(cx).selected_instance,
+            Some(InstanceId("c".into()))
+        );
+        assert_eq!(
+            ctrl.window_tray_snapshot().visibility(),
+            etd_app::window_tray::Visibility::Shown
+        );
+    });
+    assert!(
+        harness
+            .drain_commands()
+            .iter()
+            .all(|cmd| !matches!(cmd, UserCommand::SetDesired { .. }))
     );
 
     cx.simulate_window_resize(
@@ -349,7 +368,7 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
     );
     cx.update(|cx| ctrl.select_section(Section::Instances, cx));
     harness.drain_commands();
-    click(1);
+    click(3);
     click(2);
     click(4);
     cx.update(|cx| {
@@ -358,7 +377,7 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
     });
     assert!(harness.drain_commands().is_empty());
 
-    let before_reconnect = menu.lock().unwrap().items[1].id.clone();
+    let before_reconnect = menu.lock().unwrap().items[2].id.clone();
     store.connection_generation = Some(8);
     harness.push_store(store.clone(), cx);
     events
@@ -367,14 +386,138 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
         .push_back(TrayEvent::Menu(before_reconnect));
     cx.update(|cx| ctrl.poll_tray(cx));
     assert!(harness.drain_commands().is_empty());
-    let before_downgrade = menu.lock().unwrap().items[1].id.clone();
+    let before_downgrade = menu.lock().unwrap().items[2].id.clone();
     store.negotiated.as_mut().unwrap().role = Role::Viewer;
     harness.push_store(store, cx);
-    assert!(!menu.lock().unwrap().items[1].enabled);
+    assert!(!menu.lock().unwrap().items[2].enabled);
+    assert_eq!(
+        menu.lock().unwrap().items[0].label,
+        "0 networks running (read-only)"
+    );
     events
         .lock()
         .unwrap()
         .push_back(TrayEvent::Menu(before_downgrade));
     cx.update(|cx| ctrl.poll_tray(cx));
     assert!(harness.drain_commands().is_empty());
+}
+
+#[gpui_kit::test]
+fn professional_tray_distinguishes_network_attention_from_actionable_cleanup(
+    cx: &mut TestAppContext,
+) {
+    use super::harness::{connected_store, make_entry};
+    use etd_contract::{InstanceState, capability, v1::ManagementAccess};
+    let (tray, _, updates) = FakeTray::available();
+    let menu = tray.menu.clone();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::RECLAIM]);
+    let row = make_entry(
+        "retry",
+        "Office",
+        InstanceState::Backoff,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(row.id.clone(), row);
+    store.reclaim.conflicts.push(Default::default());
+    harness.push_store(store.clone(), cx);
+    let tooltip = || updates.lock().unwrap().last().unwrap().1.clone();
+    let has_report = || {
+        menu.lock()
+            .unwrap()
+            .items
+            .iter()
+            .any(|item| item.id == "pro.cleanup")
+    };
+    assert_eq!(tooltip(), "EasyTier Desktop: 0 running, 1 needs attention");
+    assert!(!has_report());
+    store.reclaim.candidates.push(Default::default());
+    harness.push_store(store.clone(), cx);
+    assert_eq!(
+        tooltip(),
+        "EasyTier Desktop: 0 running, 1 needs attention, 1 pending cleanup"
+    );
+    assert!(has_report());
+    store
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .retain(|cap| cap != capability::RECLAIM);
+    harness.push_store(store, cx);
+    assert_eq!(tooltip(), "EasyTier Desktop: 0 running, 1 needs attention");
+    assert!(!has_report());
+}
+
+#[gpui_kit::test]
+fn professional_tray_shows_why_a_command_could_not_be_sent(cx: &mut TestAppContext) {
+    use super::harness::{connected_store, make_entry};
+    use etd_contract::{InstanceState, capability, v1::ManagementAccess};
+    let (commands, receiver) = async_channel::bounded(1);
+    let (_, states) = async_channel::bounded(1);
+    let (tray, _, _) = FakeTray::available();
+    let events = tray.events.clone();
+    let menu = tray.menu.clone();
+    let (installer, _) = FakeInstaller::ok();
+    let ctrl = cx.update(|cx| {
+        gpui_kit::init(cx);
+        etd_ui::theme::install_palette(cx);
+        UiController::new_for_window(
+            AppBridge {
+                commands: commands.clone(),
+                states,
+            },
+            None,
+            Box::new(tray),
+            installer,
+            false,
+            std::rc::Rc::new(|_| {}),
+            cx,
+        )
+    });
+    let mut store = connected_store(&[capability::INSTANCES]);
+    let row = make_entry(
+        "office",
+        "Office",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(row.id.clone(), row);
+    cx.update(|cx| ctrl.apply_store(store, cx));
+    let id = menu.lock().unwrap().items[1].id.clone();
+    while receiver.try_recv().is_ok() {}
+    commands.try_send(UserCommand::Watch(None)).unwrap();
+    for (closed, reason) in [
+        (false, "still sending earlier requests"),
+        (true, "connection manager has stopped"),
+    ] {
+        if closed {
+            receiver.close();
+        }
+        cx.update(|cx| ctrl.handle_window_input(WindowInput::CloseRequested, cx));
+        events
+            .lock()
+            .unwrap()
+            .push_back(TrayEvent::Menu(id.clone()));
+        let window = cx.update(|cx| {
+            ctrl.poll_tray(cx);
+            assert_eq!(
+                ctrl.window_tray_snapshot().visibility(),
+                etd_app::window_tray::Visibility::Shown
+            );
+            cx.windows()[0]
+        });
+        cx.update_window(window, |_, w, cx| {
+            w.render_frame(cx);
+            let error = w.find("banner-tray-command");
+            assert!(error.visible() && error.label().unwrap().contains(reason));
+            w.click("btn-dismiss-tray-command", cx);
+            w.render_frame(cx);
+            assert!(w.try_find("banner-tray-command").is_none());
+        })
+        .unwrap();
+    }
 }

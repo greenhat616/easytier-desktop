@@ -5,7 +5,9 @@ use etd_core_api::{CoreDescriptor, CoreDriver, CoreEndpoint, CoreSession};
 use etd_core_easytier::EasyTierDriver;
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     net::TcpListener,
     path::{Path, PathBuf},
     process::Stdio,
@@ -136,8 +138,12 @@ async fn qualify_plain_native_peer_fixture() {
         .unwrap();
     assert!(binary.starts_with(workspace), "expected staged release");
     let digest = Sha256::digest(fs::read(&binary).unwrap());
+    let mut hex = String::with_capacity(64);
+    for byte in digest.iter() {
+        write!(&mut hex, "{byte:02x}").unwrap();
+    }
     assert!(
-        format!("{digest:x}") == env::var("ETD_G2_SHA").unwrap(),
+        hex == env::var("ETD_G2_SHA").unwrap(),
         "staged release digest differs"
     );
     let driver = EasyTierDriver;

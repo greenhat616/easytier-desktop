@@ -2207,6 +2207,7 @@ mod tests {
                 .save(output.join(format!("gallery-{name}.png")))
                 .unwrap();
             if locale == "zh-CN" {
+                editor_pages::capture_narrow_date(&mut cx, &output);
                 continue;
             }
             cx.update_window(handle, |_, window, cx| {

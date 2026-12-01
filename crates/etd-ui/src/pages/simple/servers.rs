@@ -6,7 +6,10 @@ use crate::{
 };
 use etd_app::{
     UserCommand,
-    simple::public_nodes::{PublicNode, PublicNodesError, PublicNodesState},
+    simple::{
+        public_nodes::{PublicNode, PublicNodesError, PublicNodesState},
+        vm::SimpleAction,
+    },
 };
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -15,8 +18,32 @@ use gpui_kit::{
     div,
 };
 
-pub(super) fn open_button(disabled: bool, cx: &mut Context<MainView>) -> AnyElement {
-    action_button(
+#[derive(Clone, Copy)]
+pub(super) enum QueueError {
+    Full,
+    Closed,
+}
+
+fn request(view: &mut MainView, cx: &mut Context<MainView>) {
+    view.simple_form.public_nodes_queue_error = view
+        .controller
+        .queue_command(UserCommand::LoadPublicNodes)
+        .err()
+        .map(|error| {
+            if error.is_full() {
+                QueueError::Full
+            } else {
+                QueueError::Closed
+            }
+        });
+    cx.notify();
+}
+
+pub(super) fn open_button(disabled: bool, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    if !MainView::public_nodes_available(cx) {
+        return None;
+    }
+    Some(action_button(
         "public-nodes-open",
         t!("UI2-nodes.open"),
         BtnStyle::new(ButtonVariant::Default, Size::Small)
@@ -25,16 +52,18 @@ pub(super) fn open_button(disabled: bool, cx: &mut Context<MainView>) -> AnyElem
         cx.listener(|this, _, _, cx| {
             this.simple_form.public_nodes_open = true;
             this.simple_form.public_nodes_returning = false;
-            this.controller.send_command(UserCommand::LoadPublicNodes);
-            cx.notify();
+            this.simple_form.public_nodes_from_settings =
+                this.controller.model.read(cx).simple_settings;
+            request(this, cx);
         }),
-    )
+    ))
 }
 
 pub(super) fn close(view: &mut MainView, cx: &mut Context<MainView>) {
     if view.simple_form.public_nodes_open {
         view.simple_form.public_nodes_open = false;
         view.simple_form.public_nodes_returning = true;
+        view.simple_form.public_nodes_queue_error = None;
         view.controller.send_command(UserCommand::ClosePublicNodes);
         cx.notify();
     }
@@ -50,7 +79,12 @@ fn error_message(error: PublicNodesError) -> String {
     .to_owned()
 }
 
-fn node_card(index: usize, node: &PublicNode, cx: &mut Context<MainView>) -> AnyElement {
+fn node_card(
+    index: usize,
+    node: &PublicNode,
+    disabled: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let uri = node.uri.clone();
     let muted = cx.theme().muted_foreground;
     div()
@@ -96,21 +130,39 @@ fn node_card(index: usize, node: &PublicNode, cx: &mut Context<MainView>) -> Any
                 .text_color(muted)
                 .child(t!("UI2-nodes.latency", ms = ms))
         }))
+        .children((!node.allow_relay).then(|| {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(t!("UI2-nodes.no_relay"))
+        }))
         .child(action_button(
             SharedString::from(format!("public-node-select-{index}")),
             t!("UI2-nodes.choose"),
-            BtnStyle::new(ButtonVariant::Default, Size::Small).full_width(),
+            BtnStyle::new(ButtonVariant::Default, Size::Small)
+                .full_width()
+                .disabled(disabled),
             cx.listener(move |this, _, window, cx| {
                 let current = this.controller.model.read(cx);
                 if !this.simple_form.public_nodes_open
+                    || (!this.simple_form.public_nodes_from_settings
+                        && current.simple_vm().action != SimpleAction::Connect)
                     || !matches!(&current.store.public_nodes, PublicNodesState::Ready(nodes)
                         if nodes.iter().any(|node| node.uri == uri))
                 {
                     return;
                 }
-                this.simple_form.servers.update(cx, |input, cx| {
-                    input.set_value(uri.clone(), window, cx);
-                });
+                let entered = this.simple_form.servers.read(cx).value().to_string();
+                if !entered.split_whitespace().any(|entry| entry == uri) {
+                    let value = if entered.trim().is_empty() {
+                        uri.clone()
+                    } else {
+                        format!("{} {}", entered.trim_end(), uri)
+                    };
+                    this.simple_form.servers.update(cx, |input, cx| {
+                        input.set_value(value, window, cx);
+                    });
+                }
                 close(this, cx);
             }),
         ))
@@ -119,8 +171,11 @@ fn node_card(index: usize, node: &PublicNode, cx: &mut Context<MainView>) -> Any
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let state = view.controller.model.read(cx).store.public_nodes.clone();
-    let loading = matches!(state, PublicNodesState::Idle | PublicNodesState::Loading);
+    let model = view.controller.model.read(cx);
+    let state = model.store.public_nodes.clone();
+    let disabled = !view.simple_form.public_nodes_from_settings
+        && model.simple_vm().action != SimpleAction::Connect;
+    let loading = matches!(state, PublicNodesState::Loading);
     let mut body = div()
         .id("public-nodes-picker")
         .test_support()
@@ -142,10 +197,32 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .full_width()
                 .loading(loading)
                 .disabled(loading),
-            cx.listener(|this, _, _, _| this.controller.send_command(UserCommand::LoadPublicNodes)),
+            cx.listener(|this, _, _, cx| request(this, cx)),
         ));
+    if let Some(error) = view.simple_form.public_nodes_queue_error {
+        body = body.child(
+            FluentInfoBar::new(
+                "public-nodes-queue-error",
+                InfoSeverity::Error,
+                match error {
+                    QueueError::Full => t!("UI2-nodes.queue_full"),
+                    QueueError::Closed => t!("UI2-nodes.queue_closed"),
+                },
+            )
+            .render(cx),
+        );
+    }
     match state {
-        PublicNodesState::Idle | PublicNodesState::Loading => {
+        PublicNodesState::Idle => {
+            body = body.child(
+                div()
+                    .id("public-nodes-not-loaded")
+                    .test_support()
+                    .text_sm()
+                    .child(t!("UI2-nodes.not_loaded")),
+            );
+        }
+        PublicNodesState::Loading => {
             body = body.child(
                 div()
                     .id("public-nodes-loading")
@@ -165,7 +242,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         }
         PublicNodesState::Ready(nodes) => {
             for (index, node) in nodes.iter().enumerate() {
-                body = body.child(node_card(index, node, cx));
+                body = body.child(node_card(index, node, disabled, cx));
             }
         }
         PublicNodesState::Failed(error) => {

@@ -107,6 +107,11 @@ mod tests {
             Actor::new(services, BridgeConfig::default(), states, root.clone());
 
         assert_eq!(actor.store.public_nodes, PublicNodesState::Idle);
+        if !crate::simple::public_nodes::public_nodes_available() {
+            actor.on_command(crate::UserCommand::LoadPublicNodes);
+            assert_eq!(actor.store.public_nodes, PublicNodesState::Idle);
+            assert!(actor.public_nodes_load.is_none());
+        }
         actor.load_public_nodes(std::future::pending());
         let (old, cancel) = actor.public_nodes_load.clone().unwrap();
         assert_eq!(actor.store.public_nodes, PublicNodesState::Loading);

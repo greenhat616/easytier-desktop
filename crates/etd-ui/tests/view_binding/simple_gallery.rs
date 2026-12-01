@@ -697,36 +697,43 @@ fn exercise_states(output: Option<&Path>) {
         c.click("settings-servers");
         c.page("s4-servers", "settings-server-input");
         use etd_app::simple::public_nodes::{PublicNode, PublicNodesError, PublicNodesState};
-        let base = c.app.update(|cx| c.controller.model.read(cx).store.clone());
-        c.click("public-nodes-open");
-        let mut directory = base.clone();
-        directory.public_nodes = PublicNodesState::Loading;
-        c.store(directory.clone());
-        c.page("s4-public-servers-loading", "public-nodes-loading");
-        directory.public_nodes = PublicNodesState::Failed(PublicNodesError::Unavailable);
-        c.store(directory.clone());
-        c.page("s4-public-servers-error", "public-nodes-error");
-        directory.public_nodes = PublicNodesState::Ready(vec![]);
-        c.store(directory.clone());
-        c.page("s4-public-servers-empty", "public-nodes-empty");
-        directory.public_nodes = PublicNodesState::Ready(vec![
-            PublicNode {
-                name: "Community relay".into(),
-                uri: "tcp://relay.example.invalid:11010".into(),
-                region: Some("East".into()),
-                latency_ms: Some(19),
-            },
-            PublicNode {
-                name: "IPv6 relay".into(),
-                uri: "wss://[2001:db8::1]:443".into(),
-                region: None,
-                latency_ms: None,
-            },
-        ]);
-        c.store(directory);
-        c.page("s4-public-servers-ready", "public-node-select-0");
-        c.click("public-nodes-back");
-        c.store(base);
+        {
+            c.app.update(MainView::enable_public_nodes_fixture);
+            let base = c.app.update(|cx| c.controller.model.read(cx).store.clone());
+            c.click("public-nodes-open");
+            let mut directory = base.clone();
+            directory.public_nodes = PublicNodesState::Loading;
+            c.store(directory.clone());
+            c.page("s4-public-servers-loading", "public-nodes-loading");
+            directory.public_nodes = PublicNodesState::Failed(PublicNodesError::Unavailable);
+            c.store(directory.clone());
+            c.page("s4-public-servers-error", "public-nodes-error");
+            directory.public_nodes = PublicNodesState::Ready(vec![]);
+            c.store(directory.clone());
+            c.page("s4-public-servers-empty", "public-nodes-empty");
+            directory.public_nodes = PublicNodesState::Ready(vec![
+                PublicNode {
+                    name: "Community relay".into(),
+                    uri: "tcp://relay.example.invalid:11010".into(),
+                    region: Some("East".into()),
+                    allow_relay: true,
+                    load_percent: Some(20),
+                    latency_ms: Some(19),
+                },
+                PublicNode {
+                    name: "IPv6 relay".into(),
+                    uri: "wss://[2001:db9::1]:443".into(),
+                    region: None,
+                    allow_relay: false,
+                    load_percent: None,
+                    latency_ms: None,
+                },
+            ]);
+            c.store(directory);
+            c.page("s4-public-servers-ready", "public-node-select-0");
+            c.click("public-nodes-back");
+            c.store(base);
+        }
         c.click("simple-settings-back");
         c.scroll_settings_to("settings-reconnect-card");
         c.page("s4-settings-startup", "settings-reconnect-card");

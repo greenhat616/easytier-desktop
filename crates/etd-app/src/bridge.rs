@@ -14,7 +14,9 @@
 //! resending with a newer revision. A request whose reply is lost is looked
 //! up by its id and only ever resent unchanged, so it takes effect at most
 //! once.
-use crate::simple::public_nodes::{PublicNode, PublicNodesError, fetch_public_nodes};
+use crate::simple::public_nodes::{
+    PublicNode, PublicNodesError, fetch_public_nodes, public_nodes_available,
+};
 use crate::{
     AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
     OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
@@ -809,7 +811,11 @@ impl Actor {
             }
             UserCommand::LoadCores => self.load_cores(),
             UserCommand::LoadAllowList => self.load_allow_list(),
-            UserCommand::LoadPublicNodes => self.load_public_nodes(fetch_public_nodes()),
+            UserCommand::LoadPublicNodes => {
+                if public_nodes_available() {
+                    self.load_public_nodes(fetch_public_nodes());
+                }
+            }
             UserCommand::ClosePublicNodes => self.cancel_public_nodes(),
             UserCommand::SelectCore { version, guard } => {
                 self.enqueue_admin(Intent::SelectCore(version, guard))

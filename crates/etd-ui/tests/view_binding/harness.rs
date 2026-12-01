@@ -145,11 +145,23 @@ impl TestHarness {
         installer: Arc<dyn ServiceInstaller>,
         is_elevated: bool,
     ) -> Self {
+        Self::with_commands(cx, tray, installer, is_elevated, async_channel::unbounded())
+    }
+
+    pub(super) fn with_commands(
+        cx: &mut TestAppContext,
+        tray: Box<dyn TrayBackend>,
+        installer: Arc<dyn ServiceInstaller>,
+        is_elevated: bool,
+        (cmd_tx, cmd_rx): (
+            async_channel::Sender<UserCommand>,
+            async_channel::Receiver<UserCommand>,
+        ),
+    ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
         });
-        let (cmd_tx, cmd_rx) = async_channel::unbounded();
         let (_state_tx, state_rx) = async_channel::bounded(1);
         let bridge = AppBridge {
             commands: cmd_tx,

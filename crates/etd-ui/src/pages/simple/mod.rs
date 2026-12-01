@@ -81,7 +81,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         PRIVILEGE
     } else if m.mode.is_none() {
         MODE
-    } else if view.simple_form.public_nodes_open {
+    } else if view.simple_form.public_nodes_open && MainView::public_nodes_available(cx) {
         PUBLIC_NODES
     } else if m.simple_settings {
         match m.settings_page {

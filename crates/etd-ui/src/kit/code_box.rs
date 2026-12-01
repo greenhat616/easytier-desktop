@@ -20,9 +20,21 @@ pub fn code_box(
     style: TextStyle,
     cx: &App,
 ) -> AnyElement {
+    code_box_readonly(id, label, state, style, false, cx)
+}
+
+pub fn code_box_readonly(
+    id: &'static str,
+    label: &'static str,
+    state: &Entity<TextareaState>,
+    style: TextStyle,
+    readonly: bool,
+    cx: &App,
+) -> AnyElement {
     let input = Textarea::new(state)
         .accessibility_id(id)
         .aria_label(label)
+        .readonly(readonly)
         .rounded(px(4.))
         .h(px(144.));
     match style {

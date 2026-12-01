@@ -66,18 +66,45 @@ use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_ca
 /// A spec that cannot carry a secret: construction removes it. A secret
 /// only travels as [`SecretInput`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct SecretFreeSpec(Box<NetworkSpec>, Vec<String>);
+pub struct SecretFreeSpec(Box<NetworkSpec>, Vec<String>, Vec<String>);
 
 impl SecretFreeSpec {
     pub fn new(mut spec: NetworkSpec) -> Self {
         scrub_secret(&mut spec);
         spec.network_secret_set = false;
         etd_contract::clear_secret_hints(&mut spec);
-        Self(Box::new(spec), Vec::new())
+        Self(Box::new(spec), Vec::new(), Vec::new())
     }
 
     pub fn get(&self) -> &NetworkSpec {
         &self.0
+    }
+
+    /// Request explicit removal of stored userinfo for one unchanged peer.
+    /// The clean spec and local profile never contain the wire marker.
+    /// False means the endpoint is invalid, absent or ambiguous.
+    pub fn request_peer_credential_clear(&mut self, peer: &str) -> bool {
+        if self
+            .0
+            .peers
+            .iter()
+            .filter(|uri| uri.as_str() == peer)
+            .count()
+            != 1
+            || clearable_peer(peer).is_none()
+        {
+            return false;
+        }
+        if !self.2.iter().any(|uri| uri == peer) {
+            self.2.push(peer.to_owned());
+        }
+        true
+    }
+
+    fn clears_match_host(&self, host: Option<&NetworkSpec>) -> bool {
+        self.2.iter().all(|peer| {
+            host.is_some_and(|spec| spec.peers.iter().filter(|uri| *uri == peer).count() == 1)
+        })
     }
 
     /// Used by the spec constructor only, after it has preserved the full
@@ -91,6 +118,25 @@ impl SecretFreeSpec {
         result.1 = understood;
         result
     }
+}
+
+// The host's exact-redacted-match rule distinguishes a normal clean URI
+// (Keep) from explicit empty userinfo (Clear). Never add a marker to an
+// ambiguous or already credential-bearing URI.
+fn clearable_peer(peer: &str) -> Option<(&str, &str)> {
+    if etd_contract::without_uri_userinfo(peer) != peer
+        || peer
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        || url::Url::parse(peer).ok()?.host_str().is_none()
+    {
+        return None;
+    }
+    let (scheme, rest) = peer.split_once("://")?;
+    if rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    Some((scheme, rest))
 }
 
 /// Create or replace an instance configuration.
@@ -1326,6 +1372,22 @@ impl Actor {
             let Some(job) = self.queue.pop_front() else {
                 break;
             };
+            if let Body::New(Intent::Apply(draft)) = &job.body {
+                let current = self
+                    .store
+                    .instance(&draft.instance_id)
+                    .and_then(|entry| entry.desired.as_ref())
+                    .and_then(|desired| desired.spec.as_ref());
+                if !draft.spec.clears_match_host(current) {
+                    self.fail_job_with(
+                        job,
+                        CallError::Conflict {
+                            current: self.store.revision,
+                        },
+                    );
+                    continue;
+                }
+            }
             let resending = matches!(&job.body, Body::Resend(_));
             let request = match job.body {
                 Body::New(Intent::SimpleApply {

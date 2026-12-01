@@ -2,7 +2,7 @@
 pub(crate) mod access;
 pub(crate) mod admin;
 pub(crate) mod cores;
-pub(crate) mod editor;
+pub mod editor;
 pub(crate) mod host_logs;
 pub(crate) mod logs;
 pub(crate) mod network;

@@ -89,6 +89,11 @@ static EXPANDED: LazyLock<Messages> = LazyLock::new(|| {
 });
 
 pub(crate) fn label(key: &'static str) -> &'static str {
+    lookup(key).unwrap_or(key)
+}
+
+/// A dynamic registry key still resolves to a borrowed embedded message.
+pub(crate) fn lookup(key: &str) -> Option<&'static str> {
     let messages = if pseudo::is_on() {
         &EXPANDED
     } else if &*rust_i18n::locale() == ZH_CN {
@@ -96,7 +101,7 @@ pub(crate) fn label(key: &'static str) -> &'static str {
     } else {
         &ENGLISH
     };
-    messages.get(key).map_or(key, |message| message.as_ref())
+    messages.get(key).map(|message| message.as_ref())
 }
 
 macro_rules! t {

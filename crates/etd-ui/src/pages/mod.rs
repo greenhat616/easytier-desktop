@@ -1,4 +1,4 @@
-pub mod editor;
+pub use pro::editor;
 pub(crate) mod onboarding;
 pub(crate) mod pro;
 pub use pro::logs::LogPage;

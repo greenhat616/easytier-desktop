@@ -4,7 +4,7 @@ use etd_app::{Failure, LaunchFailure, LaunchFailureKind, OperationKind};
 use etd_client::CallError;
 use etd_contract::{ErrorCode, HostMode, v1::Notice};
 
-fn error_summary(code: ErrorCode) -> &'static str {
+pub(crate) fn error_summary(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::VersionMismatch => t!("error.version_mismatch"),
         ErrorCode::VersionMetadata => t!("error.version_metadata"),

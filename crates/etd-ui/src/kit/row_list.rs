@@ -24,6 +24,28 @@ pub fn row_list(
     on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_remove: impl Fn(&ElementId, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    row_list_impl(id, rows, add_label, on_add, on_remove, false)
+}
+
+/// Editor roots which already fill the row do not need another flex wrapper.
+pub fn row_list_inlined(
+    id: &'static str,
+    rows: impl IntoIterator<Item = EditorRow>,
+    add_label: &'static str,
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_remove: impl Fn(&ElementId, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    row_list_impl(id, rows, add_label, on_add, on_remove, true)
+}
+
+fn row_list_impl(
+    id: &'static str,
+    rows: impl IntoIterator<Item = EditorRow>,
+    add_label: &'static str,
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_remove: impl Fn(&ElementId, &mut Window, &mut App) + 'static,
+    editor_fills_row: bool,
+) -> AnyElement {
     let remove = Rc::new(on_remove);
     let mut list = div().flex().flex_col().gap_2();
     for row in rows {
@@ -43,7 +65,15 @@ pub fn row_list(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(row.editor))
+                .child(if editor_fills_row {
+                    row.editor
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(row.editor)
+                        .into_any_element()
+                })
                 .child(button),
         );
     }

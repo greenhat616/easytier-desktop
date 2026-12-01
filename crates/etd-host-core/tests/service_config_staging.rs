@@ -91,12 +91,46 @@ async fn legacy_uri_edit_without_a_planned_generation_keeps_only_matching_userin
         .unwrap();
     let (_, stored) = fixture.ledger.desired().await.unwrap();
     assert!(stored[0].spec.as_ref().unwrap().peers == [authenticated]);
+    // Explicit empty userinfo replaces rather than inherits stored authentication.
+    let cleared = "https://@relay.example.invalid/path";
+    edit.peers = vec![cleared.into()];
+    let receipt = fixture
+        .service
+        .apply(request(
+            apply("legacy-clear", accepted.revision, edit.clone()),
+            Role::Control,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .receipt
+        .unwrap();
+    let (_, stored) = fixture.ledger.desired().await.unwrap();
+    assert!(
+        stored[0].spec.as_ref().unwrap().peers == [cleared],
+        "explicit clear retained authentication"
+    );
+    // A later redacted edit must not resurrect the earlier credential.
+    edit.peers = vec![clean.into()];
+    let receipt = fixture
+        .service
+        .apply(request(
+            apply("legacy-edit-after-clear", receipt.revision, edit.clone()),
+            Role::Control,
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .receipt
+        .unwrap();
+    let (_, stored) = fixture.ledger.desired().await.unwrap();
+    assert!(stored[0].spec.as_ref().unwrap().peers == [cleared]);
     let different = "https://other.example.invalid/path";
     edit.peers = vec![different.into()];
     fixture
         .service
         .apply(request(
-            apply("legacy-move", accepted.revision, edit),
+            apply("legacy-move", receipt.revision, edit),
             Role::Control,
         ))
         .await

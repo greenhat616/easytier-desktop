@@ -125,7 +125,19 @@ impl MainView {
             return;
         }
         self.narrow_detail = true;
-        self.editor.load_existing(instance_id, spec, window, cx);
+        let host_backed = {
+            let model = self.controller.model.read(cx);
+            model.store.link == etd_app::HostLink::Connected
+                && model.store.sync == etd_app::SyncState::Synced
+                && model
+                    .store
+                    .instance(&instance_id)
+                    .and_then(|entry| entry.desired.as_ref())
+                    .and_then(|desired| desired.spec.as_ref())
+                    .is_some()
+        };
+        self.editor
+            .load_existing(instance_id, spec, host_backed, window, cx);
         self.controller.select_section(Section::Editor, cx);
         cx.notify();
     }
@@ -161,7 +173,18 @@ impl MainView {
         if !model.can_apply_editor(self.editor.editing_instance.as_ref()) {
             return;
         }
-        match self.editor.build_draft(desired, window, cx) {
+        let host_spec = self
+            .editor
+            .editing_instance
+            .as_ref()
+            .and_then(|id| model.store.instance(id))
+            .and_then(|entry| entry.desired.as_ref())
+            .and_then(|desired| desired.spec.clone());
+        let tun_available = model.store.has_capability(capability::TUN);
+        match self
+            .editor
+            .build_draft(desired, host_spec.as_ref(), tun_available, window, cx)
+        {
             Ok(draft) => {
                 let id = draft.instance_id.clone();
                 self.controller
@@ -271,6 +294,8 @@ impl MainView {
         let entity = cx.entity();
         let transition = if entering {
             PageTransition::Suppress
+        } else if section == Section::Editor {
+            PageTransition::DrillIn
         } else {
             PageTransition::Entrance
         };
@@ -313,6 +338,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.editor.wide_toc = window.viewport_size().width >= px(1000.);
         if self
             .last_page
             .as_ref()

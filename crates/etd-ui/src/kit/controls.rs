@@ -977,7 +977,7 @@ pub fn split_button(
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub fn combo_box(
-    id: &'static str,
+    id: impl Into<SharedString>,
     header: Option<&'static str>,
     options: &[&'static str],
     selected: usize,
@@ -988,6 +988,7 @@ pub fn combo_box(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    let id = id.into();
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
@@ -1028,10 +1029,11 @@ pub fn combo_box(
                 .flex_col()
                 .child({
                     let field = div()
-                        .id(id)
+                        .id(id.clone())
                         .test_support()
                         .role(Role::ComboBox)
-                        .aria_label(SharedString::from(header.unwrap_or(id)))
+                        .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
+                        .aria_value(options.get(selected).copied().unwrap_or(""))
                         .aria_expanded(open)
                         .w(px(width))
                         .h(px(32.))
@@ -1047,7 +1049,7 @@ pub fn combo_box(
                         .items_center()
                         .on_click(on_toggle)
                         .child(
-                            body(options[selected])
+                            body(options.get(selected).copied().unwrap_or(""))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()

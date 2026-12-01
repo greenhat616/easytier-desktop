@@ -101,24 +101,8 @@ impl UrlInput {
 }
 
 impl Render for UrlInput {
+    #[inline(never)]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let column = |label: &'static str, input: AnyElement| {
-            div()
-                .min_w(px(150.))
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(label)
-                .child(input)
-        };
-        let protocol = Select::new(&self.protocol)
-            .id(format!("{}-protocol", self.id))
-            .accessibility_label(t!("kit.protocol"));
-        let host = Input::new(&self.host)
-            .id(format!("{}-host", self.id))
-            .aria_label(t!("kit.host"));
-        let port = NumberInput::new(&self.port).accessibility_label(t!("kit.port"));
         let preview = match self.endpoint(cx) {
             Ok(url) => url,
             Err(EndpointError::Protocol) => t!("kit.choose_protocol").to_owned(),
@@ -135,9 +119,9 @@ impl Render for UrlInput {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(column(t!("kit.protocol"), protocol.into_any_element()))
-                    .child(column(t!("kit.host"), host.into_any_element()))
-                    .child(column(t!("kit.port"), port.into_any_element())),
+                    .child(self.protocol_column())
+                    .child(self.host_column())
+                    .child(self.port_column()),
             )
             .child(
                 div()
@@ -146,5 +130,53 @@ impl Render for UrlInput {
                     .text_sm()
                     .child(preview),
             )
+            .into_any_element()
     }
+}
+
+impl UrlInput {
+    #[inline(never)]
+    fn protocol_column(&self) -> AnyElement {
+        column(
+            t!("kit.protocol"),
+            Select::new(&self.protocol)
+                .id(format!("{}-protocol", self.id))
+                .accessibility_label(t!("kit.protocol"))
+                .into_any_element(),
+        )
+    }
+
+    #[inline(never)]
+    fn host_column(&self) -> AnyElement {
+        column(
+            t!("kit.host"),
+            Input::new(&self.host)
+                .id(format!("{}-host", self.id))
+                .aria_label(t!("kit.host"))
+                .into_any_element(),
+        )
+    }
+
+    #[inline(never)]
+    fn port_column(&self) -> AnyElement {
+        column(
+            t!("kit.port"),
+            NumberInput::new(&self.port)
+                .accessibility_label(t!("kit.port"))
+                .into_any_element(),
+        )
+    }
+}
+
+#[inline(never)]
+fn column(label: &'static str, input: AnyElement) -> AnyElement {
+    div()
+        .min_w(px(150.))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(label)
+        .child(input)
+        .into_any_element()
 }

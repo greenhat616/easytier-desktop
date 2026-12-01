@@ -48,9 +48,14 @@ pub(crate) fn panel(model: &UiModel, cx: &App) -> AnyElement {
             .child(t!("UI3-detail.network.select_hint"))
             .into_any_element();
     };
-    if store.session_host_exited || store.unverified_host.is_some() {
+    if store.unverified_host.is_some() {
         return page
-            .child(t!("UI3-detail.members.unavailable"))
+            .child(t!("host.unverified_endpoint"))
+            .into_any_element();
+    }
+    if store.session_host_exited {
+        return page
+            .child(t!("UI3-detail.nodes.service_stopped"))
             .into_any_element();
     }
     if !store.has_capability(capability::QUERY_NODES) {

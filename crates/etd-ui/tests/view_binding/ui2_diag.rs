@@ -96,7 +96,7 @@ fn diagnosis_stops_at_first_blocker_and_only_rechecks_on_request(cx: &mut TestAp
             w.find("diagnose-host")
                 .label()
                 .unwrap()
-                .contains("No usable host")
+                .contains("No usable background service connection")
         );
         assert!(w.try_find("diagnose-role").is_none());
         assert!(w.try_find("diagnose-members").is_none());

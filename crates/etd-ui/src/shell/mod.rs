@@ -12,8 +12,8 @@ use etd_app::UserCommand;
 use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{LayoutDirection, LogicalStyledExt as _},
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -29,6 +29,10 @@ use crate::{
     model::Section,
 };
 
+// The deterministic GPUI test scheduler may display a picker backed by fake
+// state publications. The real actor still consults only its fixed SOURCE.
+struct PublicNodesFixture;
+impl Global for PublicNodesFixture {}
 /// Reveal the selected page when navigation originates outside the window.
 struct ShowProDetail;
 impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
@@ -46,12 +50,28 @@ pub struct MainView {
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
     last_page: Option<(Section, Option<InstanceId>)>,
+    pub(crate) last_simple_page: Option<usize>,
     page_generation: usize,
     pub(crate) last_detail_tab: crate::model::DetailTab,
     nav_indicator: Option<navigation::Indicator>,
 }
 
 impl MainView {
+    /// Integration tests and gallery only: enable the picker against a fake bridge.
+    #[doc(hidden)]
+    pub fn enable_public_nodes_fixture(cx: &mut App) {
+        assert!(
+            cx.is_test(),
+            "public server fixtures require the test scheduler"
+        );
+        cx.set_global(PublicNodesFixture);
+    }
+
+    pub(crate) fn public_nodes_available(cx: &App) -> bool {
+        etd_app::simple::public_nodes::public_nodes_available()
+            || (cx.is_test() && cx.has_global::<PublicNodesFixture>())
+    }
+
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |view, model, cx| {
             if let Some(review) = &mut view.purge_review {
@@ -92,6 +112,7 @@ impl MainView {
             narrow_detail: false,
             host_status_open: false,
             last_page: None,
+            last_simple_page: None,
             page_generation: 0,
             last_detail_tab: Default::default(),
             nav_indicator: None,
@@ -286,6 +307,9 @@ impl MainView {
             .flatten();
         let route = (section, selected);
         let entering = self.last_page.is_none();
+        let back = self.last_page.as_ref().is_some_and(|(previous, _)| {
+            *previous == Section::Editor && section != Section::Editor
+        });
         if self.last_page.as_ref() != Some(&route) {
             self.last_page = Some(route);
             self.page_generation = self.page_generation.wrapping_add(1);
@@ -294,16 +318,15 @@ impl MainView {
         let entity = cx.entity();
         let transition = if entering {
             PageTransition::Suppress
-        } else if section == Section::Editor {
-            PageTransition::DrillIn
         } else {
-            PageTransition::Entrance
+            // DrillIn fades in immediately; the old route has no mounted controls.
+            PageTransition::DrillIn
         };
         let frame = page_frame(
             "pro-frame",
             generation,
             transition,
-            false,
+            back,
             move |page, _, cx| {
                 // A departed network can disappear or lose permission during the transition.
                 // Only mount interactive controls for the currently selected destination.
@@ -358,6 +381,7 @@ impl Render for MainView {
             self.host_status_open = false;
             return simple::frame(self, cx);
         }
+        self.last_simple_page = None;
         let section = if model.simple_settings {
             Section::Settings
         } else {
@@ -382,7 +406,7 @@ impl Render for MainView {
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
-        let header = banners::render_header(self, window.viewport_size().width < px(1000.), cx);
+        let header = banners::render_header(self, window.viewport_size().width, cx);
         let root = crate::i18n::root()
             .id("etd-main-root")
             .test_support()

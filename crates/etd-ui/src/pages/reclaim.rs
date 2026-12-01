@@ -38,14 +38,19 @@ pub fn render_reclaim_view(view: &MainView, _: &mut Context<MainView>) -> AnyEle
     ReportPage {
         controller: view.controller.clone(),
         compact: false,
+        diagnosis: None,
     }
     .into_any_element()
 }
 
-pub(super) fn render_compact(view: &MainView) -> AnyElement {
+pub(super) fn render_compact(
+    view: &MainView,
+    diagnosis: Option<gpui_kit::WeakEntity<MainView>>,
+) -> AnyElement {
     ReportPage {
         controller: view.controller.clone(),
         compact: true,
+        diagnosis,
     }
     .into_any_element()
 }
@@ -54,11 +59,14 @@ pub(super) fn render_compact(view: &MainView) -> AnyElement {
 struct ReportPage {
     controller: UiController,
     compact: bool,
+    diagnosis: Option<gpui_kit::WeakEntity<MainView>>,
 }
 
 impl RenderOnce for ReportPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = if self.compact {
+        let id = if self.diagnosis.is_some() {
+            "diagnosis-cleanup"
+        } else if self.compact {
             "simple-cleanup"
         } else {
             "professional-cleanup"
@@ -89,19 +97,27 @@ struct Review {
 }
 
 impl ReportPage {
-    fn active(&self, m: &UiModel) -> bool {
+    fn active(&self, m: &UiModel, cx: &App) -> bool {
         !m.choosing_privilege
             && if self.compact {
                 m.mode == Some(UiMode::Simple)
-                    && m.simple_settings
-                    && m.settings_page == SettingsPage::Cleanup
+                    && match &self.diagnosis {
+                        Some(view) => {
+                            !m.simple_settings
+                                && view.upgrade().is_some_and(|v| {
+                                    v.read(cx).diagnosis.route
+                                        == super::simple::diagnose::Route::Cleanup
+                                })
+                        }
+                        None => m.simple_settings && m.settings_page == SettingsPage::Cleanup,
+                    }
             } else {
                 m.mode == Some(UiMode::Pro) && m.active_section == Section::Reclaim
             }
     }
 
-    fn writable(&self, m: &UiModel) -> bool {
-        self.active(m)
+    fn writable(&self, m: &UiModel, cx: &App) -> bool {
+        self.active(m, cx)
             && !m.store.session_host_exited
             && read_only_reason(&m.store).is_none()
             && m.store.has_capability(capability::RECLAIM)
@@ -109,8 +125,8 @@ impl ReportPage {
 }
 
 impl ReportView {
-    fn can_review(&self, m: &UiModel, review: &Review) -> bool {
-        self.page.active(m)
+    fn can_review(&self, m: &UiModel, review: &Review, cx: &App) -> bool {
+        self.page.active(m, cx)
             && review.guard.is_some()
             && review.guard == ReclaimGuard::capture(&m.store)
             && m.reclaim_generation == review.generation
@@ -163,7 +179,7 @@ impl ReportView {
                 let page = &this.page;
                 page.controller.model.update(cx, |m, cx| {
                     if enabled
-                        && page.active(m)
+                        && page.active(m, cx)
                         && m.can_resolve_candidates()
                         && generation == m.reclaim_generation
                         && decision_allowed(&m.store.reclaim, &id, action)
@@ -182,7 +198,7 @@ impl ReportView {
         }
         self.review = None;
         if let Some(guard) = shown.guard.clone()
-            && self.can_review(self.page.controller.model.read(cx), shown)
+            && self.can_review(self.page.controller.model.read(cx), shown, cx)
         {
             let decisions = shown
                 .choices
@@ -224,7 +240,7 @@ impl ReportView {
             generation: m.reclaim_generation,
             choices: m.candidate_decisions.clone(),
         };
-        let open = self.review.as_ref() == Some(&shown) && self.can_review(m, &shown);
+        let open = self.review.as_ref() == Some(&shown) && self.can_review(m, &shown, cx);
         let mut body = div()
             .id("cleanup-review-items")
             .max_h(px(220.))
@@ -277,9 +293,9 @@ impl ReportView {
                     decided_count = shown.choices.len()
                 ),
                 BtnStyle::new(ButtonVariant::Primary, Size::Small)
-                    .disabled(!self.can_review(m, &shown)),
+                    .disabled(!self.can_review(m, &shown, cx)),
                 cx.listener(move |this, _, _, cx| {
-                    if this.can_review(this.page.controller.model.read(cx), &shown) {
+                    if this.can_review(this.page.controller.model.read(cx), &shown, cx) {
                         this.review = Some(shown.clone());
                         cx.notify();
                     }
@@ -297,10 +313,10 @@ impl ReportView {
             SharedString::from(format!("btn-reclaim-retry-{id}")),
             t!("UI3-reclaim.reclaim.retry_reclaim"),
             BtnStyle::new(ButtonVariant::Secondary, Size::Small)
-                .disabled(!self.page.writable(m) || id.0.is_empty()),
+                .disabled(!self.page.writable(m, cx) || id.0.is_empty()),
             cx.listener(move |this, _, _, cx| {
                 let m = this.page.controller.model.read(cx);
-                if this.page.writable(m)
+                if this.page.writable(m, cx)
                     && m.reclaim_generation == generation
                     && !id.0.is_empty()
                     && m.store.reclaim.instances.iter().any(|i| {
@@ -323,7 +339,11 @@ impl Render for ReportView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.page.controller.model.read(cx);
         let report = &m.store.reclaim;
-        if self.review.as_ref().is_some_and(|r| !self.can_review(m, r)) {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|r| !self.can_review(m, r, cx))
+        {
             self.review = None;
         }
         let header = div()
@@ -343,7 +363,7 @@ impl Render for ReportView {
                 t!("UI3-reclaim.reclaim.refresh_snapshot"),
                 BtnStyle::new(ButtonVariant::Default, Size::Small),
                 cx.listener(|this, _, _, cx| {
-                    if this.page.active(this.page.controller.model.read(cx)) {
+                    if this.page.active(this.page.controller.model.read(cx), cx) {
                         this.page.controller.send_command(UserCommand::Refresh);
                     }
                 }),
@@ -397,7 +417,7 @@ impl Render for ReportView {
                     )),
             );
         }
-        let active = self.page.active(m);
+        let active = self.page.active(m, cx);
         let can_resolve = active && m.can_resolve_candidates();
         if (!report.candidates.is_empty() || !report.conflicts.is_empty())
             && let Some(n) = &m.store.negotiated

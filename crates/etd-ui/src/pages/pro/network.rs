@@ -2,6 +2,9 @@
 
 use crate::{
     i18n::{Diagnostic, t},
+    kit::connected::connected,
+    kit::navigation::keyed_selector_bar,
+    kit::page_transition::{PageTransition, page_frame},
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section, UiModel},
     shell::MainView,
@@ -17,6 +20,7 @@ use gpui_kit::{
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
+use std::rc::Rc;
 
 pub(super) fn selected_entry(model: &UiModel) -> Option<&InstanceEntry> {
     model.store.instance(model.selected_instance.as_ref()?)
@@ -35,7 +39,7 @@ pub(super) fn empty_selection(cx: &Context<MainView>) -> AnyElement {
 }
 
 #[inline(never)]
-pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let model = view.controller.model.read(cx);
     let Some(id) = &model.selected_instance else {
         if model.store.instances.is_empty() && model.store.profiles.is_empty() {
@@ -52,6 +56,9 @@ pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         return empty_selection(cx);
     };
     let vm = model.pro_vm();
+    let active = model.detail_tab;
+    let back = (active as usize) < std::mem::replace(&mut view.last_detail_tab, active) as usize;
+    let frame = detail_frame(id.clone(), &vm.tabs, active, back, cx);
     let Some(entry) = selected_entry(model).cloned() else {
         return if let Some(profile) = model
             .store
@@ -64,8 +71,8 @@ pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
                 &profile,
                 model.can_save_local_profile(Some(id)),
                 can_change(model, id),
-                model.detail_tab,
-                &vm.tabs,
+                render_tabs(active, &vm.tabs, cx),
+                frame,
                 cx,
             )
         } else {
@@ -80,39 +87,11 @@ pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let Some(row) = vm.networks.iter().find(|r| r.id == entry.id) else {
         return empty_selection(cx);
     };
-    let active = model.detail_tab;
     let mutable = can_change(model, id);
     let reclaim = model.store.has_capability(capability::RECLAIM);
-    let header = render_header(&entry, row, mutable, reclaim, cx);
+    let show_nodes = vm.tabs.contains(&NetworkTab::Nodes);
+    let header = render_header(&entry, row, mutable, reclaim, show_nodes, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
-    let body = match active {
-        DetailTab::Overview => super::overview::render(view, cx),
-        DetailTab::Nodes if vm.tabs.contains(&NetworkTab::Nodes) => super::nodes::render(view, cx),
-        DetailTab::Routes if vm.tabs.contains(&NetworkTab::Routes) => {
-            super::routes::render(view, cx)
-        }
-        DetailTab::Traffic if vm.tabs.contains(&NetworkTab::Traffic) => {
-            super::traffic::render(view, cx)
-        }
-        DetailTab::Logs if vm.tabs.contains(&NetworkTab::Logs) => div()
-            .id("page-network-logs")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(t!("UI3-shell.logs"))
-            .child(super::logs::render(view, cx))
-            .into_any_element(),
-        DetailTab::Configuration => {
-            let mut config = div().id("page-configuration").flex().flex_col().gap_2();
-            if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref()) {
-                config = config.children(super::overview::config_rows(spec, true, cx));
-            } else {
-                config = config.child(t!("UI3-shell.configuration_unavailable"));
-            }
-            config.into_any_element()
-        }
-        _ => super::overview::render(view, cx),
-    };
     div()
         .id("instance-detail-pane")
         .size_full()
@@ -123,8 +102,97 @@ pub fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .gap_4()
         .child(header)
         .child(tabs)
-        .child(body)
+        .child(frame)
         .into_any_element()
+}
+
+fn detail_frame(
+    target: InstanceId,
+    tabs: &[NetworkTab],
+    active: DetailTab,
+    back: bool,
+    cx: &Context<MainView>,
+) -> AnyElement {
+    let entity = cx.entity();
+    let tabs_in_scope = tabs.to_vec();
+    let frame = page_frame(
+        format!("detail-frame-{}", target.0),
+        active as usize,
+        PageTransition::SlideFromRight,
+        back,
+        move |page, _, cx| {
+            entity.update(cx, |view, cx| {
+                let model = view.controller.model.read(cx);
+                if model.selected_instance.as_ref() != Some(&target) {
+                    return div().into_any_element();
+                }
+                // Only mount pages available on this host. A capability can disappear
+                // while an outgoing tab is still on screen.
+                let Some(tab) = tabs_in_scope
+                    .iter()
+                    .copied()
+                    .map(DetailTab::from)
+                    .find(|tab| *tab as usize == page)
+                else {
+                    return div().into_any_element();
+                };
+                let content = render_tab_body(view, tab, cx);
+                div()
+                    .id(SharedString::from(format!("detail-scroll-{page}")))
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(content)
+                    .into_any_element()
+            })
+        },
+    );
+    div()
+        .flex_1()
+        .min_h(gpui_kit::px(150.))
+        .child(frame)
+        .into_any_element()
+}
+
+#[inline(never)]
+fn render_tab_body(view: &MainView, active: DetailTab, cx: &mut Context<MainView>) -> AnyElement {
+    let model = view.controller.model.read(cx);
+    if selected_entry(model).is_none() {
+        return model
+            .store
+            .profiles
+            .iter()
+            .find(|profile| Some(&profile.instance_id) == model.selected_instance.as_ref())
+            .map_or_else(
+                || empty_selection(cx),
+                |profile| profile_tab_body(profile, active, cx),
+            );
+    }
+    match active {
+        DetailTab::Overview => super::overview::render(view, cx),
+        DetailTab::Nodes => super::nodes::render(view, cx),
+        DetailTab::Routes => super::routes::render(view, cx),
+        DetailTab::Traffic => super::traffic::render(view, cx),
+        DetailTab::Logs => div()
+            .id("page-network-logs")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(t!("UI3-shell.logs"))
+            .child(super::logs::render(view, cx))
+            .into_any_element(),
+        DetailTab::Configuration => {
+            let mut config = div().id("page-configuration").flex().flex_col().gap_2();
+            if let Some(spec) = selected_entry(view.controller.model.read(cx))
+                .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
+            {
+                config = config.children(super::overview::config_rows(spec, true, cx));
+            } else {
+                config = config.child(t!("UI3-shell.configuration_unavailable"));
+            }
+            config.into_any_element()
+        }
+    }
 }
 
 fn can_change(model: &UiModel, id: &InstanceId) -> bool {
@@ -146,54 +214,56 @@ fn render_tabs(
     available: &[NetworkTab],
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let buttons = available.iter().map(|tab| {
-        let (tab, id, label) = match tab {
-            NetworkTab::Overview => (
-                DetailTab::Overview,
-                "tab-overview",
-                t!("UI3-detail.network.overview"),
-            ),
-            NetworkTab::Nodes => (
-                DetailTab::Nodes,
-                "tab-nodes",
-                t!("UI3-detail.network.nodes"),
-            ),
-            NetworkTab::Routes => (
-                DetailTab::Routes,
-                "tab-routes",
-                t!("UI3-detail.network.routes"),
-            ),
-            NetworkTab::Traffic => (
-                DetailTab::Traffic,
-                "tab-traffic",
-                t!("UI3-detail.network.traffic"),
-            ),
-            NetworkTab::Logs => (DetailTab::Logs, "tab-logs", t!("UI3-shell.logs")),
-            NetworkTab::Configuration => (
-                DetailTab::Configuration,
-                "tab-configuration",
-                t!("UI3-shell.configuration"),
-            ),
-        };
-        let variant = if active == tab {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        };
-        action_button(
-            id,
-            label,
-            BtnStyle::new(variant, Size::Small),
-            cx.listener(move |this, _, _, cx| this.controller.select_detail_tab(tab, cx)),
-        )
-    });
+    let tabs: Vec<_> = available.iter().copied().map(DetailTab::from).collect();
+    let selected = tabs
+        .iter()
+        .position(|&tab| tab == active)
+        .unwrap_or_default();
+    let items = tabs
+        .iter()
+        .map(|&tab| {
+            let (id, label) = match tab {
+                DetailTab::Overview => ("tab-overview", t!("UI3-detail.network.overview")),
+                DetailTab::Nodes => ("tab-nodes", t!("UI3-detail.network.nodes")),
+                DetailTab::Routes => ("tab-routes", t!("UI3-detail.network.routes")),
+                DetailTab::Traffic => ("tab-traffic", t!("UI3-detail.network.traffic")),
+                DetailTab::Logs => ("tab-logs", t!("UI3-shell.logs")),
+                DetailTab::Configuration => ("tab-configuration", t!("UI3-shell.configuration")),
+            };
+            (id.into(), label)
+        })
+        .collect::<Vec<_>>();
+    let view = cx.entity().downgrade();
+    keyed_selector_bar(
+        "detail-tabs",
+        items,
+        selected,
+        Rc::new(move |index, _, cx| {
+            if let Some(&tab) = tabs.get(index) {
+                let _ = view.update(cx, |view, cx| view.controller.select_detail_tab(tab, cx));
+            }
+        }),
+        cx,
+    )
+}
+
+pub(crate) fn title_key(id: &InstanceId) -> SharedString {
+    format!("network-title-{}", id.0).into()
+}
+
+fn detail_title(id: &InstanceId, name: &str) -> AnyElement {
+    let name = SharedString::from(name.to_owned());
     div()
-        .id("detail-tabs")
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap_2()
-        .children(buttons)
+        .min_w_0()
+        .h(gpui_kit::px(28.))
+        .child(connected(title_key(id), move |_, _| {
+            div()
+                .truncate()
+                .text_lg()
+                .font_semibold()
+                .child(name.clone())
+                .into_any_element()
+        }))
         .into_any_element()
 }
 
@@ -203,6 +273,7 @@ fn render_header(
     row: &NetworkRow,
     mutable: bool,
     reclaim: bool,
+    show_nodes: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let id = &entry.id;
@@ -224,17 +295,33 @@ fn render_header(
         }
         _ => cx.theme().secondary_foreground,
     };
-    let mut header = div()
+    let mut identifiers = Vec::new();
+    if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref())
+        && !spec.network_name.is_empty()
+        && spec.network_name != row.name
+    {
+        identifiers.push(spec.network_name.clone());
+    }
+    identifiers.push(t!("UI3-detail.network.instance_id", id = id.0));
+    if let Some(status) = entry.status.as_ref().filter(|s| s.epoch > 0) {
+        identifiers.push(t!(
+            "UI3-detail.network.generation_number",
+            epoch = status.epoch
+        ));
+    }
+    let title = div()
+        .flex_1()
+        .min_w(gpui_kit::px(190.))
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_1()
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(div().text_lg().font_semibold().child(row.name.clone()))
+                .child(div().flex_1().min_w_0().child(detail_title(id, &row.name)))
                 .child(
                     div()
                         .id(SharedString::from(state_id))
@@ -244,22 +331,44 @@ fn render_header(
                         .text_xs()
                         .text_color(color)
                         .child(label),
+                )
+                .children(
+                    row.simple
+                        .then(|| div().text_xs().child(t!("UI3-shell.simple_badge"))),
                 ),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(t!("UI3-detail.network.instance_id", id = id.0)),
+                .child(identifiers.join(" · ")),
         );
-    if row.simple {
-        header = header.child(div().text_xs().child(t!("UI3-shell.simple_badge")));
-    }
-    if let Some(reason) = render_card_status_detail(entry, cx) {
-        header = header.child(reason);
-    }
-    header
-        .child(render_actions(entry, row, mutable, reclaim, cx))
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(title)
+                .child(render_actions(entry, row, mutable, reclaim, cx))
+                .children(show_nodes.then(|| {
+                    let id = entry.id.clone();
+                    action_button(
+                        "pro-open-members",
+                        t!("UI3-detail.nodes.pop_out"),
+                        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                        cx.listener(move |this, _, _, cx| {
+                            this.controller.open_pro_members(&id, cx)
+                        }),
+                    )
+                })),
+        )
+        .children(render_card_status_detail(entry, cx))
         .into_any_element()
 }
 
@@ -416,8 +525,8 @@ fn render_profile(
     profile: &Profile,
     local: bool,
     host_writable: bool,
-    active: DetailTab,
-    tabs: &[NetworkTab],
+    tabs: AnyElement,
+    frame: AnyElement,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let id = profile.instance_id.clone();
@@ -462,7 +571,30 @@ fn render_profile(
         .find(|s| !s.is_empty())
         .unwrap_or(&id.0)
         .clone();
-    let body = if active == DetailTab::Configuration {
+    div()
+        .id(SharedString::from(format!("profile-row-{}", id.0)))
+        .test_support()
+        .aria_label(SharedString::from(name.clone()))
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .child(detail_title(&id, &name))
+        .child(
+            div()
+                .text_xs()
+                .child(t!("UI3-detail.network.instance_id", id = id.0)),
+        )
+        .child(div().flex().flex_row().gap_2().child(edit).child(delete))
+        .child(tabs)
+        .child(frame)
+        .into_any_element()
+}
+
+fn profile_tab_body(profile: &Profile, active: DetailTab, cx: &Context<MainView>) -> AnyElement {
+    if active == DetailTab::Configuration {
         div()
             .id("page-configuration")
             .flex()
@@ -479,25 +611,7 @@ fn render_profile(
             .child(t!("UI3-editor.network_name_label"))
             .child(profile.spec.network_name.clone())
             .into_any_element()
-    };
-    div()
-        .id(SharedString::from(format!("profile-row-{}", id.0)))
-        .test_support()
-        .aria_label(SharedString::from(name.clone()))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .child(div().text_lg().font_semibold().child(name))
-        .child(
-            div()
-                .text_xs()
-                .child(t!("UI3-detail.network.instance_id", id = id.0)),
-        )
-        .child(render_tabs(active, tabs, cx))
-        .child(body)
-        .child(div().flex().flex_row().gap_2().child(edit).child(delete))
-        .into_any_element()
+    }
 }
 
 fn editable_profile<'a>(
@@ -595,7 +709,7 @@ fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> O
 pub(super) fn render_management_unavailable(
     page_id: &'static str,
     entry: &InstanceEntry,
-    cx: &Context<MainView>,
+    cx: &gpui_kit::App,
 ) -> AnyElement {
     let theme = cx.theme();
     let reason = entry
@@ -612,6 +726,26 @@ pub(super) fn render_management_unavailable(
             _ => t!("UI3-detail.network.management_unavailable"),
         })
         .unwrap_or(t!("UI3-detail.network.management_unavailable"));
+    if page_id == "page-nodes" {
+        let message = crate::pages::simple::members::management_reason(
+            entry.status.as_ref().map(|s| s.management()),
+        );
+        return div()
+            .id(page_id)
+            .test_support()
+            .aria_label(reason)
+            .child(
+                FluentInfoBar::new(
+                    "nodes-management-unavailable",
+                    InfoSeverity::Informational,
+                    message,
+                )
+                .details(Some(reason.to_owned()))
+                .status()
+                .render(cx),
+            )
+            .into_any_element();
+    }
     div()
         .id(page_id)
         .test_support()

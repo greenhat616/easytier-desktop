@@ -7,6 +7,24 @@ use jiff::civil::date;
 use std::{cell::RefCell, rc::Rc};
 
 #[test]
+fn chinese_headers_use_numeric_months() {
+    let keys = [
+        "K4.jan", "K4.feb", "K4.mar", "K4.apr", "K4.may", "K4.jun", "K4.jul", "K4.aug", "K4.sep",
+        "K4.oct", "K4.nov", "K4.dec",
+    ];
+    for (index, key) in keys.into_iter().enumerate() {
+        let month = rust_i18n::t!(key, locale = "zh-CN");
+        let title = rust_i18n::t!(
+            "K4.month_title",
+            locale = "zh-CN",
+            year = 2026,
+            month = month
+        );
+        assert_eq!(title, format!("2026年{}月", index + 1));
+    }
+}
+
+#[test]
 fn calendar_math_handles_leap_years_week_starts_and_bounds() {
     let jan = date(2024, 1, 31);
     let mut picker = DatePicker::new("date", "Date", Some(jan), None, None);

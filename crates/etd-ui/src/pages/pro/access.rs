@@ -73,7 +73,11 @@ impl Target {
         let LoadState::Loaded(list) = &store.allow_list else {
             return None;
         };
-        if list.revision != store.revision
+        if store
+            .operations
+            .iter()
+            .any(|op| op.kind == etd_app::OperationKind::SetAllowList && !op.status.is_finished())
+            || list.revision != store.revision
             || store.session_host_exited
             || !store.has_capability(capability::ADMIN_ALLOW_LIST)
             || store.negotiated.as_ref()?.host_mode != HostMode::Service
@@ -113,13 +117,91 @@ struct Review {
     summary: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Seed {
+    LocalSystem,
+    Administrators,
+    Root,
+}
+
+impl Seed {
+    fn requirement(self) -> &'static str {
+        match self {
+            Self::LocalSystem => t!("UI3-admin.access.keep_system"),
+            Self::Administrators => t!("UI3-admin.access.keep_administrators"),
+            Self::Root => t!("UI3-admin.access.keep_root"),
+        }
+    }
+
+    fn identify(id: Option<&Id>) -> Option<Self> {
+        match id {
+            Some(Id::UnixUid(0)) => Some(Self::Root),
+            Some(Id::WindowsUserSid(s)) if s.eq_ignore_ascii_case("S-1-5-18") => {
+                Some(Self::LocalSystem)
+            }
+            Some(Id::WindowsGroupSid(s)) if s.eq_ignore_ascii_case("S-1-5-32-544") => {
+                Some(Self::Administrators)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// UI and service share a local endpoint, so the build target identifies the host platform.
+fn required_seeds() -> &'static [Seed] {
+    if cfg!(windows) {
+        &[Seed::LocalSystem, Seed::Administrators]
+    } else {
+        &[Seed::Root]
+    }
+}
+
 /// The caller presents the exact proposed list, then checks the same host,
 /// revision and source entries again at the final button.
 impl Review {
+    fn blocked_reason(&self) -> Option<&'static str> {
+        if !self.entries.iter().any(|e| e.role() == Role::Admin) {
+            return Some(t!("UI3-admin.access.keep_admin"));
+        }
+        for required in required_seeds() {
+            let mut present = false;
+            for entry in &self.entries {
+                let id = entry.principal.as_ref().and_then(|p| p.id.as_ref());
+                if Seed::identify(id).as_ref() == Some(required) {
+                    if entry.role() != Role::Admin {
+                        return Some(required.requirement());
+                    }
+                    present = true;
+                }
+            }
+            if !present {
+                return Some(required.requirement());
+            }
+        }
+        for entry in &self.entries {
+            let id = entry.principal.as_ref().and_then(|p| p.id.as_ref());
+            let broad = match id {
+                Some(Id::WindowsGroupSid(s) | Id::WindowsUserSid(s)) => {
+                    s.eq_ignore_ascii_case("S-1-1-0")
+                        || s.eq_ignore_ascii_case("S-1-5-11")
+                        || s.eq_ignore_ascii_case("S-1-5-32-545")
+                }
+                Some(Id::UnixGid(12)) => cfg!(target_os = "macos"),
+                _ => false,
+            };
+            if broad && matches!(entry.role(), Role::Control | Role::Admin) {
+                return Some(t!("UI3-admin.access.broad_view_only"));
+            }
+        }
+        None
+    }
+
     fn command(&self, store: &StateStore, allowed: bool) -> Option<UserCommand> {
-        (allowed && self.target.current(store)).then(|| UserCommand::SetAllowList {
-            guard: self.target.guard.clone(),
-            entries: self.entries.clone(),
+        (allowed && self.target.current(store) && self.blocked_reason().is_none()).then(|| {
+            UserCommand::SetAllowList {
+                guard: self.target.guard.clone(),
+                entries: self.entries.clone(),
+            }
         })
     }
 }
@@ -484,10 +566,14 @@ impl AccessPage {
                 }),
                 cx,
             ))
-            .children(
-                self.notice
-                    .map(|s| div().text_color(cx.theme().danger).child(s)),
-            );
+            .children(self.notice.map(|s| {
+                div()
+                    .id("access-form-error")
+                    .test_support()
+                    .aria_label(s)
+                    .text_color(cx.theme().danger)
+                    .child(s)
+            }));
         let page = cx.entity().downgrade();
         let target = form.target.clone();
         dialogs::content_dialog(
@@ -532,15 +618,26 @@ impl AccessPage {
 
     #[inline(never)]
     fn confirmation(&self, review: &Rc<Review>, cx: &Context<Self>) -> AnyElement {
+        let blocked = review.blocked_reason();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(review.summary.clone())
+            .children(blocked.map(|reason| {
+                FluentInfoBar::new("access-policy-reason", InfoSeverity::Warning, reason)
+                    .status()
+                    .render(cx)
+            }));
         let review = review.clone();
         let page = cx.entity().downgrade();
         dialogs::content_dialog(
             "access-confirm",
             true,
             t!("UI3-admin.access.confirm"),
-            div().child(review.summary.clone()).into_any_element(),
+            body.into_any_element(),
             DialogButtons {
-                primary: BOUND_WRITES.then(|| t!("UI3-admin.access.apply")),
+                primary: (BOUND_WRITES && blocked.is_none()).then(|| t!("UI3-admin.access.apply")),
                 secondary: None,
                 close: t!("control.close"),
                 default: DialogResult::None,
@@ -715,6 +812,14 @@ mod tests {
     use super::*;
     use etd_contract::{EventCursor, HostPhase, v1::Welcome};
 
+    fn entry(id: Id, role: Role) -> AllowEntry {
+        AllowEntry {
+            principal: Some(OsPrincipal { id: Some(id) }),
+            role: role as i32,
+            ..Default::default()
+        }
+    }
+
     fn admin_store() -> StateStore {
         let welcome = Welcome {
             host_mode: HostMode::Service as i32,
@@ -740,13 +845,14 @@ mod tests {
             revision: 7,
             allow_list: LoadState::Loaded(GetAllowListResponse {
                 revision: 7,
-                entries: vec![AllowEntry {
-                    principal: Some(OsPrincipal {
-                        id: Some(Id::UnixUid(1001)),
-                    }),
-                    role: Role::Control as i32,
-                    display_name: "Operator".into(),
-                }],
+                entries: if cfg!(windows) {
+                    vec![
+                        entry(Id::WindowsUserSid("S-1-5-18".into()), Role::Admin),
+                        entry(Id::WindowsGroupSid("S-1-5-32-544".into()), Role::Admin),
+                    ]
+                } else {
+                    vec![entry(Id::UnixUid(0), Role::Admin)]
+                },
             }),
             ..Default::default()
         }
@@ -756,15 +862,23 @@ mod tests {
     fn proposed_changes_preserve_other_principals_and_review_the_specific_role() {
         let store = admin_store();
         let target = Rc::new(Target::capture(&store).unwrap());
-        let id = if cfg!(windows) { "S-1-5-32-545" } else { "420" };
+        let index = target.list.entries.len();
+        let id = if cfg!(windows) {
+            "S-1-5-21-9-8-7-2002"
+        } else {
+            "420"
+        };
         #[cfg(windows)]
-        assert_eq!(new_principal("s-1-5-32-545", true), new_principal(id, true));
+        assert_eq!(
+            new_principal("s-1-5-21-9-8-7-2002", true),
+            new_principal(id, true)
+        );
         let added = target
             .review(Action::Add, Role::Viewer, true, id, "Readers")
             .unwrap();
         assert_eq!(added.entries[0], target.list.entries[0]);
-        assert_eq!(added.entries[1].role, Role::Viewer as i32);
-        assert_eq!(added.entries[1].principal, new_principal(id, true));
+        assert_eq!(added.entries[index].role, Role::Viewer as i32);
+        assert_eq!(added.entries[index].principal, new_principal(id, true));
         assert!(added.summary.contains("Readers") && added.summary.contains(id));
         let mut updated = store.clone();
         if let LoadState::Loaded(list) = &mut updated.allow_list {
@@ -777,17 +891,113 @@ mod tests {
                 .is_err()
         );
         let edit = updated
-            .review(Action::Edit(1), Role::Control, false, "", "")
+            .review(Action::Edit(index), Role::Control, false, "", "")
             .unwrap();
         assert_eq!(edit.entries[0], added.entries[0]);
-        assert_eq!(edit.entries[1].principal, added.entries[1].principal);
-        assert_eq!(edit.entries[1].role, Role::Control as i32);
+        assert_eq!(
+            edit.entries[index].principal,
+            added.entries[index].principal
+        );
+        assert_eq!(edit.entries[index].role, Role::Control as i32);
         assert!(edit.summary.contains(id));
         let removed = updated
-            .review(Action::Remove(1), Role::Viewer, false, "", "")
+            .review(Action::Remove(index), Role::Viewer, false, "", "")
             .unwrap();
         assert_eq!(removed.entries, target.list.entries);
         assert!(removed.summary.contains(id));
+    }
+
+    #[test]
+    fn seeded_administrators_are_protected_even_with_another_administrator() {
+        let mut store = admin_store();
+        let LoadState::Loaded(list) = &mut store.allow_list else {
+            unreachable!()
+        };
+        let seed_count = list.entries.len();
+        list.entries.push(entry(Id::UnixUid(1001), Role::Admin));
+        let target = Rc::new(Target::capture(&store).unwrap());
+        for index in 0..seed_count {
+            for (action, role) in [
+                (Action::Remove(index), Role::Viewer),
+                (Action::Edit(index), Role::Control),
+            ] {
+                let review = target.review(action, role, false, "", "").unwrap();
+                assert_eq!(
+                    review.blocked_reason(),
+                    Some(required_seeds()[index].requirement())
+                );
+                assert!(review.command(&store, true).is_none());
+            }
+        }
+        let mut duplicate = target.list.entries[0].clone();
+        duplicate.role = Role::Viewer as i32;
+        let mut review = target
+            .review(Action::Remove(seed_count), Role::Viewer, false, "", "")
+            .unwrap();
+        review.entries.push(duplicate);
+        assert_eq!(
+            review.blocked_reason(),
+            Some(required_seeds()[0].requirement())
+        );
+    }
+
+    #[test]
+    fn last_administrator_cannot_be_removed_or_demoted() {
+        let mut store = admin_store();
+        let LoadState::Loaded(list) = &mut store.allow_list else {
+            unreachable!()
+        };
+        list.entries = vec![entry(Id::UnixUid(1001), Role::Admin)];
+        let target = Rc::new(Target::capture(&store).unwrap());
+        for action in [Action::Remove(0), Action::Edit(0)] {
+            let review = target.review(action, Role::Viewer, false, "", "").unwrap();
+            assert_eq!(
+                review.blocked_reason(),
+                Some(t!("UI3-admin.access.keep_admin"))
+            );
+            assert!(review.command(&store, true).is_none());
+        }
+    }
+
+    #[test]
+    fn broad_principals_cannot_receive_control_or_admin() {
+        for id in [
+            Id::WindowsGroupSid("s-1-1-0".into()),
+            Id::WindowsGroupSid("S-1-5-11".into()),
+            Id::WindowsUserSid("S-1-1-0".into()),
+            Id::WindowsGroupSid("s-1-5-32-545".into()),
+            Id::UnixGid(12),
+        ] {
+            let restricted = !matches!(id, Id::UnixGid(_)) || cfg!(target_os = "macos");
+            let mut store = admin_store();
+            let LoadState::Loaded(list) = &mut store.allow_list else {
+                unreachable!()
+            };
+            let index = list.entries.len();
+            list.entries.push(AllowEntry {
+                principal: Some(OsPrincipal { id: Some(id) }),
+                role: Role::Viewer as i32,
+                ..Default::default()
+            });
+            let target = Rc::new(Target::capture(&store).unwrap());
+            for role in [Role::Control, Role::Admin] {
+                let review = target
+                    .review(Action::Edit(index), role, false, "", "")
+                    .unwrap();
+                assert_eq!(
+                    review.blocked_reason(),
+                    restricted.then(|| t!("UI3-admin.access.broad_view_only"))
+                );
+                assert_eq!(review.command(&store, true).is_none(), restricted);
+            }
+            assert!(
+                target
+                    .review(Action::Remove(index), Role::Viewer, false, "", "")
+                    .unwrap()
+                    .command(&store, true)
+                    .is_some()
+            );
+        }
     }
 
     #[test]
@@ -796,14 +1006,14 @@ mod tests {
         let target = Rc::new(Target::capture(&store).unwrap());
         let review = Review {
             target: target.clone(),
-            entries: vec![],
+            entries: target.list.entries.clone(),
             summary: String::new(),
         };
         assert!(review.command(&store, false).is_none());
         assert_eq!(
             review.command(&store, true),
             Some(UserCommand::SetAllowList {
-                entries: vec![],
+                entries: target.list.entries.clone(),
                 guard: target.guard.clone()
             })
         );

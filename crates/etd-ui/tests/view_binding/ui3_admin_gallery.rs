@@ -99,18 +99,39 @@ fn service_snapshot() -> StateStore {
     });
     store.allow_list = LoadState::Loaded(GetAllowListResponse {
         revision: store.revision,
-        entries: [
-            (
-                "desktop-admin",
-                os_principal::Id::UnixUid(1001),
-                Role::Admin,
-            ),
-            (
-                "network-viewers",
-                os_principal::Id::UnixGid(2001),
-                Role::Viewer,
-            ),
-        ]
+        entries: if cfg!(windows) {
+            vec![
+                (
+                    "LocalSystem",
+                    os_principal::Id::WindowsUserSid("S-1-5-18".into()),
+                    Role::Admin,
+                ),
+                (
+                    "Network viewers",
+                    os_principal::Id::WindowsGroupSid("S-1-5-21-100-200-300-2001".into()),
+                    Role::Viewer,
+                ),
+                (
+                    "Administrators",
+                    os_principal::Id::WindowsGroupSid("S-1-5-32-544".into()),
+                    Role::Admin,
+                ),
+            ]
+        } else {
+            vec![
+                ("root", os_principal::Id::UnixUid(0), Role::Admin),
+                (
+                    "network-viewers",
+                    os_principal::Id::UnixGid(2001),
+                    Role::Viewer,
+                ),
+                (
+                    "desktop-admin",
+                    os_principal::Id::UnixUid(1001),
+                    Role::Admin,
+                ),
+            ]
+        }
         .into_iter()
         .map(|(name, id, role)| AllowEntry {
             display_name: name.into(),
@@ -234,6 +255,25 @@ fn exercise(output: Option<&Path>) {
                     );
                     app.update_window(main, |_, w, cx| w.click("core-cancel", cx))
                         .unwrap();
+                } else if page == "access" {
+                    for (row, marker, name) in [
+                        (
+                            "access-remove-0",
+                            "access-policy-reason",
+                            "access-protected",
+                        ),
+                        (
+                            "access-remove-1",
+                            "access-confirm-primary",
+                            "access-confirm",
+                        ),
+                    ] {
+                        app.update_window(main, |_, w, cx| w.click(row, cx))
+                            .unwrap();
+                        capture(&mut app, main, marker, output, name, locale, theme);
+                        app.update_window(main, |_, w, cx| w.click("access-confirm-close", cx))
+                            .unwrap();
+                    }
                 } else if page == "settings" {
                     for (control, page_name) in [
                         ("pro-settings-close-to-tray", "settings-startup"),
@@ -254,6 +294,19 @@ fn exercise(output: Option<&Path>) {
                         .unwrap();
                         capture(&mut app, main, control, output, page_name, locale, theme);
                     }
+                    app.update_window(main, |_, w, cx| w.click("pro-purge-data", cx))
+                        .unwrap();
+                    capture(
+                        &mut app,
+                        main,
+                        "pro-purge-confirm-primary",
+                        output,
+                        "purge-confirm",
+                        locale,
+                        theme,
+                    );
+                    app.update_window(main, |_, w, cx| w.click("pro-purge-confirm-close", cx))
+                        .unwrap();
                 }
             }
             assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 0);

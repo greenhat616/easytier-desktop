@@ -36,11 +36,39 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
             assert!(w.try_find(id).is_some(), "{id}");
         }
         assert_ne!(w.find("theme-light").disabled(), Some(true));
-        assert_eq!(w.find("pro-purge-data").disabled(), Some(true));
+        assert_ne!(w.find("pro-purge-data").disabled(), Some(true));
         click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
-        assert!(w.try_find("pro-purge-confirm-primary").is_none());
+        w.click("pro-purge-confirm-close", cx);
+        click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
+        w.click("pro-purge-confirm-primary", cx);
         click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
         assert!(w.try_find("settings-confirm-uninstall").is_some());
+    })
+    .unwrap();
+    let expected = etd_app::pro::vm::AdminGuard::capture(&store)
+        .unwrap()
+        .confirm_purge();
+    let purges: Vec<_> = h
+        .drain_commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            UserCommand::PurgeAllData { confirmation } => Some(confirmation),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(purges, vec![expected]);
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
+    })
+    .unwrap();
+    store.negotiated.as_mut().unwrap().role = Role::Viewer;
+    h.push_store(store.clone(), cx);
+    // Restoring the role in the same session must not revive an earlier confirmation.
+    store.negotiated.as_mut().unwrap().role = Role::Admin;
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.try_find("pro-purge-confirm-primary").is_none());
+        w.click("pro-purge-confirm-close", cx);
     })
     .unwrap();
     for (role, phase, banner) in [

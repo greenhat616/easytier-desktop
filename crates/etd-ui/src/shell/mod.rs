@@ -37,7 +37,7 @@ pub struct MainView {
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
     pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
     pub(crate) core_error: Option<&'static str>,
-    pub(crate) purge_guard: Option<etd_app::pro::vm::AdminGuard>,
+    pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
@@ -49,8 +49,13 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&controller.model, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&controller.model, |view, model, cx| {
+            if let Some(review) = &mut view.purge_review {
+                review.observe(model.read(cx));
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() && view.controller.model.read(cx).simple_settings {
                 view.controller.refresh_desktop(cx);
@@ -73,7 +78,7 @@ impl MainView {
             diagnosis: Default::default(),
             core_confirmation: None,
             core_error: None,
-            purge_guard: None,
+            purge_review: None,
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
@@ -312,7 +317,7 @@ impl Render for MainView {
             self.last_page = None;
             self.core_confirmation = None;
             self.core_error = None;
-            self.purge_guard = None;
+            self.purge_review = None;
             self.nav_indicator = None;
             self.narrow_detail = false;
             self.host_status_open = false;
@@ -338,7 +343,7 @@ impl Render for MainView {
             self.core_error = Some(t!("UI3-admin.session_changed"));
         }
         if !self.controller.pro_page_visible(Section::Settings, cx) {
-            self.purge_guard = None;
+            self.purge_review = None;
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;

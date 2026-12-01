@@ -1,4 +1,4 @@
-//! Administrator access rows are readable; editing is transport-gated.
+//! Service administrators review changes before sending them on the confirmed session.
 use super::harness::{FakeInstaller, FakeTray, TestHarness, connected_store};
 use etd_app::{UserCommand, pro::telemetry::LoadState};
 use etd_contract::{
@@ -8,7 +8,7 @@ use etd_contract::{
 use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
 
 #[gpui_kit::test]
-fn access_displays_real_principals_and_refuses_edits(cx: &mut TestAppContext) {
+fn access_reviews_principals_and_dispatches_only_valid_confirmed_changes(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
     let harness = TestHarness::new(cx, Box::new(tray), installer, false);
@@ -20,21 +20,26 @@ fn access_displays_real_principals_and_refuses_edits(cx: &mut TestAppContext) {
         seq: 3,
     });
     store.revision = 4;
+    let (seed, second_admin) = if cfg!(windows) {
+        (
+            Id::WindowsUserSid("S-1-5-18".into()),
+            Id::WindowsGroupSid("S-1-5-32-544".into()),
+        )
+    } else {
+        (Id::UnixUid(0), Id::UnixUid(1002))
+    };
     store.allow_list = LoadState::Loaded(GetAllowListResponse {
         revision: 4,
         entries: [
-            (
-                "Local operator",
-                Id::WindowsUserSid("S-1-5-21-22-33-44-1001".into()),
-                Role::Admin,
-            ),
+            ("Local operator", seed, Role::Admin),
             (
                 "Readers",
-                Id::WindowsGroupSid("S-1-5-32-545".into()),
+                Id::WindowsGroupSid("S-1-5-21-9-8-7-2002".into()),
                 Role::Viewer,
             ),
             ("", Id::UnixUid(1001), Role::Control),
             ("", Id::UnixGid(420), Role::Viewer),
+            ("Maintainer", second_admin, Role::Admin),
         ]
         .into_iter()
         .map(|(name, id, role)| AllowEntry {
@@ -51,9 +56,13 @@ fn access_displays_real_principals_and_refuses_edits(cx: &mut TestAppContext) {
         for (row, expected) in [
             (
                 0,
-                ["Local operator", "S-1-5-21-22-33-44-1001", "Administrator"],
+                [
+                    "Local operator",
+                    if cfg!(windows) { "S-1-5-18" } else { "UID" },
+                    "Administrator",
+                ],
             ),
-            (1, ["Readers", "S-1-5-32-545", "View only"]),
+            (1, ["Readers", "S-1-5-21-9-8-7-2002", "View only"]),
             (2, ["UID", "1001", "Control"]),
             (3, ["GID", "420", "View only"]),
         ] {
@@ -62,16 +71,110 @@ fn access_displays_real_principals_and_refuses_edits(cx: &mut TestAppContext) {
                 assert!(element.label().unwrap().contains(value));
             }
         }
-        assert_eq!(
-            w.find("access-safety-note").label(),
-            Some("Available after a safety update")
+        w.click("access-remove-0", cx);
+        assert!(
+            w.find("access-policy-reason")
+                .label()
+                .unwrap()
+                .contains("must keep administrator access")
         );
-        for id in ["access-add", "access-edit-0", "access-remove-0"] {
-            assert_eq!(w.find(id).disabled(), Some(true));
-            w.click(id, cx);
-            assert!(w.try_find("access-editor-surface").is_none());
-            assert!(w.try_find("access-confirm-surface").is_none());
-        }
+        assert!(w.try_find("access-confirm-primary").is_none());
+        w.click("access-confirm-close", cx);
+        w.click("access-add", cx);
+        w.click("access-identity", cx);
+        let identity = if cfg!(windows) {
+            "S-1-5-21-9-8-7-1001"
+        } else {
+            "1200"
+        };
+        w.input(identity, cx);
+        w.click("access-editor-primary", cx);
+        assert!(w.find("access-confirm-primary").visible());
+        w.click("access-confirm-primary", cx);
+        w.click("access-edit-1", cx);
+        w.click("access-role-1", cx);
+        w.click("access-editor-primary", cx);
+        w.click("access-confirm-primary", cx);
+        w.click("access-remove-1", cx);
+        w.click("access-confirm-close", cx);
+        w.click("access-remove-1", cx);
+        w.click("access-confirm-primary", cx);
+        w.click("access-remove-2", cx);
+    })
+    .unwrap();
+    let guard = etd_app::pro::vm::AdminGuard::capture(&store).unwrap();
+    let commands: Vec<_> = harness
+        .drain_commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            UserCommand::SetAllowList {
+                guard: actual,
+                entries,
+            } => {
+                assert_eq!(actual, guard);
+                Some(entries)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[0].len(), 6);
+    assert_eq!(commands[0].last().unwrap().role(), Role::Viewer);
+    assert_eq!(commands[1][1].role(), Role::Control);
+    assert_eq!(commands[2].len(), 4);
+    assert_eq!(
+        commands[2][1].principal.as_ref().unwrap().id,
+        Some(Id::UnixUid(1001))
+    );
+    store.connection_generation = Some(3);
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, _| {
+        assert!(w.try_find("access-confirm-primary").is_none());
+    })
+    .unwrap();
+    assert!(
+        !harness
+            .drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::SetAllowList { .. }))
+    );
+    let LoadState::Loaded(list) = &mut store.allow_list else {
+        unreachable!()
+    };
+    list.entries[1].principal = Some(OsPrincipal {
+        id: Some(Id::WindowsGroupSid("s-1-5-32-545".into())),
+    });
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("access-edit-1", cx);
+        w.click("access-role-1", cx);
+        w.click("access-editor-primary", cx);
+        assert!(
+            w.find("access-policy-reason")
+                .label()
+                .unwrap()
+                .contains("view-only")
+        );
+        assert!(w.try_find("access-confirm-primary").is_none());
+        w.click("access-confirm-close", cx);
+    })
+    .unwrap();
+    let LoadState::Loaded(list) = &mut store.allow_list else {
+        unreachable!()
+    };
+    list.entries.retain(|entry| entry.role() != Role::Admin);
+    list.entries[0].role = Role::Admin as i32;
+    harness.push_store(store.clone(), cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("access-remove-0", cx);
+        assert!(
+            w.find("access-policy-reason")
+                .label()
+                .unwrap()
+                .contains("at least one administrator")
+        );
+        assert!(w.try_find("access-confirm-primary").is_none());
+        w.click("access-confirm-close", cx);
     })
     .unwrap();
     assert!(

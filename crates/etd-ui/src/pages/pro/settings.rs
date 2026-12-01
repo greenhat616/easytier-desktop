@@ -157,6 +157,22 @@ fn purge_guard(model: &UiModel) -> Option<AdminGuard> {
     AdminGuard::capture(&model.store)
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) enum PurgeReview {
+    Ready(AdminGuard),
+    Stale,
+}
+
+impl PurgeReview {
+    pub(crate) fn observe(&mut self, model: &UiModel) {
+        if let Self::Ready(guard) = self
+            && purge_guard(model).as_ref() != Some(guard)
+        {
+            *self = Self::Stale;
+        }
+    }
+}
+
 fn confirm_purge(model: &UiModel, requested: AdminGuard) -> Option<PurgeConfirmation> {
     (purge_guard(model).as_ref() == Some(&requested)).then(|| requested.confirm_purge())
 }
@@ -181,7 +197,7 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
             if let Some(offered) = available.as_ref()
                 && purge_guard(this.controller.model.read(cx)).as_ref() == Some(offered)
             {
-                this.purge_guard = Some(offered.clone());
+                this.purge_review = Some(PurgeReview::Ready(offered.clone()));
                 cx.notify();
             }
         }),
@@ -199,11 +215,9 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         None,
         cx,
     );
-    let requested = view.purge_guard.clone();
+    let requested = view.purge_review.clone();
     let valid = enabled
-        && requested
-            .as_ref()
-            .is_some_and(|guard| purge_guard(model).as_ref() == Some(guard));
+        && matches!(&requested, Some(PurgeReview::Ready(guard)) if purge_guard(model).as_ref() == Some(guard));
     let weak = cx.entity().downgrade();
     let dialog = content_dialog(
         "pro-purge-confirm",
@@ -224,10 +238,10 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |this, cx| {
-                if requested != this.purge_guard {
+                if requested != this.purge_review {
                     return;
                 }
-                if let Some(guard) = this.purge_guard.take()
+                if let Some(PurgeReview::Ready(guard)) = this.purge_review.take()
                     && result == DialogResult::Primary
                     && super::admin::BOUND_WRITES
                     && super::admin::page_visible(&this.controller, Section::Settings, cx)

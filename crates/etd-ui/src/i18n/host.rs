@@ -100,6 +100,16 @@ fn feature(name: &str) -> &str {
     }
 }
 
+pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnostic {
+    let mut message = failure(cause);
+    if kind == OperationKind::SetAllowList
+        && matches!(&cause.0, CallError::Rejected(detail) if detail.code() == ErrorCode::InvalidSpec)
+    {
+        message.summary = t!("UI3-admin.access.invalid_list").to_owned();
+    }
+    message
+}
+
 pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let error = &failure.0;
     let summary = match error {

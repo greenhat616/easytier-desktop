@@ -149,6 +149,31 @@ fn catalogs_cover_exactly_the_keys_used_and_preserve_parameters() {
 }
 
 #[test]
+fn admin_refusals_distinguish_list_policy_from_changed_session() {
+    use etd_app::{Failure, OperationKind};
+    use etd_client::CallError;
+    let detail = etd_contract::ErrorDetail {
+        code: etd_contract::ErrorCode::InvalidSpec as i32,
+        message: "service policy rejected the proposed roles".into(),
+        ..Default::default()
+    };
+    let cause = Failure(CallError::Rejected(detail.clone()));
+    let list = host::operation_failure(OperationKind::SetAllowList, &cause);
+    assert_eq!(list.summary, label("UI3-admin.access.invalid_list"));
+    assert_eq!(list.details, Some(detail.message));
+    assert_eq!(
+        host::operation_failure(OperationKind::Apply, &cause),
+        host::failure(&cause)
+    );
+    for kind in [OperationKind::SetAllowList, OperationKind::PurgeAllData] {
+        assert_eq!(
+            host::operation_failure(kind, &Failure(CallError::SessionChanged)).summary,
+            label("error.session_changed")
+        );
+    }
+}
+
+#[test]
 fn host_rejections_keep_the_originating_reason_and_feature_labels() {
     let failure = etd_app::Failure(etd_client::CallError::Rejected(etd_contract::ErrorDetail {
         code: etd_contract::ErrorCode::FeatureRejected as i32,

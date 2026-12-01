@@ -1044,7 +1044,7 @@ fn render_operation_row(
         OperationStatus::Failed(failure) => (failure, false),
         _ => return None,
     };
-    let diagnostic = crate::i18n::host::failure(failure);
+    let diagnostic = crate::i18n::host::operation_failure(op.kind, failure);
     let kind = crate::i18n::host::operation(op.kind);
     let label = if can_retry {
         t!(

@@ -160,8 +160,9 @@ A change in the connection, revision or selected kernel invalidates the confirma
 Service administrators can inspect the access list. Professional Settings includes
 service details, host logs, service removal, start at login and the existing Simple
 mode member notification preference. It also shows how closing the window behaves
-with the current tray. Viewers can change the local theme and language. Access-list changes and clearing
-all data are disabled pending the session-bound transport update.
+with the current tray. Viewers can change the local theme and language. Changes to the service access list and clearing all data require confirmation on
+the same host session. The access review protects seeded administrators, requires
+at least one administrator and limits all-users groups to view-only access.
 
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network

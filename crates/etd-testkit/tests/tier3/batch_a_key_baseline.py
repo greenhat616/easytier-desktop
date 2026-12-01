@@ -1,10 +1,13 @@
 """A key-free control for the hosted local-peer fixture; no native log output."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
-import socket
+import os
+from pathlib import Path
 import tempfile
+import tomllib
 import uuid
 
 import psutil
@@ -42,12 +45,103 @@ def peer_sockets(process, port):
             sum(conn.status == psutil.CONN_ESTABLISHED for conn in matching))
 
 
+def host_socket_count(service, port):
+    # Only the exact installed test kernel image, never arbitrary hosts.
+    try:
+        matching = [p for p in psutil.process_iter(["exe"])
+                    if p.info["exe"] and Path(p.info["exe"]) == service.core]
+        if len(matching) != 1:
+            return None
+        sockets = matching[0].net_connections(kind="tcp")
+        return sum(bool(conn.raddr) and conn.raddr.ip == "127.0.0.1"
+                   and conn.raddr.port == port for conn in sockets)
+    except (psutil.Error, OSError, NotImplementedError):
+        return None
+
+
+def sandbox_summary(observation):
+    if os.name == "nt":
+        return
+    fields = ("PrivateNetwork", "IPAddressDeny", "RestrictAddressFamilies")
+    result = command("systemctl", "show", "easytier-desk-host.service",
+                     *[f"--property={field}" for field in fields], check=False)
+    if result.returncode:
+        return
+    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if not all(field in values for field in fields):
+        return
+    observation["linux_private_network_off"] = values["PrivateNetwork"] == "no"
+    observation["linux_ip_deny_empty"] = not values["IPAddressDeny"].strip()
+    families = values["RestrictAddressFamilies"].split()
+    observation["linux_ipv4_family_allowed"] = (
+        not families or ("AF_INET" in families and not families[0].startswith("~")))
+    # These are the requested settings, not a packet-path permit verdict.
+    observation["linux_sandbox_unrestricted_for_checks"] = all(
+        observation[name] for name in ("linux_private_network_off", "linux_ip_deny_empty",
+                                       "linux_ipv4_family_allowed"))
+
+
+def own_policy_summary(service, port, observation):
+    # Only read product ownership records and their own native readback.
+    # Never modify an OS policy or assume a global permit from these checks.
+    records = [r for r in service.effects() if r["state"] == "applied"]
+    fences = [r["key"] for r in records if r["key"].get("type") == "fence"]
+    if not fences:
+        return
+    observation["own_fence_declared_port_excludes_fixture"] = all(
+        int(key["port"]) != port for key in fences)
+    live = service.inventory()
+    if os.name == "nt":
+        observation["own_fence_native_readback_matches"] = all(
+            sum(kind == "firewall" and name.startswith("wfp/")
+                and value[0] == f"etd-fence:{key['rule']}:{key['port']}"
+                for (kind, name), value in live.rows.items()) == 4
+            for key in fences)
+        program_keys = [r["key"] for r in records if r["kind"] == "win.program_firewall_rule"]
+        if program_keys:
+            known = [[value for (kind, name), value in live.rows.items()
+                      if kind == "firewall" and name.startswith("policy/")
+                      and value[:2] == [key["name"], key["group"]]]
+                     for key in program_keys]
+            observation["own_program_rules_allow"] = all(
+                len(values) == 1 and values[0][3] == "Allow" and values[0][4] == "True"
+                for values in known)
+    else:
+        def scoped(key):
+            entries = live.rows.get(("firewall", "inet/" + key["container"]), [])
+            rows = [json.loads(entry) for entry in entries]
+            rules = [row["rule"] for row in rows if "rule" in row]
+            chains = [row["chain"] for row in rows if "chain" in row]
+            if len(rules) != 2 or len(chains) != 1 or chains[0].get("policy") != "accept":
+                return False
+            for rule in rules:
+                ports = [match.get("right") for expr in rule.get("expr", [])
+                         if (match := expr.get("match")) and match.get("op") == "=="
+                         and match.get("left", {}).get("payload", {}).get("field") == "dport"]
+                if ports != [int(key["port"])]:
+                    return False
+            return True
+        observation["own_fence_native_readback_matches"] = all(scoped(key) for key in fences)
+
+
+def rendered_summary(service, instance, view, configuration, dial, observation):
+    path = service.runtime / instance / str(view["epoch"]) / "config.toml"
+    with path.open("rb") as stream:
+        rendered = tomllib.load(stream)
+    intended = hashlib.sha256(dial.encode()).digest()
+    actual = [hashlib.sha256(item.get("uri", "").encode()).digest()
+              for item in rendered.get("peer", [])]
+    observation["host_rendered_dial_match"] = actual == [intended]
+    observation["host_rendered_plain_identity_match"] = (
+        rendered.get("network_identity") == {"network_name": configuration["network_name"]})
+
+
 def run():
     require_runner()
     configuration = spec()
     port = local_port()
     dial = f"tcp://127.0.0.1:{port}"
-    configuration.update(network_name=f"baseline-{uuid.uuid4()}", network_secret="",
+    configuration.update(network_name=f"baseline-{uuid.uuid4()}",
                          peers=[dial], stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
     instance, request = str(uuid.uuid4()), str(uuid.uuid4())
     service = Service()
@@ -57,7 +151,13 @@ def run():
                    "fixture_established_connections": None,
                    "fixture_peak_established_connections": None,
                    "kernel_reported_listener_match": None,
-                   "peer_connect_error_count": None}
+                   "peer_connect_error_count": None,
+                   "host_rendered_dial_match": None, "host_rendered_plain_identity_match": None,
+                   "host_dial_sockets": None, "host_peak_dial_sockets": None,
+                   "linux_private_network_off": None, "linux_ip_deny_empty": None,
+                   "linux_ipv4_family_allowed": None, "linux_sandbox_unrestricted_for_checks": None,
+                   "own_fence_declared_port_excludes_fixture": None,
+                   "own_fence_native_readback_matches": None, "own_program_rules_allow": None}
     phase = "install"
     capture = io.StringIO()
     debug_results = []
@@ -66,19 +166,20 @@ def run():
         with redirect_stdout(capture), redirect_stderr(capture):
             with service.installed():
                 phase = "plain-peer-start"
-                with peer(configuration, None, "", [], port, (), debug_results) as process:
+                with peer(configuration, None, None, [], port, (), debug_results) as process:
                     def listening():
                         assert process.poll() is None, "fixture exited"
-                        try:
-                            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                                return True
-                        except OSError:
-                            return False
+                        listener, _ = peer_sockets(process, port)
+                        return listener is True
                     eventually("private loopback listener", listening, bool)
                     phase = "plain-host-start"
                     revision = str(service.ctl("status")["revision"])
                     service.apply(configuration, instance, request, revision)
-                    service.ready(instance)
+                    view = service.ready(instance)
+                    phase = "rendered-config"
+                    rendered_summary(service, instance, view, configuration, dial, observation)
+                    assert observation["host_rendered_dial_match"], "rendered dial differs"
+                    assert observation["host_rendered_plain_identity_match"], "rendered identity differs"
                     phase = "nodes-observation"
                     def observe():
                         assert process.poll() is None, "fixture exited"
@@ -90,11 +191,28 @@ def run():
                         if established is not None:
                             peak = observation["fixture_peak_established_connections"]
                             observation["fixture_peak_established_connections"] = max(peak or 0, established)
+                        dial_sockets = host_socket_count(service, port)
+                        observation["host_dial_sockets"] = dial_sockets
+                        if dial_sockets is not None:
+                            peak = observation["host_peak_dial_sockets"]
+                            observation["host_peak_dial_sockets"] = max(peak or 0, dial_sockets)
                         result = query_nodes(instance, request)
                         if result is not None:
                             observation.update(result)
                         return result is not None and result["peer_seen"]
-                    eventually("plain expected local peer", observe, bool)
+                    try:
+                        eventually("plain expected local peer", observe, bool)
+                    finally:
+                        # Finish read-only diagnostics on the same generation
+                        # even if the positive admission assertion times out.
+                        try:
+                            sandbox_summary(observation)
+                        except Exception:
+                            pass
+                        try:
+                            own_policy_summary(service, port, observation)
+                        except Exception:
+                            pass
                     phase = "normal-stop"
                     service.ctl("stop", instance)
                     eventually("stopped instance", lambda: service.view(instance),

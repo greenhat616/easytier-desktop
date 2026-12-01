@@ -388,7 +388,7 @@ impl SimpleVm {
                         vm.banner = Some(SimpleBanner::Stopping);
                     }
                 }
-                OperationStatus::Accepted(_) => {}
+                OperationStatus::Accepted(_) | OperationStatus::ReportChanged => {}
             }
         }
         vm

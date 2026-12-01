@@ -379,6 +379,8 @@ pub enum OperationStatus {
     /// The host durably accepted it; progress arrives as events.
     Accepted(Receipt),
     Failed(Failure),
+    /// The cleanup confirmation expired before the host accepted the decisions.
+    ReportChanged,
     /// The reply was lost and the outcome is still unknown. Retrying resends
     /// the identical request, so it cannot take effect twice.
     Unconfirmed(Failure),
@@ -386,7 +388,10 @@ pub enum OperationStatus {
 
 impl OperationStatus {
     pub fn is_finished(&self) -> bool {
-        matches!(self, Self::Accepted(_) | Self::Failed(_))
+        matches!(
+            self,
+            Self::Accepted(_) | Self::Failed(_) | Self::ReportChanged
+        )
     }
 }
 
@@ -451,6 +456,8 @@ pub struct StateStore {
     pub default_core_version: String,
     pub instances: BTreeMap<InstanceId, InstanceEntry>,
     pub reclaim: ReclaimReport,
+    /// Advances on each distinct authoritative report, including a return to earlier contents.
+    pub reclaim_generation: u64,
     pub notices: VecDeque<NoticeEntry>,
     /// Complete notice history for the current host session, separate from
     /// the short banner queue. Shared by snapshots; never persisted.
@@ -479,6 +486,13 @@ pub struct StateStore {
 }
 
 impl StateStore {
+    pub(crate) fn set_reclaim_report(&mut self, report: ReclaimReport) {
+        if self.reclaim != report {
+            self.reclaim_generation += 1;
+            self.reclaim = report;
+        }
+    }
+
     /// "Host reconnecting" banner.
     pub fn is_reconnecting(&self) -> bool {
         matches!(self.link, HostLink::Reconnecting { .. })

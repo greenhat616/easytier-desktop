@@ -33,6 +33,36 @@ fn extended_rows_require_an_exact_verified_profile() {
     );
 }
 
+#[test]
+fn static_ipv6_plans_only_for_system_release() {
+    use etd_contract::{capability, v1::StringList};
+    let mut spec = basic();
+    spec.ipv6_cidr = Some("2001:db8:6:f::41/64".into());
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+        let mut launch = ctx(spec.clone());
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        let plan = plan_for(&launch, platform).expect("verified System release");
+        assert_eq!(
+            class_of(&plan, capability::CONFIG_IPV6_CIDR),
+            FeatureClass::Supported
+        );
+        launch.inputs.spec.manual_routes = Some(StringList::default());
+        assert!(
+            matches!(plan_for(&launch, platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_MANUAL_ROUTES)
+        );
+        launch.inputs.spec.manual_routes = None;
+        launch.inputs.privilege = Privilege::User;
+        launch.inputs.guard = ManagementGuard::Unguarded;
+        assert!(
+            matches!(plan_for(&launch, platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
+        );
+        assert!(
+            matches!(plan_for(&ctx(spec.clone()), platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
+        );
+    }
+}
+
 fn class_of(plan: &etd_core_api::LaunchPlan, feature: &str) -> FeatureClass {
     plan.features
         .iter()

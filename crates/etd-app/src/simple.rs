@@ -1,5 +1,6 @@
 //! Simple-mode projection, network preset and interoperable room invitations.
 //! The host owns the complete configuration and its write-only secret.
+pub mod diagnose;
 pub mod room;
 pub mod tray_model;
 pub mod vm;

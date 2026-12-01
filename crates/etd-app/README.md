@@ -23,8 +23,9 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `simple::{SimpleView, RoomShare}` | Simple-mode spec projection and merge, room preset and invitation codecs. |
 | `simple::room::{RoomDraft, InviteLink, remember_connected_room}` | Generate or import a room, prepare a temporary invite and remember successful joins without credentials. |
 | `simple::vm::{SimpleVm, pick_simple_instance, simple_host_mode, quit_disconnect}` | Simple room state, actions, selection and exit policy. |
+| `simple::diagnose::{diagnose, DiagnosisReport}` | Read-only ordered connection diagnosis from one verified snapshot; stops at the first blocker and never probes. |
 | `simple::tray_model::SimpleTrayModel` | Selected room status/IP, aggregate indicator and localized menu fields. |
-| `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision. |
+| `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision; the bridge forwards its observed connection to the client for transport-pinned administrative sends. |
 | `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
 | `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |

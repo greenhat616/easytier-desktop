@@ -55,7 +55,8 @@ pub fn plan_launch(ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
 pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, CoreError> {
     let inputs = &ctx.inputs;
     let profile = resolve_profile(ctx)?;
-    let mut features = classify::configuration(&inputs.spec, profile);
+    let mut features =
+        classify::configuration_for_privilege(&inputs.spec, profile, inputs.privilege);
     classify::enforce(&features)?;
     check_guard(
         inputs.privilege,

@@ -34,11 +34,13 @@ pub struct MainView {
     pub controller: UiController,
     pub editor: NetworkEditorState,
     pub(crate) simple_form: simple::lobby::RoomForm,
+    pub(crate) diagnosis: simple::diagnose::DiagnosisState,
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
     last_page: Option<(Section, Option<InstanceId>)>,
     page_generation: usize,
+    pub(crate) last_detail_tab: crate::model::DetailTab,
     nav_indicator: Option<navigation::Indicator>,
 }
 
@@ -65,11 +67,13 @@ impl MainView {
             controller,
             editor,
             simple_form: simple::lobby::RoomForm::new(window, cx),
+            diagnosis: Default::default(),
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
             last_page: None,
             page_generation: 0,
+            last_detail_tab: Default::default(),
             nav_indicator: None,
         }
     }
@@ -212,7 +216,7 @@ impl MainView {
 }
 
 #[inline(never)]
-fn section_body(view: &MainView, section: Section, cx: &mut Context<MainView>) -> AnyElement {
+fn section_body(view: &mut MainView, section: Section, cx: &mut Context<MainView>) -> AnyElement {
     match section {
         Section::Instances => pro::network::render(view, cx),
         Section::Reclaim => reclaim::render_reclaim_view(view, cx),

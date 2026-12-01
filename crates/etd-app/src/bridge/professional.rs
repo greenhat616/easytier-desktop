@@ -183,7 +183,11 @@ impl Actor {
     }
 
     pub(super) fn enqueue_admin(&mut self, intent: Intent) {
-        let failure = intent.admin_failure(&self.store).or_else(|| self.current_connection().is_none().then(|| unavailable("the host reconnected since confirmation; review the current state and confirm again")));
+        let failure = intent.admin_failure(&self.store).or_else(|| {
+            self.current_connection()
+                .is_none()
+                .then_some(CallError::SessionChanged)
+        });
         if let Some(error) = failure {
             let (kind, instance) = intent.describe();
             self.store.put_operation(Operation {

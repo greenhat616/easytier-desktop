@@ -296,11 +296,21 @@ impl UiController {
     }
 
     pub(crate) fn try_send_command(&self, command: UserCommand) -> bool {
-        if let Err(error) = self.bridge.commands.try_send(command) {
+        self.queue_command(command).is_ok()
+    }
+
+    pub(crate) fn queue_command(
+        &self,
+        command: UserCommand,
+    ) -> Result<(), async_channel::TrySendError<()>> {
+        self.bridge.commands.try_send(command).map_err(|error| {
             tracing::warn!(%error, "failed to send command to background runtime");
-            return false;
-        }
-        true
+            if error.is_full() {
+                async_channel::TrySendError::Full(())
+            } else {
+                async_channel::TrySendError::Closed(())
+            }
+        })
     }
 
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.

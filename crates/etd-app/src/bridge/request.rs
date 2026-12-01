@@ -3,12 +3,13 @@ use super::{ApplyDraft, BridgeConfig, clearable_peer};
 use crate::{
     OperationKind, SecretInput, StateStore,
     pro::{
+        reclaim::ReclaimGuard,
         telemetry::LoadState,
         vm::{AdminGuard, PurgeConfirmation},
     },
     simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
 };
-use etd_client::{CallError, ConnectionState, HostClient};
+use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{
     AllowEntry, ApplyRequest, MutationHeader, PurgeAllDataRequest, RemoveInstanceRequest,
     ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
@@ -43,7 +44,7 @@ pub(super) enum Intent {
     RetireSimpleRoom(RetireSimpleRoom),
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
-    Resolve(Vec<CandidateDecision>),
+    Resolve(Vec<CandidateDecision>, ReclaimGuard),
     SelectCore(String, AdminGuard),
     SetAllowList(Vec<AllowEntry>, AdminGuard),
     PurgeAllData(PurgeConfirmation),
@@ -88,7 +89,7 @@ impl Intent {
             Self::RetireSimpleRoom(plan) => (OperationKind::Remove, Some(plan.previous().clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
-            Self::Resolve(_) => (OperationKind::ResolveCandidates, None),
+            Self::Resolve(..) => (OperationKind::ResolveCandidates, None),
             Self::SelectCore(..) => (OperationKind::SelectCore, None),
             Self::SetAllowList(..) => (OperationKind::SetAllowList, None),
             Self::PurgeAllData(_) => (OperationKind::PurgeAllData, None),
@@ -103,6 +104,7 @@ impl Intent {
         // The confirmation covers this revision, never a newer one obtained
         // while another mutation was in flight.
         let expected_revision = match &self {
+            Self::Resolve(_, guard) => guard.host.revision,
             Self::SelectCore(_, guard) | Self::SetAllowList(_, guard) => guard.revision,
             Self::PurgeAllData(confirmation) => confirmation.0.revision,
             _ => expected_revision,
@@ -165,8 +167,8 @@ impl Intent {
                 header,
                 instance_id: id.0,
             }),
-            Self::Resolve(decisions) => {
-                Request::Resolve(ResolveCandidatesRequest { header, decisions })
+            Self::Resolve(decisions, guard) => {
+                Request::Resolve(ResolveCandidatesRequest { header, decisions }, guard.host)
             }
             Self::SelectCore(version, guard) => {
                 Request::SelectCore(SelectCoreRequest { header, version }, guard)
@@ -190,6 +192,56 @@ mod tests {
     use super::*;
     use crate::simple::SimpleView;
     use etd_contract::{NetworkSpec, v1::StringList};
+
+    #[tokio::test]
+    async fn resolve_send_retains_the_observed_connection_until_the_rpc() {
+        use crate::pro::reclaim::ReclaimGuard;
+        use etd_contract::v1::{Candidate, CandidateAction};
+        use etd_testkit::fakes::host::{FakeHostClient, HostCall};
+
+        let host = FakeHostClient::new(HostMode::Service);
+        let mut negotiated = host.negotiated().unwrap();
+        negotiated.role = Role::Admin;
+        host.set_connection(ConnectionState::Connected(Box::new(negotiated)));
+        let observed = host.connection();
+        let mut store = StateStore::default();
+        crate::reducer::apply_connection(&mut store, observed.borrow().clone());
+        store.connection_generation = Some(1);
+        let mut snapshot = host.snapshot().await.unwrap();
+        snapshot.reclaim = Some(etd_contract::ReclaimReport {
+            candidates: vec![Candidate {
+                candidate_id: "candidate".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        crate::reducer::apply_snapshot(&mut store, snapshot);
+        let guard = ReclaimGuard::capture(&store).unwrap();
+        let decisions = vec![CandidateDecision {
+            candidate_id: "candidate".into(),
+            action: CandidateAction::Keep as i32,
+        }];
+        assert!(guard.permits(&store, &decisions));
+        let request = Intent::Resolve(decisions, guard)
+            .into_request(&RequestId("confirmed-cleanup".into()), store.revision);
+        let receipt = request.send(&host, &observed).await.unwrap();
+        assert_eq!(receipt.revision, store.revision + 1);
+        assert!(matches!(
+            host.mutations().as_slice(),
+            [HostCall::ResolveCandidates(_)]
+        ));
+
+        // The dispatch guard already ran; even a same-host reconnect must
+        // be refused at the final send boundary, before the legacy RPC.
+        host.reconnecting(1);
+        host.reconnected();
+        assert!(matches!(
+            request.send(&host, &observed).await,
+            Err(CallError::SessionChanged)
+        ));
+        assert_eq!(host.mutations().len(), 1);
+        assert_eq!(host.committed_count(), 1);
+    }
 
     #[test]
     fn simple_apply_declares_only_carried_through_rows() {
@@ -237,7 +289,7 @@ pub(super) enum Request {
     Remove(RemoveInstanceRequest),
     RetryStart(RetryStartRequest),
     RetryReclaim(RetryReclaimRequest),
-    Resolve(ResolveCandidatesRequest),
+    Resolve(ResolveCandidatesRequest, AdminGuard),
     SelectCore(SelectCoreRequest, AdminGuard),
     SetAllowList(SetAllowListRequest, AdminGuard),
     PurgeAllData(PurgeAllDataRequest, AdminGuard),
@@ -246,6 +298,7 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn admin_guard(&self) -> Option<(&AdminGuard, &'static str)> {
         match self {
+            Self::Resolve(_, guard) => Some((guard, capability::RECLAIM_CANDIDATES)),
             Self::SelectCore(_, guard) => Some((guard, capability::ADMIN_CORES)),
             Self::SetAllowList(_, guard) => Some((guard, capability::ADMIN_ALLOW_LIST)),
             Self::PurgeAllData(_, guard) => Some((guard, capability::ADMIN_PURGE)),
@@ -260,10 +313,11 @@ impl Request {
         })
     }
 
-    async fn send(&self, client: &dyn HostClient) -> Result<Receipt, CallError> {
-        if !self.same_admin_host(client) {
-            return Err(unavailable("the confirmed administrative host changed"));
-        }
+    async fn send(
+        &self,
+        client: &dyn HostClient,
+        expected: &watch::Receiver<ConnectionState>,
+    ) -> Result<Receipt, CallError> {
         match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
             Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
@@ -272,10 +326,29 @@ impl Request {
             Self::Remove(request) => client.remove_instance(request).await,
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,
-            Self::Resolve(request) => client.resolve_candidates(request).await,
-            Self::SelectCore(request, _) => client.select_core(request).await,
-            Self::SetAllowList(request, _) => client.set_allow_list(request).await,
-            Self::PurgeAllData(request, _) => client.purge_all_data(request).await,
+            Self::Resolve(request, _) => {
+                client
+                    .confirmed_mutation(
+                        expected.clone(),
+                        ConfirmedMutation::ResolveCandidates(request),
+                    )
+                    .await
+            }
+            Self::SelectCore(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::SelectCore(request))
+                    .await
+            }
+            Self::SetAllowList(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::SetAllowList(request))
+                    .await
+            }
+            Self::PurgeAllData(request, _) => {
+                client
+                    .confirmed_mutation(expected.clone(), ConfirmedMutation::PurgeAllData(request))
+                    .await
+            }
         }
     }
 }
@@ -292,6 +365,7 @@ pub(super) struct Job {
 }
 
 pub(super) enum Outcome {
+    ReportChanged,
     Accepted(Receipt),
     Rejected(CallError),
     /// The reply is missing and the lookups did not settle it.
@@ -335,16 +409,20 @@ pub(super) async fn execute(
     if !request.same_admin_host(client)
         || (request.admin_guard().is_some() && connection.has_changed().unwrap_or(true))
     {
-        let failure = unavailable("the confirmed administrative host changed");
+        if matches!(request, Request::Resolve(..)) {
+            return Outcome::ReportChanged;
+        }
+        let failure = CallError::SessionChanged;
         return if resending {
             Outcome::Unconfirmed(failure)
         } else {
             Outcome::Rejected(failure)
         };
     }
-    let mut last = match limited(config.call_timeout, request.send(client)).await {
+    let mut last = match limited(config.call_timeout, request.send(client, &connection)).await {
         Ok(receipt) => return Outcome::Accepted(receipt),
         Err(error) if outcome_unknown(&error) => error,
+        Err(error @ CallError::SessionChanged) if resending => return Outcome::Unconfirmed(error),
         Err(error) => return Outcome::Rejected(error),
     };
     let mut delay = config.retry_min;
@@ -363,14 +441,19 @@ pub(super) async fn execute(
             // An old confirmation is not permission for a new connection.
             // Only recover its receipt; a fresh confirmation is required to
             // initiate a new request if there is no receipt.
+            Ok(None) if matches!(request, Request::Resolve(..)) => {
+                return Outcome::Unconfirmed(last);
+            }
             Ok(None)
                 if request.admin_guard().is_some() && connection.has_changed().unwrap_or(true) =>
             {
                 return Outcome::Unconfirmed(last);
             }
-            Ok(None) => match limited(config.call_timeout, request.send(client)).await {
+            Ok(None) => match limited(config.call_timeout, request.send(client, &connection)).await
+            {
                 Ok(receipt) => return Outcome::Accepted(receipt),
                 Err(error) if outcome_unknown(&error) => last = error,
+                Err(CallError::SessionChanged) => return Outcome::Unconfirmed(last),
                 // The first send may still commit between the lookup and this
                 // answer; a conflict is then about our own change.
                 Err(error) => {

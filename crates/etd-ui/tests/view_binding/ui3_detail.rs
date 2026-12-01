@@ -149,7 +149,7 @@ fn nodes_routes_traffic_pages_hide_when_capability_absent(cx: &mut TestAppContex
     harness.push_store(store.clone(), cx);
 
     cx.update_window(harness.window, |_, window, _cx| {
-        assert!(window.try_find("tab-overview").is_some());
+        assert_eq!(window.find("tab-overview").selected(), Some(true));
         assert!(window.try_find("tab-nodes").is_some());
         assert!(window.try_find("tab-routes").is_none());
         assert!(window.try_find("tab-traffic").is_none());
@@ -214,7 +214,11 @@ fn nodes_routes_traffic_pages_hide_when_capability_absent(cx: &mut TestAppContex
                 .contains("peer-seven")
         );
 
-        window.click("tab-routes", cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("tab-routes").focused(), Some(true));
+        assert_eq!(window.find("tab-routes").selected(), Some(true));
+        assert_eq!(window.find("tab-nodes").selected(), Some(false));
         assert!(
             window
                 .find("route-row-8")
@@ -276,6 +280,55 @@ fn nodes_routes_traffic_pages_hide_when_capability_absent(cx: &mut TestAppContex
                 .unwrap()
                 .contains("deny-all")
         );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn selecting_a_network_flies_its_name_and_tabs_slide_in_reading_order(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::QUERY_NODES]);
+    for id in ["a", "b"] {
+        let entry = make_entry(
+            id,
+            id,
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            false,
+        );
+        store.instances.insert(entry.id.clone(), entry);
+    }
+    harness.push_store(store, cx);
+    cx.update_window(harness.window, |_, w, cx| {
+        cx.set_reduce_motion(false);
+        w.render_frame(cx);
+        w.click("btn-select-instance-b", cx);
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(w.find("connected-flight").visible());
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("connected-flight").is_none());
+        let origin = w.find("detail-scroll-0").bounds().left();
+        w.click("tab-nodes", cx);
+        w.render_frame(cx);
+        assert!(w.find("detail-scroll-1").bounds().left() > origin);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let origin = w.find("detail-scroll-1").bounds().left();
+        w.click("tab-overview", cx);
+        w.render_frame(cx);
+        assert!(w.find("detail-scroll-0").bounds().left() < origin);
     })
     .unwrap();
 }

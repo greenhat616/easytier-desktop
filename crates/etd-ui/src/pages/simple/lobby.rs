@@ -1,7 +1,7 @@
 //! The single-room lobby. The app view model owns state and allowed actions,
 //! while this view owns editing, disclosure and translations.
 #[path = "banner.rs"]
-mod banner;
+pub(super) mod banner;
 #[path = "form.rs"]
 mod form;
 

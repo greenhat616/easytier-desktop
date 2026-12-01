@@ -3,6 +3,7 @@ use super::MainView;
 use crate::{
     i18n::t,
     kit::{
+        connected::{self, ConnectedConfig},
         feedback::{Status, fluent_tooltip},
         navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
         ui::{BtnStyle, action_button, keyboard_focus, theme_menu},
@@ -56,9 +57,13 @@ fn network_item(
     network: NetworkRow,
     selected: bool,
     compact: bool,
+    narrow: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let name = &network.name;
+    let source = !compact && (!selected || narrow);
+    let title_key = crate::pages::pro::network::title_key(&network.id);
+    let origin = title_key.clone();
     let state = if network.saved_only {
         t!("UI3-shell.local_only")
     } else if network.dot == StatusDot::Stale {
@@ -108,6 +113,9 @@ fn network_item(
         .tooltip(fluent_tooltip(tip))
         .on_click(move |_, _, cx| {
             let _ = entity.update(cx, |view, cx| {
+                if source {
+                    connected::prepare(origin.clone(), ConnectedConfig::Direct, cx);
+                }
                 view.narrow_detail = true;
                 view.controller
                     .select_instance(Some(network.id.clone()), cx);
@@ -123,14 +131,19 @@ fn network_item(
     if compact {
         button = button.justify_center();
     } else {
-        button = button.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .child(network.name),
-        );
+        let name = SharedString::from(network.name);
+        let label = if source {
+            connected::connected(title_key, move |_, _| {
+                div()
+                    .truncate()
+                    .text_sm()
+                    .child(name.clone())
+                    .into_any_element()
+            })
+        } else {
+            div().truncate().text_sm().child(name).into_any_element()
+        };
+        button = button.child(div().flex_1().min_w_0().h(px(20.)).child(label));
         if network.simple {
             button = button.child(
                 div()
@@ -236,6 +249,7 @@ pub(super) fn pane(
             row,
             selected_index == Some(index),
             compact,
+            narrow,
             cx,
         ));
     }

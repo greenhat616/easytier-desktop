@@ -4,7 +4,8 @@ use etd_contract::{
     VERSION_MAJOR, VERSION_METADATA_KEY, VERSION_MINOR,
     v1::{
         ApplyRequest, ClientKind, Desired, GetReceiptRequest, Hello, HostMode, MutationHeader,
-        NetworkFlags, NetworkSpec, StreamLogsRequest, network_spec::Ipv4,
+        NetworkFlags, NetworkSpec, QueryKind, QueryRequest, StreamLogsRequest, network_spec::Ipv4,
+        query_response,
     },
     version_metadata_value,
 };
@@ -132,6 +133,24 @@ async fn peer() -> anyhow::Result<()> {
                 .await?
                 .into_inner()
                 .receipt
+        }
+        "proof_self_ipv6" => {
+            let result = client
+                .query(request(QueryRequest {
+                    instance_id: instance.clone(),
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            let Some(query_response::Result::Nodes(nodes)) = result.result else {
+                anyhow::bail!("expected node query response");
+            };
+            let own: Vec<_> = nodes.nodes.iter().filter(|node| node.is_self).collect();
+            let [node] = own.as_slice() else {
+                anyhow::bail!("expected one self node");
+            };
+            fs::write(reply, serde_json::to_vec(&node.ipv6_cidr)?)?;
+            return Ok(());
         }
         "logs" => {
             let mut lines = client

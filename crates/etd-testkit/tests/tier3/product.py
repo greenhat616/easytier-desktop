@@ -113,10 +113,11 @@ def inventory_case():
             print(f"{kind}: {count} native entries, {sum(key[0] == kind for key in keys)} stable fixtures")
 
 
-def recovery_fixtures(service, instance, stack):
+def recovery_fixtures(service, instance, stack, native_keys=None):
     other_runtime = stack.enter_context(foreign_runtime(service, instance))
     natives = {"linux": foreign_linux, "darwin": foreign.macos, "win32": foreign.windows}
-    keys = stack.enter_context(natives[sys.platform]())
+    keys = (stack.enter_context(natives[sys.platform]()) if native_keys is None
+            else set(native_keys))
     foreign_image, process_key = stack.enter_context(foreign.idle_process())
     keys.add(process_key)
     def inventory():
@@ -128,18 +129,27 @@ def recovery_fixtures(service, instance, stack):
     return inventory, keys
 
 
-def recovery(with_fixtures=True):
+def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
+             replacement=None, verify_replacement=None):
     service = Service()
     instance = str(uuid.uuid4())
     request = str(uuid.uuid4())
-    with service.installed(fixture_tunnel=with_fixtures and os.name == "nt"), ExitStack() as stack:
-        inventory, keys = (recovery_fixtures(service, instance, stack) if with_fixtures
+    with ExitStack() as lifetime:
+        # PF can retain an empty namespace when a fixture closes. Keep the
+        # independent foreign anchor alive across the complete product
+        # install/uninstall comparison; never exempt its native state.
+        native_keys = (lifetime.enter_context(foreign.macos())
+                       if with_fixtures and configuration is not None and sys.platform == "darwin"
+                       else None)
+        lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt"))
+        stack = lifetime.enter_context(ExitStack())
+        inventory, keys = (recovery_fixtures(service, instance, stack, native_keys) if with_fixtures
                            else (service.inventory, set()))
         baseline = inventory()
         service.settle_workers(baseline, baseline)
         differences = []
         generation_processes = set()
-        def verify_generation(snapshot, view):
+        def verify_generation(snapshot, view, verify=verify_configuration):
             end = time.monotonic() + 240
             while True:
                 cores = [(int(k[1]), value[1]) for k, value in snapshot.rows.items()
@@ -152,8 +162,8 @@ def recovery(with_fixtures=True):
                 service.workers_seen.update(workers)
                 worker_keys = {("process", str(pid)) for pid, _ in workers}
                 try:
-                    check_generation(baseline, snapshot, service.effects(), instance, view, service.adapter_indices,
-                                     worker_keys)
+                    verified = check_generation(baseline, snapshot, service.effects(), instance, view,
+                                                service.adapter_indices, worker_keys)
                 except FirewallReadbackPending:
                     # A shared Applied record can still carry the preceding
                     # epoch's rule ID while the fresh native policy is visible.
@@ -167,12 +177,19 @@ def recovery(with_fixtures=True):
                     message = f"epoch {view['epoch']}: {err}"
                     print(message, flush=True)
                     differences.append(message)
+                    return snapshot
+                if verify is not None:
+                    [name] = [key for kind, key in verified if kind == "interface"]
+                    verify(service, instance, {**view, "interface_name": name}, snapshot)
                 return snapshot
         keys.update(key for key in baseline.rows if key[0] == "runtime")
         revision = str(service.ctl("status")["revision"])
         desktop = Desktop(instance, request, revision, stack.enter_context(tempfile.TemporaryDirectory()))
-        with desktop.connected("apply"):
-            receipt = eventually("durable commit", lambda: service.receipt(request), bool)
+        if configuration is None:
+            with desktop.connected("apply"):
+                receipt = eventually("durable commit", lambda: service.receipt(request), bool)
+        else:
+            receipt = service.apply(configuration, instance, request, revision)
         # Abrupt desktop exit after the durable request does not cancel launch.
         first = service.ready(instance)
         print(f"installed kernel ready: {first['state']} epoch={first['epoch']}", flush=True)
@@ -181,10 +198,11 @@ def recovery(with_fixtures=True):
         assert_foreign(baseline, after, keys)
         crash_targets = ()
         if with_fixtures:
-            with desktop.connected("hold"):
-                assert desktop.read("logs") > 0
-            time.sleep(31)
-            assert service.ready(instance)["epoch"] == first["epoch"], "client exit restarted service core"
+            if configuration is None:
+                with desktop.connected("hold"):
+                    assert desktop.read("logs") > 0
+                time.sleep(31)
+                assert service.ready(instance)["epoch"] == first["epoch"], "client exit restarted service core"
             crash_targets = (service.core, service.host)
         for image in crash_targets:
             old_epoch = first["epoch"]
@@ -214,9 +232,25 @@ def recovery(with_fixtures=True):
             assert_foreign(baseline, after, keys)
             # Replay the very first request across both restarts. Ticket,
             # revision and acceptance time must still be identical.
-            assert desktop.read("receipt") == desktop.read("replay") == receipt
+            if configuration is None:
+                assert desktop.read("receipt") == desktop.read("replay") == receipt
+            else:
+                assert service.apply(configuration, instance, request, revision) == receipt
             status = service.ctl("status")
             assert len(status["instances"]) == 1 and status["revision"] == receipt["revision"]
+        if replacement is not None:
+            old_epoch = first["epoch"]
+            old_dir = service.runtime / instance / str(old_epoch)
+            replacement_revision = str(service.ctl("status")["revision"])
+            service.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            first = service.ready(instance, after=old_epoch)
+            wait_for_firewall_readback(service, instance, first["epoch"])
+            check_closed(service, instance, old_epoch)
+            assert_exited(generation_processes)
+            generation_processes.clear()
+            assert not old_dir.exists(), "old generation directory remains after replacement"
+            after = verify_generation(inventory(), first, verify_replacement)
+            assert_foreign(baseline, after, keys)
         service.ctl("stop", instance)
         eventually("stopped instance", lambda: service.view(instance),
                    lambda status: status.get("state") == "stopped",

@@ -11,7 +11,24 @@ pub fn configuration(
     spec: &etd_contract::NetworkSpec,
     profile: Option<&crate::profiles::Profile>,
 ) -> Vec<FeatureVerdict> {
-    let supported = crate::profiles::config_capabilities(profile);
+    configuration_with_supported(spec, crate::profiles::config_capabilities(profile))
+}
+
+pub(crate) fn configuration_for_privilege(
+    spec: &etd_contract::NetworkSpec,
+    profile: Option<&crate::profiles::Profile>,
+    privilege: Privilege,
+) -> Vec<FeatureVerdict> {
+    configuration_with_supported(
+        spec,
+        crate::profiles::config_capabilities_for_privilege(profile, privilege),
+    )
+}
+
+fn configuration_with_supported(
+    spec: &etd_contract::NetworkSpec,
+    supported: &[&str],
+) -> Vec<FeatureVerdict> {
     etd_contract::configured_capabilities(spec)
         .into_iter()
         .map(|feature| FeatureVerdict {
@@ -20,7 +37,7 @@ pub fn configuration(
                 FeatureClass::Supported
             } else {
                 FeatureClass::Disabled {
-                    reason: "configuration feature is not verified for this kernel profile".into(),
+                    reason: "configuration feature is not verified for this kernel profile and privilege".into(),
                 }
             },
         })

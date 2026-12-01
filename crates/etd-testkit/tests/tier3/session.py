@@ -231,18 +231,66 @@ def machine_delta(before, after, adapter_indices):
     return delta
 
 
-def recovery():
+def recovery(*, configuration=None, verify_configuration=None, replacement=None, verify_replacement=None):
     """Start, kill the kernel, kill the host, then the next start's
     self-check reclaims; the lease grace ends the host; the purge leaves the
     machine as before (doc#13#wbs ES5, first item)."""
     with ExitStack() as stack:
         session = Session(stack)
+        foreign_keys = set()
+        if verify_configuration is not None:
+            import foreign
+            from product import assert_foreign
+            # The prefix-marked fixture is a reclaim candidate by design.
+            # Here we need unrelated objects to survive final purge too.
+            foreign_keys = stack.enter_context(foreign.windows(product_marked=False))
         before = session.inventory()
         status = session.start()
+        if verify_configuration is not None:
+            from consistency import check_generation, installed_image
+            from inventory import digest
+            from product import wait_for_firewall_readback
+            launch_baseline = session.inventory()
+
+            def verify_live(view, host_restarted=False, verify=verify_configuration):
+                assert digest(session.core) == os.environ["ETD_G2_SHA"], "session kernel digest differs"
+                version = command(session.core, "--version").stdout.strip()
+                assert version.startswith("easytier-core 2.7.1-0d9c52b1"), "unexpected session kernel profile"
+                wait_for_firewall_readback(session, instance, view["epoch"])
+                live = session.inventory()
+                if host_restarted:
+                    # Retain the pre-launch native baseline, replacing only
+                    # the known expired host/lease identities and their
+                    # verified hidden console children.
+                    console = Path(os.environ["SystemRoot"]) / "System32/conhost.exe"
+                    for image in (session.host, session.ui):
+                        def identities(sample):
+                            [key] = [k for k, value in sample.rows.items()
+                                     if k[0] == "process" and installed_image(value) == image]
+                            children = {("process", str(pid)) for pid, _ in sample.descendants[int(key[1])]
+                                        if sample.parents[pid] == int(key[1])
+                                        and installed_image(sample.rows["process", str(pid)]) == console}
+                            assert len(children) <= 1, "unexpected console children"
+                            return {key} | children
+                        prior = identities(launch_baseline)
+                        current = identities(live)
+                        assert_exited({(int(k[1]), launch_baseline.rows[k][1]) for k in prior})
+                        for key in prior:
+                            del launch_baseline.rows[key]
+                        for key in current:
+                            launch_baseline.rows[key] = live.rows[key]
+                check_generation(launch_baseline, live, session.effects(), instance, view,
+                                 session.adapter_indices, set())
+                assert_foreign(before, live, foreign_keys)
+                verify(session, instance, view, live)
         instance, request = str(uuid.uuid4()), str(uuid.uuid4())
-        session.apply(spec(), instance, request, str(status["revision"]))
+        body = spec() if configuration is None else configuration
+        revision = str(status["revision"])
+        receipt = session.apply(body, instance, request, revision)
         first = session.ready(instance)
         session.track_adapter(before, instance, first)
+        if verify_configuration is not None:
+            verify_live(first)
         print(f"session kernel ready: {first['state']} epoch={first['epoch']}", flush=True)
         assert session.core.is_file(), "the kernel runs from the protected session store"
 
@@ -250,8 +298,12 @@ def recovery():
         session.crash(session.core)
         first = session.ready(instance, after=old)
         session.track_adapter(before, instance, first)
+        if verify_configuration is not None:
+            verify_live(first)
         check_closed(session, instance, old)
         print(f"after the kernel crash: epoch {first['epoch']}", flush=True)
+        if configuration is not None:
+            assert session.apply(body, instance, request, revision) == receipt
 
         old = first["epoch"]
         kernels = {(p.pid, p.create_time()) for p in session.kernels()}
@@ -263,11 +315,27 @@ def recovery():
         session.start()
         first = session.ready(instance, after=old)
         session.track_adapter(before, instance, first)
+        if verify_configuration is not None:
+            verify_live(first, host_restarted=True)
         check_closed(session, instance, old)
         assert_exited(kernels, timeout=30)
         print(f"after the host crash ({host_pid}): the self-check reclaimed epoch {old}, "
               f"now epoch {first['epoch']}", flush=True)
 
+        if configuration is not None:
+            assert session.apply(body, instance, request, revision) == receipt
+        if replacement is not None:
+            old = first["epoch"]
+            old_dir = session.runtime / instance / str(old)
+            kernels = {(p.pid, p.create_time()) for p in session.kernels()}
+            replacement_revision = str(session.ctl("status")["revision"])
+            session.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            first = session.ready(instance, after=old)
+            session.track_adapter(before, instance, first)
+            check_closed(session, instance, old)
+            assert_exited(kernels, timeout=30)
+            assert not old_dir.exists(), "old generation directory remains after replacement"
+            verify_live(first, verify=verify_replacement)
         session.ctl("stop", instance)
         eventually("stopped instance", lambda: session.view(instance),
                    lambda body: body.get("state") == "stopped", timeout=240)
@@ -277,6 +345,8 @@ def recovery():
 
         session.purge()
         after = session.inventory()
+        if verify_configuration is not None:
+            assert_foreign(before, after, foreign_keys)
         delta = machine_delta(before, after, session.adapter_indices)
         assert not delta, f"session start to purge differences: {sorted(delta)}"
 

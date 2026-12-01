@@ -301,7 +301,7 @@ fn offline_editor_saves_a_secret_free_local_profile_without_starting(cx: &mut Te
     cx.update_window(h.window, |_, w, cx| {
         assert_eq!(w.find("editor-save-local").label(), Some("Save locally"));
         assert_eq!(w.find("editor-submit-start").disabled(), Some(true));
-        assert_eq!(w.find("editor-secret-hint").label(), Some("A local save does not include the network secret; enter it when applying to the host"));
+        assert_eq!(w.find("editor-secret-hint").label(), Some("A local save does not include the network secret; enter it when applying to the background service"));
         assert!(w.try_find("secret-mode-replacement").is_none());
         assert_eq!(w.find("secret-mode-0").disabled(), Some(true));
         // The previously painted online action cannot become a local save.
@@ -769,7 +769,11 @@ fn host_rejection_marks_the_correct_field_until_a_new_apply(cx: &mut TestAppCont
         w.click("btn-select-instance-rejected", cx);
         w.click("btn-edit-rejected", cx);
         let mark = w.find("editor-rejected-magic_dns");
-        assert!(mark.label().unwrap().starts_with("Rejected by host:"));
+        assert!(
+            mark.label()
+                .unwrap()
+                .starts_with("Rejected by background service:")
+        );
         assert!(!mark.label().unwrap().contains("unstructured diagnostic"));
         assert!(w.try_find("editor-rejected-hostname").is_none());
         assert_eq!(

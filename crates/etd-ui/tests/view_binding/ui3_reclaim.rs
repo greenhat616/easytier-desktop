@@ -126,7 +126,7 @@ fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("candidate-network-cand-1").label(),
-            Some("Office LAN · generation 2")
+            Some("Office LAN · run 2")
         );
         assert!(window.try_find("conflict-delete-conf-1").is_none());
         assert!(window.try_find("candidate-row-cand-1").is_some());
@@ -147,7 +147,7 @@ fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(
             window.find("cleanup-review-cand-1").label(),
-            Some("Delete · Firewall rule · EasyTier etd-abc - UDP · Office LAN · generation 2")
+            Some("Delete · Firewall rule · EasyTier etd-abc - UDP · Office LAN · run 2")
         );
         assert_eq!(
             window.find("cleanup-review-conf-1").label(),

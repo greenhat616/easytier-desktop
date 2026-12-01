@@ -439,7 +439,7 @@ fn elevated_user_host_refused_offers_the_service(cx: &mut TestAppContext) {
             banner
                 .label()
                 .unwrap()
-                .contains("Elevated user host refused")
+                .contains("The elevated app cannot use the current account’s background service")
         );
         assert!(window.try_find("btn-offer-service-install").is_some());
         window.click("btn-offer-service-connect", cx);

@@ -109,33 +109,30 @@ impl NativeDesktop {
     }
 }
 
-fn reason(error: &DesktopError) -> &'static str {
-    match error {
-        DesktopError::Unavailable(reason) => match reason {
-            UnavailableReason::UnsupportedPlatform => t!("UI2-settings.platform_unavailable"),
-            UnavailableReason::InvalidFolder => t!("UI2-os.invalid_folder"),
-            UnavailableReason::InvalidLoginPath => t!("UI2-os.invalid_login_path"),
-            UnavailableReason::LoginConflict => t!("UI2-os.login_conflict"),
-            UnavailableReason::MissingHome => t!("UI2-os.missing_home"),
-            UnavailableReason::MissingShortcut => t!("UI2-os.missing_shortcut"),
-            UnavailableReason::NotificationsDisabled => t!("UI2-os.notifications_disabled"),
-            UnavailableReason::NotificationsDisabledForUser => t!("UI2-os.notifications_user"),
-            UnavailableReason::NotificationsDisabledByPolicy => t!("UI2-os.notifications_policy"),
-            UnavailableReason::UnknownStartupApproval => t!("UI2-os.unknown_approval"),
-            UnavailableReason::UnownedStartupApproval => t!("UI2-os.unowned_approval"),
-            UnavailableReason::MissingHelper => t!("UI2-os.missing_helper"),
-            UnavailableReason::DesktopTimeout => t!("UI2-os.desktop_timeout"),
-            UnavailableReason::NoNotificationService => t!("UI2-os.no_notification_service"),
-            UnavailableReason::NoFolderOpener => t!("UI2-os.no_folder_opener"),
-        },
-        DesktopError::Io(_) => t!("UI2-os.os_error"),
+fn unavailable_reason(reason: &UnavailableReason) -> &'static str {
+    match reason {
+        UnavailableReason::UnsupportedPlatform => t!("UI2-settings.platform_unavailable"),
+        UnavailableReason::InvalidFolder => t!("UI2-os.invalid_folder"),
+        UnavailableReason::InvalidLoginPath => t!("UI2-os.invalid_login_path"),
+        UnavailableReason::LoginConflict => t!("UI2-os.login_conflict"),
+        UnavailableReason::MissingHome => t!("UI2-os.missing_home"),
+        UnavailableReason::MissingShortcut => t!("UI2-os.missing_shortcut"),
+        UnavailableReason::NotificationsDisabled => t!("UI2-os.notifications_disabled"),
+        UnavailableReason::NotificationsDisabledForUser => t!("UI2-os.notifications_user"),
+        UnavailableReason::NotificationsDisabledByPolicy => t!("UI2-os.notifications_policy"),
+        UnavailableReason::UnknownStartupApproval => t!("UI2-os.unknown_approval"),
+        UnavailableReason::UnownedStartupApproval => t!("UI2-os.unowned_approval"),
+        UnavailableReason::MissingHelper => t!("UI2-os.missing_helper"),
+        UnavailableReason::DesktopTimeout => t!("UI2-os.desktop_timeout"),
+        UnavailableReason::NoNotificationService => t!("UI2-os.no_notification_service"),
+        UnavailableReason::NoFolderOpener => t!("UI2-os.no_folder_opener"),
     }
 }
 
 fn diagnostic(error: DesktopError) -> Diagnostic {
     match error {
-        DesktopError::Io(ref e) => Diagnostic::new(reason(&error), e.to_string()),
-        _ => Diagnostic::new(reason(&error), ""),
+        DesktopError::Io(e) => Diagnostic::new(t!("UI2-os.os_error", reason = e), ""),
+        DesktopError::Unavailable(reason) => Diagnostic::new(unavailable_reason(&reason), ""),
     }
 }
 
@@ -147,8 +144,13 @@ impl DesktopPlatform for NativeDesktop {
         self.unavailable(feature).is_none()
     }
     fn unavailable_hint(&self, feature: DesktopFeature) -> &'static str {
-        self.unavailable(feature)
-            .map_or_else(|| t!("UI2-settings.platform_unavailable"), reason)
+        self.unavailable(feature).map_or_else(
+            || t!("UI2-settings.platform_unavailable"),
+            |error| match error {
+                DesktopError::Unavailable(reason) => unavailable_reason(reason),
+                DesktopError::Io(_) => t!("UI2-os.probe_failed"),
+            },
+        )
     }
     fn show_toast(&self, title: &str, body: &str) -> Result<(), Diagnostic> {
         self.toast_result(desktop::show_toast(title, body))

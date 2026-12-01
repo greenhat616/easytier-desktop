@@ -46,6 +46,7 @@ pub struct MainView {
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
     last_page: Option<(Section, Option<InstanceId>)>,
+    pub(crate) last_simple_page: Option<usize>,
     page_generation: usize,
     pub(crate) last_detail_tab: crate::model::DetailTab,
     nav_indicator: Option<navigation::Indicator>,
@@ -92,6 +93,7 @@ impl MainView {
             narrow_detail: false,
             host_status_open: false,
             last_page: None,
+            last_simple_page: None,
             page_generation: 0,
             last_detail_tab: Default::default(),
             nav_indicator: None,
@@ -286,6 +288,9 @@ impl MainView {
             .flatten();
         let route = (section, selected);
         let entering = self.last_page.is_none();
+        let back = self.last_page.as_ref().is_some_and(|(previous, _)| {
+            *previous == Section::Editor && section != Section::Editor
+        });
         if self.last_page.as_ref() != Some(&route) {
             self.last_page = Some(route);
             self.page_generation = self.page_generation.wrapping_add(1);
@@ -294,16 +299,15 @@ impl MainView {
         let entity = cx.entity();
         let transition = if entering {
             PageTransition::Suppress
-        } else if section == Section::Editor {
-            PageTransition::DrillIn
         } else {
-            PageTransition::Entrance
+            // DrillIn fades in immediately; the old route has no mounted controls.
+            PageTransition::DrillIn
         };
         let frame = page_frame(
             "pro-frame",
             generation,
             transition,
-            false,
+            back,
             move |page, _, cx| {
                 // A departed network can disappear or lose permission during the transition.
                 // Only mount interactive controls for the currently selected destination.
@@ -358,6 +362,7 @@ impl Render for MainView {
             self.host_status_open = false;
             return simple::frame(self, cx);
         }
+        self.last_simple_page = None;
         let section = if model.simple_settings {
             Section::Settings
         } else {

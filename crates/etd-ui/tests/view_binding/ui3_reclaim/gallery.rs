@@ -84,9 +84,9 @@ fn captures(folder: Option<&Path>) {
                 let instance = w.find("reclaim-instance-q1-2");
                 let expected = match (locale, compact) {
                     ("en", true) => "Office LAN · Cleanup paused",
-                    ("en", false) => "Office LAN · generation 2 · Cleanup paused",
+                    ("en", false) => "Office LAN · run 2 · Cleanup paused",
                     ("zh-CN", true) => "Office LAN · 清理已暂停",
-                    ("zh-CN", false) => "Office LAN · 第 2 代 · 清理已暂停",
+                    ("zh-CN", false) => "Office LAN · 第 2 次运行 · 清理已暂停",
                     _ => unreachable!(),
                 };
                 assert_eq!(instance.label(), Some(expected));

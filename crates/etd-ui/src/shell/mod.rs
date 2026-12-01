@@ -73,9 +73,11 @@ impl MainView {
 
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |view, model, cx| {
+            let model = model.read(cx);
             if let Some(review) = &mut view.purge_review {
-                review.observe(model.read(cx));
+                review.observe(model);
             }
+            view.editor.reconcile_secret_capabilities(&model.store);
             cx.notify();
         })
         .detach();
@@ -223,7 +225,7 @@ impl MainView {
                     .controller
                     .try_send_command(UserCommand::Apply(Box::new(draft)))
                 {
-                    self.editor.validation_error = Some(t!("CA-ui.apply_send_failed").into());
+                    self.editor.validation_error = Some(t!("UI3-admin.queue_closed").into());
                     cx.notify();
                     return;
                 }
@@ -242,6 +244,7 @@ impl MainView {
                             })
                             .map(|op| op.request_id.clone());
                         m.new_editor_pending = true;
+                        m.new_editor_observed = None;
                         m.apply_field_rejections.remove(&id);
                         cx.notify();
                     });
@@ -407,8 +410,7 @@ impl Render for MainView {
                 .update(cx, |m, _| m.clear_new_editor());
         }
         let model = self.controller.model.read(cx);
-        let caps = etd_app::pro::fields::available_config_capabilities(&model.store);
-        self.editor.clear_unavailable_secrets(&caps);
+        self.editor.reconcile_secret_capabilities(&model.store);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
             self.core_confirmation = None;

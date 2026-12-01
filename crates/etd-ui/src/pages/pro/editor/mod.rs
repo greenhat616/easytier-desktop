@@ -225,6 +225,34 @@ impl ListMotion {
     }
 }
 
+/// The verified connection and selected core that own the write-only inputs.
+#[derive(PartialEq, Eq)]
+struct SecretScope {
+    generation: Option<u64>,
+    stream_id: String,
+    mode: etd_contract::HostMode,
+    role: etd_contract::Role,
+    core_version: String,
+}
+impl SecretScope {
+    fn current(store: &etd_app::StateStore) -> Option<Self> {
+        if store.link != etd_app::HostLink::Connected
+            || store.unverified_host.is_some()
+            || store.session_host_exited
+        {
+            return None;
+        }
+        let welcome = store.negotiated.as_ref()?;
+        Some(Self {
+            generation: store.connection_generation,
+            stream_id: welcome.stream_id.clone(),
+            mode: welcome.host_mode,
+            role: welcome.role,
+            core_version: store.default_core_version.clone(),
+        })
+    }
+}
+
 /// The unsaved form owns all input buffers. Only its scrubbed spec enters the store.
 pub struct NetworkEditorState {
     pub editing_instance: Option<InstanceId>,
@@ -235,6 +263,7 @@ pub struct NetworkEditorState {
     pub(super) host_backed: bool,
     original: NetworkSpec,
     extended: extended::ExtendedEditor,
+    secret_scope: Option<SecretScope>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
     pub(super) peers: Vec<EndpointRow>,
@@ -332,6 +361,7 @@ impl NetworkEditorState {
             validation_error: None,
             original: NetworkSpec::default(),
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
+            secret_scope: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
             peers: Vec::new(),
@@ -495,8 +525,33 @@ impl NetworkEditorState {
         self.exit_nodes = tokens("editor-exit-nodes", &spec.exit_nodes, window, cx);
     }
 
-    pub(crate) fn clear_unavailable_secrets(&mut self, caps: &[&str]) {
-        self.extended.clear_unavailable(caps);
+    pub(crate) fn reconcile_secret_capabilities(&mut self, store: &etd_app::StateStore) {
+        use etd_app::{SyncState, pro::telemetry::LoadState};
+        let scope = SecretScope::current(store);
+        if scope.is_none() || scope != self.secret_scope {
+            self.extended.clear_secrets();
+            self.secret_scope = scope;
+        }
+        if self.secret_scope.is_none() {
+            return;
+        }
+        // A resync or inventory read temporarily locks the controls. Keep the
+        // buffers only within this same verified connection and core, and
+        // still clear any capability explicitly removed from Welcome.
+        let caps = if store.sync == SyncState::Stale || matches!(store.cores, LoadState::Loading) {
+            if store.has_capability(etd_contract::capability::INSTANCES) {
+                store
+                    .negotiated
+                    .as_ref()
+                    .map(|welcome| welcome.capabilities.iter().map(String::as_str).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            etd_app::pro::fields::available_config_capabilities(store)
+        };
+        self.extended.clear_unavailable(&caps);
     }
 
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {

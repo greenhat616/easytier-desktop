@@ -825,6 +825,7 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         capability::CONFIG_SECURE_MODE,
         capability::CONFIG_CREDENTIAL,
     ]);
+    store.connection_generation = Some(1);
     store.default_core_version = "fake-profile".into();
     store.cores = LoadState::Loaded(ListCoresResponse {
         default_version: store.default_core_version.clone(),
@@ -858,6 +859,26 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         w.input(&material, cx);
         click_scrolled(w, "network-editor-scroll", "editor-ipv6-cidr", cx);
         w.input("fd00::2/64", cx);
+    })
+    .unwrap();
+    let mut resyncing = store.clone();
+    resyncing.sync = etd_app::SyncState::Stale;
+    h.push_store(resyncing, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("editor-current-credential").is_some());
+    })
+    .unwrap();
+    let mut loading = store.clone();
+    loading.cores = LoadState::Loading;
+    h.push_store(loading, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("credential-replacement").is_none());
+    })
+    .unwrap();
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.try_find("credential-replacement").is_some());
         w.click("editor-submit-save", cx);
         assert_eq!(w.find("editor-submit-save").disabled(), Some(true));
         assert!(w.try_find("credential-replacement").is_none());
@@ -893,6 +914,42 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         assert!(w.try_find("editor-rejected-ipv6_cidr").is_some());
         assert_ne!(w.find("editor-submit-save").disabled(), Some(true));
         assert!(w.try_find("credential-replacement").is_none());
+    })
+    .unwrap();
+    // A new verified connection, even with the same host and core, does not
+    // inherit the replacement input. A transient read on it cannot revive it.
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "credential-0", cx);
+        click_scrolled(w, "network-editor-scroll", "credential-replacement", cx);
+        w.input(&material, cx);
+    })
+    .unwrap();
+    store.connection_generation = Some(2);
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("editor-current-credential").is_none());
+    })
+    .unwrap();
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "credential-0", cx);
+        click_scrolled(w, "network-editor-scroll", "credential-replacement", cx);
+        w.input(&material, cx);
+    })
+    .unwrap();
+    let mut revoked = store.clone();
+    revoked.cores = LoadState::Loading;
+    revoked
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .retain(|cap| cap != capability::CONFIG_CREDENTIAL);
+    h.push_store(revoked, cx);
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("credential-replacement").is_none());
+        assert!(w.try_find("editor-current-credential").is_none());
     })
     .unwrap();
     store.default_core_version = "unknown".into();

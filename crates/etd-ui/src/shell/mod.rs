@@ -29,6 +29,10 @@ use crate::{
     model::Section,
 };
 
+/// Reveal the selected page when navigation originates outside the window.
+struct ShowProDetail;
+impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
+
 /// Main desktop window view.
 pub struct MainView {
     pub controller: UiController,
@@ -48,6 +52,11 @@ impl MainView {
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |_, _, cx| cx.notify())
             .detach();
+        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
+            view.narrow_detail = true;
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() && view.controller.model.read(cx).simple_settings {
                 view.controller.refresh_desktop(cx);

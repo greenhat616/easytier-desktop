@@ -19,6 +19,7 @@ use crate::{
     OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
     WatchedInstance, new_instance_id,
     pro::{
+        reclaim::ReclaimGuard,
         telemetry::{LoadState, LogTarget},
         vm::{AdminGuard, PurgeConfirmation},
     },
@@ -158,7 +159,10 @@ pub enum UserCommand {
     },
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
-    ResolveCandidates(Vec<CandidateDecision>),
+    ResolveCandidates {
+        guard: ReclaimGuard,
+        decisions: Vec<CandidateDecision>,
+    },
     /// Resend an unconfirmed operation unchanged.
     RetryOperation(RequestId),
     /// Drop an operation that is not in progress from the list.
@@ -753,9 +757,11 @@ impl Actor {
             UserCommand::RetryReclaim(instance) => {
                 self.enqueue(Intent::RetryReclaim(instance));
             }
-            UserCommand::ResolveCandidates(decisions) => {
-                if !decisions.is_empty() {
-                    self.enqueue(Intent::Resolve(decisions));
+            UserCommand::ResolveCandidates { guard, decisions } => {
+                if guard.permits(&self.store, &decisions) && self.current_connection().is_some() {
+                    self.enqueue(Intent::Resolve(decisions, guard));
+                } else {
+                    self.report_changed(new_request_id());
                 }
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
@@ -1181,6 +1187,10 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
+            if op.kind == OperationKind::ResolveCandidates {
+                self.look_up_unconfirmed();
+                return;
+            }
             if let Some(error) = self
                 .retained
                 .get(&id)
@@ -1233,8 +1243,26 @@ impl Actor {
         self.dirty = true;
     }
 
+    fn report_changed(&mut self, id: RequestId) {
+        self.store.put_operation(Operation {
+            request_id: id,
+            kind: OperationKind::ResolveCandidates,
+            instance: None,
+            status: OperationStatus::ReportChanged,
+        });
+        self.request_resync();
+        self.dirty = true;
+    }
+
     fn dispatch(&mut self) {
         while self.in_flight.is_none() && !self.queue.is_empty() {
+            if let Some(job) = self.queue.pop_front_if(|job| {
+                matches!(&job.body, Body::New(Intent::Resolve(decisions, guard))
+                    if !guard.permits(&self.store, decisions))
+            }) {
+                self.report_changed(job.id);
+                continue;
+            }
             // Recheck the actor's current room and host before dispatch;
             // unlike a manual start, a stale startup attempt is quiet.
             if let Some(job) = self.queue.pop_front_if(|job| {
@@ -1277,7 +1305,11 @@ impl Actor {
             else {
                 // Failing now beats running a click much later by surprise.
                 while let Some(job) = self.queue.pop_front() {
-                    self.fail_job(job, "not connected to a host");
+                    if matches!(job.body, Body::New(Intent::Resolve(..))) {
+                        self.report_changed(job.id);
+                    } else {
+                        self.fail_job(job, "not connected to a host");
+                    }
                 }
                 break;
             };
@@ -1328,6 +1360,10 @@ impl Actor {
             };
             let connection = if request.admin_guard().is_some() {
                 let Some(connection) = self.current_connection() else {
+                    if matches!(request, Request::Resolve(..)) {
+                        self.report_changed(job.id);
+                        continue;
+                    }
                     let failure = Failure(CallError::SessionChanged);
                     let status = if resending {
                         OperationStatus::Unconfirmed(failure)
@@ -1415,6 +1451,12 @@ impl Actor {
             _ => None,
         };
         match outcome {
+            Outcome::ReportChanged => self.report_changed(id),
+            Outcome::Rejected(CallError::Conflict { .. })
+                if matches!(request, Request::Resolve(..)) =>
+            {
+                self.report_changed(id)
+            }
             Outcome::Accepted(receipt) => self.accept(&id, receipt),
             Outcome::Rejected(error) => {
                 // These say the store is behind the host.

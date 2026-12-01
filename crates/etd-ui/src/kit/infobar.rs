@@ -182,10 +182,7 @@ impl FluentInfoBar {
                 .flex()
                 .flex_col()
                 .child(content)
-                .child(Details {
-                    bar_id: self.id.clone(),
-                    text,
-                })
+                .child(detail_disclosure(self.id.clone(), text))
                 .into_any_element()
         } else {
             content.into_any_element()
@@ -219,6 +216,14 @@ impl FluentInfoBar {
             .children(self.close)
             .into_any_element()
     }
+}
+
+pub(crate) fn detail_disclosure(id: impl Into<ElementId>, text: String) -> AnyElement {
+    Details {
+        bar_id: id.into(),
+        text,
+    }
+    .into_any_element()
 }
 
 #[derive(IntoElement)]

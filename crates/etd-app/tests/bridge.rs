@@ -1962,6 +1962,187 @@ async fn pro_logs_are_bounded_redacted_in_debug_and_cancel_on_selection() {
     app.exit();
 }
 
+fn cleanup_app() -> App {
+    use etd_contract::v1::{Candidate, Conflict, ReclaimReport};
+    let mut app = App::start(HostMode::Service);
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Admin;
+    negotiated
+        .capabilities
+        .extend([capability::RECLAIM, capability::RECLAIM_CANDIDATES].map(str::to_owned));
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    let mut initial = snapshot(17, 0, vec![]);
+    initial.reclaim = Some(ReclaimReport {
+        candidates: vec![Candidate {
+            candidate_id: "item".into(),
+            identity: "original".into(),
+            ..Default::default()
+        }],
+        conflicts: vec![Conflict {
+            conflict_id: "conflict".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    app.host.set_snapshot(initial);
+    app.connect(HostMode::Service);
+    app
+}
+
+fn cleanup_command(store: &StateStore) -> UserCommand {
+    UserCommand::ResolveCandidates {
+        guard: etd_app::pro::reclaim::ReclaimGuard::capture(store).unwrap(),
+        decisions: vec![etd_contract::CandidateDecision {
+            candidate_id: "item".into(),
+            action: etd_contract::v1::CandidateAction::Delete as i32,
+        }],
+    }
+}
+
+fn change_report(app: &App) {
+    let mut report = app.last.reclaim.clone();
+    report.candidates[0].identity = "replacement".into();
+    app.host
+        .update_snapshot(|s| s.reclaim = Some(report.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::ReclaimReport(report));
+}
+
+#[test]
+fn cleanup_refuses_a_report_changed_before_admission_and_refreshes() {
+    let mut app = cleanup_app();
+    let command = cleanup_command(&app.last);
+    let revision = app.last.revision;
+    change_report(&app);
+    app.wait("updated report", |_, s| {
+        s.reclaim.candidates[0].identity == "replacement"
+    });
+    assert_eq!(app.last.revision, revision);
+    let snapshots = app.snapshots();
+    app.send(command);
+    app.wait_operation(0, "expired confirmation", |status| {
+        *status == OperationStatus::ReportChanged
+    });
+    app.wait("fresh snapshot", |app, s| {
+        app.snapshots() > snapshots && s.sync == SyncState::Synced
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn cleanup_refuses_a_report_changed_after_admission_before_dispatch() {
+    let mut app = cleanup_app();
+    // A pending call holds the dispatch slot; the report event can be applied
+    // after admission without changing the confirmed host revision.
+    app.host.script(MutationReply::Hang);
+    app.send(UserCommand::RetryReclaim(InstanceId(id(1))));
+    app.send(cleanup_command(&app.last));
+    app.wait_operation(1, "decision admitted", |status| {
+        *status == OperationStatus::Queued
+    });
+    change_report(&app);
+    app.wait_operation(1, "expired before dispatch", |status| {
+        *status == OperationStatus::ReportChanged
+    });
+    assert!(
+        !app.host
+            .mutations()
+            .iter()
+            .any(|c| matches!(c, HostCall::ResolveCandidates(_)))
+    );
+    app.exit();
+}
+
+#[test]
+fn cleanup_refuses_a_new_revision_even_when_the_report_is_identical() {
+    let mut app = cleanup_app();
+    let command = cleanup_command(&app.last);
+    let generation = app.last.reclaim_generation;
+    let next = app.last.revision + 1;
+    app.host.update_snapshot(|s| s.revision = next);
+    app.send(UserCommand::Refresh);
+    app.wait("new revision", |_, s| {
+        s.revision == next && s.sync == SyncState::Synced
+    });
+    assert_eq!(app.last.reclaim_generation, generation);
+    app.send(command);
+    app.wait_operation(0, "expired revision", |status| {
+        *status == OperationStatus::ReportChanged
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn cleanup_actor_refuses_deleting_a_conflict_even_with_a_current_guard() {
+    let mut app = cleanup_app();
+    let mut command = cleanup_command(&app.last);
+    let UserCommand::ResolveCandidates { decisions, .. } = &mut command else {
+        unreachable!()
+    };
+    decisions[0].candidate_id = "conflict".into();
+    app.send(command);
+    app.wait_operation(0, "invalid conflict decision", |status| {
+        *status == OperationStatus::ReportChanged
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn cleanup_refuses_a_new_connection_at_the_same_revision_and_report() {
+    let mut app = cleanup_app();
+    let command = cleanup_command(&app.last);
+    let original = app.last.clone();
+    app.host.reconnecting(1);
+    app.wait("reconnecting", |_, s| s.is_reconnecting());
+    app.host.reconnected();
+    app.wait("new handshake", |_, s| {
+        s.link == HostLink::Connected
+            && s.sync == SyncState::Synced
+            && s.connection_generation != original.connection_generation
+    });
+    assert_eq!(original.revision, app.last.revision);
+    assert_eq!(original.reclaim, app.last.reclaim);
+    app.send(command);
+    app.wait_operation(0, "expired connection", |status| {
+        *status == OperationStatus::ReportChanged
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn cleanup_uses_the_confirmed_revision_and_only_looks_up_a_lost_reply() {
+    let mut app = cleanup_app();
+    let revision = app.last.revision;
+    app.host.script(MutationReply::Reject(lost()));
+    app.send(cleanup_command(&app.last));
+    let s = app.wait_operation(0, "unknown outcome", |status| {
+        matches!(status, OperationStatus::Unconfirmed(_))
+    });
+    let id = &s.operations[0].request_id;
+    let receipt_calls = |app: &App| {
+        app.host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::Receipt(r) if r == id))
+            .count()
+    };
+    let previous = receipt_calls(&app);
+    app.send(UserCommand::RetryOperation(id.clone()));
+    app.wait("receipt lookup only", |app, _| {
+        receipt_calls(app) > previous
+    });
+    let mutations = app.host.mutations();
+    assert!(
+        matches!(mutations.as_slice(), [HostCall::ResolveCandidates(r)] if r.header.as_ref().unwrap().expected_revision == revision)
+    );
+    app.exit();
+}
+
 #[tokio::test]
 async fn pro_admin_loads_and_mutates_using_receipts_and_confirmed_revision() {
     use etd_app::pro::{telemetry::LoadState, vm::AdminGuard};

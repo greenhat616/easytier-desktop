@@ -3,6 +3,7 @@ use super::{ApplyDraft, BridgeConfig};
 use crate::{
     OperationKind, SecretInput, StateStore,
     pro::{
+        reclaim::ReclaimGuard,
         telemetry::LoadState,
         vm::{AdminGuard, PurgeConfirmation},
     },
@@ -43,7 +44,7 @@ pub(super) enum Intent {
     RetireSimpleRoom(RetireSimpleRoom),
     RetryStart(InstanceId),
     RetryReclaim(InstanceId),
-    Resolve(Vec<CandidateDecision>),
+    Resolve(Vec<CandidateDecision>, ReclaimGuard),
     SelectCore(String, AdminGuard),
     SetAllowList(Vec<AllowEntry>, AdminGuard),
     PurgeAllData(PurgeConfirmation),
@@ -88,7 +89,7 @@ impl Intent {
             Self::RetireSimpleRoom(plan) => (OperationKind::Remove, Some(plan.previous().clone())),
             Self::RetryStart(id) => (OperationKind::RetryStart, Some(id.clone())),
             Self::RetryReclaim(id) => (OperationKind::RetryReclaim, Some(id.clone())),
-            Self::Resolve(_) => (OperationKind::ResolveCandidates, None),
+            Self::Resolve(..) => (OperationKind::ResolveCandidates, None),
             Self::SelectCore(..) => (OperationKind::SelectCore, None),
             Self::SetAllowList(..) => (OperationKind::SetAllowList, None),
             Self::PurgeAllData(_) => (OperationKind::PurgeAllData, None),
@@ -103,6 +104,7 @@ impl Intent {
         // The confirmation covers this revision, never a newer one obtained
         // while another mutation was in flight.
         let expected_revision = match &self {
+            Self::Resolve(_, guard) => guard.host.revision,
             Self::SelectCore(_, guard) | Self::SetAllowList(_, guard) => guard.revision,
             Self::PurgeAllData(confirmation) => confirmation.0.revision,
             _ => expected_revision,
@@ -158,8 +160,8 @@ impl Intent {
                 header,
                 instance_id: id.0,
             }),
-            Self::Resolve(decisions) => {
-                Request::Resolve(ResolveCandidatesRequest { header, decisions })
+            Self::Resolve(decisions, guard) => {
+                Request::Resolve(ResolveCandidatesRequest { header, decisions }, guard.host)
             }
             Self::SelectCore(version, guard) => {
                 Request::SelectCore(SelectCoreRequest { header, version }, guard)
@@ -230,7 +232,7 @@ pub(super) enum Request {
     Remove(RemoveInstanceRequest),
     RetryStart(RetryStartRequest),
     RetryReclaim(RetryReclaimRequest),
-    Resolve(ResolveCandidatesRequest),
+    Resolve(ResolveCandidatesRequest, AdminGuard),
     SelectCore(SelectCoreRequest, AdminGuard),
     SetAllowList(SetAllowListRequest, AdminGuard),
     PurgeAllData(PurgeAllDataRequest, AdminGuard),
@@ -239,6 +241,7 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn admin_guard(&self) -> Option<(&AdminGuard, &'static str)> {
         match self {
+            Self::Resolve(_, guard) => Some((guard, capability::RECLAIM_CANDIDATES)),
             Self::SelectCore(_, guard) => Some((guard, capability::ADMIN_CORES)),
             Self::SetAllowList(_, guard) => Some((guard, capability::ADMIN_ALLOW_LIST)),
             Self::PurgeAllData(_, guard) => Some((guard, capability::ADMIN_PURGE)),
@@ -266,7 +269,12 @@ impl Request {
             Self::Remove(request) => client.remove_instance(request).await,
             Self::RetryStart(request) => client.retry_start(request).await,
             Self::RetryReclaim(request) => client.retry_reclaim(request).await,
-            Self::Resolve(request) => client.resolve_candidates(request).await,
+            Self::Resolve(request, _) => {
+                if !self.same_admin_host(client) {
+                    return Err(unavailable("the confirmed administrative host changed"));
+                }
+                client.resolve_candidates(request).await
+            }
             Self::SelectCore(request, _) => {
                 client
                     .confirmed_mutation(expected.clone(), ConfirmedMutation::SelectCore(request))
@@ -298,6 +306,7 @@ pub(super) struct Job {
 }
 
 pub(super) enum Outcome {
+    ReportChanged,
     Accepted(Receipt),
     Rejected(CallError),
     /// The reply is missing and the lookups did not settle it.
@@ -341,6 +350,9 @@ pub(super) async fn execute(
     if !request.same_admin_host(client)
         || (request.admin_guard().is_some() && connection.has_changed().unwrap_or(true))
     {
+        if matches!(request, Request::Resolve(..)) {
+            return Outcome::ReportChanged;
+        }
         let failure = CallError::SessionChanged;
         return if resending {
             Outcome::Unconfirmed(failure)
@@ -370,6 +382,9 @@ pub(super) async fn execute(
             // An old confirmation is not permission for a new connection.
             // Only recover its receipt; a fresh confirmation is required to
             // initiate a new request if there is no receipt.
+            Ok(None) if matches!(request, Request::Resolve(..)) => {
+                return Outcome::Unconfirmed(last);
+            }
             Ok(None)
                 if request.admin_guard().is_some() && connection.has_changed().unwrap_or(true) =>
             {

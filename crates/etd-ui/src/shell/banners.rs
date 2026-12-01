@@ -1063,7 +1063,11 @@ fn render_operation_row(
     if can_retry {
         btns.push(action_button(
             SharedString::from(format!("btn-op-retry-{}", req_id.0)),
-            t!("host.retry"),
+            if op.kind == OperationKind::ResolveCandidates {
+                t!("UI3-reclaim.reclaim.check_result")
+            } else {
+                t!("host.retry")
+            },
             BtnStyle::new(ButtonVariant::Warning, Size::XSmall).disabled(!retry_enabled),
             cx.listener(move |this, _, _, cx| {
                 let model = this.controller.model.read(cx);

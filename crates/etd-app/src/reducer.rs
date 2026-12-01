@@ -75,7 +75,7 @@ pub fn apply_snapshot(store: &mut StateStore, snapshot: HostSnapshot) {
     store.revision = snapshot.revision;
     store.phase = snapshot.phase();
     store.cursor = snapshot.cursor;
-    store.reclaim = snapshot.reclaim.unwrap_or_default();
+    store.set_reclaim_report(snapshot.reclaim.unwrap_or_default());
     store.default_core_version = snapshot.default_core_version;
     for view in snapshot.instances {
         let id = view
@@ -165,7 +165,7 @@ fn apply_payload(store: &mut StateStore, at_unix_ms: i64, payload: Payload) {
                 entry(store, &id).desired = Some(sanitized(instance));
             }
         }
-        Payload::ReclaimReport(report) => store.reclaim = report,
+        Payload::ReclaimReport(report) => store.set_reclaim_report(report),
         Payload::HostPhase(change) => store.phase = change.phase(),
         Payload::InstanceExited(exited) => {
             store.session_exits.push(at_unix_ms, exited.clone());

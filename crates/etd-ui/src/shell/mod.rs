@@ -33,6 +33,9 @@ use crate::{
 // state publications. The real actor still consults only its fixed SOURCE.
 struct PublicNodesFixture;
 impl Global for PublicNodesFixture {}
+/// Reveal the selected page when navigation originates outside the window.
+struct ShowProDetail;
+impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
 
 /// Main desktop window view.
 pub struct MainView {
@@ -40,6 +43,9 @@ pub struct MainView {
     pub editor: NetworkEditorState,
     pub(crate) simple_form: simple::lobby::RoomForm,
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
+    pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
+    pub(crate) core_error: Option<&'static str>,
+    pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
@@ -66,8 +72,18 @@ impl MainView {
     }
 
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&controller.model, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&controller.model, |view, model, cx| {
+            if let Some(review) = &mut view.purge_review {
+                review.observe(model.read(cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
+            view.narrow_detail = true;
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() && view.controller.model.read(cx).simple_settings {
                 view.controller.refresh_desktop(cx);
@@ -88,6 +104,9 @@ impl MainView {
             editor,
             simple_form: simple::lobby::RoomForm::new(window, cx),
             diagnosis: Default::default(),
+            core_confirmation: None,
+            core_error: None,
+            purge_review: None,
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
@@ -125,7 +144,19 @@ impl MainView {
             return;
         }
         self.narrow_detail = true;
-        self.editor.load_existing(instance_id, spec, window, cx);
+        let host_backed = {
+            let model = self.controller.model.read(cx);
+            model.store.link == etd_app::HostLink::Connected
+                && model.store.sync == etd_app::SyncState::Synced
+                && model
+                    .store
+                    .instance(&instance_id)
+                    .and_then(|entry| entry.desired.as_ref())
+                    .and_then(|desired| desired.spec.as_ref())
+                    .is_some()
+        };
+        self.editor
+            .load_existing(instance_id, spec, host_backed, window, cx);
         self.controller.select_section(Section::Editor, cx);
         cx.notify();
     }
@@ -161,7 +192,18 @@ impl MainView {
         if !model.can_apply_editor(self.editor.editing_instance.as_ref()) {
             return;
         }
-        match self.editor.build_draft(desired, window, cx) {
+        let host_spec = self
+            .editor
+            .editing_instance
+            .as_ref()
+            .and_then(|id| model.store.instance(id))
+            .and_then(|entry| entry.desired.as_ref())
+            .and_then(|desired| desired.spec.clone());
+        let tun_available = model.store.has_capability(capability::TUN);
+        match self
+            .editor
+            .build_draft(desired, host_spec.as_ref(), tun_available, window, cx)
+        {
             Ok(draft) => {
                 let id = draft.instance_id.clone();
                 self.controller
@@ -233,7 +275,6 @@ fn section_body(view: &mut MainView, section: Section, cx: &mut Context<MainView
                     .font_semibold()
                     .child(t!("UI2-settings.settings")),
             )
-            .child(simple::settings::render(view, cx))
             .child(pro::settings::render(view, cx))
             .into_any_element(),
         Section::HostLogs => {
@@ -272,6 +313,8 @@ impl MainView {
         let entity = cx.entity();
         let transition = if entering {
             PageTransition::Suppress
+        } else if section == Section::Editor {
+            PageTransition::DrillIn
         } else {
             PageTransition::Entrance
         };
@@ -314,6 +357,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.editor.wide_toc = window.viewport_size().width >= px(1000.);
         if self
             .last_page
             .as_ref()
@@ -325,6 +369,9 @@ impl Render for MainView {
         let model = self.controller.model.read(cx);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
+            self.core_confirmation = None;
+            self.core_error = None;
+            self.purge_review = None;
             self.nav_indicator = None;
             self.narrow_detail = false;
             self.host_status_open = false;
@@ -338,6 +385,20 @@ impl Render for MainView {
         let narrow = window.viewport_size().width < px(700.);
         self.controller
             .set_pro_content_visible(!narrow || self.narrow_detail, cx);
+        if !self.controller.pro_page_visible(Section::Cores, cx) {
+            self.core_confirmation = None;
+            self.core_error = None;
+        } else if self
+            .core_confirmation
+            .as_ref()
+            .is_some_and(|choice| !choice.current(self, cx))
+        {
+            self.core_confirmation = None;
+            self.core_error = Some(t!("UI3-admin.session_changed"));
+        }
+        if !self.controller.pro_page_visible(Section::Settings, cx) {
+            self.purge_review = None;
+        }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
         let header = banners::render_header(self, window.viewport_size().width < px(1000.), cx);

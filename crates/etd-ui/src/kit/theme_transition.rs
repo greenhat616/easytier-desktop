@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, IntoElement, ParentElement as _, Pixels, Point, RenderOnce,
-    SharedString, Styled as _, Window, base::animation::cubic_bezier, canvas, div, px,
+    ScrollHandle, SharedString, Styled as _, Window, base::animation::cubic_bezier, canvas, div,
+    px,
 };
 
 /// The deceleration curve of the theme storyboards, (0.1,0.9,0.2,1).
@@ -177,6 +178,30 @@ pub fn reposition(id: impl Into<SharedString>, motion: Move, content: AnyElement
         id: id.into(),
         motion,
         content,
+        scroll: None,
+        list_generation: None,
+        added_at: None,
+    }
+    .into_any_element()
+}
+
+/// A row inside a scroller moves only when its layout changes, not when the
+/// viewport scrolls.
+pub fn reposition_scrolled(
+    id: impl Into<SharedString>,
+    motion: Move,
+    content: AnyElement,
+    scroll: &ScrollHandle,
+    generation: u64,
+    added_at: Option<Instant>,
+) -> AnyElement {
+    Reposition {
+        id: id.into(),
+        motion,
+        content,
+        scroll: Some(scroll.clone()),
+        list_generation: Some(generation),
+        added_at,
     }
     .into_any_element()
 }
@@ -186,17 +211,45 @@ struct Reposition {
     id: SharedString,
     motion: Move,
     content: AnyElement,
+    scroll: Option<ScrollHandle>,
+    list_generation: Option<u64>,
+    added_at: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Placement {
     /// Where layout put the element last frame.
     laid_out: Option<Point<Pixels>>,
+    generation: Option<u64>,
     /// The offset to slide away, and when the slide started.
     slide: Option<(Point<Pixels>, Instant)>,
 }
 
 impl Placement {
+    fn observe(
+        &mut self,
+        laid_out: Point<Pixels>,
+        generation: Option<u64>,
+        shown: Point<Pixels>,
+        now: Instant,
+        animate: bool,
+    ) -> bool {
+        let moved = self.laid_out.is_some_and(|before| {
+            (before.x - laid_out.x).abs() >= px(1.) || (before.y - laid_out.y).abs() >= px(1.)
+        });
+        let list_changed = generation.is_none() || self.generation != generation;
+        let started = moved && list_changed && animate;
+        if started {
+            self.slide = self.laid_out.map(|before| (before + shown - laid_out, now));
+        } else if moved {
+            self.slide = None;
+        }
+        self.generation = generation;
+        if moved || self.laid_out.is_none() {
+            self.laid_out = Some(laid_out);
+        }
+        started
+    }
     fn offset(&self, now: Instant, motion: Move) -> Option<Point<Pixels>> {
         let (from, since) = self.slide?;
         let ms = now.saturating_duration_since(since).as_secs_f32() * 1000. - motion.delay_ms;
@@ -216,6 +269,15 @@ impl RenderOnce for Reposition {
             |_, _| Placement::default(),
         );
         let now = cx.background_executor().now();
+        let opacity = if let Some(since) = self.added_at.filter(|_| !cx.reduce_motion()) {
+            let ms = now.saturating_duration_since(since).as_secs_f32() * 1000.;
+            if ms < Arrival::Added.total() {
+                window.request_animation_frame();
+            }
+            Arrival::Added.at(ms).0
+        } else {
+            1.
+        };
         let motion = self.motion;
         let offset = state.read(cx).offset(now, motion);
         if offset.is_some() {
@@ -223,26 +285,18 @@ impl RenderOnce for Reposition {
         }
         let shown = offset.unwrap_or_default();
         let animate = !cx.reduce_motion();
+        let scroll = self.scroll;
+        let generation = self.list_generation;
         let probe = canvas(
             move |bounds: Bounds<Pixels>, window, cx| {
-                let laid_out = bounds.origin - shown;
+                let scrolled = scroll
+                    .as_ref()
+                    .map(ScrollHandle::offset)
+                    .unwrap_or_default();
+                let laid_out = bounds.origin - shown - scrolled;
                 state.update(cx, |s, _| {
-                    // Pixel snapping moves the drawn origin by up to half a
-                    // pixel; only a real layout change starts a slide.
-                    let moved = s.laid_out.is_some_and(|before| {
-                        (before.x - laid_out.x).abs() >= px(1.)
-                            || (before.y - laid_out.y).abs() >= px(1.)
-                    });
-                    if let Some(before) = s.laid_out
-                        && moved
-                        && animate
-                    {
-                        // Start from where it was on screen.
-                        s.slide = Some((before + shown - laid_out, now));
+                    if s.observe(laid_out, generation, shown, now, animate) {
                         window.request_animation_frame();
-                    }
-                    if moved || s.laid_out.is_none() {
-                        s.laid_out = Some(laid_out);
                     }
                 });
             },
@@ -252,18 +306,38 @@ impl RenderOnce for Reposition {
         .top_0()
         .left_0()
         .size_full();
-        div()
+        let mut root = div()
             .relative()
             .left(shown.x)
             .top(shown.y)
+            .opacity(opacity)
             .child(self.content)
-            .child(probe)
+            .child(probe);
+        if generation.is_some() {
+            root = root.flex_1().min_w_0();
+        }
+        root
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_rows_only_slide_on_list_generation_changes() {
+        let mut placement = Placement::default();
+        let now = Instant::now();
+        let initial = Point::new(px(0.), px(100.));
+        let moved = Point::new(px(0.), px(180.));
+        assert!(!placement.observe(initial, Some(0), Point::default(), now, true));
+        assert!(!placement.observe(moved, Some(0), Point::default(), now, true));
+        assert!(placement.slide.is_none());
+        assert!(placement.observe(initial, Some(1), Point::default(), now, true));
+        assert!(placement.slide.is_some());
+        assert!(!placement.observe(moved, Some(1), Point::default(), now, true));
+        assert!(placement.slide.is_none());
+    }
 
     #[test]
     fn entrance_staggers_by_35_ms_and_lasts_667() {

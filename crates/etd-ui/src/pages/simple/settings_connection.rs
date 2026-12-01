@@ -7,8 +7,9 @@ use crate::{
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, div};
 
 #[inline(never)]
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn login_card(view: &MainView, cx: &Context<MainView>) -> AnyElement {
     let m = view.controller.model.read(cx);
+    let mode = m.mode;
     let login = view
         .controller
         .desktop_supports(DesktopFeature::LaunchAtLogin);
@@ -17,9 +18,13 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         t!("UI2-settings.launch_at_login"),
         m.launch_at_login,
         !login || m.settings_platform_busy,
-        cx.listener(|this, enabled, _, cx| this.controller.change_login_setting(*enabled, cx)),
+        cx.listener(move |this, enabled, _, cx| {
+            if this.controller.settings_root_visible(mode, cx) {
+                this.controller.change_login_setting(*enabled, cx);
+            }
+        }),
     );
-    let login_card = settings_card(
+    settings_card(
         "settings-login-card",
         None,
         t!("UI2-settings.launch_at_login"),
@@ -35,7 +40,13 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         Some(login_switch),
         None,
         cx,
-    );
+    )
+}
+
+#[inline(never)]
+pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let m = view.controller.model.read(cx);
+    let login_card = login_card(view, cx);
     let reconnect = settings_card_switch(
         "settings-reconnect-on-start",
         t!("UI2-settings.reconnect_on_start"),

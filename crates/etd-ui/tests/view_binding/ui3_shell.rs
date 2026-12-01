@@ -192,6 +192,8 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         assert!(window.find("btn-select-instance-a").visible());
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
+        assert!(window.try_find("theme-follow-system").is_none());
+        window.click("pro-settings", cx);
         assert!(window.find("theme-follow-system").visible());
     })
     .unwrap();
@@ -241,6 +243,7 @@ fn theme_menu_switches_live_without_reopening_window(cx: &mut TestAppContext) {
     harness.push_store(connected_store(&[capability::INSTANCES]), cx);
 
     cx.update_window(harness.window, |_, window, cx| {
+        window.click("pro-settings", cx);
         assert_eq!(
             window.find("theme-follow-system").label(),
             Some("Follow system (selected)")
@@ -512,27 +515,84 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 assert!(window.find("banner-reconnecting").visible());
                 assert!(window.find("banner-cut-unconfirmed").visible());
                 window.click("btn-new-network", cx);
-                window.click("editor-network-name", cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-network-name",
+                    cx,
+                );
                 window.input("中文测试net", cx);
-                window.click("editor-network-secret", cx);
-                window.input("secret-123", cx);
-                // The WinUI-style multiline InfoBars can consume different
-                // vertical space depending on text metrics. Scroll like a
-                // user until the later form control is in the viewport.
-                for _ in 0..6 {
-                    if window.find("btn-suggested-listeners").visible() {
-                        break;
-                    }
-                    window.scroll(
-                        "network-editor-scroll",
-                        gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-140.))),
-                        cx,
-                    );
-                }
-                window.click("btn-suggested-listeners", cx);
+                assert!(window.try_find("secret-mode-replacement").is_none());
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-compose-peer",
+                    cx,
+                );
+                assert!(window.find("editor-peer-composer-host").visible());
+                window.click("editor-compose-peer-cancel", cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "btn-suggested-listeners",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-add-forward",
+                    cx,
+                );
                 window.click("editor-cancel", cx);
                 window.click("nav-reclaim", cx);
                 window.click("btn-select-instance-m1", cx);
+            })
+            .unwrap();
+            let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+            let mut entry = make_entry(
+                "hosted",
+                "Hosted mesh",
+                InstanceState::Stopped,
+                ManagementAccess::Pending,
+                true,
+            );
+            entry.desired.as_mut().unwrap().spec.as_mut().unwrap().peers =
+                vec!["tcp://relay.example.invalid:11010".into()];
+            store.instances.insert(entry.id.clone(), entry);
+            harness.push_store(store, &mut cx);
+            cx.update_window(harness.window, |_, window, cx| {
+                window.click("btn-select-instance-hosted", cx);
+                window.click("btn-edit-hosted", cx);
+                assert_ne!(window.find("editor-submit-start").disabled(), Some(true));
+                window.render_frame(cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "secret-mode-1",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "secret-mode-replacement",
+                    cx,
+                );
+                window.input(&etd_app::new_instance_id().0, cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-peer-clear-0",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-compose-peer",
+                    cx,
+                );
+                assert!(window.find("editor-peer-composer-host").visible());
+                window.click("editor-compose-peer-cancel", cx);
+                window.click("editor-cancel", cx);
             })
             .unwrap();
         })
@@ -612,6 +672,7 @@ fn capture_product_layout_screenshots() {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            window.click("pro-settings", cx);
             window.click(gpui_kit::SharedString::from(format!("theme-{theme}")), cx);
             window.click("btn-new-network", cx);
             window.render_frame(cx);
@@ -643,4 +704,6 @@ fn capture_product_layout_screenshots() {
             .save(output.join(format!("pro-viewer-{theme}.png")))
             .unwrap();
     }
+    // Keep all offscreen captures in this test because the locale is process-wide.
+    super::ui3_editor::capture_editor_screenshots();
 }

@@ -14,6 +14,7 @@ use gpui_kit::App;
 pub(super) struct ProWatches {
     /// A narrow window can show the navigation list without the selected page.
     content_hidden: bool,
+    admin: Option<(Section, u64, String)>,
     network: Option<NetworkWatch>,
     logs: Option<LogTarget>,
 }
@@ -25,18 +26,95 @@ enum NetworkWatch {
 }
 
 impl UiController {
-    pub(crate) fn set_pro_content_visible(&self, visible: bool, cx: &App) {
+    pub(crate) fn set_pro_content_visible(&self, visible: bool, cx: &mut App) {
         let hidden = !visible;
         if self.pro_watches.borrow().content_hidden != hidden {
             self.pro_watches.borrow_mut().content_hidden = hidden;
+            if hidden && self.model.read(cx).confirm_service_uninstall {
+                self.model.update(cx, |m, cx| {
+                    m.confirm_service_uninstall = false;
+                    cx.notify();
+                });
+            }
             self.sync_pro_watches(cx);
+        }
+    }
+
+    pub(crate) fn pro_page_visible(&self, section: Section, cx: &App) -> bool {
+        let m = self.model.read(cx);
+        let window = self.window_tray.borrow();
+        m.mode == Some(UiMode::Pro)
+            && !m.choosing_privilege
+            && (if m.simple_settings {
+                Section::Settings
+            } else {
+                m.active_section
+            }) == section
+            && !self.pro_watches.borrow().content_hidden
+            && window.visibility() == Visibility::Shown
+            && !window.is_exiting()
+    }
+
+    fn admin_read_intent(&self, cx: &App) -> Option<(Section, u64, String)> {
+        let m = self.model.read(cx);
+        let section = m.active_section;
+        if !matches!(
+            section,
+            Section::Cores | Section::Access | Section::Settings
+        ) || (section == Section::Settings
+            && !m
+                .store
+                .has_capability(etd_contract::capability::ADMIN_CORES))
+            || !self.pro_page_visible(section, cx)
+            || m.store.link != etd_app::HostLink::Connected
+            || m.store.unverified_host.is_some()
+            || m.store.session_host_exited
+            || !section.available(&m.pro_vm())
+        {
+            return None;
+        }
+        Some((
+            section,
+            m.store.connection_generation?,
+            m.store.negotiated.as_ref()?.stream_id.clone(),
+        ))
+    }
+
+    fn send_admin_read(&self, section: Section) -> bool {
+        match section {
+            Section::Settings | Section::Cores => self.try_send_command(UserCommand::LoadCores),
+            Section::Access => self.try_send_command(UserCommand::LoadAllowList),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn refresh_admin_page(&self, section: Section, cx: &App) {
+        use etd_app::pro::telemetry::LoadState;
+        let store = &self.model.read(cx).store;
+        if self
+            .admin_read_intent(cx)
+            .is_some_and(|intent| intent.0 == section)
+            && !matches!(
+                (section, &store.cores, &store.allow_list),
+                (Section::Cores, LoadState::Loading, _) | (Section::Access, _, LoadState::Loading)
+            )
+        {
+            self.send_admin_read(section);
         }
     }
 
     pub(super) fn sync_pro_watches(&self, cx: &App) {
         let m = self.model.read(cx);
         let window = self.window_tray.borrow();
+        let admin = self.admin_read_intent(cx);
         let mut previous = self.pro_watches.borrow_mut();
+        if previous.admin != admin
+            && admin
+                .as_ref()
+                .is_none_or(|intent| self.send_admin_read(intent.0))
+        {
+            previous.admin = admin;
+        }
         let visible = !previous.content_hidden
             && m.mode == Some(UiMode::Pro)
             && !m.choosing_privilege
@@ -93,6 +171,9 @@ impl UiController {
             if m.mode != Some(UiMode::Pro) || !section.available(&m.pro_vm()) {
                 return false;
             }
+            if section != Section::Settings {
+                m.confirm_service_uninstall = false;
+            }
             m.active_section = section;
             m.simple_settings = section == Section::Settings;
             cx.notify();
@@ -115,6 +196,7 @@ impl UiController {
             }
             m.detail_tab = DetailTab::Overview;
             m.selected_instance = instance;
+            m.confirm_service_uninstall = false;
             m.active_section = Section::Instances;
             m.simple_settings = false;
             cx.notify();

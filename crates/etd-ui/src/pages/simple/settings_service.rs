@@ -103,6 +103,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let m = view.controller.model.read(cx);
     let installing = matches!(m.install_status, Some(InstallStatus::InProgress));
     let removing = matches!(m.uninstall_status, Some(InstallStatus::InProgress));
+    let disabled = installing || removing || m.settings_read_only();
     let mut body = div()
         .flex()
         .flex_col()
@@ -153,13 +154,13 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             _ => {}
         }
     }
-    if !m.service_installed {
+    if !m.settings_service_installed() {
         body = body.child(action_button(
             "settings-install-service",
             t!("UI2-settings.install_service"),
             BtnStyle::new(ButtonVariant::Primary, Size::Medium)
                 .full_width()
-                .disabled(installing || removing),
+                .disabled(disabled),
             cx.listener(|this, _, _, cx| this.controller.request_service_install(cx)),
         ));
     } else if m.confirm_service_uninstall {
@@ -177,7 +178,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 t!("UI2-settings.uninstall_service"),
                 BtnStyle::new(ButtonVariant::Danger, Size::Medium)
                     .full_width()
-                    .disabled(installing || removing),
+                    .disabled(disabled),
                 cx.listener(|this, _, _, cx| this.controller.request_service_uninstall(cx)),
             ))
             .child(action_button(
@@ -192,7 +193,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             t!("UI2-settings.uninstall_service"),
             BtnStyle::new(ButtonVariant::Default, Size::Medium)
                 .full_width()
-                .disabled(installing || removing),
+                .disabled(disabled),
             cx.listener(|this, _, _, cx| this.controller.confirm_service_removal(true, cx)),
         ));
     }

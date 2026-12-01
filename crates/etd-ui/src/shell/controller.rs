@@ -6,6 +6,7 @@ mod pro;
 mod rooms;
 mod settings;
 mod simple;
+mod tray;
 use crate::i18n::t;
 use etd_app::ui_prefs::UiMode;
 
@@ -20,9 +21,7 @@ use anyhow::Result;
 use etd_app::launcher_session::{HostChoice, HostChoiceFile, UiElevation};
 use etd_app::{
     AppBridge, AppRuntime, ExitDeadlines, ExitGate, ExitSteps, TrayBackend, UserCommand,
-    window_tray::{
-        ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_counts, tray_menu,
-    },
+    window_tray::{ExitReason, TrayDriver, WindowAction, WindowInput, WindowTray, tray_menu},
 };
 use etd_contract::{HostMode, InstanceId, v1::LeaseRelease};
 use gpui_kit::{
@@ -316,7 +315,6 @@ impl UiController {
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.
     pub fn apply_store(&self, store: etd_app::StateStore, cx: &mut App) {
         self.notify_member_changes(&store, cx);
-        let maybe_summary = tray_counts(&store).map(crate::tray::localized_summary);
 
         self.model.update(cx, |m, cx| {
             m.apply_store(store);
@@ -327,14 +325,6 @@ impl UiController {
         self.sync_simple(cx);
         self.observe_rooms(cx);
         self.maybe_startup_reconnect(cx);
-        if let Some(summary) =
-            maybe_summary.filter(|_| self.model.read(cx).mode != Some(UiMode::Simple))
-        {
-            let lost = self.tray_driver.borrow_mut().show(&summary);
-            if let Some(input) = lost {
-                self.handle_window_input(input, cx);
-            }
-        }
     }
 
     /// Drains any pending tray events from [`TrayDriver`] into [`WindowTray`].
@@ -342,7 +332,7 @@ impl UiController {
         let inputs = self.tray_driver.borrow_mut().poll();
         for input in inputs {
             if let WindowInput::Tray(etd_app::TrayEvent::Menu(id)) = &input
-                && self.handle_simple_tray(id, cx)
+                && (self.handle_pro_tray(id, cx) || self.handle_simple_tray(id, cx))
             {
                 continue;
             }
@@ -421,13 +411,16 @@ impl UiController {
     /// Invokes [`ServiceInstaller::install`] off the UI thread; on success connects
     /// to [`HostMode::Service`].
     pub fn request_service_install(&self, cx: &mut App) {
-        if matches!(
-            self.model.read(cx).install_status,
-            Some(InstallStatus::InProgress)
-        ) || matches!(
-            self.model.read(cx).uninstall_status,
-            Some(InstallStatus::InProgress)
-        ) {
+        if self.model.read(cx).settings_read_only()
+            || matches!(
+                self.model.read(cx).install_status,
+                Some(InstallStatus::InProgress)
+            )
+            || matches!(
+                self.model.read(cx).uninstall_status,
+                Some(InstallStatus::InProgress)
+            )
+        {
             return;
         }
         self.model.update(cx, |m, cx| {

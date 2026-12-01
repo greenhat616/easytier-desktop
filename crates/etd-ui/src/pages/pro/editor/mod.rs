@@ -589,16 +589,12 @@ impl NetworkEditorState {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
-        let original_caps = etd_contract::configured_capabilities(&self.original);
-        let current_caps = host_spec
-            .map(etd_contract::configured_capabilities)
-            .unwrap_or_default();
-        if !original_caps.is_empty() || !current_caps.is_empty() {
-            let settings = FIELDS.iter().filter(|row| {
-                matches!(row.availability, Availability::Core(cap) if original_caps.contains(&cap) || current_caps.contains(&cap))
-                    && (locked_value(&self.original, row.id).is_some_and(|(_, active)| active)
-                        || host_spec.and_then(|spec| locked_value(spec, row.id)).is_some_and(|(_, active)| active))
-            }).map(field_label).collect::<Vec<_>>().join(", ");
+        if let Some(rows) = extended_apply_locked_rows(&self.original, host_spec) {
+            let settings = rows
+                .into_iter()
+                .map(field_label)
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(t!("UI3-editor.extended_apply_locked", settings = settings));
         }
         let instance_id = self
@@ -708,6 +704,24 @@ fn editor_label(row: &FieldRow, view: &MainView, cx: &App) -> &'static str {
     } else {
         field_label(row)
     }
+}
+
+fn extended_apply_locked_rows(
+    original: &NetworkSpec,
+    host_spec: Option<&NetworkSpec>,
+) -> Option<Vec<&'static FieldRow>> {
+    let original_caps = etd_contract::configured_capabilities(original);
+    let current_caps = host_spec
+        .map(etd_contract::configured_capabilities)
+        .unwrap_or_default();
+    if original_caps.is_empty() && current_caps.is_empty() {
+        return None;
+    }
+    Some(FIELDS.iter().filter(|row| {
+        matches!(row.availability, Availability::Core(cap) if original_caps.contains(&cap) || current_caps.contains(&cap))
+            && (locked_value(original, row.id).is_some_and(|(_, active)| active)
+                || host_spec.and_then(|spec| locked_value(spec, row.id)).is_some_and(|(_, active)| active))
+    }).collect())
 }
 
 // Only typed, non-secret values are displayed. Write-only fields expose presence
@@ -1177,7 +1191,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     for (i, (id, title, render)) in groups.into_iter().enumerate() {
         let toggle: Handler = Rc::new(cx.listener(move |this, _, _, cx| {
             this.editor.expanded[i] = !this.editor.expanded[i];
-            if i == 2 {
+            if id == "editor-peers-group" {
                 for row in this
                     .editor
                     .peers
@@ -1186,7 +1200,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 {
                     row.added_at = None;
                 }
-            } else if i == 4 {
+            } else if id == "editor-services" {
                 for row in &mut this.editor.forwards {
                     row.added_at = None;
                 }
@@ -1356,6 +1370,94 @@ fn render_validation_error(error: &str, cx: &Context<MainView>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_configured_capability_names_a_setting_in_the_apply_refusal() {
+        use etd_contract::{
+            capability::*,
+            v1::{SecureMode, secure_mode::KeySource},
+        };
+        use std::collections::BTreeSet;
+        macro_rules! spec {
+            ($cap:ident, $field:ident: $value:expr) => {
+                (
+                    $cap,
+                    NetworkSpec {
+                        $field: $value,
+                        ..Default::default()
+                    },
+                )
+            };
+        }
+        macro_rules! flag {
+            ($cap:ident, $field:ident: $value:expr) => {
+                spec!($cap, flags: Some(NetworkFlags { $field: $value, ..Default::default() }))
+            };
+        }
+        let cases = [
+            spec!(CONFIG_SECURE_MODE, secure_mode: Some(SecureMode::default())),
+            spec!(CONFIG_CREDENTIAL, secure_mode: Some(SecureMode {
+                key_source: Some(KeySource::Credential(Default::default())),
+            })),
+            spec!(CONFIG_DHCP_IPV4_CIDR, dhcp_ipv4_cidr: Some("192.0.2.0/24".into())),
+            spec!(CONFIG_IPV6_CIDR, ipv6_cidr: Some("fd00::/64".into())),
+            spec!(CONFIG_MAPPED_LISTENERS, mapped_listeners: vec!["tcp://127.0.0.1:11010".into()]),
+            flag!(CONFIG_DEFAULT_PROTOCOL, default_protocol: Some("tcp".into())),
+            spec!(CONFIG_STUN_SERVERS, stun_servers: Some(Default::default())),
+            flag!(CONFIG_P2P_POLICY, p2p_only: true),
+            flag!(CONFIG_HOLE_PUNCHING_CONTROLS, disable_tcp_hole_punching: true),
+            flag!(CONFIG_DISABLE_UPNP, disable_upnp: true),
+            flag!(CONFIG_DISABLE_RELAY_DATA, disable_relay_data: true),
+            flag!(CONFIG_PREFER_PEER_RELAY, prefer_peer_relay: true),
+            spec!(CONFIG_RELAY_NETWORK_WHITELIST, relay_network_whitelist: Some(Default::default())),
+            flag!(CONFIG_FOREIGN_RELAY_CONTROLS, foreign_relay_bps_limit: Some(0)),
+            flag!(CONFIG_INSTANCE_RECV_BPS_LIMIT, instance_recv_bps_limit: Some(0)),
+            flag!(CONFIG_MULTI_THREAD_COUNT, multi_thread_count: Some(2)),
+            flag!(CONFIG_ENCRYPTION_ALGORITHM, encryption_algorithm: Some("aes-gcm".into())),
+            flag!(CONFIG_DISABLE_KCP_INPUT, disable_kcp_input: true),
+            flag!(CONFIG_DISABLE_QUIC_INPUT, disable_quic_input: true),
+            flag!(CONFIG_UDP_FEC, enable_udp_fec: true),
+            spec!(CONFIG_PROXY_NETWORK_MAPPING, proxy_networks: Some(Default::default())),
+            spec!(CONFIG_MANUAL_ROUTES, manual_routes: Some(Default::default())),
+            spec!(CONFIG_PORT_WHITELIST, tcp_whitelist: vec!["80".into()]),
+            spec!(CONFIG_MANAGED_CREDENTIALS, managed_credentials: Some(Default::default())),
+        ];
+        let covered = cases.iter().map(|(cap, _)| *cap).collect::<BTreeSet<_>>();
+        let registered = FIELDS
+            .iter()
+            .filter_map(|row| match row.availability {
+                Availability::Core(cap) => Some(cap),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(covered, registered);
+
+        let empty = NetworkSpec::default();
+        assert!(extended_apply_locked_rows(&empty, None).is_none());
+        for (cap, spec) in cases {
+            let configured = etd_contract::configured_capabilities(&spec);
+            // Selecting a credential necessarily also selects secure mode.
+            assert_eq!(
+                configured,
+                if cap == CONFIG_CREDENTIAL {
+                    vec![CONFIG_SECURE_MODE, CONFIG_CREDENTIAL]
+                } else {
+                    vec![cap]
+                }
+            );
+            for rows in [
+                extended_apply_locked_rows(&spec, None).unwrap(),
+                extended_apply_locked_rows(&empty, Some(&spec)).unwrap(),
+            ] {
+                assert!(
+                    rows.iter()
+                        .any(|row| row.availability == Availability::Core(cap)
+                            && !field_label(row).is_empty()),
+                    "{cap} names no setting"
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_extended_row_has_a_readonly_representation() {

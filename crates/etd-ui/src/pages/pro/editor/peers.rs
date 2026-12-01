@@ -134,11 +134,8 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
                 } else {
                     this.editor.listeners.push(row);
                 }
-                if peers {
-                    this.editor.peer_motion.change(Move::make_room());
-                } else {
-                    this.editor.listener_motion.change(Move::make_room());
-                }
+                // Appending cannot move an existing row within its list.
+                // The new row's added_at supplies the arrival animation.
                 cx.notify();
             }
         }),
@@ -205,7 +202,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                     cx.listener(|this, _, window, cx| {
                         if can_edit(this, cx) {
                             this.editor.toggles.insert("no_listener", false);
-                            let before = this.editor.listeners.len();
                             for uri in SUGGESTED_LISTENERS {
                                 if !this
                                     .editor
@@ -217,9 +213,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                                         .listeners
                                         .push(endpoint_row(uri, false, true, window, cx));
                                 }
-                            }
-                            if this.editor.listeners.len() != before {
-                                this.editor.listener_motion.change(Move::make_room());
                             }
                             cx.notify();
                         }
@@ -258,7 +251,6 @@ pub(super) fn composer(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
                                 this.editor
                                     .peers
                                     .push(endpoint_row(&uri, false, true, window, cx));
-                                this.editor.peer_motion.change(Move::make_room());
                                 this.editor.validation_error = None;
                                 this.editor.show_peer_composer = false;
                             } else {

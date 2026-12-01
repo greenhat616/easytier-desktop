@@ -81,7 +81,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                 cx.listener(|this, _, window, cx| {
                     if can_edit(this, cx) {
                         this.editor.forwards.push(forward_row(None, window, cx));
-                        this.editor.forward_motion.change(Move::make_room());
                         cx.notify();
                     }
                 }),

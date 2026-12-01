@@ -622,6 +622,50 @@ fn peer_clear_control_marks_only_the_unchanged_peer(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn composer_append_does_not_slide_existing_peer_rows(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let mut entry = make_entry(
+        "compose",
+        "Mesh",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        false,
+    );
+    entry.desired.as_mut().unwrap().spec.as_mut().unwrap().peers =
+        vec!["tcp://relay.example.invalid:11010".into()];
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        cx.set_reduce_motion(false);
+        w.click("btn-select-instance-compose", cx);
+        w.click("btn-edit-compose", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-compose-peer", cx);
+        w.click("editor-peer-composer-host", cx);
+        w.input("second.example.invalid", cx);
+        w.render_frame(cx);
+        let offset = w.find("editor-peer-0").bounds().origin.y
+            - w.find("editor-row-peers").bounds().origin.y;
+        w.click("editor-compose-peer-add", cx);
+        // One layout frame detects the movement, the next paints a slide if
+        // a list generation was incorrectly advanced during the append.
+        w.render_frame(cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-peer-composer-host").is_none());
+        assert!(w.try_find("editor-peer-1").is_some());
+        assert_eq!(
+            w.find("editor-peer-0").bounds().origin.y
+                - w.find("editor-row-peers").bounds().origin.y,
+            offset,
+            "composer closure must not shift an existing row relative to its list"
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();

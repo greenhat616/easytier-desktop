@@ -2,6 +2,12 @@ mod common;
 use common::*;
 use etd_contract::*;
 use etd_host_core::stub::host_service_server::HostService;
+use etd_ipc::PeerIdentity;
+use std::task::{Context, Poll};
+use tonic::{
+    body::Body,
+    codegen::{Service, http},
+};
 #[tokio::test]
 async fn handshake_role_capabilities_and_major() {
     let f = Fixture::new().await;
@@ -38,6 +44,26 @@ async fn handshake_role_capabilities_and_major() {
     );
 }
 
+struct PeerServer<S> {
+    server: S,
+    peer: PeerIdentity,
+}
+impl<S> Service<http::Request<Body>> for PeerServer<S>
+where
+    S: Service<http::Request<Body>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        self.server.poll_ready(cx)
+    }
+    fn call(&mut self, mut request: http::Request<Body>) -> Self::Future {
+        request.extensions_mut().insert(self.peer.clone());
+        self.server.call(request)
+    }
+}
+
 // In-process gRPC transport: the generated server receives HTTP/gRPC frames,
 // decodes protobuf and emits gRPC status/details. Only IPC identity insertion
 // is substituted; I1's real duplex adapter is tested by its own package.
@@ -47,32 +73,7 @@ async fn generated_server_in_memory_grpc_roundtrip() {
         negotiate::VersionInterceptor, service::ContractService,
         stub::host_service_server::HostServiceServer,
     };
-    use etd_ipc::PeerIdentity;
-    use std::task::{Context, Poll};
-    use tonic::{
-        body::Body,
-        client::Grpc,
-        codegen::{Service, http},
-    };
-    struct PeerServer<S> {
-        server: S,
-        peer: PeerIdentity,
-    }
-    impl<S> Service<http::Request<Body>> for PeerServer<S>
-    where
-        S: Service<http::Request<Body>>,
-    {
-        type Response = S::Response;
-        type Error = S::Error;
-        type Future = S::Future;
-        fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-            self.server.poll_ready(cx)
-        }
-        fn call(&mut self, mut request: http::Request<Body>) -> Self::Future {
-            request.extensions_mut().insert(self.peer.clone());
-            self.server.call(request)
-        }
-    }
+    use tonic::client::Grpc;
     let f = Fixture::new().await;
     let server =
         HostServiceServer::<ContractService>::with_interceptor(f.service, VersionInterceptor);
@@ -106,6 +107,95 @@ async fn generated_server_in_memory_grpc_roundtrip() {
         .unary(missing, path, tonic_prost::ProstCodec::default())
         .await;
     assert_eq!(code(result.unwrap_err()), ErrorCode::VersionMetadata);
+}
+
+#[tokio::test]
+async fn generated_server_refuses_invalid_allow_lists_without_committing() {
+    use etd_contract::v1::{MutationHeader, SetAllowListRequest, SetAllowListResponse};
+    use etd_host_core::{
+        auth::Authorizer, negotiate::VersionInterceptor,
+        stub::host_service_server::HostServiceServer,
+    };
+    use etd_sysfx::Ledger;
+    use tonic::client::Grpc;
+
+    let f = Fixture::new().await;
+    let initial = f.ledger.settings().await.unwrap().allow_list;
+    let revision = f.ledger.desired().await.unwrap().0;
+    let server = HostServiceServer::with_interceptor(f.service.clone(), VersionInterceptor);
+    let mut client = Grpc::new(PeerServer {
+        server,
+        peer: peer(Role::Admin),
+    });
+
+    let mut missing = admin_entries();
+    missing.remove(0);
+    missing.push(entry(20, Role::Admin));
+    let mut demoted = admin_entries();
+    demoted[0].role = Role::Viewer as i32;
+    demoted.push(entry(20, Role::Admin));
+    let mut invalid = vec![vec![entry(10, Role::Viewer)], missing, demoted];
+
+    // Test the universal Windows principals and the macOS everyone group
+    // on their actual host builds. Linux has no universal numeric GID.
+    #[cfg(windows)]
+    for sid in ["s-1-1-0", "S-1-5-11", "S-1-5-32-545"] {
+        for role in [Role::Control, Role::Admin] {
+            let mut entries = admin_entries();
+            entries.push(AllowEntry {
+                principal: Some(v1::OsPrincipal {
+                    id: Some(v1::os_principal::Id::WindowsGroupSid(sid.into())),
+                }),
+                role: role as i32,
+                ..Default::default()
+            });
+            invalid.push(entries);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    for role in [Role::Control, Role::Admin] {
+        let mut entries = admin_entries();
+        entries.push(AllowEntry {
+            principal: Some(v1::OsPrincipal {
+                id: Some(v1::os_principal::Id::UnixGid(12)),
+            }),
+            role: role as i32,
+            ..Default::default()
+        });
+        invalid.push(entries);
+    }
+    // Also exercise a protected duplicate with a conflicting role.
+    let mut duplicate = admin_entries();
+    let mut lower = duplicate[0].clone();
+    lower.role = Role::Control as i32;
+    duplicate.push(lower);
+    invalid.push(duplicate);
+
+    let path = http::uri::PathAndQuery::from_static("/etd.v1.HostService/SetAllowList");
+    for (index, entries) in invalid.into_iter().enumerate() {
+        let id = format!("invalid-list-{index}");
+        let mut request = tonic::Request::new(SetAllowListRequest {
+            header: Some(MutationHeader {
+                request_id: id.clone(),
+                expected_revision: revision,
+            }),
+            entries,
+        });
+        request.metadata_mut().insert(
+            VERSION_METADATA_KEY,
+            version_metadata_value().parse().unwrap(),
+        );
+        client.ready().await.unwrap();
+        let response: Result<tonic::Response<SetAllowListResponse>, _> = client
+            .unary(request, path.clone(), tonic_prost::ProstCodec::default())
+            .await;
+        assert_eq!(code(response.unwrap_err()), ErrorCode::InvalidSpec);
+        assert_eq!(f.ledger.settings().await.unwrap().allow_list, initial);
+        assert_eq!(f.ledger.desired().await.unwrap().0, revision);
+        assert!(f.ledger.receipt(&RequestId(id)).await.unwrap().is_none());
+        assert_eq!(f.auth.role_of(&peer(Role::Admin)), Some(Role::Admin));
+        assert_eq!(f.auth.role_of(&peer(Role::Viewer)), Some(Role::Viewer));
+    }
 }
 
 #[tokio::test]

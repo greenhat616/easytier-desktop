@@ -333,7 +333,11 @@ impl HeldHostLock for LayoutLock {
 #[cfg(windows)]
 pub(crate) fn valid_sid(sid: &str) -> bool {
     let mut parts = sid.split('-');
-    if parts.next() != Some("S") || parts.next() != Some("1") {
+    if !parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case("S"))
+        || parts.next() != Some("1")
+    {
         return false;
     }
     let Some(authority) = parts.next().and_then(|text| {
@@ -406,13 +410,13 @@ pub(crate) fn policy(mode: HostMode, entries: &[AllowEntry]) -> io::Result<Liste
             })?;
         match id {
             #[cfg(windows)]
-            Id::WindowsUserSid(sid) if valid_sid(sid) => {
-                policy.allow_users.push(OsUserId::WindowsSid(sid.clone()))
-            }
+            Id::WindowsUserSid(sid) if valid_sid(sid) => policy
+                .allow_users
+                .push(OsUserId::WindowsSid(sid.to_ascii_uppercase())),
             #[cfg(windows)]
-            Id::WindowsGroupSid(sid) if valid_sid(sid) => {
-                policy.allow_groups.push(OsGroupId::WindowsSid(sid.clone()))
-            }
+            Id::WindowsGroupSid(sid) if valid_sid(sid) => policy
+                .allow_groups
+                .push(OsGroupId::WindowsSid(sid.to_ascii_uppercase())),
             #[cfg(unix)]
             Id::UnixUid(uid) if *uid != u32::MAX => {
                 policy.allow_users.push(OsUserId::UnixUid(*uid))
@@ -1356,5 +1360,39 @@ mod stop_bound_tests {
             worst <= Duration::from_secs(55),
             "worst-case host stop {worst:?} exceeds 55 s"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod allow_list_policy_tests {
+    use super::*;
+    use etd_contract::Role;
+
+    #[test]
+    fn lower_case_sid_is_canonicalized_for_listener_acl() {
+        let entries = [
+            AllowEntry {
+                principal: Some(v1::OsPrincipal {
+                    id: Some(Id::WindowsUserSid("s-1-5-18".into())),
+                }),
+                role: Role::Admin as i32,
+                ..Default::default()
+            },
+            AllowEntry {
+                principal: Some(v1::OsPrincipal {
+                    id: Some(Id::WindowsGroupSid("s-1-5-32-544".into())),
+                }),
+                role: Role::Admin as i32,
+                ..Default::default()
+            },
+        ];
+        let list = policy(HostMode::Service, &entries).unwrap();
+        assert_eq!(list.allow_users, [OsUserId::WindowsSid("S-1-5-18".into())]);
+        assert_eq!(
+            list.allow_groups,
+            [OsGroupId::WindowsSid("S-1-5-32-544".into())]
+        );
+        assert!(!valid_sid("s-01-5-18"));
+        assert!(!valid_sid("s-1-5-018"));
     }
 }

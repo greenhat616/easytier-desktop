@@ -45,6 +45,9 @@ jobs:
           cargo test --locked -p etd-ui --test view_binding simple_gallery::capture_simple_screenshots -- --exact --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding ui3_logs::gallery::capture_log_pages -- --exact --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding ui3_reclaim::gallery::capture_cleanup_pages -- --exact --ignored --nocapture
+          for variant in light dark zh-CN-narrow; do
+            test -s "$GALLERY_SCREENSHOT_DIR/gallery-edit-date-$variant.png"
+          done
           for locale in en zh-CN; do
             for theme in light dark; do
               for page in overview nodes routes traffic nodes-window nodes-addresses; do

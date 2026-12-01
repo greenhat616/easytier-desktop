@@ -2243,7 +2243,7 @@ async fn pro_purge_confirmation_is_refused_after_reconnect_even_at_same_revision
     .await;
     assert!(matches!(
         &stale.operations[0].status,
-        OperationStatus::Failed(etd_app::Failure(CallError::Unavailable(_)))
+        OperationStatus::Failed(etd_app::Failure(CallError::SessionChanged))
     ));
     assert!(app.host.mutations().is_empty());
     app.exit();
@@ -2273,5 +2273,51 @@ async fn pro_queued_purge_cannot_inherit_the_revision_from_an_earlier_mutation()
         app.host.mutations().as_slice(),
         [HostCall::SelectCore(_)]
     ));
+    app.exit();
+}
+
+#[tokio::test]
+async fn pro_ambiguous_admin_mutation_does_not_resend_after_reconnect() {
+    use etd_app::pro::vm::AdminGuard;
+    let mut app = professional_app(Role::Admin).await;
+    let guard = AdminGuard::capture(&app.last).unwrap();
+    let generation = app.last.connection_generation;
+    app.host.script(MutationReply::Hang);
+    app.send(UserCommand::SelectCore {
+        version: "test-version".into(),
+        guard,
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while app.host.mutations().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.host.reconnecting(1);
+    wait_state(&mut app, |s| s.is_reconnecting()).await;
+    app.host.reconnected();
+    let state = wait_state(&mut app, |s| {
+        s.connection_generation != generation
+            && matches!(
+                s.operations.first().map(|op| &op.status),
+                Some(OperationStatus::Unconfirmed(_))
+            )
+    })
+    .await;
+    assert_eq!(app.host.mutations().len(), 1);
+    assert_eq!(app.host.committed_count(), 0);
+    // A retry gesture cannot revive the stale confirmation either.
+    app.send(UserCommand::RetryOperation(
+        state.operations[0].request_id.clone(),
+    ));
+    wait_state(&mut app, |s| {
+        matches!(
+            &s.operations[0].status,
+            OperationStatus::Unconfirmed(etd_app::Failure(CallError::SessionChanged))
+        )
+    })
+    .await;
+    assert_eq!(app.host.mutations().len(), 1);
     app.exit();
 }

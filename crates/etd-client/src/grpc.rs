@@ -1,7 +1,7 @@
 //! `GrpcHostClient`: the [`crate::HostClient`] implementation over tonic and
 //! an [`etd_ipc::Connector`]; per-call version metadata. Owned by C1.
 use crate::{
-    CallError, ConnectionState, HostClient, negotiate,
+    CallError, ConfirmedMutation, ConnectionState, HostClient, negotiate,
     reconnect::{self, Session, Shared},
     stub::host_service_client::HostServiceClient,
 };
@@ -194,17 +194,25 @@ macro_rules! unary {
     }};
 }
 
-macro_rules! mutation {
-    ($self:ident, $method:literal, $capability:expr, $rpc:ident, $request:ident) => {{
+macro_rules! pinned_mutation {
+    ($self:ident, $session:ident, $method:literal, $rpc:ident, $request:ident) => {{
         let request_id = $request
             .header
             .as_ref()
             .map(|header| RequestId(header.request_id.clone()))
             .unwrap_or_else(|| RequestId(String::new()));
-        let reply = unary!($self, $method, Some($capability), $rpc, $request);
+        let mut client = $session.client.clone();
+        let reply = bounded(&$self.shared, &$session, $method, client.$rpc($request)).await;
         $self
             .settle(request_id, reply.map(|reply| reply.receipt))
             .await
+    }};
+}
+
+macro_rules! mutation {
+    ($self:ident, $method:literal, $capability:expr, $rpc:ident, $request:ident) => {{
+        let session = $self.session(Some($capability))?;
+        pinned_mutation!($self, session, $method, $rpc, $request)
     }};
 }
 
@@ -236,6 +244,26 @@ impl GrpcHostClient {
         let session = self.shared.current()?;
         if let Some(name) = capability {
             negotiate::require(&session.negotiated, name)?;
+        }
+        Ok(session)
+    }
+
+    /// Pin the transport before checking the caller's observed publication.
+    /// A session never dials twice; a later reconnect cannot redirect its RPC.
+    fn confirmed_session(
+        &self,
+        expected: &watch::Receiver<ConnectionState>,
+    ) -> Result<Arc<Session>, CallError> {
+        let session = self
+            .shared
+            .current()
+            .map_err(|_| CallError::SessionChanged)?;
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(n) if **n == session.negotiated)
+            || session.lost.is_cancelled()
+        {
+            return Err(CallError::SessionChanged);
         }
         Ok(session)
     }
@@ -475,6 +503,32 @@ impl HostClient for GrpcHostClient {
             req
         )
     }
+
+    async fn confirmed_mutation(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ConfirmedMutation,
+    ) -> Result<Receipt, CallError> {
+        let session = self.confirmed_session(&expected)?;
+        match request {
+            ConfirmedMutation::PurgeAllData(req) => {
+                negotiate::require(&session.negotiated, capability::ADMIN_PURGE)?;
+                pinned_mutation!(self, session, "PurgeAllData", purge_all_data, req)
+            }
+            ConfirmedMutation::SetAllowList(req) => {
+                negotiate::require(&session.negotiated, capability::ADMIN_ALLOW_LIST)?;
+                pinned_mutation!(self, session, "SetAllowList", set_allow_list, req)
+            }
+            ConfirmedMutation::SelectCore(req) => {
+                negotiate::require(&session.negotiated, capability::ADMIN_CORES)?;
+                pinned_mutation!(self, session, "SelectCore", select_core, req)
+            }
+            ConfirmedMutation::ResolveCandidates(req) => {
+                negotiate::require(&session.negotiated, capability::RECLAIM_CANDIDATES)?;
+                pinned_mutation!(self, session, "ResolveCandidates", resolve_candidates, req)
+            }
+        }
+    }
 }
 
 enum Logs {
@@ -520,5 +574,60 @@ async fn next_log(
                 };
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_testkit::scripted_server::ScriptedHost;
+
+    #[tokio::test]
+    async fn confirmed_mutation_checks_the_pinned_session_not_only_the_watch() {
+        let host = ScriptedHost::start();
+        let live = GrpcHostClient::new(
+            host.connector(),
+            ScriptedHost::endpoint(),
+            ClientOptions::default(),
+        );
+        let mut connection = live.connection();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            connection.wait_for(|state| matches!(state, ConnectionState::Connected(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let session = live.shared.current().unwrap();
+
+        // Model a link/state publication mismatch. The default trait body
+        // would pass the unchanged connected watch and call the legacy RPC.
+        // The real override must also inspect the pinned transport.
+        let shared = Arc::new(Shared::new(ClientOptions::default()));
+        let mut old = session.negotiated.clone();
+        old.stream_id = "previous-run".into();
+        shared
+            .state
+            .send_replace(ConnectionState::Connected(Box::new(old)));
+        shared.link.send_replace(reconnect::Link::Up(session));
+        let client = GrpcHostClient { shared };
+        let observed = client.connection();
+        assert!(matches!(
+            client
+                .confirmed_mutation(
+                    observed,
+                    ConfirmedMutation::PurgeAllData(PurgeAllDataRequest {
+                        header: Some(MutationHeader {
+                            request_id: "guarded".into(),
+                            expected_revision: 0
+                        }),
+                        confirm: true,
+                    })
+                )
+                .await,
+            Err(CallError::SessionChanged)
+        ));
+        assert_eq!(host.count("PurgeAllData"), 0);
+        assert!(host.executed().is_empty());
     }
 }

@@ -251,7 +251,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
         })
 }
 
-fn download(url: &str, dest: &Path, limit: u64) -> Result<()> {
+fn download_command(url: &str, dest: &Path, limit: u64) -> Command {
     let mut command = Command::new("curl");
     command
         .args([
@@ -269,6 +269,9 @@ fn download(url: &str, dest: &Path, limit: u64) -> Result<()> {
             "30",
             "--retry",
             "3",
+            "--retry-all-errors",
+            "--retry-delay",
+            "2",
             "--max-filesize",
         ])
         .arg(limit.to_string())
@@ -281,7 +284,11 @@ fn download(url: &str, dest: &Path, limit: u64) -> Result<()> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let status = command
+    command
+}
+
+fn download(url: &str, dest: &Path, limit: u64) -> Result<()> {
+    let status = download_command(url, dest, limit)
         .status()
         .context("cannot run curl (needed to download release assets)")?;
     ensure!(status.success(), "downloading {url} failed: curl {status}");
@@ -543,6 +550,25 @@ struct Staged<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_retries_http_failures_and_limits_the_output_file() {
+        let url = "https://example.org/archive";
+        let command = download_command(url, Path::new("release archive.zip"), 4096);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert!(args.contains(&"--fail"));
+        assert!(args.contains(&"--retry-all-errors"));
+        assert!(args.windows(2).any(|pair| pair == ["--retry", "3"]));
+        assert!(args.windows(2).any(|pair| pair == ["--retry-delay", "2"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--max-filesize", "4096"])
+        );
+        assert!(args.ends_with(&["--output", "release archive.zip", url]));
+    }
 
     fn repository(path: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

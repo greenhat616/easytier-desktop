@@ -140,7 +140,10 @@ mod tests {
         for platform in [Platform::Linux, Platform::Macos] {
             let other = entry(Id::UnixUid(1000), Role::Admin);
             let root = entry(Id::UnixUid(0), Role::Admin);
-            assert_eq!(validate(platform, &[other.clone()]), Err(SEED_ADMIN));
+            assert_eq!(
+                validate(platform, std::slice::from_ref(&other)),
+                Err(SEED_ADMIN)
+            );
             assert_eq!(
                 validate(
                     platform,

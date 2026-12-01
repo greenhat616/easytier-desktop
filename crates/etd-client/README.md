@@ -11,8 +11,8 @@ resumption and lost-reply recovery. It is on the UI side and never depends on Ea
 
 | Item | Purpose |
 | --- | --- |
-| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `negotiated()` and `connection()` |
-| `CallError` (frozen) | `VersionMismatch`, `Unsupported`, `Unavailable`, `HostNotVerified`, `PermissionDenied`, `ElevationRequired`, `Conflict`, `RequestIdReused`, `Rejected(ErrorDetail)`, `Cancelled`, `Transport` |
+| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `negotiated()` and `connection()` |
+| `CallError` (frozen) | `VersionMismatch`, `Unsupported`, `SessionChanged`, `Unavailable`, `HostNotVerified`, `PermissionDenied`, `ElevationRequired`, `Conflict`, `RequestIdReused`, `Rejected(ErrorDetail)`, `Cancelled`, `Transport` |
 | `ConnectionState` (frozen) | `Connecting`, `Connected(Negotiated)`, `Reconnecting { attempt }`, `UpgradeRequired { .. }`, `Closed` |
 | `new_request_id()` (frozen) | Fresh UUID v4 `RequestId` for a `MutationHeader` |
 | `grpc::GrpcHostClient` | `new(connector, endpoint, options)`, `close()`; closes on drop |
@@ -39,6 +39,12 @@ the revision it last saw. See
 - **Capabilities.** A call whose capability is missing from the `Welcome` fails
   locally with `Unsupported` and is never sent. `Query` checks the capability of the
   query kind it is asked for.
+- **Confirmed administration.** `confirmed_mutation` accepts the connection watch
+  receiver captured with the confirmation and an envelope for one of four administrative
+  mutations. The gRPC client pins the session before validating the watch; a different
+  publication (including reconnect to the same host run) is a definite `SessionChanged`
+  refusal. A subsequent transport failure cannot redirect the mutation to a new session.
+  The compatibility default checks the watch but does not pin a transport.
 - **Events.** `subscribe(after)` survives reconnects. It resumes from the last
   delivered cursor and drops duplicates, so each event arrives once. Subscribing "from
   now" takes a snapshot first so that it has a cursor. The stream ends after yielding

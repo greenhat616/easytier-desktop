@@ -29,6 +29,8 @@ pub struct TrayMenuItem {
     pub id: String,
     pub label: String,
     pub enabled: bool,
+    /// Whether the item displays a check mark.
+    pub checked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

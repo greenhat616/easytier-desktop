@@ -1,5 +1,6 @@
 //! Professional-mode page entry points.
 pub(crate) mod access;
+pub(crate) mod admin;
 pub(crate) mod cores;
 pub mod editor;
 pub(crate) mod host_logs;

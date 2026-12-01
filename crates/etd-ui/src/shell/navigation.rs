@@ -6,7 +6,7 @@ use crate::{
         connected::{self, ConnectedConfig},
         feedback::{Status, fluent_tooltip},
         navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
-        ui::{BtnStyle, action_button, keyboard_focus, theme_menu},
+        ui::{BtnStyle, action_button, keyboard_focus},
     },
     model::{Section, UiModel},
     theme,
@@ -300,7 +300,6 @@ pub(super) fn pane(
     }
     let footer = div()
         .child(system_item(SystemPage::Settings, active, 0, compact, cx))
-        .children((!compact).then(|| theme_menu(cx)))
         .into_any_element();
     let header = div()
         .id("pane-title")

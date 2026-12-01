@@ -115,6 +115,7 @@ pub struct UiModel {
     pub is_elevated: bool,
     pub tray_available: bool,
     pub keep_window_notice: bool,
+    pub(crate) tray_command_error: Option<async_channel::TrySendError<()>>,
     pub active_section: Section,
     pub selected_instance: Option<InstanceId>,
     pub detail_tab: DetailTab,
@@ -165,6 +166,7 @@ impl UiModel {
             is_elevated,
             tray_available: false,
             keep_window_notice: false,
+            tray_command_error: None,
             active_section: Section::Instances,
             selected_instance: None,
             detail_tab: DetailTab::Overview,
@@ -226,7 +228,14 @@ impl UiModel {
                     .iter()
                     .any(|profile| &profile.instance_id == id)
         });
+        let host_changed = self.store.connection_generation != store.connection_generation
+            || self.store.link != store.link;
         self.store = store;
+        if self.settings_read_only()
+            || (self.mode == Some(etd_app::ui_prefs::UiMode::Pro) && host_changed)
+        {
+            self.confirm_service_uninstall = false;
+        }
         self.reconcile_pro_selection();
     }
 

@@ -28,7 +28,7 @@ pub(super) struct FakeTray {
     removed: Arc<AtomicUsize>,
     updates: TrayUpdates,
     pub(super) menu: Arc<Mutex<TrayMenu>>,
-    pub(super) events: VecDeque<TrayEvent>,
+    pub(super) events: Arc<Mutex<VecDeque<TrayEvent>>>,
 }
 
 impl FakeTray {
@@ -42,7 +42,7 @@ impl FakeTray {
                 removed: removed.clone(),
                 updates: updates.clone(),
                 menu: Default::default(),
-                events: VecDeque::new(),
+                events: Default::default(),
             },
             removed,
             updates,
@@ -84,7 +84,7 @@ impl TrayBackend for FakeTray {
     }
 
     fn try_next_event(&mut self) -> Option<TrayEvent> {
-        self.events.pop_front()
+        self.events.lock().unwrap().pop_front()
     }
 
     fn remove(&mut self) {
@@ -145,11 +145,23 @@ impl TestHarness {
         installer: Arc<dyn ServiceInstaller>,
         is_elevated: bool,
     ) -> Self {
+        Self::with_commands(cx, tray, installer, is_elevated, async_channel::unbounded())
+    }
+
+    pub(super) fn with_commands(
+        cx: &mut TestAppContext,
+        tray: Box<dyn TrayBackend>,
+        installer: Arc<dyn ServiceInstaller>,
+        is_elevated: bool,
+        (cmd_tx, cmd_rx): (
+            async_channel::Sender<UserCommand>,
+            async_channel::Receiver<UserCommand>,
+        ),
+    ) -> Self {
         cx.update(|cx| {
             gpui_kit::init(cx);
             etd_ui::theme::install_palette(cx);
         });
-        let (cmd_tx, cmd_rx) = async_channel::unbounded();
         let (_state_tx, state_rx) = async_channel::bounded(1);
         let bridge = AppBridge {
             commands: cmd_tx,

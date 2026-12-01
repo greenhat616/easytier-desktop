@@ -192,6 +192,8 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
         assert!(window.find("btn-select-instance-a").visible());
         window.click("collapse", cx);
         assert_eq!(window.find("collapse").label(), Some("Collapse navigation"));
+        assert!(window.try_find("theme-follow-system").is_none());
+        window.click("pro-settings", cx);
         assert!(window.find("theme-follow-system").visible());
     })
     .unwrap();
@@ -241,6 +243,7 @@ fn theme_menu_switches_live_without_reopening_window(cx: &mut TestAppContext) {
     harness.push_store(connected_store(&[capability::INSTANCES]), cx);
 
     cx.update_window(harness.window, |_, window, cx| {
+        window.click("pro-settings", cx);
         assert_eq!(
             window.find("theme-follow-system").label(),
             Some("Follow system (selected)")
@@ -669,6 +672,7 @@ fn capture_product_layout_screenshots() {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
+            window.click("pro-settings", cx);
             window.click(gpui_kit::SharedString::from(format!("theme-{theme}")), cx);
             window.click("btn-new-network", cx);
             window.render_frame(cx);

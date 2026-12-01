@@ -66,6 +66,15 @@ operating system.
 | Control | Apply configuration, start and stop instances, retry cleanup |
 | Admin | Change the allow list, manage kernels, purge all data; only for elevated callers (an elevated token on Windows, uid 0 on Unix) |
 
+A service-host allow-list replacement must retain at least one Admin and retain the
+installer's built-in administrator principals as Admin (Windows SYSTEM user and
+Administrators group; Unix uid 0). Broad Windows principals (Everyone,
+Authenticated Users and Users) and the macOS everyone group (gid 12) may have Viewer
+access only. Linux group IDs have no universal all-users meaning. Windows SID matching
+ignores case; the listener receives canonical uppercase SID strings. The host checks
+these rules against its own platform before committing a replacement or updating the
+listener ACL and rejects invalid lists with `INVALID_SPEC`.
+
 A user host accepts only its owner. It has no
 allow list to change and offers no TUN.
 

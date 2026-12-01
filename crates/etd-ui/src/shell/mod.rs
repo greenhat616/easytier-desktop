@@ -29,12 +29,19 @@ use crate::{
     model::Section,
 };
 
+/// Reveal the selected page when navigation originates outside the window.
+struct ShowProDetail;
+impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
+
 /// Main desktop window view.
 pub struct MainView {
     pub controller: UiController,
     pub editor: NetworkEditorState,
     pub(crate) simple_form: simple::lobby::RoomForm,
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
+    pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
+    pub(crate) core_error: Option<&'static str>,
+    pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
@@ -46,8 +53,18 @@ pub struct MainView {
 
 impl MainView {
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&controller.model, |_, _, cx| cx.notify())
-            .detach();
+        cx.observe(&controller.model, |view, model, cx| {
+            if let Some(review) = &mut view.purge_review {
+                review.observe(model.read(cx));
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
+            view.narrow_detail = true;
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_activation(window, |view, window, cx| {
             if window.is_window_active() && view.controller.model.read(cx).simple_settings {
                 view.controller.refresh_desktop(cx);
@@ -68,6 +85,9 @@ impl MainView {
             editor,
             simple_form: simple::lobby::RoomForm::new(window, cx),
             diagnosis: Default::default(),
+            core_confirmation: None,
+            core_error: None,
+            purge_review: None,
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
@@ -236,7 +256,6 @@ fn section_body(view: &mut MainView, section: Section, cx: &mut Context<MainView
                     .font_semibold()
                     .child(t!("UI2-settings.settings")),
             )
-            .child(simple::settings::render(view, cx))
             .child(pro::settings::render(view, cx))
             .into_any_element(),
         Section::HostLogs => {
@@ -331,6 +350,9 @@ impl Render for MainView {
         let model = self.controller.model.read(cx);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
+            self.core_confirmation = None;
+            self.core_error = None;
+            self.purge_review = None;
             self.nav_indicator = None;
             self.narrow_detail = false;
             self.host_status_open = false;
@@ -344,6 +366,20 @@ impl Render for MainView {
         let narrow = window.viewport_size().width < px(700.);
         self.controller
             .set_pro_content_visible(!narrow || self.narrow_detail, cx);
+        if !self.controller.pro_page_visible(Section::Cores, cx) {
+            self.core_confirmation = None;
+            self.core_error = None;
+        } else if self
+            .core_confirmation
+            .as_ref()
+            .is_some_and(|choice| !choice.current(self, cx))
+        {
+            self.core_confirmation = None;
+            self.core_error = Some(t!("UI3-admin.session_changed"));
+        }
+        if !self.controller.pro_page_visible(Section::Settings, cx) {
+            self.purge_review = None;
+        }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
         let header = banners::render_header(self, window.viewport_size().width < px(1000.), cx);

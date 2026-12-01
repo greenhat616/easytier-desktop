@@ -2,6 +2,7 @@ pub mod chart;
 pub mod code_box;
 pub mod connected;
 pub mod controls;
+pub mod date_picker;
 pub mod description;
 pub mod dialogs;
 pub mod easing;

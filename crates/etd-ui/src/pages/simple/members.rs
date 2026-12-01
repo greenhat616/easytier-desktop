@@ -315,6 +315,7 @@ pub(crate) struct MemberRow {
 }
 
 struct MemberMotion {
+    initial_members: Option<BTreeSet<u32>>,
     rows: Rc<Vec<MemberRow>>,
     movement: Move,
 }
@@ -322,6 +323,7 @@ struct MemberMotion {
 impl MemberMotion {
     fn new() -> Self {
         Self {
+            initial_members: None,
             rows: Rc::default(),
             movement: Move::make_room(),
         }
@@ -330,6 +332,9 @@ impl MemberMotion {
     /// Hold departing rows at their last index until they finish fading.
     /// A node that reappears during the fade immediately becomes live again.
     fn update(&mut self, nodes: Vec<Node>, now: Instant, reduced: bool) {
+        if self.initial_members.is_none() {
+            self.initial_members = Some(nodes.iter().map(|node| node.peer_id).collect());
+        }
         if self.rows.len() == nodes.len()
             && self
                 .rows
@@ -340,6 +345,9 @@ impl MemberMotion {
             return;
         }
         let live_ids: BTreeSet<_> = nodes.iter().map(|n| n.peer_id).collect();
+        if let Some(initial) = &mut self.initial_members {
+            initial.retain(|id| live_ids.contains(id));
+        }
         let previous_ids: BTreeSet<_> = self.rows.iter().map(|r| r.node.peer_id).collect();
         let mut leaving = Vec::new();
         let mut closed_gap = false;
@@ -442,6 +450,12 @@ impl gpui_kit::RenderOnce for MemberRows {
                 let opacity = leaving_opacity(now.saturating_duration_since(since), DELETE_FADE)
                     .unwrap_or(0.);
                 div().opacity(opacity).child(item).into_any_element()
+            } else if motion
+                .initial_members
+                .as_ref()
+                .is_some_and(|initial| initial.contains(&row.node.peer_id))
+            {
+                item
             } else {
                 theme_transition::arrive(key.clone(), Arrival::Added, item)
             };
@@ -550,6 +564,26 @@ mod tests {
                 show_join_hint: false,
             }
         }
+    }
+
+    #[test]
+    fn only_peers_present_on_first_mount_skip_arrival() {
+        let mut motion = MemberMotion::new();
+        let now = Instant::now();
+        let peers = |ids: &[u32]| {
+            ids.iter()
+                .map(|id| Node {
+                    peer_id: *id,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        motion.update(peers(&[1, 2]), now, false);
+        assert_eq!(motion.initial_members, Some(BTreeSet::from([1, 2])));
+        motion.update(peers(&[2, 3]), now, false);
+        assert_eq!(motion.initial_members, Some(BTreeSet::from([2])));
+        motion.update(peers(&[1, 2, 3]), now, false);
+        assert_eq!(motion.initial_members, Some(BTreeSet::from([2])));
     }
 
     #[gpui_kit::test]

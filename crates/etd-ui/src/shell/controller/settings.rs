@@ -325,8 +325,8 @@ impl UiController {
             }
             if let Some(error) = choice_error {
                 m.settings_platform_error = Some(Diagnostic::new(
-                    t!("UI2-settings.choice_save_failed"),
-                    error.to_string(),
+                    t!("UI2-settings.choice_save_failed", reason = error),
+                    "",
                 ));
             }
             cx.notify();

@@ -278,7 +278,7 @@ fn nodes_routes_traffic_pages_hide_when_capability_absent(cx: &mut TestAppContex
                 .find("page-nodes")
                 .label()
                 .unwrap()
-                .contains("deny-all")
+                .contains("the background service has blocked access to its kernel details")
         );
     })
     .unwrap();

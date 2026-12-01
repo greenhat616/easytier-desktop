@@ -19,6 +19,8 @@ fn verified_role_and_diagnostic_phase_update_the_banner_and_log_action(cx: &mut 
     h.push_store(store.clone(), cx);
     cx.update_window(h.window, |_, w, cx| {
         assert!(w.find("pro-view-only").visible());
+        let status = w.find("header-host-status").bounds();
+        assert!(status.right() <= w.find("app-header").bounds().right());
         w.click("header-host-status", cx);
         assert!(w.find("pro-host-status-panel").visible());
     })

@@ -2328,6 +2328,7 @@ dependencies = [
  "insta",
  "jiff",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -14,6 +14,9 @@
 //! resending with a newer revision. A request whose reply is lost is looked
 //! up by its id and only ever resent unchanged, so it takes effect at most
 //! once.
+use crate::simple::public_nodes::{
+    PublicNode, PublicNodesError, fetch_public_nodes, public_nodes_available,
+};
 use crate::{
     AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
     OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
@@ -57,6 +60,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod professional;
+mod public_nodes;
 mod request;
 mod tasks;
 
@@ -224,6 +228,10 @@ pub enum UserCommand {
     LoadCores,
     /// Read the system service's current allow list and revision.
     LoadAllowList,
+    /// Open or explicitly refresh the public server picker.
+    LoadPublicNodes,
+    /// Close the picker and cancel any in-progress directory request.
+    ClosePublicNodes,
     /// Select a version from the trusted host store for future generations.
     SelectCore {
         version: String,
@@ -454,6 +462,10 @@ enum Msg {
         load: u64,
         result: Result<GetAllowListResponse, CallError>,
     },
+    PublicNodes {
+        load: u64,
+        result: Result<Vec<PublicNode>, PublicNodesError>,
+    },
     Saved {
         error: Option<String>,
     },
@@ -517,6 +529,7 @@ struct Actor {
     log_watch: Option<(u64, CancellationToken)>,
     cores_load: Option<(u64, CancellationToken)>,
     allow_list_load: Option<(u64, CancellationToken)>,
+    public_nodes_load: Option<(u64, CancellationToken)>,
     simple_join: Option<SimpleJoin>,
     profiles: ProfileWriter,
     profiles_writable: bool,
@@ -593,6 +606,7 @@ impl Actor {
             log_watch: None,
             cores_load: None,
             allow_list_load: None,
+            public_nodes_load: None,
             simple_join: None,
             profiles: ProfileWriter {
                 queue,
@@ -677,6 +691,7 @@ impl Actor {
             }
             Control::StopSubscriptions { reply } => {
                 self.exiting = true;
+                self.cancel_public_nodes();
                 self.subscriptions.cancel();
                 self.watch = None;
                 let tasks = std::mem::take(&mut self.subscription_tasks);
@@ -842,6 +857,12 @@ impl Actor {
             }
             UserCommand::LoadCores => self.load_cores(),
             UserCommand::LoadAllowList => self.load_allow_list(),
+            UserCommand::LoadPublicNodes => {
+                if public_nodes_available() {
+                    self.load_public_nodes(fetch_public_nodes());
+                }
+            }
+            UserCommand::ClosePublicNodes => self.cancel_public_nodes(),
             UserCommand::SelectCore { version, guard } => {
                 self.enqueue_admin(Intent::SelectCore(version, guard))
             }
@@ -2241,6 +2262,7 @@ impl Actor {
                     self.dirty = true;
                 }
             }
+            Msg::PublicNodes { load, result } => self.public_nodes_loaded(load, result),
             Msg::Saved { error } => {
                 if self.profiles_writable && self.store.profile_error != error {
                     self.store.profile_error = error;

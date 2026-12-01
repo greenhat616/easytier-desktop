@@ -39,6 +39,11 @@ pub(crate) struct RoomForm {
     private_mode: bool,
     expanded: bool,
     editing_identity: bool,
+    pub(in crate::pages::simple) public_nodes_open: bool,
+    pub(in crate::pages::simple) public_nodes_returning: bool,
+    pub(in crate::pages::simple) public_nodes_from_settings: bool,
+    pub(in crate::pages::simple) public_nodes_queue_error:
+        Option<crate::pages::simple::servers::QueueError>,
     pub(super) selected: Option<InstanceId>,
     pub(super) stop_plan: Option<etd_app::simple::vm::StopOtherNetworks>,
     baseline: SimpleView,
@@ -113,6 +118,10 @@ impl RoomForm {
             private_mode: false,
             expanded: false,
             editing_identity: false,
+            public_nodes_open: false,
+            public_nodes_returning: false,
+            public_nodes_from_settings: false,
+            public_nodes_queue_error: None,
             selected: None,
             stop_plan: None,
             baseline: defaults,
@@ -553,6 +562,7 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
                 .gap_2()
                 .p_3()
                 .children(fields)
+                .children(crate::pages::simple::servers::open_button(disabled, cx))
                 .into_any_element(),
         ],
         cx,

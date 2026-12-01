@@ -7,7 +7,7 @@ use windows::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastTemplateType,
     },
     Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
+        Foundation::{ERROR_NOT_FOUND, RPC_E_CHANGED_MODE},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             Registry::{
@@ -175,28 +175,28 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
             .map_err(|_| DesktopError::Unavailable(UnavailableReason::MissingShortcut))?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))
         .map_err(|error| io::Error::other(format!("CreateToastNotifierWithId: {error}")))?;
-    let setting = notifier
-        .Setting()
-        .map_err(|error| io::Error::other(format!("ToastNotifier.Setting: {error}")))?;
-    match setting {
-        NotificationSetting::Enabled => {}
-        NotificationSetting::DisabledByGroupPolicy => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabledByPolicy,
-            ));
-        }
-        NotificationSetting::DisabledForUser => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabledForUser,
-            ));
-        }
-        _ => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabled,
-            ));
-        }
-    }
+    check_notification_setting(notifier.Setting())?;
     Ok(notifier)
+}
+
+fn check_notification_setting(
+    setting: windows::core::Result<NotificationSetting>,
+) -> Result<(), DesktopError> {
+    let reason = match setting {
+        Ok(NotificationSetting::Enabled) => return Ok(()),
+        // A newly installed desktop sender can have a registered AUMID before
+        // Windows has a per-user notification setting. Show still enforces policy.
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(()),
+        Err(error) => {
+            return Err(io::Error::other(format!("ToastNotifier.Setting: {error}")).into());
+        }
+        Ok(NotificationSetting::DisabledByGroupPolicy) => {
+            UnavailableReason::NotificationsDisabledByPolicy
+        }
+        Ok(NotificationSetting::DisabledForUser) => UnavailableReason::NotificationsDisabledForUser,
+        Ok(_) => UnavailableReason::NotificationsDisabled,
+    };
+    Err(DesktopError::Unavailable(reason))
 }
 
 pub(crate) fn availability(feature: DesktopFeature) -> Result<(), DesktopError> {
@@ -246,6 +246,26 @@ pub(crate) fn reveal_folder(path: &Path) -> Result<(), DesktopError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_notification_setting_allows_submission_but_denials_still_propagate() {
+        use windows::Win32::Foundation::E_ACCESSDENIED;
+        use windows::core::Error;
+        assert!(
+            check_notification_setting(Err(Error::from_hresult(ERROR_NOT_FOUND.to_hresult())))
+                .is_ok()
+        );
+        assert!(matches!(
+            check_notification_setting(Err(Error::from_hresult(E_ACCESSDENIED))),
+            Err(DesktopError::Io(_))
+        ));
+        assert!(matches!(
+            check_notification_setting(Ok(NotificationSetting::DisabledByGroupPolicy)),
+            Err(DesktopError::Unavailable(
+                UnavailableReason::NotificationsDisabledByPolicy
+            ))
+        ));
+    }
 
     #[test]
     fn fake_registry_startup_approval_checks_shape_ownership_and_flag() {

@@ -8,7 +8,7 @@ use crate::{
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{Section, UiModel},
-    pages::simple::{settings::group, settings_appearance, settings_service},
+    pages::simple::{settings::group, settings_appearance, settings_connection, settings_service},
     shell::MainView,
 };
 use etd_app::{
@@ -48,9 +48,33 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             .render(cx),
         );
     }
+    let tray_card = settings_card(
+        "pro-settings-close-to-tray",
+        None,
+        t!("UI3-admin.settings.close_window"),
+        Some(if m.tray_available {
+            t!("UI3-admin.settings.tray_available")
+        } else {
+            t!("UI3-admin.settings.tray_unavailable")
+        }),
+        None,
+        None,
+        cx,
+    );
     page.child(group(
         t!("UI2-settings.appearance_group"),
         settings_appearance::render(view, cx),
+        cx,
+    ))
+    .child(group(
+        t!("UI2-settings.startup_group"),
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(settings_connection::login_card(view, cx))
+            .child(tray_card)
+            .into_any_element(),
         cx,
     ))
     .child(group(t!("host.system_service"), service(view, cx), cx))
@@ -208,13 +232,13 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
                     && super::admin::BOUND_WRITES
                     && super::admin::page_visible(&this.controller, Section::Settings, cx)
                     && let Some(confirmation) = confirm_purge(this.controller.model.read(cx), guard)
-                    && !this
+                    && let Err(error) = this
                         .controller
-                        .try_send_command(UserCommand::PurgeAllData { confirmation })
+                        .queue_command(UserCommand::PurgeAllData { confirmation })
                 {
                     this.controller.model.update(cx, |m, cx| {
                         m.settings_platform_error =
-                            Some(Diagnostic::new(t!("UI3-admin.settings.send_failed"), ""));
+                            Some(Diagnostic::new(super::admin::queue_error(error), ""));
                         cx.notify();
                     });
                 }

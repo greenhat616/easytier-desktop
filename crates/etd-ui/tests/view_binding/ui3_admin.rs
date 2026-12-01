@@ -115,3 +115,31 @@ fn reconnect_requires_a_new_kernel_confirmation_and_inventory_read(cx: &mut Test
     .unwrap();
     assert!(h.drain_commands().is_empty());
 }
+
+#[gpui_kit::test]
+fn kernel_queue_failures_offer_the_matching_recovery(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let (tx, rx) = async_channel::bounded(1);
+    let h = TestHarness::with_commands(cx, Box::new(tray), installer, false, (tx, rx.clone()));
+    cx.update(|cx| cx.set_reduce_motion(true));
+    h.push_store(inventory(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("nav-cores", cx);
+        // The inventory read occupies the only queue slot.
+        assert_eq!(rx.len(), 1);
+        for (closed, reason) in [(false, "Wait a moment"), (true, "Reopen the app")] {
+            if closed {
+                rx.close();
+            }
+            w.click("core-select-v2", cx);
+            w.click("core-confirm", cx);
+            assert!(w.find("core-error").label().unwrap().contains(reason));
+        }
+    })
+    .unwrap();
+    assert!(matches!(
+        h.drain_commands().as_slice(),
+        [UserCommand::LoadCores]
+    ));
+}

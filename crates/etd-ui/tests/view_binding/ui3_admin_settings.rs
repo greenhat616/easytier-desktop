@@ -28,6 +28,13 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
     cx.update_window(h.window, |_, w, cx| {
         w.click("pro-settings", cx);
         assert!(w.find("pro-admin-settings").visible());
+        for id in [
+            "settings-launch-at-login",
+            "settings-member-notifications",
+            "pro-settings-close-to-tray",
+        ] {
+            assert!(w.try_find(id).is_some(), "{id}");
+        }
         assert_ne!(w.find("theme-light").disabled(), Some(true));
         assert_eq!(w.find("pro-purge-data").disabled(), Some(true));
         click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
@@ -46,15 +53,16 @@ fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change
         cx.update_window(h.window, |_, w, cx| {
             assert!(w.find(banner).visible());
             assert!(w.try_find("settings-confirm-uninstall").is_none());
-            for id in [
-                "theme-dark",
-                "simple-language-2",
-                "settings-uninstall-service",
-                "pro-purge-data",
-            ] {
+            for id in ["settings-uninstall-service", "pro-purge-data"] {
                 assert_eq!(w.find(id).disabled(), Some(true), "{id}");
             }
-            assert_ne!(w.find("pro-simple-mode").disabled(), Some(true));
+            for id in ["theme-dark", "simple-language-2", "pro-simple-mode"] {
+                assert_ne!(w.find(id).disabled(), Some(true), "{id}");
+            }
+            click_scrolled(w, "pro-settings-page", "theme-light", cx);
+            assert!(!gpui_kit::component::Theme::global(cx).is_dark());
+            click_scrolled(w, "pro-settings-page", "theme-dark", cx);
+            assert!(gpui_kit::component::Theme::global(cx).is_dark());
             click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
             assert!(w.try_find("settings-confirm-uninstall").is_none());
         })

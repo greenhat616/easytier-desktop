@@ -50,7 +50,7 @@ jobs:
               for page in overview nodes routes traffic nodes-window nodes-addresses; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-detail-$page-$locale-$theme.png"
               done
-              for page in kernels core-confirm access settings settings-service; do
+              for page in kernels core-confirm access settings settings-startup settings-service; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-admin-$page-$locale-$theme.png"
               done
               for page in network host events; do

@@ -205,13 +205,14 @@ fn review(view: &MainView, choice: &Confirmation, cx: &mut Context<MainView>) ->
             view.core_confirmation = None;
             view.core_error = if !offered.current(view, cx) {
                 Some(t!("UI3-admin.session_changed"))
-            } else if !view.controller.try_send_command(UserCommand::SelectCore {
-                version: offered.target.version.clone(),
-                guard: offered.guard.clone(),
-            }) {
-                Some(t!("UI3-admin.core.queue_failed"))
             } else {
-                None
+                view.controller
+                    .queue_command(UserCommand::SelectCore {
+                        version: offered.target.version.clone(),
+                        guard: offered.guard.clone(),
+                    })
+                    .err()
+                    .map(super::admin::queue_error)
             };
             cx.notify();
         }),

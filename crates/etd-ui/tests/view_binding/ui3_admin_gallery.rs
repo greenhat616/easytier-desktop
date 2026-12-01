@@ -235,25 +235,25 @@ fn exercise(output: Option<&Path>) {
                     app.update_window(main, |_, w, cx| w.click("core-cancel", cx))
                         .unwrap();
                 } else if page == "settings" {
-                    app.update_window(main, |_, w, cx| {
-                        let view = w.find("pro-settings-page").bounds();
-                        let target = w.find("pro-purge-data").bounds();
-                        w.scroll(
-                            "pro-settings-page",
-                            ScrollDelta::Pixels(point(px(0.), view.center().y - target.center().y)),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    capture(
-                        &mut app,
-                        main,
-                        "pro-purge-data",
-                        output,
-                        "settings-service",
-                        locale,
-                        theme,
-                    );
+                    for (control, page_name) in [
+                        ("pro-settings-close-to-tray", "settings-startup"),
+                        ("pro-purge-data", "settings-service"),
+                    ] {
+                        app.update_window(main, |_, w, cx| {
+                            let view = w.find("pro-settings-page").bounds();
+                            let target = w.find(control).bounds();
+                            w.scroll(
+                                "pro-settings-page",
+                                ScrollDelta::Pixels(point(
+                                    px(0.),
+                                    view.center().y - target.center().y,
+                                )),
+                                cx,
+                            );
+                        })
+                        .unwrap();
+                        capture(&mut app, main, control, output, page_name, locale, theme);
+                    }
                 }
             }
             assert_eq!(installs.load(std::sync::atomic::Ordering::SeqCst), 0);

@@ -134,7 +134,10 @@ fn new_principal(input: &str, group: bool) -> Option<OsPrincipal> {
     #[cfg(windows)]
     let id = {
         // The first release accepts numeric SIDs, as returned by the service.
-        let mut parts = input.strip_prefix("S-1-")?.split('-');
+        let mut parts = input
+            .strip_prefix("S-1-")
+            .or_else(|| input.strip_prefix("s-1-"))?
+            .split('-');
         let authority = parts.next()?.parse::<u64>().ok()?;
         let sub = parts
             .map(str::parse::<u32>)
@@ -558,8 +561,8 @@ impl AccessPage {
                             cx.notify();
                             return;
                         };
-                        if !this.controller.try_send_command(command) {
-                            this.notice = Some(t!("UI3-admin.access.send_failed"));
+                        if let Err(error) = this.controller.queue_command(command) {
+                            this.notice = Some(super::admin::queue_error(error));
                         }
                     }
                     this.dialog = None;
@@ -754,6 +757,8 @@ mod tests {
         let store = admin_store();
         let target = Rc::new(Target::capture(&store).unwrap());
         let id = if cfg!(windows) { "S-1-5-32-545" } else { "420" };
+        #[cfg(windows)]
+        assert_eq!(new_principal("s-1-5-32-545", true), new_principal(id, true));
         let added = target
             .review(Action::Add, Role::Viewer, true, id, "Readers")
             .unwrap();

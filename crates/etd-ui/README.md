@@ -158,7 +158,9 @@ The Kernels page shows the installed versions, protocol revisions, support and S
 digests. Administrators can confirm a new default for subsequent network starts.
 A change in the connection, revision or selected kernel invalidates the confirmation.
 Service administrators can inspect the access list. Professional Settings includes
-service details, host logs and service removal. Access-list changes and clearing
+service details, host logs, service removal, start at login and the existing Simple
+mode member notification preference. It also shows how closing the window behaves
+with the current tray. Viewers can change the local theme and language. Access-list changes and clearing
 all data are disabled pending the session-bound transport update.
 
 The professional Overview shows the selected network’s state, virtual addresses and

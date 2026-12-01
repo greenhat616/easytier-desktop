@@ -7,7 +7,7 @@ use windows::{
         NotificationSetting, ToastNotification, ToastNotificationManager, ToastTemplateType,
     },
     Win32::{
-        Foundation::RPC_E_CHANGED_MODE,
+        Foundation::{ERROR_NOT_FOUND, RPC_E_CHANGED_MODE},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             Registry::{
@@ -173,26 +173,30 @@ fn notifier() -> Result<windows::UI::Notifications::ToastNotifier, DesktopError>
     let _: IShellItem =
         unsafe { SHCreateItemFromParsingName(w!(r"shell:AppsFolder\EasyTier.Desktop"), None) }
             .map_err(|_| DesktopError::Unavailable(UnavailableReason::MissingShortcut))?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))?;
-    match notifier.Setting()? {
-        NotificationSetting::Enabled => {}
-        NotificationSetting::DisabledByGroupPolicy => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabledByPolicy,
-            ));
-        }
-        NotificationSetting::DisabledForUser => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabledForUser,
-            ));
-        }
-        _ => {
-            return Err(DesktopError::Unavailable(
-                UnavailableReason::NotificationsDisabled,
-            ));
-        }
-    }
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))
+        .map_err(|error| io::Error::other(format!("CreateToastNotifierWithId: {error}")))?;
+    check_notification_setting(notifier.Setting())?;
     Ok(notifier)
+}
+
+fn check_notification_setting(
+    setting: windows::core::Result<NotificationSetting>,
+) -> Result<(), DesktopError> {
+    let reason = match setting {
+        Ok(NotificationSetting::Enabled) => return Ok(()),
+        // A newly installed desktop sender can have a registered AUMID before
+        // Windows has a per-user notification setting. Show still enforces policy.
+        Err(error) if error.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(()),
+        Err(error) => {
+            return Err(io::Error::other(format!("ToastNotifier.Setting: {error}")).into());
+        }
+        Ok(NotificationSetting::DisabledByGroupPolicy) => {
+            UnavailableReason::NotificationsDisabledByPolicy
+        }
+        Ok(NotificationSetting::DisabledForUser) => UnavailableReason::NotificationsDisabledForUser,
+        Ok(_) => UnavailableReason::NotificationsDisabled,
+    };
+    Err(DesktopError::Unavailable(reason))
 }
 
 pub(crate) fn availability(feature: DesktopFeature) -> Result<(), DesktopError> {
@@ -242,6 +246,26 @@ pub(crate) fn reveal_folder(path: &Path) -> Result<(), DesktopError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_notification_setting_allows_submission_but_denials_still_propagate() {
+        use windows::Win32::Foundation::E_ACCESSDENIED;
+        use windows::core::Error;
+        assert!(
+            check_notification_setting(Err(Error::from_hresult(ERROR_NOT_FOUND.to_hresult())))
+                .is_ok()
+        );
+        assert!(matches!(
+            check_notification_setting(Err(Error::from_hresult(E_ACCESSDENIED))),
+            Err(DesktopError::Io(_))
+        ));
+        assert!(matches!(
+            check_notification_setting(Ok(NotificationSetting::DisabledByGroupPolicy)),
+            Err(DesktopError::Unavailable(
+                UnavailableReason::NotificationsDisabledByPolicy
+            ))
+        ));
+    }
 
     #[test]
     fn fake_registry_startup_approval_checks_shape_ownership_and_flag() {
@@ -299,16 +323,20 @@ mod tests {
         assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
         assert_eq!(std::env::var("ETD_G2_CI").as_deref(), Ok("1"));
         in_apartment(|| {
-            let sender = notifier()?;
-            let toast = toast("EasyTier Desktop CI", "Member <A> joined & left")?;
+            let sender = notifier().expect("open the MSI-registered notifier and read its setting");
+            let toast = toast("EasyTier Desktop CI", "Member <A> joined & left")
+                .expect("create toast XML and notification");
             let tag = HSTRING::from(format!("{:016x}", uuid::Uuid::new_v4().as_u64_pair().1));
             let group = HSTRING::from("desktop-ci");
-            toast.SetTag(&tag)?;
-            toast.SetGroup(&group)?;
-            let history = ToastNotificationManager::History()?;
+            toast.SetTag(&tag).expect("set toast tag");
+            toast.SetGroup(&group).expect("set toast group");
+            let history = ToastNotificationManager::History().expect("open toast history");
             let submitted = sender.Show(&toast);
-            history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(ID))?;
-            submitted?;
+            let removed = history.RemoveGroupedTagWithId(&tag, &group, &HSTRING::from(ID));
+            assert!(
+                submitted.is_ok() && removed.is_ok(),
+                "submit MSI toast: {submitted:?}; remove its tagged notification: {removed:?}"
+            );
             Ok(())
         })
         .unwrap();

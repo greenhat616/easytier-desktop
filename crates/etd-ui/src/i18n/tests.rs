@@ -39,6 +39,85 @@ fn placeholders(message: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Product terminology in both catalogs. Keys and interpolation names are internal.
+#[test]
+fn visible_copy_uses_product_terms() {
+    let terminology = [
+        (
+            EN,
+            "background service",
+            &["host", "hosts", "system service"][..],
+        ),
+        (EN, "kernel", &["core", "cores", "adapter"][..]),
+        (EN, "run", &["epoch", "generation"][..]),
+        (
+            EN,
+            "plain-language status",
+            &[
+                "rpc",
+                "ledger",
+                "contract version",
+                "backoff",
+                "fence",
+                "instance",
+                "instances",
+                "request identifier",
+            ][..],
+        ),
+        (ZH_CN, "后台服务", &["宿主", "系统服务"][..]),
+        (ZH_CN, "内核", &["适配器"][..]),
+        (
+            ZH_CN,
+            "用户可见的说明",
+            &[
+                "epoch",
+                "generation",
+                "ledger",
+                "rpc",
+                "adapter",
+                "contract version",
+                "backoff",
+            ][..],
+        ),
+        (ZH_CN, "运行", &["代次", "台账", "契约版本", "退避"][..]),
+    ];
+    // A literal executable name may identify a log source. Only that exact name
+    // on those keys is exempt; surrounding prose still uses “kernel”.
+    let literal_names = [
+        ("UI3-logs.stdout", "easytier-core"),
+        ("UI3-logs.stderr", "easytier-core"),
+    ];
+    for (locale, preferred, forbidden) in terminology {
+        for (key, value) in messages(locale) {
+            let mut visible = value.to_string();
+            for parameter in placeholders(&value) {
+                visible = visible.replace(&format!("%{{{parameter}}}"), "");
+            }
+            for (allowed_key, literal) in literal_names {
+                if key == allowed_key {
+                    visible = visible.replace(literal, "");
+                }
+            }
+            let normalized = visible.to_lowercase();
+            let words = normalized
+                .split(|ch: char| !ch.is_alphanumeric())
+                .collect::<Vec<_>>()
+                .join(" ");
+            for term in forbidden {
+                let found = if locale == EN {
+                    format!(" {words} ").contains(&format!(" {term} "))
+                } else {
+                    normalized.contains(&term.to_lowercase())
+                };
+                assert!(
+                    !found,
+                    "{locale} {key}: replace {term:?} with {preferred:?}"
+                );
+            }
+        }
+    }
+}
+
 fn collect_calls(dir: &Path, used: &mut BTreeSet<String>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -171,6 +250,33 @@ fn admin_refusals_distinguish_list_policy_from_changed_session() {
             label("error.session_changed")
         );
     }
+}
+
+#[test]
+fn exclusive_feature_and_unknown_code_are_visible_in_the_summary() {
+    let rejected = |code, features| {
+        host::failure(&etd_app::Failure(etd_client::CallError::Rejected(
+            etd_contract::ErrorDetail {
+                code,
+                features,
+                message: "original diagnostic".into(),
+                ..Default::default()
+            },
+        )))
+    };
+    let conflict = rejected(
+        etd_contract::ErrorCode::SingleWriterTaken as i32,
+        vec!["magic_dns".into()],
+    );
+    assert!(
+        conflict
+            .summary
+            .contains(label("UI3-editor.enable_magic_dns"))
+    );
+    assert_eq!(conflict.details.as_deref(), Some("original diagnostic"));
+    let unknown = rejected(8765, vec![]);
+    assert!(unknown.summary.contains("8765"));
+    assert_eq!(unknown.details, conflict.details);
 }
 
 #[test]

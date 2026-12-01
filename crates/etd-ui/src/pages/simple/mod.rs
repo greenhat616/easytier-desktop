@@ -73,6 +73,35 @@ fn settings_route(page: usize) -> Option<SettingsPage> {
     })
 }
 
+fn page_motion(
+    previous: Option<usize>,
+    page: usize,
+    settings_back: bool,
+    diagnosis_back: bool,
+    servers_back: bool,
+) -> (PageTransition, bool) {
+    let returning_to_lobby =
+        page == LOBBY && (diagnosis_back || previous.and_then(settings_route).is_some());
+    let returning_from_picker = servers_back && matches!(page, LOBBY | SETTINGS_SERVERS);
+    let back = returning_to_lobby
+        || returning_from_picker
+        || (page == MODE && previous == Some(PRIVILEGE))
+        || (page == SETTINGS && settings_back)
+        || (page == DIAGNOSE && diagnosis_back);
+    let transition = if matches!(
+        page,
+        MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
+    ) || settings_route(page).is_some()
+        || returning_to_lobby
+        || returning_from_picker
+    {
+        PageTransition::SlideFromRight
+    } else {
+        PageTransition::Entrance
+    };
+    (transition, back)
+}
+
 pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let returning_from_diagnosis = std::mem::take(&mut view.diagnosis.returning);
     let returning_from_servers = std::mem::take(&mut view.simple_form.public_nodes_returning);
@@ -106,25 +135,19 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
     } else {
         LOBBY
     };
-    let entity = cx.entity();
-    let transition = if matches!(
+    let (transition, back) = page_motion(
+        view.last_simple_page.replace(page),
         page,
-        MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
-    ) || settings_route(page).is_some()
-        || (page == LOBBY && (returning_from_diagnosis || returning_from_servers))
-    {
-        PageTransition::SlideFromRight
-    } else {
-        PageTransition::Entrance
-    };
+        m.settings_returning,
+        returning_from_diagnosis,
+        returning_from_servers,
+    );
+    let entity = cx.entity();
     let frame = page_frame(
         "simple-frame",
         page,
         transition,
-        matches!(page, MODE | LOBBY)
-            || (page == SETTINGS && m.settings_returning)
-            || (page == SETTINGS_SERVERS && returning_from_servers)
-            || (page == DIAGNOSE && returning_from_diagnosis),
+        back,
         move |page, window, cx| entity.update(cx, |view, cx| render_page(page, view, window, cx)),
     );
     crate::i18n::root()
@@ -321,5 +344,40 @@ pub(crate) fn tray_status(tray: &SimpleTrayModel) -> String {
     match &tray.room_name {
         Some(room) => t!("UI1-ui.tray_room", status = state, room = room),
         None => state.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn public_nodes_slides_in_and_returns_to_each_entry_page() {
+        for entry in [LOBBY, SETTINGS_SERVERS] {
+            assert_eq!(
+                page_motion(Some(entry), PUBLIC_NODES, false, false, false),
+                (PageTransition::SlideFromRight, false)
+            );
+            assert_eq!(
+                page_motion(Some(PUBLIC_NODES), entry, false, false, true),
+                (PageTransition::SlideFromRight, true)
+            );
+        }
+    }
+
+    #[test]
+    fn lobby_returns_from_settings_but_is_forward_from_onboarding() {
+        for previous in [SETTINGS, SETTINGS_SERVICE, DIAGNOSE] {
+            assert_eq!(
+                page_motion(Some(previous), LOBBY, false, previous == DIAGNOSE, false),
+                (PageTransition::SlideFromRight, true)
+            );
+        }
+        for previous in [MODE, PRIVILEGE, PICK] {
+            assert_eq!(
+                page_motion(Some(previous), LOBBY, false, false, false),
+                (PageTransition::Entrance, false)
+            );
+        }
     }
 }

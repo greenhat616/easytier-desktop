@@ -123,12 +123,21 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
                     .map(|name| feature(name))
                     .collect::<Vec<_>>()
                     .join(t!("host.list_separator"));
+                if detail.code() == ErrorCode::SingleWriterTaken {
+                    return Diagnostic::new(
+                        t!("error.feature_in_use", features = features),
+                        detail.message.clone(),
+                    );
+                }
                 t!(
                     "error.feature_details",
                     features = features,
                     reason = detail.message
                 )
             };
+            if detail.code() == ErrorCode::Unspecified && detail.code != 0 {
+                return Diagnostic::new(t!("error.unrecognized_code", code = detail.code), details);
+            }
             return Diagnostic::new(error_summary(detail.code()), details);
         }
         // Both the app bridge and client currently report local deadlines as Unavailable.

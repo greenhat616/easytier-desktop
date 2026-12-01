@@ -112,11 +112,14 @@ fn pane_and_page_header_share_top_edge_and_banners_are_in_content(cx: &mut TestA
         },
         cx,
     );
-    cx.update_window(harness.window, |_, window, _cx| {
+    cx.simulate_window_resize(harness.window, gpui_kit::size(px(1600.), px(900.)));
+    cx.update_window(harness.window, |_, window, cx| {
+        window.render_frame(cx);
         let pane = window.find("pane-title").bounds();
         let header = window.find("app-header").bounds();
         let content = window.find("page-content").bounds();
         let notification = window.find("banner-no-host").bounds();
+        assert!(window.find("header-host-status").bounds().right() <= header.right());
         assert!(pane.origin.x < header.origin.x);
         // The pane's toggle is inset in the top row; it must no longer start
         // beneath the header or the notification band.
@@ -439,7 +442,7 @@ fn elevated_user_host_refused_offers_the_service(cx: &mut TestAppContext) {
             banner
                 .label()
                 .unwrap()
-                .contains("Elevated user host refused")
+                .contains("The elevated app cannot use the current account’s background service")
         );
         assert!(window.try_find("btn-offer-service-install").is_some());
         window.click("btn-offer-service-connect", cx);

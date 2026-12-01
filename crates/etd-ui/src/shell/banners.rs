@@ -299,8 +299,8 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
     if let Some(bar) = render_preferences_banner(cx) {
         add("pro-preferences", bar);
     }
-    if let Some(error) = view.controller.model.read(cx).tray_command_error {
-        add("pro-tray-command", render_tray_command_banner(error, cx));
+    if let Some(bar) = render_background_stopped(view, cx) {
+        add("background-stopped", bar);
     }
     let vm = view.controller.model.read(cx).pro_vm();
     if let Some((id, hint)) = pro_host_hint(view, &vm, cx) {
@@ -935,32 +935,15 @@ fn render_no_host_banner(is_elevated: bool, cx: &mut Context<MainView>) -> AnyEl
         .render(cx)
 }
 
-#[inline(never)]
-fn render_tray_command_banner(
-    error: async_channel::TrySendError<()>,
-    cx: &mut Context<MainView>,
-) -> AnyElement {
-    let message = if error.is_full() {
-        t!("UI3-tray.command_busy")
-    } else {
-        t!("UI3-tray.command_closed")
-    };
-    let dismiss = action_button(
-        "btn-dismiss-tray-command",
-        t!("host.dismiss"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::Small)
-            .icon("fluent/dismiss.svg")
-            .icon_only(),
-        cx.listener(|view, _, _, cx| {
-            view.controller.model.update(cx, |m, cx| {
-                m.tray_command_error = None;
-                cx.notify();
-            })
-        }),
-    );
-    FluentInfoBar::new("banner-tray-command", InfoSeverity::Error, message)
-        .close(dismiss)
+pub(crate) fn render_background_stopped(view: &MainView, cx: &App) -> Option<AnyElement> {
+    view.controller.background_stopped(cx).then(|| {
+        FluentInfoBar::new(
+            "background-stopped",
+            InfoSeverity::Error,
+            t!("UI3-shell.background_stopped"),
+        )
         .render(cx)
+    })
 }
 
 #[inline(never)]

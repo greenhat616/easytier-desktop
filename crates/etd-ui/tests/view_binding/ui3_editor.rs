@@ -749,7 +749,7 @@ fn host_rejection_marks_the_correct_field_until_a_new_apply(cx: &mut TestAppCont
         request_id: RequestId("failed-apply".into()),
         kind: OperationKind::Apply,
         instance: Some(id.clone()),
-        status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+        status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
             code: ErrorCode::FeatureRejected as i32,
             features: vec!["windows.magic_dns".into(), "unknown-feature".into()],
             message: "unstructured diagnostic".into(),

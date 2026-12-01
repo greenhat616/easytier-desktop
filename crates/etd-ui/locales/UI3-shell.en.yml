@@ -1,6 +1,6 @@
+UI3-shell.background_stopped: "The app’s connection to the background service has stopped. Reopen EasyTier Desktop to continue. New requests cannot be sent."
+UI3-shell.room_not_owned: "This room was already running. Closing the app will leave it running. You can still disconnect it yourself."
 UI3-shell.join.pending: "A room connection is already in progress. Wait for it to finish before joining another room."
-UI3-shell.join.queue_full: "The app is still sending earlier requests. Wait a moment, then try joining again."
-UI3-shell.join.queue_closed: "The app’s connection manager has stopped. Quit EasyTier Desktop and open it again, then join the room."
 UI3-shell.join.selection_changed: "The selected room or its ownership has changed. Review the current room in Professional mode before joining again."
 UI3-shell.join.selection_changed_after_apply: "The host accepted the new room, but the saved room selection changed elsewhere. Open Professional mode to review both networks."
 UI3-shell.join.preferences_unavailable: "EasyTier could not save the room selection. Check the preferences warning and review your networks in Professional mode before retrying."

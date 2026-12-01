@@ -263,7 +263,7 @@ fn diagnostic_host_shows_stream_error_with_retained_tail_and_clears_on_disconnec
     store.logs = Some(LogBuffer {
         target: LogTarget::Host,
         lines: [line("", 0, LogSource::Host, "self-check started")].into(),
-        error: Some(etd_app::Failure(etd_client::CallError::Unavailable(
+        error: Some(etd_app::Failure::Call(etd_client::CallError::Unavailable(
             "the host did not answer in time".into(),
         ))),
     });

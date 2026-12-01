@@ -18,9 +18,9 @@ use crate::simple::public_nodes::{
     PublicNode, PublicNodesError, fetch_public_nodes, public_nodes_available,
 };
 use crate::{
-    AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
-    OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
-    WatchedInstance, new_instance_id,
+    AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure,
+    LocalFailure, Operation, OperationKind, OperationStatus, Profile, Secret, SecretInput,
+    StateStore, SyncState, WatchedInstance, new_instance_id,
     pro::{
         reclaim::ReclaimGuard,
         telemetry::{LoadState, LogTarget},
@@ -64,7 +64,7 @@ mod public_nodes;
 mod request;
 mod tasks;
 
-use request::{Body, Intent, Job, Outcome, Request, execute, limited, unavailable};
+use request::{Body, Intent, Job, Outcome, Request, execute, limited};
 use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
 /// A spec that cannot carry a secret: construction removes it. A secret
@@ -448,19 +448,19 @@ enum Msg {
     Queried {
         watch: u64,
         kind: QueryKind,
-        result: Result<QueryResponse, CallError>,
+        result: Result<QueryResponse, Failure>,
     },
     Log {
         watch: u64,
-        result: Result<LogLine, CallError>,
+        result: Result<LogLine, Failure>,
     },
     Cores {
         load: u64,
-        result: Result<ListCoresResponse, CallError>,
+        result: Result<ListCoresResponse, Failure>,
     },
     AllowList {
         load: u64,
-        result: Result<GetAllowListResponse, CallError>,
+        result: Result<GetAllowListResponse, Failure>,
     },
     PublicNodes {
         load: u64,
@@ -748,7 +748,7 @@ impl Actor {
                 Some(client) => {
                     match limited(config.release_timeout, client.release_lease(release)).await {
                         // A service host holds no lease to give back.
-                        Ok(_) | Err(CallError::Unsupported(_)) => Ok(()),
+                        Ok(_) | Err(Failure::Call(CallError::Unsupported(_))) => Ok(()),
                         Err(error) => Err(format!("the lease was not released: {error}")),
                     }
                 }
@@ -881,9 +881,9 @@ impl Actor {
                             request_id: new_request_id(),
                             kind: OperationKind::Stop,
                             instance: Some(id.clone()),
-                            status: OperationStatus::Failed(Failure(unavailable(
-                                "the confirmed other network or host connection changed",
-                            ))),
+                            status: OperationStatus::Failed(Failure::Local(
+                                LocalFailure::OtherNetworkChanged,
+                            )),
                         });
                     }
                 }
@@ -904,9 +904,9 @@ impl Actor {
                             request_id: new_request_id(),
                             kind: OperationKind::Remove,
                             instance: Some(previous),
-                            status: OperationStatus::Failed(Failure(unavailable(
-                                "the previous room or host connection changed",
-                            ))),
+                            status: OperationStatus::Failed(Failure::Local(
+                                LocalFailure::PreviousRoomChanged,
+                            )),
                         });
                     }
                 }
@@ -1265,7 +1265,7 @@ impl Actor {
                 .and_then(|(guard, cap)| guard.failure(&self.store, cap))
             {
                 self.store
-                    .set_operation_status(&id, OperationStatus::Unconfirmed(Failure(error)));
+                    .set_operation_status(&id, OperationStatus::Unconfirmed(error));
                 self.look_up_unconfirmed();
                 return;
             }
@@ -1286,17 +1286,16 @@ impl Actor {
 
     // --------------------------------------------------------- mutations
 
-    fn fail_job(&mut self, job: Job, reason: &str) {
-        self.fail_job_with(job, unavailable(reason));
+    fn fail_job(&mut self, job: Job, reason: LocalFailure) {
+        self.fail_job_with(job, Failure::Local(reason));
     }
 
-    fn fail_job_with(&mut self, job: Job, error: CallError) {
+    fn fail_job_with(&mut self, job: Job, failure: Failure) {
         if matches!(job.body, Body::New(Intent::StartRememberedRoom(..))) {
             self.store.operations.retain(|op| op.request_id != job.id);
             self.dirty = true;
             return;
         }
-        let failure = Failure(error);
         let status = match job.body {
             // Never sent, so the outcome is known.
             Body::New(_) => {
@@ -1350,14 +1349,14 @@ impl Actor {
                 let error = match &job.body {
                     Body::New(intent) => intent.admin_failure(&self.store),
                     Body::Resend(request) => request.admin_guard().and_then(|(guard, cap)| guard.failure(&self.store, cap)),
-                }.unwrap_or_else(|| unavailable("the confirmed other network or host connection changed"));
+                }.unwrap_or(Failure::Local(LocalFailure::OtherNetworkChanged));
                 self.fail_job_with(job, error);
                 continue;
             }
             if let Some(job) = self.queue.pop_front_if(|job| {
                 matches!(&job.body, Body::New(Intent::RetireSimpleRoom(plan)) if !plan.permits(&self.store))
             }) {
-                self.fail_job(job, "the previous room or host connection changed");
+                self.fail_job(job, LocalFailure::PreviousRoomChanged);
                 continue;
             }
             let usable = !matches!(
@@ -1375,7 +1374,7 @@ impl Actor {
                     if matches!(job.body, Body::New(Intent::Resolve(..))) {
                         self.report_changed(job.id);
                     } else {
-                        self.fail_job(job, "not connected to a host");
+                        self.fail_job(job, LocalFailure::NotConnected);
                     }
                 }
                 break;
@@ -1402,9 +1401,9 @@ impl Actor {
                 if !draft.spec.clears_match_host(current) {
                     self.fail_job_with(
                         job,
-                        CallError::Conflict {
+                        Failure::Call(CallError::Conflict {
                             current: self.store.revision,
-                        },
+                        }),
                     );
                     continue;
                 }
@@ -1447,7 +1446,7 @@ impl Actor {
                         self.report_changed(job.id);
                         continue;
                     }
-                    let failure = Failure(CallError::SessionChanged);
+                    let failure = Failure::Call(CallError::SessionChanged);
                     let status = if resending {
                         OperationStatus::Unconfirmed(failure)
                     } else {
@@ -1535,7 +1534,7 @@ impl Actor {
         };
         match outcome {
             Outcome::ReportChanged => self.report_changed(id),
-            Outcome::Rejected(CallError::Conflict { .. })
+            Outcome::Rejected(Failure::Call(CallError::Conflict { .. }))
                 if matches!(request, Request::Resolve(..)) =>
             {
                 self.report_changed(id)
@@ -1543,8 +1542,8 @@ impl Actor {
             Outcome::Accepted(receipt) => self.accept(&id, receipt),
             Outcome::Rejected(error) => {
                 // These say the store is behind the host.
-                let outdated = matches!(error, CallError::Conflict { .. });
-                let failure = Failure(error);
+                let outdated = matches!(error, Failure::Call(CallError::Conflict { .. }));
+                let failure = error;
                 // SetDesired cannot create. If the room vanished after
                 // dispatch (or the revision changed), discard only this
                 // optional startup attempt, without a manual-join warning.
@@ -1576,7 +1575,7 @@ impl Actor {
             Outcome::Unconfirmed(error) => {
                 let admin = request.admin_guard().is_some();
                 self.store
-                    .set_operation_status(&id, OperationStatus::Unconfirmed(Failure(error)));
+                    .set_operation_status(&id, OperationStatus::Unconfirmed(error));
                 match stop_of {
                     Some(instance) => self.retain_stop(instance, id, request),
                     None => {
@@ -1923,7 +1922,7 @@ impl Actor {
         }
     }
 
-    fn on_query(&mut self, kind: QueryKind, result: Result<QueryResponse, CallError>) {
+    fn on_query(&mut self, kind: QueryKind, result: Result<QueryResponse, Failure>) {
         let epoch = self
             .store
             .watched
@@ -1959,7 +1958,7 @@ impl Actor {
                 if kind == QueryKind::Traffic {
                     watched.throughput.gap(Instant::now());
                 }
-                let failure = Failure(error);
+                let failure = error;
                 if failure.code() == Some(ErrorCode::ManagementUnavailable) {
                     match kind {
                         QueryKind::Nodes => watched.nodes = None,
@@ -2166,9 +2165,7 @@ impl Actor {
                             .as_ref()
                             .is_none_or(|n| n.stream_id != guard.stream_id)
                     }) {
-                    Outcome::Unconfirmed(unavailable(
-                        "the administrative host changed before the receipt was confirmed",
-                    ))
+                    Outcome::Unconfirmed(Failure::Local(LocalFailure::ReceiptHostChanged))
                 } else {
                     outcome
                 };
@@ -2230,7 +2227,7 @@ impl Actor {
                 {
                     match result {
                         Ok(line) => buffer.push(line),
-                        Err(error) => buffer.error = Some(Failure(error)),
+                        Err(error) => buffer.error = Some(error),
                     }
                     self.dirty = true;
                 }
@@ -2242,7 +2239,7 @@ impl Actor {
                     self.cores_load = None;
                     self.store.cores = match result {
                         Ok(value) => LoadState::Loaded(value),
-                        Err(error) => LoadState::Failed(Failure(error)),
+                        Err(error) => LoadState::Failed(error),
                     };
                     self.dirty = true;
                 }
@@ -2257,7 +2254,7 @@ impl Actor {
                     self.allow_list_load = None;
                     self.store.allow_list = match result {
                         Ok(value) => LoadState::Loaded(value),
-                        Err(error) => LoadState::Failed(Failure(error)),
+                        Err(error) => LoadState::Failed(error),
                     };
                     self.dirty = true;
                 }

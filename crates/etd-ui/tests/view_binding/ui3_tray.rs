@@ -455,7 +455,7 @@ fn professional_tray_distinguishes_network_attention_from_actionable_cleanup(
 fn professional_tray_shows_why_a_command_could_not_be_sent(cx: &mut TestAppContext) {
     use super::harness::{connected_store, make_entry};
     use etd_contract::{InstanceState, capability, v1::ManagementAccess};
-    let (commands, receiver) = async_channel::bounded(1);
+    let (commands, receiver) = async_channel::unbounded();
     let (_, states) = async_channel::bounded(1);
     let (tray, _, _) = FakeTray::available();
     let events = tray.events.clone();
@@ -489,35 +489,24 @@ fn professional_tray_shows_why_a_command_could_not_be_sent(cx: &mut TestAppConte
     cx.update(|cx| ctrl.apply_store(store, cx));
     let id = menu.lock().unwrap().items[1].id.clone();
     while receiver.try_recv().is_ok() {}
-    commands.try_send(UserCommand::Watch(None)).unwrap();
-    for (closed, reason) in [
-        (false, "still sending earlier requests"),
-        (true, "connection manager has stopped"),
-    ] {
-        if closed {
-            receiver.close();
-        }
-        cx.update(|cx| ctrl.handle_window_input(WindowInput::CloseRequested, cx));
-        events
-            .lock()
-            .unwrap()
-            .push_back(TrayEvent::Menu(id.clone()));
-        let window = cx.update(|cx| {
-            ctrl.poll_tray(cx);
-            assert_eq!(
-                ctrl.window_tray_snapshot().visibility(),
-                etd_app::window_tray::Visibility::Shown
-            );
-            cx.windows()[0]
-        });
-        cx.update_window(window, |_, w, cx| {
-            w.render_frame(cx);
-            let error = w.find("banner-tray-command");
-            assert!(error.visible() && error.label().unwrap().contains(reason));
-            w.click("btn-dismiss-tray-command", cx);
-            w.render_frame(cx);
-            assert!(w.try_find("banner-tray-command").is_none());
-        })
-        .unwrap();
-    }
+    receiver.close();
+    cx.update(|cx| ctrl.handle_window_input(WindowInput::CloseRequested, cx));
+    events
+        .lock()
+        .unwrap()
+        .push_back(TrayEvent::Menu(id.clone()));
+    let window = cx.update(|cx| {
+        ctrl.poll_tray(cx);
+        assert_eq!(
+            ctrl.window_tray_snapshot().visibility(),
+            etd_app::window_tray::Visibility::Shown
+        );
+        cx.windows()[0]
+    });
+    cx.update_window(window, |_, w, cx| {
+        w.render_frame(cx);
+        let error = w.find("background-stopped");
+        assert!(error.visible() && error.label().unwrap().contains("Reopen EasyTier Desktop"));
+    })
+    .unwrap();
 }

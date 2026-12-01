@@ -260,11 +260,11 @@ fn disabled_directory_hides_both_entry_points(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn picker_queue_failures_are_visible_and_retryable(cx: &mut TestAppContext) {
+fn picker_actor_closure_is_reported_by_the_shell(cx: &mut TestAppContext) {
     cx.update(etd_ui::shell::MainView::enable_public_nodes_fixture);
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
-    let (tx, rx) = async_channel::bounded(1);
+    let (tx, rx) = async_channel::unbounded();
     let h = TestHarness::with_commands(
         cx,
         Box::new(tray),
@@ -288,28 +288,15 @@ fn picker_queue_failures_are_visible_and_retryable(cx: &mut TestAppContext) {
         w.click("simple-settings", cx);
         w.click("settings-servers", cx);
         h.drain_commands();
-        tx.try_send(UserCommand::Refresh).unwrap();
         w.click("public-nodes-open", cx);
         assert!(w.find("public-nodes-not-loaded").visible());
-        let full = w
-            .find("public-nodes-queue-error")
-            .label()
-            .unwrap()
-            .to_owned();
+        assert!(w.try_find("background-stopped").is_none());
         assert_ne!(w.find("public-nodes-refresh").disabled(), Some(true));
-        assert!(matches!(rx.try_recv(), Ok(UserCommand::Refresh)));
-        w.click("public-nodes-refresh", cx);
-        assert!(w.try_find("public-nodes-queue-error").is_none());
         assert!(matches!(rx.try_recv(), Ok(UserCommand::LoadPublicNodes)));
         rx.close();
         w.click("public-nodes-refresh", cx);
-        let closed = w
-            .find("public-nodes-queue-error")
-            .label()
-            .unwrap()
-            .to_owned();
-        assert_ne!(full, closed);
-        assert_ne!(w.find("public-nodes-refresh").disabled(), Some(true));
+        assert!(w.find("background-stopped").visible());
+        assert!(w.find("public-nodes-not-loaded").visible());
     })
     .unwrap();
 }

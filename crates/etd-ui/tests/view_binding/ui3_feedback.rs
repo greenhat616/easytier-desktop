@@ -148,7 +148,7 @@ fn retry_buttons_require_current_permission_for_the_original_command(cx: &mut Te
         request_id: RequestId("reclaim-request".into()),
         kind: OperationKind::ResolveCandidates,
         instance: None,
-        status: OperationStatus::Unconfirmed(Failure(etd_client::CallError::Unavailable(
+        status: OperationStatus::Unconfirmed(Failure::Call(etd_client::CallError::Unavailable(
             "Lost reply".into(),
         ))),
     });
@@ -193,7 +193,7 @@ fn stopped_connection_manager_preserves_the_room_and_explains_the_failure(cx: &m
         let password = etd_app::new_instance_id().0;
         w.input(&password, cx);
         w.click("simple-primary", cx);
-        let banner = w.find("simple-join-queue-closed");
+        let banner = w.find("background-stopped");
         assert!(banner.visible());
         assert!(!banner.label().unwrap().contains(&password));
         assert_eq!(w.find("simple-room").value(), Some("Weekend room"));

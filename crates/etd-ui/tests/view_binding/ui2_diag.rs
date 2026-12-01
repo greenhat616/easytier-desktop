@@ -178,7 +178,7 @@ fn diagnosis_query_failure_has_details_and_does_not_claim_empty_room(cx: &mut Te
     let mut store = room_store(false);
     store.watched.as_mut().unwrap().errors.push((
         QueryKind::Nodes,
-        Failure(CallError::Transport("test node query interrupted".into())),
+        Failure::Call(CallError::Transport("test node query interrupted".into())),
     ));
     h.push_store(store, cx);
     begin(&h, cx);

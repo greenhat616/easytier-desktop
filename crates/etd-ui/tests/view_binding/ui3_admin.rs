@@ -117,25 +117,21 @@ fn reconnect_requires_a_new_kernel_confirmation_and_inventory_read(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn kernel_queue_failures_offer_the_matching_recovery(cx: &mut TestAppContext) {
+fn closed_command_queue_uses_global_banner_for_core_selection(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
-    let (tx, rx) = async_channel::bounded(1);
+    let (tx, rx) = async_channel::unbounded();
     let h = TestHarness::with_commands(cx, Box::new(tray), installer, false, (tx, rx.clone()));
     cx.update(|cx| cx.set_reduce_motion(true));
     h.push_store(inventory(), cx);
     cx.update_window(h.window, |_, w, cx| {
         w.click("nav-cores", cx);
-        // The inventory read occupies the only queue slot.
         assert_eq!(rx.len(), 1);
-        for (closed, reason) in [(false, "Wait a moment"), (true, "Reopen the app")] {
-            if closed {
-                rx.close();
-            }
-            w.click("core-select-v2", cx);
-            w.click("core-confirm", cx);
-            assert!(w.find("core-error").label().unwrap().contains(reason));
-        }
+        rx.close();
+        w.click("core-select-v2", cx);
+        w.click("core-confirm", cx);
+        assert!(w.find("background-stopped").visible());
+        assert!(w.try_find("core-error").is_none());
     })
     .unwrap();
     assert!(matches!(

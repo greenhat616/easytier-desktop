@@ -347,7 +347,7 @@ fn pending_and_failed_apply_use_the_same_request_for_an_unconfirmed_retry() {
         (vm(&store).phase, vm(&store).action),
         (P::Connecting, A::None)
     );
-    let failure = Failure(CallError::Unavailable("details".into()));
+    let failure = Failure::Call(CallError::Unavailable("details".into()));
     store.operations[0].status = OperationStatus::Unconfirmed(failure.clone());
     assert_eq!(
         (vm(&store).phase, vm(&store).action, vm(&store).banner),
@@ -471,7 +471,7 @@ fn members_and_copy_ip_are_scoped_and_do_not_turn_missing_data_into_empty() {
         vm(&store).members,
         MembersState::Ready(vec![Node::default()])
     );
-    let failure = Failure(CallError::Unavailable("details".into()));
+    let failure = Failure::Call(CallError::Unavailable("details".into()));
     store
         .watched
         .as_mut()

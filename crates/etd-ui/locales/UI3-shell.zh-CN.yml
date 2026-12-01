@@ -1,6 +1,6 @@
+UI3-shell.background_stopped: "应用与后台服务的连接已停止。请重新打开 EasyTier Desktop 后继续。新的请求无法发送。"
+UI3-shell.room_not_owned: "此房间已在运行。关闭应用后它仍会运行，你仍可手动断开。"
 UI3-shell.join.pending: "正在连接房间。请等待本次连接结束，再加入其他房间。"
-UI3-shell.join.queue_full: "应用还在发送之前的请求。请稍候，再试一次。"
-UI3-shell.join.queue_closed: "应用的连接管理器已停止。请退出并重新打开 EasyTier Desktop，再加入房间。"
 UI3-shell.join.selection_changed: "所选房间或房间的管理权已更改。请先在专业模式中核对当前房间，再重新加入。"
 UI3-shell.join.selection_changed_after_apply: "宿主已接受新房间，但保存的房间选择已在别处更改。请打开专业模式核对两个网络。"
 UI3-shell.join.preferences_unavailable: "无法保存房间选择。请检查偏好设置提示，并在专业模式中核对网络后再试。"

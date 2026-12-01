@@ -1,6 +1,6 @@
 //! F6 desktop appearance, host service management and confirmed data removal.
 use crate::{
-    i18n::{Diagnostic, t},
+    i18n::t,
     kit::{
         controls::settings_card,
         description::description_list,
@@ -246,15 +246,9 @@ fn purge(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
                     && super::admin::BOUND_WRITES
                     && super::admin::page_visible(&this.controller, Section::Settings, cx)
                     && let Some(confirmation) = confirm_purge(this.controller.model.read(cx), guard)
-                    && let Err(error) = this
-                        .controller
-                        .queue_command(UserCommand::PurgeAllData { confirmation })
                 {
-                    this.controller.model.update(cx, |m, cx| {
-                        m.settings_platform_error =
-                            Some(Diagnostic::new(super::admin::queue_error(error), ""));
-                        cx.notify();
-                    });
+                    this.controller
+                        .queue_command(UserCommand::PurgeAllData { confirmation });
                 }
                 cx.notify();
             });

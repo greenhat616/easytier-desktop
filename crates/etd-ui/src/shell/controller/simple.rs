@@ -26,9 +26,7 @@ fn save_mode(mode: UiMode, first: bool, cx: &mut App) -> bool {
             p.disconnect_on_exit = true;
         }
     };
-    if mode == UiMode::Pro
-        && crate::theme::desktop_preferences(cx).is_some_and(|p| p.simple_owned_instance.is_some())
-    {
+    if mode == UiMode::Pro {
         return crate::theme::update_room_preferences(update, cx).is_some();
     }
     crate::theme::update_preferences(update, cx);
@@ -202,9 +200,36 @@ impl UiController {
         cx.refresh_windows();
     }
 
+    fn owned_simple_instance(&self, cx: &App) -> Option<InstanceId> {
+        crate::theme::desktop_preferences(cx)
+            .and_then(|prefs| prefs.simple_owned_instance)
+            .map(|id| InstanceId(id.to_string()))
+    }
+
+    fn note_existing_service_room(&self, cx: &mut App) {
+        let model = self.model.read(cx);
+        let owned = self.owned_simple_instance(cx);
+        let notice = if model.simple_host() == Some(HostMode::Service)
+            && model.simple_vm().action == vm::SimpleAction::Disconnect
+            && model.simple_instance != owned
+        {
+            model.simple_instance.clone()
+        } else {
+            None
+        };
+        self.model.update(cx, |m, cx| {
+            m.unowned_room_notice = notice;
+            cx.notify();
+        });
+    }
+
     pub(crate) fn pick_instance(&self, id: InstanceId, cx: &mut App) {
+        let initial_pick = self.model.read(cx).pick_on_entry;
         if self.model.read(cx).simple_instance.as_ref() == Some(&id) {
             self.model.update(cx, |m, _| m.pick_on_entry = false);
+            if initial_pick {
+                self.note_existing_service_room(cx);
+            }
             return;
         }
         self.close_members(cx);
@@ -228,6 +253,9 @@ impl UiController {
             m.simple_instance = Some(id);
             cx.notify();
         });
+        if initial_pick {
+            self.note_existing_service_room(cx);
+        }
         self.sync_members(cx);
     }
 
@@ -386,10 +414,15 @@ impl UiController {
 
     pub(super) fn prepare_simple_exit(&self, cx: &mut App) {
         let m = self.model.read(cx);
+        let owned = self.owned_simple_instance(cx);
+        let selected_owned = m
+            .simple_instance
+            .as_ref()
+            .filter(|id| Some(*id) == owned.as_ref());
         if m.mode == Some(UiMode::Simple)
             && let Some(command) = vm::quit_disconnect(
                 &m.store,
-                m.simple_instance.as_ref(),
+                selected_owned,
                 m.disconnect_on_exit || m.session_disconnect_required(),
             )
         {
@@ -430,6 +463,30 @@ mod tests {
             assert_eq!(saved.simple_instance, Some(id));
             assert!(saved.simple_owned_instance.is_none());
             assert_eq!(crate::theme::desktop_preferences(cx), Some(&saved));
+        });
+    }
+    #[gpui_kit::test]
+    fn professional_handoff_is_strict_even_without_an_owned_room(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("prefs.json");
+            let file = UiPreferencesStore::new(path.clone());
+            let prefs = UiPreferences {
+                mode: Some(UiMode::Simple),
+                ..Default::default()
+            };
+            file.save(&prefs).unwrap();
+            crate::theme::load_preferences(Some(file), cx);
+            // Only this test's temporary preference file is replaced by a
+            // directory to make persistence fail deterministically.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(!save_mode(UiMode::Pro, false, cx));
+            assert_eq!(crate::theme::desktop_preferences(cx), Some(&prefs));
         });
     }
 }

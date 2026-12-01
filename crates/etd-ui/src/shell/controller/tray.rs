@@ -202,17 +202,11 @@ impl UiController {
                 if opens_network(row) {
                     self.select_instance(Some(row.id.clone()), cx);
                     self.show_pro_detail(cx);
-                } else if let Some(command) = ProTrayModel::toggle(&m.store, &row.id) {
-                    let error = self.queue_command(command).err();
-                    let failed = error.is_some();
-                    self.model.update(cx, |m, cx| {
-                        m.tray_command_error = error;
-                        cx.notify();
-                    });
-                    if failed {
-                        self.select_instance(Some(row.id.clone()), cx);
-                        self.show_pro_detail(cx);
-                    }
+                } else if let Some(command) = ProTrayModel::toggle(&m.store, &row.id)
+                    && !self.queue_command(command)
+                {
+                    self.select_instance(Some(row.id.clone()), cx);
+                    self.show_pro_detail(cx);
                 }
             }
             // Native check items toggle on click, even when dispatch fails.

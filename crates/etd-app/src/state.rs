@@ -344,19 +344,36 @@ pub enum OperationKind {
     PurgeAllData,
 }
 
-/// A host rejection or call failure, kept for display.
+/// A host rejection, client call failure, or typed local refusal/deadline, kept for display.
 #[derive(Debug, Clone)]
-pub struct Failure(pub CallError);
+pub enum Failure {
+    Call(CallError),
+    Local(LocalFailure),
+}
+
+/// Local application failures are not transport errors. Keep the reason
+/// typed all the way to the view instead of matching diagnostic prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalFailure {
+    HostNotReady,
+    AllowListChanged,
+    OtherNetworkChanged,
+    PreviousRoomChanged,
+    NotConnected,
+    LogsEnded,
+    ReceiptHostChanged,
+    Timeout,
+}
 
 impl Failure {
     /// The contract error code, when the host sent one.
     pub fn code(&self) -> Option<ErrorCode> {
-        match &self.0 {
-            CallError::Rejected(detail) => Some(detail.code()),
-            CallError::Conflict { .. } => Some(ErrorCode::RevisionConflict),
-            CallError::RequestIdReused => Some(ErrorCode::RequestIdReused),
-            CallError::ElevationRequired => Some(ErrorCode::ElevationRequired),
-            CallError::PermissionDenied { .. } => Some(ErrorCode::PermissionDenied),
+        match self {
+            Self::Call(CallError::Rejected(detail)) => Some(detail.code()),
+            Self::Call(CallError::Conflict { .. }) => Some(ErrorCode::RevisionConflict),
+            Self::Call(CallError::RequestIdReused) => Some(ErrorCode::RequestIdReused),
+            Self::Call(CallError::ElevationRequired) => Some(ErrorCode::ElevationRequired),
+            Self::Call(CallError::PermissionDenied { .. }) => Some(ErrorCode::PermissionDenied),
             _ => None,
         }
     }
@@ -367,9 +384,22 @@ impl Failure {
     }
 }
 
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Call(error) => std::fmt::Display::fmt(error, f),
+            Self::Local(reason) => write!(f, "{reason:?}"),
+        }
+    }
+}
+
 impl PartialEq for Failure {
     fn eq(&self, other: &Self) -> bool {
-        format!("{:?}", self.0) == format!("{:?}", other.0)
+        match (self, other) {
+            (Self::Call(a), Self::Call(b)) => format!("{a:?}") == format!("{b:?}"),
+            (Self::Local(a), Self::Local(b)) => a == b,
+            _ => false,
+        }
     }
 }
 

@@ -60,6 +60,7 @@ const SETTINGS_SERVICE: usize = 7;
 const SETTINGS_CLEANUP: usize = 8;
 const DIAGNOSE: usize = 9;
 const DIAGNOSE_CLEANUP: usize = 10;
+const PUBLIC_NODES: usize = 11;
 
 fn settings_route(page: usize) -> Option<SettingsPage> {
     Some(match page {
@@ -77,16 +78,22 @@ fn page_motion(
     page: usize,
     settings_back: bool,
     diagnosis_back: bool,
+    servers_back: bool,
 ) -> (PageTransition, bool) {
     let returning_to_lobby =
         page == LOBBY && (diagnosis_back || previous.and_then(settings_route).is_some());
+    let returning_from_picker = servers_back && matches!(page, LOBBY | SETTINGS_SERVERS);
     let back = returning_to_lobby
+        || returning_from_picker
         || (page == MODE && previous == Some(PRIVILEGE))
         || (page == SETTINGS && settings_back)
         || (page == DIAGNOSE && diagnosis_back);
-    let transition = if matches!(page, MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP)
-        || settings_route(page).is_some()
+    let transition = if matches!(
+        page,
+        MODE | PRIVILEGE | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
+    ) || settings_route(page).is_some()
         || returning_to_lobby
+        || returning_from_picker
     {
         PageTransition::SlideFromRight
     } else {
@@ -97,11 +104,14 @@ fn page_motion(
 
 pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let returning_from_diagnosis = std::mem::take(&mut view.diagnosis.returning);
+    let returning_from_servers = std::mem::take(&mut view.simple_form.public_nodes_returning);
     let m = view.controller.model.read(cx);
     let page = if m.choosing_privilege {
         PRIVILEGE
     } else if m.mode.is_none() {
         MODE
+    } else if view.simple_form.public_nodes_open && MainView::public_nodes_available(cx) {
+        PUBLIC_NODES
     } else if m.simple_settings {
         match m.settings_page {
             SettingsPage::Root => SETTINGS,
@@ -130,6 +140,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         page,
         m.settings_returning,
         returning_from_diagnosis,
+        returning_from_servers,
     );
     let entity = cx.entity();
     let frame = page_frame(
@@ -175,6 +186,7 @@ fn render_page(
             (page == DIAGNOSE_CLEANUP).then(|| cx.weak_entity()),
         ),
         DIAGNOSE => diagnose::render(view, cx),
+        PUBLIC_NODES => servers::render(view, cx),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),
     };
@@ -187,7 +199,10 @@ fn render_page(
         .gap_3()
         .child(content);
     let mut outer = div().size_full().flex().flex_col().min_h_0().min_w_0();
-    if matches!(page, LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP) || settings_route(page).is_some()
+    if matches!(
+        page,
+        LOBBY | PICK | DIAGNOSE | DIAGNOSE_CLEANUP | PUBLIC_NODES
+    ) || settings_route(page).is_some()
     {
         let mut header = div()
             .w_full()
@@ -199,7 +214,16 @@ fn render_page(
             .py_2()
             .border_b_1()
             .border_color(crate::theme::card_stroke(cx));
-        if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
+        if page == PUBLIC_NODES {
+            header = header
+                .child(action_button(
+                    "public-nodes-back",
+                    t!("UI1-ui.back"),
+                    BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/arrow-left.svg"),
+                    cx.listener(|this, _, _, cx| servers::close(this, cx)),
+                ))
+                .child(div().font_semibold().child(t!("UI2-nodes.title")));
+        } else if matches!(page, DIAGNOSE | DIAGNOSE_CLEANUP) {
             header = header
                 .child(action_button(
                     "diagnose-back",
@@ -328,16 +352,30 @@ mod navigation_tests {
     use super::*;
 
     #[test]
+    fn public_nodes_slides_in_and_returns_to_each_entry_page() {
+        for entry in [LOBBY, SETTINGS_SERVERS] {
+            assert_eq!(
+                page_motion(Some(entry), PUBLIC_NODES, false, false, false),
+                (PageTransition::SlideFromRight, false)
+            );
+            assert_eq!(
+                page_motion(Some(PUBLIC_NODES), entry, false, false, true),
+                (PageTransition::SlideFromRight, true)
+            );
+        }
+    }
+
+    #[test]
     fn lobby_returns_from_settings_but_is_forward_from_onboarding() {
         for previous in [SETTINGS, SETTINGS_SERVICE, DIAGNOSE] {
             assert_eq!(
-                page_motion(Some(previous), LOBBY, false, previous == DIAGNOSE),
+                page_motion(Some(previous), LOBBY, false, previous == DIAGNOSE, false),
                 (PageTransition::SlideFromRight, true)
             );
         }
         for previous in [MODE, PRIVILEGE, PICK] {
             assert_eq!(
-                page_motion(Some(previous), LOBBY, false, false),
+                page_motion(Some(previous), LOBBY, false, false, false),
                 (PageTransition::Entrance, false)
             );
         }

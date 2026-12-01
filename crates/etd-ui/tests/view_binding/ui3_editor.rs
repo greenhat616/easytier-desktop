@@ -893,7 +893,18 @@ pub(super) fn capture_editor_screenshots() {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click(gpui_kit::SharedString::from(format!("theme-{theme}")), cx);
+            window.click("pro-settings", cx);
+            let dark = theme == "dark";
+            click_scrolled(
+                window,
+                "pro-settings-page",
+                if dark { "theme-dark" } else { "theme-light" },
+                cx,
+            );
+            assert_eq!(gpui_kit::component::Theme::global(cx).is_dark(), dark);
+            if window.try_find("pro-back-networks").is_some() {
+                window.click("pro-back-networks", cx);
+            }
             window.click("btn-select-instance-demo", cx);
             window.click("btn-edit-demo", cx);
             window.render_frame(cx);

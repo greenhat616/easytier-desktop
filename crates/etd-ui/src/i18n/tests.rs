@@ -53,7 +53,16 @@ fn visible_copy_uses_product_terms() {
         (
             EN,
             "plain-language status",
-            &["rpc", "ledger", "contract version", "backoff"][..],
+            &[
+                "rpc",
+                "ledger",
+                "contract version",
+                "backoff",
+                "fence",
+                "instance",
+                "instances",
+                "request identifier",
+            ][..],
         ),
         (ZH_CN, "后台服务", &["宿主", "系统服务"][..]),
         (ZH_CN, "内核", &["适配器"][..]),
@@ -72,11 +81,22 @@ fn visible_copy_uses_product_terms() {
         ),
         (ZH_CN, "运行", &["代次", "台账", "契约版本", "退避"][..]),
     ];
+    // A literal executable name may identify a log source. Only that exact name
+    // on those keys is exempt; surrounding prose still uses “kernel”.
+    let literal_names = [
+        ("UI3-logs.stdout", "easytier-core"),
+        ("UI3-logs.stderr", "easytier-core"),
+    ];
     for (locale, preferred, forbidden) in terminology {
         for (key, value) in messages(locale) {
             let mut visible = value.to_string();
             for parameter in placeholders(&value) {
                 visible = visible.replace(&format!("%{{{parameter}}}"), "");
+            }
+            for (allowed_key, literal) in literal_names {
+                if key == allowed_key {
+                    visible = visible.replace(literal, "");
+                }
             }
             let normalized = visible.to_lowercase();
             let words = normalized

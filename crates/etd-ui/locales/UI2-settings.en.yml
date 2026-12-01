@@ -33,7 +33,7 @@ UI2-settings.platform_unavailable: "This desktop integration is not available in
 UI2-settings.log_folder_missing: "The app's log folder could not be located."
 UI2-settings.install_service: "Install background service"
 UI2-settings.uninstall_service: "Uninstall background service"
-UI2-settings.uninstall_confirm: "This stops all running rooms and removes the service's saved network settings. Local profiles remain, but passwords must be entered again. The app returns to per-connection authorisation or first run. Administrator permission is required."
+UI2-settings.uninstall_confirm: "All running rooms will stop, and the background service’s saved network settings will be removed. Local profiles stay on this computer. You’ll need to enter passwords again and may see the setup screen or an approval prompt each time you connect. Removing the service requires administrator permission."
 UI2-settings.cancel: "Cancel"
 UI2-settings.installing: "Installing background service…"
 UI2-settings.uninstalling: "Removing background service…"

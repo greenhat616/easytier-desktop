@@ -12,8 +12,8 @@ use etd_app::UserCommand;
 use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{LayoutDirection, LogicalStyledExt as _},
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -29,6 +29,10 @@ use crate::{
     model::Section,
 };
 
+// The deterministic GPUI test scheduler may display a picker backed by fake
+// state publications. The real actor still consults only its fixed SOURCE.
+struct PublicNodesFixture;
+impl Global for PublicNodesFixture {}
 /// Reveal the selected page when navigation originates outside the window.
 struct ShowProDetail;
 impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
@@ -53,6 +57,21 @@ pub struct MainView {
 }
 
 impl MainView {
+    /// Integration tests and gallery only: enable the picker against a fake bridge.
+    #[doc(hidden)]
+    pub fn enable_public_nodes_fixture(cx: &mut App) {
+        assert!(
+            cx.is_test(),
+            "public server fixtures require the test scheduler"
+        );
+        cx.set_global(PublicNodesFixture);
+    }
+
+    pub(crate) fn public_nodes_available(cx: &App) -> bool {
+        etd_app::simple::public_nodes::public_nodes_available()
+            || (cx.is_test() && cx.has_global::<PublicNodesFixture>())
+    }
+
     pub fn new(controller: UiController, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&controller.model, |view, model, cx| {
             if let Some(review) = &mut view.purge_review {
@@ -387,7 +406,7 @@ impl Render for MainView {
         }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
-        let header = banners::render_header(self, window.viewport_size().width < px(1000.), cx);
+        let header = banners::render_header(self, window.viewport_size().width, cx);
         let root = crate::i18n::root()
             .id("etd-main-root")
             .test_support()

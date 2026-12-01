@@ -151,7 +151,7 @@ fn reclaim_report_per_item_candidate_confirmation(cx: &mut TestAppContext) {
         );
         assert_eq!(
             window.find("cleanup-review-conf-1").label(),
-            Some("Keep · Changed object · Network adapter · etd-q1")
+            Some("Keep · Changed object · Network interface · etd-q1")
         );
         window.click("cleanup-confirm-primary", cx);
 

@@ -193,7 +193,7 @@ async fn idle_event_and_log_streams_end_immediately_after_revocation() {
                     request_id: "revoke-idle-streams".into(),
                     expected_revision: 1,
                 }),
-                entries: vec![entry(0, Role::Admin)],
+                entries: admin_entries(),
             },
             Role::Admin,
         ))

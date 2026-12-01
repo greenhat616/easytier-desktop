@@ -120,7 +120,7 @@ async fn revoke_applies_before_receipt_and_unloaded_fails_closed() {
             request_id: "revoke".into(),
             expected_revision: 1,
         }),
-        entries: vec![entry(0, Role::Admin)],
+        entries: admin_entries(),
     };
     f.service
         .set_allow_list(request(revoked, Role::Admin))
@@ -465,7 +465,7 @@ fn revoke_request() -> SetAllowListRequest {
             request_id: "ambiguous".into(),
             expected_revision: 1,
         }),
-        entries: vec![entry(0, Role::Admin)],
+        entries: admin_entries(),
     }
 }
 #[tokio::test]

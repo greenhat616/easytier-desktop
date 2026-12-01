@@ -16,18 +16,54 @@ use std::sync::{
 use tonic::{Request, Status};
 
 pub const INSTANCE: &str = "0f661e50-b9a6-4525-9583-9538fe01e928";
-pub fn entry(uid: u32, role: Role) -> AllowEntry {
+fn user(id: u32) -> OsUserId {
+    #[cfg(windows)]
+    {
+        OsUserId::WindowsSid(if id == 0 {
+            "S-1-5-18".into()
+        } else {
+            format!("S-1-5-21-1-2-3-{}", 1000 + id)
+        })
+    }
+    #[cfg(unix)]
+    {
+        OsUserId::UnixUid(id)
+    }
+}
+pub fn entry(id: u32, role: Role) -> AllowEntry {
+    let id = match user(id) {
+        OsUserId::UnixUid(uid) => os_principal::Id::UnixUid(uid),
+        OsUserId::WindowsSid(sid) => os_principal::Id::WindowsUserSid(sid),
+        _ => unreachable!("fixture principal"),
+    };
     AllowEntry {
-        principal: Some(OsPrincipal {
-            id: Some(os_principal::Id::UnixUid(uid)),
-        }),
+        principal: Some(OsPrincipal { id: Some(id) }),
         role: role as i32,
         display_name: String::new(),
     }
 }
+pub fn admin_entries() -> Vec<AllowEntry> {
+    #[cfg(windows)]
+    {
+        vec![
+            entry(0, Role::Admin),
+            AllowEntry {
+                principal: Some(OsPrincipal {
+                    id: Some(os_principal::Id::WindowsGroupSid("S-1-5-32-544".into())),
+                }),
+                role: Role::Admin as i32,
+                ..Default::default()
+            },
+        ]
+    }
+    #[cfg(unix)]
+    {
+        vec![entry(0, Role::Admin)]
+    }
+}
 pub fn peer(role: Role) -> PeerIdentity {
     PeerIdentity {
-        user: OsUserId::UnixUid(match role {
+        user: user(match role {
             Role::Viewer => 10,
             Role::Control => 20,
             Role::Admin => 0,
@@ -69,6 +105,8 @@ impl Fixture {
         store: Arc<FakeCoreStore>,
     ) -> Self {
         let ledger = Arc::new(MemoryLedger::default());
+        let mut entries = vec![entry(10, Role::Viewer), entry(20, Role::Control)];
+        entries.extend(admin_entries());
         ledger
             .commit(
                 0,
@@ -78,11 +116,7 @@ impl Fixture {
                         caller: "installer".into(),
                         digest: RequestDigest([8; 32]),
                     },
-                    changes: vec![Change::SetAllowList(vec![
-                        entry(10, Role::Viewer),
-                        entry(20, Role::Control),
-                        entry(0, Role::Admin),
-                    ])],
+                    changes: vec![Change::SetAllowList(entries)],
                     generations: vec![],
                 },
             )

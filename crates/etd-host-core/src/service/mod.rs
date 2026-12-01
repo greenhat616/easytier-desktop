@@ -1,5 +1,7 @@
 //! Contract RPC service. All methods, including streaming methods, share
 //! the same version and role guard; identities come from IPC connect info.
+mod allow_list;
+
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
     auth::{Authorizer, allow_list::AllowListAuthorizer, role_allows},
@@ -661,6 +663,7 @@ impl ContractService {
                 }) {
                     return Err(invalid("Invalid allow-list entry"));
                 }
+                allow_list::validate(allow_list::Platform::native(), entries).map_err(invalid)?;
                 self.inner
                     .allow_list_sink
                     .validate(entries)

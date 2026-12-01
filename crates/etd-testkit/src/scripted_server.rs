@@ -879,15 +879,29 @@ impl HostService for ScriptedService {
     ) -> Result<Response<QueryResponse>, Status> {
         self.answer("Query", request, |_, body| {
             use query_response::Result as Answer;
+            if body.expected_epoch.is_some() {
+                return Err(rejected(
+                    Code::FailedPrecondition,
+                    ErrorCode::FeatureRejected,
+                ));
+            }
             let result = match body.kind() {
                 QueryKind::Nodes => Answer::Nodes(NodeList::default()),
                 QueryKind::Routes => Answer::Routes(RouteList::default()),
                 QueryKind::Traffic => Answer::Traffic(TrafficStats::default()),
+                QueryKind::AclHits | QueryKind::PortalDevices => {
+                    return Err(rejected(
+                        Code::FailedPrecondition,
+                        ErrorCode::FeatureRejected,
+                    ));
+                }
                 QueryKind::Unspecified => {
                     return Err(rejected(Code::InvalidArgument, ErrorCode::InvalidSpec));
                 }
             };
             Ok(QueryResponse {
+                epoch: 0,
+                truncated: false,
                 result: Some(result),
                 at_unix_ms: 0,
             })
@@ -1048,6 +1062,14 @@ impl HostService for ScriptedService {
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.enter("RegeneratePortalServerKey", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn query_endpoints(
+        &self,
+        request: Request<EndpointQueryRequest>,
+    ) -> Result<Response<QueryResponse>, Status> {
+        self.enter("QueryEndpoints", &request).await?;
         Err(Status::unimplemented("Capability unavailable"))
     }
 }

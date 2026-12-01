@@ -924,6 +924,8 @@ fn simple_member_watch_before_host_rearms_when_elevated_room_becomes_ready() {
     app.host.set_query(
         QueryKind::Nodes,
         Ok(QueryResponse {
+            epoch: 0,
+            truncated: false,
             at_unix_ms: 0,
             result: Some(query_response::Result::Nodes(NodeList {
                 nodes: vec![Node::default()],
@@ -983,6 +985,8 @@ fn simple_member_watch_is_nodes_only_and_none_clears_the_watch() {
     app.host.set_query(
         QueryKind::Nodes,
         Ok(QueryResponse {
+            epoch: 0,
+            truncated: false,
             at_unix_ms: 0,
             result: Some(query_response::Result::Nodes(NodeList {
                 nodes: vec![Node::default()],
@@ -1599,6 +1603,8 @@ fn watched_pages_follow_capabilities_and_stop() {
     app.host.set_query(
         QueryKind::Nodes,
         Ok(QueryResponse {
+            epoch: 0,
+            truncated: false,
             result: Some(query_response::Result::Nodes(NodeList {
                 nodes: vec![Node {
                     peer_id: 7,

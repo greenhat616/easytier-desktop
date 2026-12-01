@@ -1328,6 +1328,14 @@ impl HostService for ContractService {
         self.guard(&request, "Query")?;
         let body = request.into_inner();
         let instance = instance_id(&body.instance_id)?;
+        if body.expected_epoch.is_some()
+            || matches!(body.kind(), QueryKind::AclHits | QueryKind::PortalDevices)
+        {
+            return Err(rejection(
+                ErrorCode::FeatureRejected,
+                "Capability unavailable",
+            ));
+        }
         if body.kind() == QueryKind::Unspecified {
             return Err(invalid("Unknown query kind"));
         }
@@ -1463,6 +1471,17 @@ impl HostService for ContractService {
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "RegeneratePortalServerKey")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn query_endpoints(
+        &self,
+        request: Request<EndpointQueryRequest>,
+    ) -> Result<Response<QueryResponse>, Status> {
+        self.guard(&request, "QueryEndpoints")?;
         Err(rejection(
             ErrorCode::FeatureRejected,
             "Capability unavailable",

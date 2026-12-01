@@ -66,6 +66,8 @@ service HostService {
   }
   // Typed read-only kernel queries. Fails with MANAGEMENT_UNAVAILABLE when
   // the instance has no verified management access.
+  // Both query methods share the result envelope and retain distinct role checks.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc Query(QueryRequest) returns (QueryResponse) {
     option (required_role) = ROLE_VIEWER;
   }
@@ -123,6 +125,12 @@ service HostService {
   // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc RegeneratePortalServerKey(RegeneratePortalServerKeyRequest) returns (ApplyResponse) {
     option (required_role) = ROLE_ADMIN;
+  }
+
+  // Both query methods share the result envelope and retain distinct role checks.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  rpc QueryEndpoints(EndpointQueryRequest) returns (QueryResponse) {
+    option (required_role) = ROLE_CONTROL;
   }
 }
 
@@ -626,11 +634,18 @@ enum QueryKind {
   QUERY_KIND_NODES = 1;
   QUERY_KIND_ROUTES = 2;
   QUERY_KIND_TRAFFIC = 3;
+
+  reserved 4 to 6;
+  QUERY_KIND_ACL_HITS = 7;
+  QUERY_KIND_PORTAL_DEVICES = 8;
 }
 
 message QueryRequest {
   string instance_id = 1;
   QueryKind kind = 2;
+
+  reserved 3;
+  optional uint64 expected_epoch = 4;
 }
 
 message Node {
@@ -687,8 +702,17 @@ message QueryResponse {
     NodeList nodes = 1;
     RouteList routes = 2;
     TrafficStats traffic = 3;
+
+    LocalNode local_node = 5;
+    ConnectionList connections = 6;
+    ProxySessionList proxy_sessions = 7;
+    AclHitList acl_hits = 8;
+    PortalStatusList portal_devices = 9;
   }
   int64 at_unix_ms = 4;
+
+  uint64 epoch = 10;
+  bool truncated = 11;
 }
 
 // --------------------------------------------------------------------- logs
@@ -1104,4 +1128,121 @@ message ClaimPortalClientRequest {
 message ClaimPortalClientResponse {
   Receipt receipt = 1;
   bytes client_config_utf8 = 2;
+}
+
+// Role-scoped network diagnostics.
+
+enum EndpointQueryKind {
+  ENDPOINT_QUERY_KIND_UNSPECIFIED = 0;
+  ENDPOINT_QUERY_KIND_LOCAL_NODE = 1;
+  ENDPOINT_QUERY_KIND_CONNECTIONS = 2;
+  ENDPOINT_QUERY_KIND_PROXY_SESSIONS = 3;
+}
+message EndpointQueryRequest {
+  string instance_id = 1;
+  EndpointQueryKind kind = 2;
+  optional uint32 peer_id = 3;
+  uint64 expected_epoch = 4;
+}
+enum NatClass {
+  NAT_CLASS_UNSPECIFIED = 0;
+  NAT_CLASS_OPEN = 1;
+  NAT_CLASS_NO_PAT = 2;
+  NAT_CLASS_FULL_CONE = 3;
+  NAT_CLASS_RESTRICTED = 4;
+  NAT_CLASS_PORT_RESTRICTED = 5;
+  NAT_CLASS_SYMMETRIC = 6;
+  NAT_CLASS_SYM_UDP_FIREWALL = 7;
+  NAT_CLASS_EASY_INC = 8;
+  NAT_CLASS_EASY_DEC = 9;
+}
+message LocalNode {
+  uint32 peer_id = 1;
+  repeated string public_ips = 2;
+  repeated string interface_ips = 3;
+  repeated string listeners = 4;
+  NatClass udp_nat = 5;
+  NatClass tcp_nat = 6;
+}
+message SocketEndpoint {
+  string ip = 1;
+  uint32 port = 2;
+}
+message ConnectionDetail {
+  string id = 1;
+  uint32 peer_id = 2;
+  string protocol = 3;
+  SocketEndpoint local = 4;
+  SocketEndpoint remote = 5;
+  optional uint64 latency_us = 6;
+  optional double loss_ratio = 7;
+  optional uint64 rx_bytes = 8;
+  optional uint64 tx_bytes = 9;
+  bool is_client = 10;
+  bool closed = 11;
+}
+message ConnectionList {
+  repeated ConnectionDetail items = 1;
+}
+enum ProxyTransport {
+  PROXY_TRANSPORT_UNSPECIFIED = 0;
+  PROXY_TRANSPORT_TCP = 1;
+  PROXY_TRANSPORT_KCP = 2;
+  PROXY_TRANSPORT_QUIC = 3;
+}
+enum ProxyState {
+  PROXY_STATE_UNSPECIFIED = 0;
+  PROXY_STATE_SYN_RECEIVED = 1;
+  PROXY_STATE_CONNECTING = 2;
+  PROXY_STATE_CONNECTED = 3;
+  PROXY_STATE_CLOSED = 4;
+  PROXY_STATE_CLOSING_SOURCE = 5;
+  PROXY_STATE_CLOSING_DESTINATION = 6;
+}
+enum ProxySide {
+  PROXY_SIDE_UNSPECIFIED = 0;
+  PROXY_SIDE_NATIVE = 1;
+  PROXY_SIDE_CLIENT = 2;
+  PROXY_SIDE_SERVER = 3;
+}
+message ProxySource {
+  ProxyTransport transport = 1;
+  ProxySide side = 2;
+}
+message ProxySession {
+  ProxyTransport transport = 1;
+  SocketEndpoint source = 2;
+  SocketEndpoint destination = 3;
+  int64 started_unix_ms = 4;
+  ProxyState state = 5;
+  ProxySide side = 6;
+}
+message ProxySessionList {
+  repeated ProxySession items = 1;
+  repeated ProxySource unavailable = 2;
+}
+message AclHit {
+  string rule_name = 1;
+  uint32 priority = 2;
+  uint64 packets = 3;
+  uint64 bytes = 4;
+}
+message AclHitList {
+  repeated AclHit items = 1;
+}
+enum PortalState {
+  PORTAL_STATE_UNSPECIFIED = 0;
+  PORTAL_STATE_OFFLINE = 1;
+  PORTAL_STATE_CONNECTING = 2;
+  PORTAL_STATE_ONLINE = 3;
+  PORTAL_STATE_ERROR = 4;
+}
+message PortalStatus {
+  string name = 1;
+  string virtual_ipv4_cidr = 2;
+  PortalState state = 3;
+  optional uint32 peer_id = 4;
+}
+message PortalStatusList {
+  repeated PortalStatus devices = 1;
 }

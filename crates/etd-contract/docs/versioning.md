@@ -405,3 +405,8 @@ Both portal.claim_client and portal.regenerate_key require ADMIN and a verified
 service/session management fence. A lost claim reply consumes the claim. Rotation
 requires stopped, cleaned resources and invalidates old devices. DNS edits take
 effect after restart.
+
+Endpoint diagnostics (query.local_node, query.connections, query.proxy_sessions)
+require CONTROL. The VIEWER Query method adds query.acl_hits and
+query.portal_devices with restricted projections. New queries bind to the
+running epoch. Missing measurements remain absent and truncation is explicit.

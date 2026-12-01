@@ -382,7 +382,19 @@ impl HostClient for GrpcHostClient {
     }
 
     async fn query(&self, id: InstanceId, kind: QueryKind) -> Result<QueryResponse, CallError> {
+        match kind {
+            QueryKind::AclHits => {
+                return Err(CallError::Unsupported(capability::QUERY_ACL_HITS.into()));
+            }
+            QueryKind::PortalDevices => {
+                return Err(CallError::Unsupported(
+                    capability::QUERY_PORTAL_DEVICES.into(),
+                ));
+            }
+            _ => {}
+        }
         let request = QueryRequest {
+            expected_epoch: None,
             instance_id: id.0,
             kind: kind as i32,
         };

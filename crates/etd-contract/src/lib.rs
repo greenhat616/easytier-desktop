@@ -106,4 +106,10 @@ pub mod capability {
     pub const CONFIG_DNS: &str = "config.dns";
     pub const PORTAL_CLAIM_CLIENT: &str = "portal.claim_client";
     pub const PORTAL_REGENERATE_KEY: &str = "portal.regenerate_key";
+    // Role-scoped network diagnostics.
+    pub const QUERY_LOCAL_NODE: &str = "query.local_node";
+    pub const QUERY_CONNECTIONS: &str = "query.connections";
+    pub const QUERY_PROXY_SESSIONS: &str = "query.proxy_sessions";
+    pub const QUERY_ACL_HITS: &str = "query.acl_hits";
+    pub const QUERY_PORTAL_DEVICES: &str = "query.portal_devices";
 }

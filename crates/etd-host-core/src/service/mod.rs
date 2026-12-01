@@ -1184,6 +1184,24 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
+        // Refuse reserved rows before cloning any declaration or computing a receipt digest.
+        if let Some(spec) = &request.get_ref().spec {
+            let mut reserved = [
+                (capability::CONFIG_ACL, spec.acl.is_some()),
+                (
+                    capability::CONFIG_CONSOLE_LOG_LEVEL,
+                    spec.console_log_level.is_some(),
+                ),
+                (capability::CONFIG_DNS, spec.dns.is_some()),
+                (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(name, present)| present.then_some(name))
+            .peekable();
+            if reserved.peek().is_some() {
+                return Err(config_rejection(reserved, "Configuration is unavailable"));
+            }
+        }
         normalize_config_marker(&mut request.get_mut().understood_config_capabilities)?;
         let body = request.get_ref();
         let header = body.header.clone();
@@ -1683,6 +1701,27 @@ mod digest_tests {
         body.spec.as_mut().unwrap().network_secret = None;
         assert_ne!(clear, request_digest("Apply", "20", 1, &body, &key));
         assert_ne!(clear, original);
+    }
+
+    #[test]
+    fn v3_apply_digest_matches_the_pre_1_2_wire_request() {
+        let body = ApplyRequest {
+            spec: Some(NetworkSpec {
+                stun_servers: Some(StringList::default()),
+                ..Default::default()
+            }),
+            understood_config_capabilities: vec![capability::CONFIG_STUN_SERVERS.into()],
+            ..Default::default()
+        };
+        // From the 736d515 descriptor and the deployed v3 framing.
+        assert_eq!(
+            request_digest("Apply", "20", 1, &body, &InstallKey([7; 32])).0,
+            [
+                0x45, 0x19, 0xc8, 0x01, 0x03, 0x05, 0xd6, 0x9d, 0x0f, 0x4a, 0x5d, 0xa7, 0xf0, 0x78,
+                0xbd, 0xd9, 0x18, 0xb3, 0xda, 0x32, 0x90, 0x7f, 0x93, 0xf5, 0x44, 0x6f, 0x9c, 0x53,
+                0xd9, 0x6d, 0x00, 0xca
+            ]
+        );
     }
 
     #[test]

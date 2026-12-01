@@ -221,6 +221,57 @@ async fn assert_rejected(
 }
 
 #[tokio::test]
+async fn reserved_rows_with_understood_markers_never_reach_submission() {
+    let marker = uuid::Uuid::new_v4().to_string();
+    let declaration = AclDeclaration {
+        secret: Some(marker.clone()),
+        ..Default::default()
+    };
+    for (row, spec) in [
+        (
+            capability::CONFIG_ACL,
+            NetworkSpec {
+                acl: Some(AclPolicy::default()),
+                ..Default::default()
+            },
+        ),
+        (
+            capability::CONFIG_ACL,
+            NetworkSpec {
+                acl: Some(AclPolicy {
+                    declares: vec![declaration],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ),
+        (
+            capability::CONFIG_VPN_PORTAL,
+            NetworkSpec {
+                vpn_portal: Some(PortalSpec::default()),
+                ..Default::default()
+            },
+        ),
+        (
+            capability::CONFIG_DNS,
+            NetworkSpec {
+                dns: Some(DnsSpec::default()),
+                ..Default::default()
+            },
+        ),
+        (
+            capability::CONFIG_CONSOLE_LOG_LEVEL,
+            NetworkSpec {
+                console_log_level: Some(0),
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert_rejected(spec, vec![row.into()], &[row], &marker).await;
+    }
+}
+
+#[tokio::test]
 async fn secure_mode_own_keys_are_rejected_before_planning() {
     let synthetic = uuid::Uuid::new_v4().to_string();
     assert_rejected(
@@ -373,6 +424,21 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
     body.understood_config_capabilities
         .push(capability::CONFIG_STUN_SERVERS.into());
     store.set_config_capabilities("profiled", &[]);
+    // Reusing an accepted v3 request id with a reserved row must be rejected
+    // before receipt lookup can report RequestIdReused. The old body still replays.
+    let mut reserved = body.clone();
+    reserved.spec.as_mut().unwrap().dns = Some(DnsSpec::default());
+    reserved
+        .understood_config_capabilities
+        .push(capability::CONFIG_DNS.into());
+    let refused = fixture
+        .service
+        .apply(request(reserved, Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [capability::CONFIG_DNS]);
     let replay = fixture
         .service
         .apply(request(body, Role::Control))
@@ -380,6 +446,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .unwrap()
         .into_inner();
     assert_eq!(replay, receipt);
+    assert_eq!(plans.load(Ordering::SeqCst), 1);
     let before = fixture.ledger.desired().await.unwrap();
     let rejected = fixture
         .service

@@ -91,6 +91,61 @@ async fn sqlite_remove_while_reclaiming() {
 }
 
 #[tokio::test]
+async fn sqlite_refuses_reserved_rows_atomically() {
+    use etd_contract::{Desired, DesiredInstance, NetworkSpec};
+    use etd_sysfx::{Change, Ledger, LedgerError};
+    use etd_testkit::conformance::ledger::{changes, put};
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = SqliteLedger::open(dir.path().join("ledger.sqlite"), BootId("test-boot".into()))
+        .await
+        .unwrap();
+    ledger
+        .commit(
+            0,
+            changes("seed", 1, vec![put("a", Desired::Stopped, &[])], vec![]),
+        )
+        .await
+        .unwrap();
+    let before = ledger.desired().await.unwrap();
+    for spec in [
+        NetworkSpec {
+            acl: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            vpn_portal: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            dns: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            console_log_level: Some(0),
+            ..Default::default()
+        },
+    ] {
+        let edit = Change::PutInstance {
+            instance: Box::new(DesiredInstance {
+                instance_id: "a".into(),
+                desired: Desired::Stopped as i32,
+                spec: Some(spec),
+            }),
+            claims: vec![],
+        };
+        let refused = changes("reserved", 2, vec![edit], vec![]);
+        let id = refused.request.request_id.clone();
+        assert!(matches!(
+            ledger.commit(before.0, refused).await,
+            Err(LedgerError::InvalidPlan { .. })
+        ));
+        assert_eq!(ledger.desired().await.unwrap(), before);
+        assert!(ledger.receipt(&id).await.unwrap().is_none());
+    }
+    ledger.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_pending_removal_survives_reopen() {
     use etd_contract::Desired;
     use etd_sysfx::*;

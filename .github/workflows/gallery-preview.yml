@@ -51,7 +51,7 @@ jobs:
               for page in overview nodes routes traffic nodes-window nodes-addresses; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-detail-$page-$locale-$theme.png"
               done
-              for page in kernels core-confirm access access-protected access-confirm settings settings-startup settings-service purge-confirm; do
+              for page in kernels core-confirm access access-protected access-confirm settings settings-startup settings-service purge-confirm uninstall-confirm; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-admin-$page-$locale-$theme.png"
               done
               for page in simple pro; do

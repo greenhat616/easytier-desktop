@@ -1,5 +1,5 @@
 //! Offscreen captures of the professional admin pages through the product shell.
-use super::harness::{FakeInstaller, FakeTray, connected_store};
+use super::harness::{FakeInstaller, FakeTray, click_scrolled, connected_store};
 use etd_app::{AppBridge, StateStore, pro::telemetry::LoadState, ui_prefs::LanguagePreference};
 use etd_contract::{
     EventCursor, Role, capability,
@@ -143,6 +143,63 @@ fn service_snapshot() -> StateStore {
     store
 }
 
+/// Verify complete controls and text boxes, including with the gallery renderer's real fonts.
+fn check_narrow_confirmation(w: &gpui_kit::Window, page: &str, real_fonts: bool) {
+    let viewport = w.viewport_size();
+    let controls: &[&str] = match page {
+        "purge-confirm" => &[
+            "pro-purge-confirm-title",
+            "pro-purge-confirm-body",
+            "pro-purge-confirm-primary",
+            "pro-purge-confirm-close",
+        ],
+        "access-confirm" => &[
+            "access-confirm-title",
+            "access-confirm-body",
+            "access-confirm-primary",
+            "access-confirm-close",
+        ],
+        "access-protected" => &[
+            "access-confirm-title",
+            "access-policy-reason",
+            "access-confirm-close",
+        ],
+        "core-confirm" => &["core-confirm", "core-cancel"],
+        "uninstall-confirm" => &[
+            "settings-uninstall-confirmation",
+            "settings-confirm-uninstall",
+            "settings-cancel-uninstall",
+        ],
+        _ => return,
+    };
+    for &id in controls {
+        let bounds = w.find(id).bounds();
+        assert!(
+            bounds.origin.x >= px(16.)
+                && bounds.right() <= viewport.width - px(16.)
+                && bounds.origin.y >= px(0.)
+                && bounds.bottom() <= viewport.height
+                && bounds.size.width > px(0.)
+                && bounds.size.height > px(0.),
+            "{page}: {id} {bounds:?} outside {viewport:?}"
+        );
+    }
+    if matches!(page, "purge-confirm" | "access-confirm") {
+        let primary = w.find(controls[2]).bounds();
+        let close = w.find(controls[3]).bounds();
+        assert!(
+            primary.bottom() <= close.origin.y,
+            "{page}: actions must stack"
+        );
+    }
+    if real_fonts && page == "purge-confirm" {
+        assert!(
+            w.find("pro-purge-confirm-body").bounds().size.height > px(20.),
+            "narrow confirmation must wrap"
+        );
+    }
+}
+
 fn capture(
     app: &mut HeadlessAppContext,
     main: AnyWindowHandle,
@@ -155,6 +212,9 @@ fn capture(
     app.run_until_parked();
     app.update_window(main, |_, w, cx| {
         w.render_frame(cx);
+        if w.viewport_size().width == px(440.) {
+            check_narrow_confirmation(w, page, output.is_some());
+        }
         assert!(
             w.find(marker).visible(),
             "{page} {locale} {theme}: {marker}"
@@ -305,7 +365,31 @@ fn exercise(output: Option<&Path>) {
                         locale,
                         theme,
                     );
-                    app.update_window(main, |_, w, cx| w.click("pro-purge-confirm-close", cx))
+                    app.update_window(main, |_, w, cx| {
+                        w.click("pro-purge-confirm-close", cx);
+                        click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
+                        let viewport = w.find("pro-settings-page").bounds();
+                        let target = w.find("settings-confirm-uninstall").bounds();
+                        w.scroll(
+                            "pro-settings-page",
+                            ScrollDelta::Pixels(point(
+                                px(0.),
+                                viewport.center().y - target.center().y,
+                            )),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                    capture(
+                        &mut app,
+                        main,
+                        "settings-confirm-uninstall",
+                        output,
+                        "uninstall-confirm",
+                        locale,
+                        theme,
+                    );
+                    app.update_window(main, |_, w, cx| w.click("settings-cancel-uninstall", cx))
                         .unwrap();
                 }
             }

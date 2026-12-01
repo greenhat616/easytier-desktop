@@ -551,7 +551,31 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 window.click("btn-select-instance-m1", cx);
             })
             .unwrap();
-            let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+            use etd_app::pro::{
+                fields::{Availability, FIELDS},
+                telemetry::LoadState,
+            };
+            use etd_contract::v1::{CoreEntry, CoreSupport, ListCoresResponse};
+            let config_caps = FIELDS
+                .iter()
+                .filter_map(|row| match row.availability {
+                    Availability::Core(cap) => Some(cap),
+                    _ => None,
+                })
+                .collect::<std::collections::BTreeSet<_>>();
+            let mut caps = vec![capability::INSTANCES, capability::TUN];
+            caps.extend(config_caps.iter().copied());
+            let mut store = connected_store(&caps);
+            store.default_core_version = "all-advertised-fake".into();
+            store.cores = LoadState::Loaded(ListCoresResponse {
+                default_version: store.default_core_version.clone(),
+                cores: vec![CoreEntry {
+                    version: store.default_core_version.clone(),
+                    support: CoreSupport::Profiled as i32,
+                    config_capabilities: config_caps.into_iter().map(str::to_owned).collect(),
+                    ..Default::default()
+                }],
+            });
             let mut entry = make_entry(
                 "hosted",
                 "Hosted mesh",
@@ -559,8 +583,15 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 ManagementAccess::Pending,
                 true,
             );
-            entry.desired.as_mut().unwrap().spec.as_mut().unwrap().peers =
-                vec!["tcp://relay.example.invalid:11010".into()];
+            let spec = entry.desired.as_mut().unwrap().spec.as_mut().unwrap();
+            spec.peers = vec!["tcp://relay.example.invalid:11010".into()];
+            spec.managed_credentials = Some(etd_contract::v1::ManagedCredentials {
+                values: vec![etd_contract::v1::ManagedCredential {
+                    credential_id: "fake-credential".into(),
+                    expiry_unix: 2_100_000_123,
+                    ..Default::default()
+                }],
+            });
             store.instances.insert(entry.id.clone(), entry);
             harness.push_store(store, &mut cx);
             cx.update_window(harness.window, |_, window, cx| {
@@ -584,6 +615,25 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 super::harness::click_scrolled(
                     window,
                     "network-editor-scroll",
+                    "editor-secure-source-1",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "private_key-0",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "private_key-replacement",
+                    cx,
+                );
+                window.input(&etd_app::new_instance_id().0, cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
                     "editor-peer-clear-0",
                     cx,
                 );
@@ -595,6 +645,13 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 );
                 assert!(window.find("editor-peer-composer-host").visible());
                 window.click("editor-compose-peer-cancel", cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-managed-expiry",
+                    cx,
+                );
+                window.press("escape", cx);
                 window.click("editor-cancel", cx);
             })
             .unwrap();

@@ -125,6 +125,7 @@ impl UiModel {
         let store = &self.store;
         self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
             && !self.choosing_privilege
+            && !self.new_editor_pending
             && !store.session_host_exited
             && store.unverified_host.is_none()
             && matches!(
@@ -158,6 +159,7 @@ impl UiModel {
     pub(crate) fn can_apply_editor(&self, editing: Option<&InstanceId>) -> bool {
         self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
             && !self.choosing_privilege
+            && !self.new_editor_pending
             && !self.store.session_host_exited
             && etd_app::pro::vm::read_only_reason(&self.store).is_none()
             && editing.is_none_or(|id| {

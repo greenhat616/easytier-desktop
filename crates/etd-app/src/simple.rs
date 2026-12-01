@@ -121,6 +121,7 @@ impl SimpleView {
             instance_id,
             spec: SecretFreeSpec::from_preserved_spec(spec),
             secret,
+            extended_secrets: Default::default(),
             desired,
         }
     }

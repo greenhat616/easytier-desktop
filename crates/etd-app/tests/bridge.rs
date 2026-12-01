@@ -634,6 +634,7 @@ fn room_switch_cannot_mark_a_professional_apply_as_simple_created() {
         instance_id: instance,
         spec: SecretFreeSpec::new(spec),
         secret,
+        extended_secrets: Default::default(),
         desired: Desired::Running,
     })));
     let accepted = app.wait_operation(0, "ordinary Apply accepted", accepted);
@@ -1492,6 +1493,7 @@ fn explicit_peer_credential_clear_is_wire_only_and_requires_current_exact_match(
             instance_id: InstanceId(id(1)),
             spec,
             secret: SecretInput::Keep,
+            extended_secrets: Default::default(),
             desired: Desired::Stopped,
         }))
     };
@@ -2372,5 +2374,104 @@ async fn pro_ambiguous_admin_mutation_does_not_resend_after_reconnect() {
     })
     .await;
     assert_eq!(app.host.mutations().len(), 1);
+    app.exit();
+}
+
+#[test]
+fn extended_secret_choices_are_wire_only_and_capability_gated() {
+    use etd_app::{ExtendedSecretInputs, pro::telemetry::LoadState};
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            CoreEntry, CoreSupport, ListCoresResponse, OwnKeys, SecureMode, secure_mode::KeySource,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_SECURE_MODE,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: etd_contract::VERSION_MAJOR,
+            minor: etd_contract::VERSION_MINOR,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    app.host
+        .update_snapshot(|snapshot| snapshot.default_core_version = "fake-profile".into());
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fake-profile".into(),
+        cores: vec![CoreEntry {
+            version: "fake-profile".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: vec![capability::CONFIG_SECURE_MODE.into()],
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    app.send(UserCommand::LoadCores);
+    app.wait("core inventory", |_, s| {
+        matches!(s.cores, LoadState::Loaded(_))
+    });
+    let material = etd_app::new_instance_id().0;
+    let mut draft = ApplyDraft::create(
+        NetworkSpec {
+            network_name: "mesh".into(),
+            secure_mode: Some(SecureMode {
+                key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
+            }),
+            ..Default::default()
+        },
+        SecretInput::Clear,
+    );
+    draft.extended_secrets = ExtendedSecretInputs {
+        private_key: Some(SecretInput::Set(Secret::new(material.clone()))),
+        public_key: Some(SecretInput::Clear),
+        ..Default::default()
+    };
+    app.send(UserCommand::Apply(Box::new(draft.clone())));
+    app.wait_operation(0, "undeclared gate", failed);
+    assert!(app.host.mutations().is_empty());
+    assert!(
+        draft
+            .spec
+            .declare_understood_capabilities(&[capability::CONFIG_SECURE_MODE])
+    );
+    assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
+    assert!(!format!("{draft:?}").contains(&material));
+    app.send(UserCommand::Apply(Box::new(draft)));
+    app.wait_operation(1, "accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("expected one Apply");
+    };
+    let Some(KeySource::OwnKeys(keys)) = request
+        .spec
+        .as_ref()
+        .unwrap()
+        .secure_mode
+        .as_ref()
+        .unwrap()
+        .key_source
+        .as_ref()
+    else {
+        panic!("expected own keys");
+    };
+    assert_eq!(keys.private_key.as_deref(), Some(material.as_str()));
+    assert_eq!(keys.public_key.as_deref(), Some(""));
+    app.wait("profile saved", |app, _| !app.profiles.saved().is_empty());
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| etd_contract::configuration_secrets(&p.spec).is_empty())
+    );
+    assert!(!format!("{:?}", app.profiles.profiles()).contains(&material));
     app.exit();
 }

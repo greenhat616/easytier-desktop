@@ -173,6 +173,10 @@ place. Network secrets are not persisted by the UI: the stored layout has no sec
 field, `SecretFreeSpec` and `scrub_secret` remove it before anything is kept, the
 reducer drops any secret a snapshot carries, and `Secret`'s `Debug` output is masked.
 A secret only travels to the host inside an Apply, as `SecretInput::Set`.
+The professional editor separates 1.1 key and credential choices into
+`ExtendedSecretInputs`; the actor checks explicit understood capabilities against
+the synchronized Welcome and current exact core inventory before injecting them
+into the wire request. Neither the clean spec nor the saved profile carries them.
 
 `UiPreferencesStore` owns the separate, versioned `ui-preferences.json` file,
 including the existing theme preference. It atomically replaces the file and

@@ -119,6 +119,10 @@ pub struct UiModel {
     pub active_section: Section,
     pub selected_instance: Option<InstanceId>,
     pub detail_tab: DetailTab,
+    pub(crate) new_editor_id: Option<InstanceId>,
+    pub(crate) new_editor_pending: bool,
+    pub(crate) new_editor_previous: Option<etd_contract::RequestId>,
+    pub(crate) new_editor_observed: Option<etd_contract::RequestId>,
     pub(crate) apply_field_rejections: BTreeMap<InstanceId, ApplyFieldRejection>,
     /// Changes whenever callbacks from the previous cleanup report must expire.
     pub(crate) reclaim_generation: u64,
@@ -170,6 +174,10 @@ impl UiModel {
             active_section: Section::Instances,
             selected_instance: None,
             detail_tab: DetailTab::Overview,
+            new_editor_id: None,
+            new_editor_pending: false,
+            new_editor_previous: None,
+            new_editor_observed: None,
             apply_field_rejections: BTreeMap::new(),
             reclaim_generation: 0,
             reclaim_notice: None,
@@ -193,6 +201,18 @@ impl UiModel {
             let Some(id) = &operation.instance else {
                 continue;
             };
+            if self.new_editor_id.as_ref() == Some(id) {
+                let latest =
+                    store.operations.iter().rev().find(|op| {
+                        op.kind == OperationKind::Apply && op.instance.as_ref() == Some(id)
+                    });
+                if latest.is_some_and(|op| op.request_id != operation.request_id)
+                    || (self.new_editor_pending
+                        && self.new_editor_previous.as_ref() == Some(&operation.request_id))
+                {
+                    continue;
+                }
+            }
             let rejection = match &operation.status {
                 OperationStatus::Failed(failure) => match &failure.0 {
                     CallError::Rejected(detail) => {
@@ -222,7 +242,8 @@ impl UiModel {
             }
         }
         self.apply_field_rejections.retain(|id, _| {
-            store.instance(id).is_some()
+            self.new_editor_id.as_ref() == Some(id)
+                || store.instance(id).is_some()
                 || store
                     .profiles
                     .iter()
@@ -237,6 +258,60 @@ impl UiModel {
             self.confirm_service_uninstall = false;
         }
         self.reconcile_pro_selection();
+        if self.mode != Some(etd_app::ui_prefs::UiMode::Pro)
+            || self.active_section != Section::Editor
+            || self.choosing_privilege
+            || self.simple_settings
+        {
+            self.clear_new_editor();
+        }
+        if self.new_editor_pending
+            && let Some(id) = self.new_editor_id.clone()
+        {
+            let operation = if let Some(observed) = &self.new_editor_observed {
+                self.store
+                    .operations
+                    .iter()
+                    .find(|op| &op.request_id == observed)
+            } else {
+                self.store
+                    .operations
+                    .iter()
+                    .rev()
+                    .find(|op| op.kind == OperationKind::Apply && op.instance.as_ref() == Some(&id))
+                    .filter(|op| self.new_editor_previous.as_ref() != Some(&op.request_id))
+            };
+            if let Some(operation) = operation {
+                self.new_editor_observed = Some(operation.request_id.clone());
+                match &operation.status {
+                    OperationStatus::Accepted(_) if self.has_network(&id) => {
+                        self.selected_instance = Some(id);
+                        self.active_section = Section::Instances;
+                        self.detail_tab = DetailTab::Overview;
+                        self.clear_new_editor();
+                    }
+                    OperationStatus::Failed(_) | OperationStatus::ReportChanged => {
+                        self.new_editor_pending = false;
+                    }
+                    _ => {}
+                }
+            } else if self.new_editor_observed.is_some() {
+                // An observed request was dismissed or evicted. An absent
+                // request before the actor has observed the command is not
+                // evidence that it can be submitted again.
+                self.new_editor_pending = false;
+                self.new_editor_observed = None;
+            }
+        }
+    }
+
+    pub(crate) fn clear_new_editor(&mut self) {
+        if let Some(id) = self.new_editor_id.take() {
+            self.apply_field_rejections.remove(&id);
+        }
+        self.new_editor_pending = false;
+        self.new_editor_previous = None;
+        self.new_editor_observed = None;
     }
 
     /// The elevated session form can be offered: Windows, an administrator
@@ -283,5 +358,109 @@ mod tests {
         let cached = &model.apply_field_rejections[&id];
         assert_eq!(cached.fields, ["magic_dns"]);
         assert_eq!(cached.code, ErrorCode::FeatureRejected);
+    }
+    #[test]
+    fn new_editor_field_rejection_survives_missing_network_until_draft_is_discarded() {
+        let id = InstanceId("new-draft".into());
+        let mut model = UiModel::new(false);
+        model.active_section = Section::Editor;
+        model.new_editor_id = Some(id.clone());
+        model.new_editor_pending = true;
+        let mut store = StateStore::default();
+        store.operations.push(Operation {
+            request_id: RequestId("new-apply".into()),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                features: vec!["ipv6_cidr".into()],
+                ..Default::default()
+            }))),
+        });
+        model.apply_store(store.clone());
+        assert!(!model.new_editor_pending);
+        assert_eq!(model.apply_field_rejections[&id].fields, ["ipv6_cidr"]);
+        model.clear_new_editor();
+        model.apply_store(store);
+        assert!(!model.apply_field_rejections.contains_key(&id));
+    }
+    #[test]
+    fn retry_waits_for_a_distinct_apply_then_selects_accepted_new_network() {
+        let id = InstanceId("new-draft".into());
+        let previous = RequestId("old-apply".into());
+        let mut model = UiModel::new(false);
+        model.active_section = Section::Editor;
+        model.new_editor_id = Some(id.clone());
+        model.new_editor_pending = true;
+        model.new_editor_previous = Some(previous.clone());
+        let mut store = StateStore::default();
+        store.operations.push(Operation {
+            request_id: RequestId("older-apply".into()),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Failed(Failure(CallError::Unavailable("test".into()))),
+        });
+        store.operations.push(Operation {
+            request_id: previous,
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                features: vec!["ipv6_cidr".into()],
+                ..Default::default()
+            }))),
+        });
+        model.apply_store(store.clone());
+        assert!(model.new_editor_pending);
+        assert!(!model.apply_field_rejections.contains_key(&id));
+        store.profiles.push(Profile {
+            instance_id: id.clone(),
+            spec: NetworkSpec::default(),
+            updated_at: Default::default(),
+        });
+        store.operations.push(Operation {
+            request_id: RequestId("new-apply".into()),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Accepted(etd_contract::Receipt::default()),
+        });
+        model.apply_store(store);
+        assert_eq!(model.active_section, Section::Instances);
+        assert_eq!(model.selected_instance, Some(id));
+        assert!(!model.new_editor_pending);
+    }
+    #[test]
+    fn unconfirmed_new_apply_blocks_retry_until_the_observed_operation_disappears() {
+        let id = InstanceId("new-draft".into());
+        let request = RequestId("new-apply".into());
+        let mut model = UiModel::new(false);
+        model.active_section = Section::Editor;
+        model.new_editor_id = Some(id.clone());
+        model.new_editor_pending = true;
+        let mut store = StateStore::default();
+        model.apply_store(store.clone());
+        assert!(
+            model.new_editor_pending,
+            "a queued command may not have reached the actor yet"
+        );
+        assert!(model.new_editor_observed.is_none());
+        store.operations.push(Operation {
+            request_id: request.clone(),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Unconfirmed(Failure(CallError::Unavailable("test".into()))),
+        });
+        model.apply_store(store.clone());
+        assert!(
+            model.new_editor_pending,
+            "an unconfirmed operation is not repeatable"
+        );
+        assert_eq!(model.new_editor_observed.as_ref(), Some(&request));
+        store.operations.clear();
+        model.apply_store(store);
+        assert!(!model.new_editor_pending);
+        assert!(model.new_editor_observed.is_none());
+        assert_eq!(model.new_editor_id, Some(id));
+        assert_eq!(model.active_section, Section::Editor);
     }
 }

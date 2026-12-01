@@ -1,9 +1,47 @@
 //! The configuration editor's single row registry, independent of GPUI.
-use crate::StateStore;
+use crate::{HostLink, StateStore, SyncState, pro::telemetry::LoadState};
 use etd_contract::{
     capability,
     v1::{CoreEntry, CoreSupport},
 };
+
+/// The current exact selected core, not a cached selection from another host.
+pub fn selected_config_core(store: &StateStore) -> Option<&CoreEntry> {
+    if store.link != HostLink::Connected
+        || store.sync != SyncState::Synced
+        || store.unverified_host.is_some()
+        || store.session_host_exited
+    {
+        return None;
+    }
+    let LoadState::Loaded(catalog) = &store.cores else {
+        return None;
+    };
+    if catalog.default_version.is_empty() || catalog.default_version != store.default_core_version {
+        return None;
+    }
+    let mut selected = catalog
+        .cores
+        .iter()
+        .filter(|entry| entry.version == catalog.default_version);
+    let core = selected.next()?;
+    (selected.next().is_none() && core.support() == CoreSupport::Profiled).then_some(core)
+}
+
+/// The verified intersection of registry, current Welcome, and exact selected core.
+pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
+    let core = selected_config_core(store);
+    let mut available = Vec::new();
+    for row in FIELDS {
+        if let Availability::Core(cap) = row.availability
+            && !available.contains(&cap)
+            && row.state(store, core, &[]) == FieldState::Available
+        {
+            available.push(cap);
+        }
+    }
+    available
+}
 
 /// Editor sections, in document order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,4 +291,61 @@ pub const FIELDS: &[FieldRow] = &[
 /// Look up a stable id; unfamiliar fields remain unbound.
 pub fn field(id: &str) -> Option<&'static FieldRow> {
     FIELDS.iter().find(|row| row.id == id)
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use etd_contract::{HostMode, HostPhase, Negotiated, Role, v1::ListCoresResponse};
+
+    #[test]
+    fn intersection_requires_current_exact_profile_and_privilege_advertisement() {
+        let mut store = StateStore {
+            link: HostLink::Connected,
+            sync: SyncState::Synced,
+            default_core_version: "test-profile".into(),
+            negotiated: Some(Negotiated {
+                major: 1,
+                minor: 1,
+                role: Role::Control,
+                host_mode: HostMode::User,
+                host_phase: HostPhase::Serving,
+                host_build: String::new(),
+                stream_id: "fake".into(),
+                capabilities: [capability::INSTANCES, capability::CONFIG_DEFAULT_PROTOCOL]
+                    .map(str::to_owned)
+                    .to_vec(),
+            }),
+            cores: LoadState::Loaded(ListCoresResponse {
+                default_version: "test-profile".into(),
+                cores: vec![CoreEntry {
+                    version: "test-profile".into(),
+                    support: CoreSupport::Profiled as i32,
+                    config_capabilities: [
+                        capability::CONFIG_DEFAULT_PROTOCOL,
+                        capability::CONFIG_IPV6_CIDR,
+                    ]
+                    .map(str::to_owned)
+                    .to_vec(),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            available_config_capabilities(&store),
+            [capability::CONFIG_DEFAULT_PROTOCOL]
+        );
+        let n = store.negotiated.as_mut().unwrap();
+        n.host_mode = HostMode::Service;
+        n.capabilities.push(capability::CONFIG_IPV6_CIDR.into());
+        n.capabilities.push(capability::CONFIG_DISABLE_UPNP.into());
+        assert!(available_config_capabilities(&store).contains(&capability::CONFIG_IPV6_CIDR));
+        assert!(!available_config_capabilities(&store).contains(&capability::CONFIG_DISABLE_UPNP));
+        store.default_core_version = "unknown".into();
+        assert!(available_config_capabilities(&store).is_empty());
+        store.default_core_version = "test-profile".into();
+        store.link = HostLink::Idle;
+        assert!(available_config_capabilities(&store).is_empty());
+    }
 }

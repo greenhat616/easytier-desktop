@@ -11,7 +11,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
             "exit_nodes" => &view.editor.exit_nodes,
             _ => return None,
         };
-        let control = if can_edit(view, cx) {
+        let control = if can_edit(view, cx)
+            && (row.id != "proxy_cidrs" || !super::extended::proxy_mapping_active(view, cx))
+        {
             input.clone().into_any_element()
         } else {
             div()

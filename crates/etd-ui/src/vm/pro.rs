@@ -76,6 +76,35 @@ fn can_resolve_candidates(store: &StateStore) -> bool {
 }
 
 impl UiModel {
+    pub(crate) fn settings_service_installed(&self) -> bool {
+        self.service_installed
+            || (self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
+                && !matches!(
+                    self.uninstall_status,
+                    Some(super::model::InstallStatus::Succeeded)
+                )
+                && self.store.link == HostLink::Connected
+                && self.store.unverified_host.is_none()
+                && !self.store.session_host_exited
+                && self
+                    .store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|n| n.host_mode == HostMode::Service))
+    }
+
+    /// A retained viewer or diagnostic handshake still describes a read-only
+    /// professional workspace. Local setup can run before the first handshake.
+    pub(crate) fn settings_read_only(&self) -> bool {
+        self.mode == Some(etd_app::ui_prefs::UiMode::Pro)
+            && (self.store.phase == etd_contract::HostPhase::DiagnosticOnly
+                || self.store.negotiated.as_ref().is_some_and(|n| {
+                    n.role == Role::Viewer
+                        || (self.store.phase == etd_contract::HostPhase::Unspecified
+                            && n.host_phase == etd_contract::HostPhase::DiagnosticOnly)
+                }))
+    }
+
     /// Professional navigation and status for the current snapshot and simple-room handoff.
     pub fn pro_vm(&self) -> ProVm {
         let prefs = UiPreferences {

@@ -1,0 +1,79 @@
+//! The professional S4/F6 surface uses fake desktop ports and a verified host snapshot.
+use super::harness::{FakeInstaller, FakeTray, TestHarness, click_scrolled, connected_store};
+use etd_app::UserCommand;
+use etd_contract::{EventCursor, HostPhase, Role, capability};
+use etd_ui::Section;
+use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+use std::sync::atomic::Ordering;
+
+#[gpui_kit::test]
+fn settings_preserves_log_navigation_and_locks_changes_after_a_permission_change(
+    cx: &mut TestAppContext,
+) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, installs) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::LOGS,
+        capability::ADMIN_PURGE,
+    ]);
+    store.cursor = Some(EventCursor {
+        stream_id: "stream-1".into(),
+        seq: 1,
+    });
+    store.connection_generation = Some(1);
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("pro-settings", cx);
+        assert!(w.find("pro-admin-settings").visible());
+        assert_ne!(w.find("theme-light").disabled(), Some(true));
+        assert_eq!(w.find("pro-purge-data").disabled(), Some(true));
+        click_scrolled(w, "pro-settings-page", "pro-purge-data", cx);
+        assert!(w.try_find("pro-purge-confirm-primary").is_none());
+        click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
+        assert!(w.try_find("settings-confirm-uninstall").is_some());
+    })
+    .unwrap();
+    for (role, phase, banner) in [
+        (Role::Viewer, HostPhase::Serving, "pro-view-only"),
+        (Role::Admin, HostPhase::DiagnosticOnly, "pro-diagnostic"),
+    ] {
+        store.negotiated.as_mut().unwrap().role = role;
+        store.phase = phase;
+        h.push_store(store.clone(), cx);
+        cx.update_window(h.window, |_, w, cx| {
+            assert!(w.find(banner).visible());
+            assert!(w.try_find("settings-confirm-uninstall").is_none());
+            for id in [
+                "theme-dark",
+                "simple-language-2",
+                "settings-uninstall-service",
+                "pro-purge-data",
+            ] {
+                assert_eq!(w.find(id).disabled(), Some(true), "{id}");
+            }
+            assert_ne!(w.find("pro-simple-mode").disabled(), Some(true));
+            click_scrolled(w, "pro-settings-page", "settings-uninstall-service", cx);
+            assert!(w.try_find("settings-confirm-uninstall").is_none());
+        })
+        .unwrap();
+        cx.update(|cx| h.controller.request_service_install(cx));
+    }
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "pro-settings-page", "pro-settings-host-logs", cx);
+        assert_eq!(
+            h.controller.model.read(cx).active_section,
+            Section::HostLogs
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(installs.load(Ordering::SeqCst), 0);
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::PurgeAllData { .. }))
+    );
+}

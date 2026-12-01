@@ -158,7 +158,14 @@ impl UiModel {
     /// instance, capability-gated tab, stale candidate decisions).
     pub fn apply_store(&mut self, store: StateStore) {
         self.reconcile_candidate_decisions(&store);
+        let host_changed = self.store.connection_generation != store.connection_generation
+            || self.store.link != store.link;
         self.store = store;
+        if self.settings_read_only()
+            || (self.mode == Some(etd_app::ui_prefs::UiMode::Pro) && host_changed)
+        {
+            self.confirm_service_uninstall = false;
+        }
         self.reconcile_pro_selection();
     }
 

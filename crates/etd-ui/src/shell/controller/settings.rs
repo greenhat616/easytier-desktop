@@ -216,9 +216,16 @@ impl UiController {
     }
 
     pub(crate) fn confirm_service_removal(&self, show: bool, cx: &mut App) {
+        if show
+            && self.model.read(cx).mode == Some(UiMode::Pro)
+            && !self.pro_page_visible(crate::model::Section::Settings, cx)
+        {
+            return;
+        }
         self.model.update(cx, |m, cx| {
             m.confirm_service_uninstall = show
-                && m.service_installed
+                && !m.settings_read_only()
+                && m.settings_service_installed()
                 && !matches!(m.install_status, Some(InstallStatus::InProgress))
                 && !matches!(m.uninstall_status, Some(InstallStatus::InProgress));
             cx.notify();
@@ -228,7 +235,10 @@ impl UiController {
     pub(crate) fn request_service_uninstall(&self, cx: &mut App) {
         let m = self.model.read(cx);
         if !m.confirm_service_uninstall
-            || !m.service_installed
+            || m.settings_read_only()
+            || (m.mode == Some(UiMode::Pro)
+                && !self.pro_page_visible(crate::model::Section::Settings, cx))
+            || !m.settings_service_installed()
             || matches!(m.install_status, Some(InstallStatus::InProgress))
             || matches!(m.uninstall_status, Some(InstallStatus::InProgress))
         {

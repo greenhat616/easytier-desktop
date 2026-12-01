@@ -27,6 +27,12 @@ mod ui2_os;
 mod ui2_settings;
 #[path = "view_binding/ui3_admin.rs"]
 mod ui3_admin;
+#[path = "view_binding/ui3_admin_access.rs"]
+mod ui3_admin_access;
+#[path = "view_binding/ui3_admin_gallery.rs"]
+mod ui3_admin_gallery;
+#[path = "view_binding/ui3_admin_settings.rs"]
+mod ui3_admin_settings;
 #[path = "view_binding/ui3_detail.rs"]
 mod ui3_detail;
 #[path = "view_binding/ui3_detail_data.rs"]

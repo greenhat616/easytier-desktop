@@ -35,6 +35,9 @@ pub struct MainView {
     pub editor: NetworkEditorState,
     pub(crate) simple_form: simple::lobby::RoomForm,
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
+    pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
+    pub(crate) core_error: Option<&'static str>,
+    pub(crate) purge_guard: Option<etd_app::pro::vm::AdminGuard>,
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
@@ -68,6 +71,9 @@ impl MainView {
             editor,
             simple_form: simple::lobby::RoomForm::new(window, cx),
             diagnosis: Default::default(),
+            core_confirmation: None,
+            core_error: None,
+            purge_guard: None,
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
@@ -213,7 +219,6 @@ fn section_body(view: &mut MainView, section: Section, cx: &mut Context<MainView
                     .font_semibold()
                     .child(t!("UI2-settings.settings")),
             )
-            .child(simple::settings::render(view, cx))
             .child(pro::settings::render(view, cx))
             .into_any_element(),
         Section::HostLogs => {
@@ -305,6 +310,9 @@ impl Render for MainView {
         let model = self.controller.model.read(cx);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
+            self.core_confirmation = None;
+            self.core_error = None;
+            self.purge_guard = None;
             self.nav_indicator = None;
             self.narrow_detail = false;
             self.host_status_open = false;
@@ -318,6 +326,20 @@ impl Render for MainView {
         let narrow = window.viewport_size().width < px(700.);
         self.controller
             .set_pro_content_visible(!narrow || self.narrow_detail, cx);
+        if !self.controller.pro_page_visible(Section::Cores, cx) {
+            self.core_confirmation = None;
+            self.core_error = None;
+        } else if self
+            .core_confirmation
+            .as_ref()
+            .is_some_and(|choice| !choice.current(self, cx))
+        {
+            self.core_confirmation = None;
+            self.core_error = Some(t!("UI3-admin.session_changed"));
+        }
+        if !self.controller.pro_page_visible(Section::Settings, cx) {
+            self.purge_guard = None;
+        }
         let background = crate::theme::chrome_fill(cx, cx.theme().background);
         let foreground = cx.theme().foreground;
         let header = banners::render_header(self, window.viewport_size().width < px(1000.), cx);

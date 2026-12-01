@@ -154,6 +154,13 @@ to the host. A saved-only profile can also be edited or deleted offline. The tit
 for the current connection. Viewer and diagnostic sessions expose read-only
 controls. Switching modes preserves the running networks and their host.
 
+The Kernels page shows the installed versions, protocol revisions, support and SHA-256
+digests. Administrators can confirm a new default for subsequent network starts.
+A change in the connection, revision or selected kernel invalidates the confirmation.
+Service administrators can inspect the access list. Professional Settings includes
+service details, host logs and service removal. Access-list changes and clearing
+all data are disabled pending the session-bound transport update.
+
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network
 is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and
@@ -198,7 +205,7 @@ test checks expanded navigation labels against their rendered width.
 `assets/fluent-theme.json` is a `gpui-kit` theme set with two profiles, "EasyTier Fluent
 Light" and "EasyTier Fluent Dark", embedded at compile time. `src/theme.rs` installs both
 and reapplies the matching one whenever the mode or the system style changes. The user
-picks Follow system / Light / Dark in the sidebar's appearance menu; the change applies
+picks Follow system / Light / Dark under Appearance in Settings; the change applies
 live. The shared `etd_app::ui_prefs::UiPreferencesStore` updates the theme field in
 `ui-preferences.json` beside `profiles.toml`. The desktop also reads the saved language.
 For a damaged preferences file, the app offers a reset that preserves the original

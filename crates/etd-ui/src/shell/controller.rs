@@ -411,13 +411,16 @@ impl UiController {
     /// Invokes [`ServiceInstaller::install`] off the UI thread; on success connects
     /// to [`HostMode::Service`].
     pub fn request_service_install(&self, cx: &mut App) {
-        if matches!(
-            self.model.read(cx).install_status,
-            Some(InstallStatus::InProgress)
-        ) || matches!(
-            self.model.read(cx).uninstall_status,
-            Some(InstallStatus::InProgress)
-        ) {
+        if self.model.read(cx).settings_read_only()
+            || matches!(
+                self.model.read(cx).install_status,
+                Some(InstallStatus::InProgress)
+            )
+            || matches!(
+                self.model.read(cx).uninstall_status,
+                Some(InstallStatus::InProgress)
+            )
+        {
             return;
         }
         self.model.update(cx, |m, cx| {

@@ -127,6 +127,17 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
         {
             t!("error.timeout")
         }
+        CallError::Unavailable(reason)
+            if matches!(
+                reason.as_str(),
+                "the host is not connected; confirm again after connecting"
+                    | "the host connection or its state changed; review the current state and confirm again"
+                    | "the host reconnected since confirmation; review the current state and confirm again"
+                    | "the host is not currently synchronized and serving; review and confirm again when it is ready"
+            ) =>
+        {
+            t!("UI3-admin.session_changed")
+        }
         CallError::Unavailable(_) => t!("error.unreachable"),
         CallError::HostNotVerified(_) => t!("host.unverified_endpoint"),
         CallError::Unsupported(_) => t!("error.feature_rejected"),

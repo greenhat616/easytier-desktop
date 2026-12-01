@@ -93,7 +93,8 @@ pub struct DialogButtons {
 /// `SmokeFillColorDefault` (#4D000000) layer that covers the window and
 /// takes every press. The dialog is 320–548 px wide (ContentDialogMinWidth,
 /// MaxWidth), at least 184 tall, with 8 px corners (OverlayCornerRadius)
-/// and a 1 px `SurfaceStrokeColorDefault` border. The top part sits on
+/// and a 1 px `SurfaceStrokeColorDefault` border. Compact windows keep 16 px
+/// side margins and stack the actions. The top part sits on
 /// `LayerFillColorAlt` with 24 px padding (ContentDialogPadding) and a 1 px
 /// `CardStrokeColorDefault` line below (ContentDialogSeparatorThickness);
 /// the title is 20 px SemiBold, 12 px above the content
@@ -140,6 +141,9 @@ impl RenderOnce for ContentDialog {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let viewport = window.viewport_size();
+        // The overlay is measured independently of the page that opened it.
+        let width = (viewport.width - px(32.)).clamp(px(0.), px(548.));
+        let compact = viewport.width <= px(480.);
         // A closing dialog has answered; it ignores further input.
         let on_result: DialogHandler = if self.motion.open() {
             self.on_result
@@ -155,14 +159,24 @@ impl RenderOnce for ContentDialog {
                 ButtonVariant::Default
             };
             let _ = cx;
-            div().flex_1().min_w_0().child(action_button(
+            let cell = if compact {
+                div().w_full()
+            } else {
+                div().flex_1()
+            };
+            cell.min_w_0().child(action_button(
                 SharedString::from(bid),
                 label,
                 BtnStyle::new(variant, Size::Medium).full_width(),
                 move |_, window, cx| on_result(result, window, cx),
             ))
         };
-        let mut row = div().flex().flex_row().gap(px(8.));
+        let row = div().flex().gap(px(8.));
+        let mut row = if compact {
+            row.flex_col()
+        } else {
+            row.flex_row()
+        };
         if let Some(label) = self.buttons.primary {
             row = row.child(button(
                 format!("{id}-primary"),
@@ -186,13 +200,18 @@ impl RenderOnce for ContentDialog {
             cx,
         ));
         let keys = on_result.clone();
-        let dialog = div()
+        let surface = if compact {
+            div().w(width)
+        } else {
+            div().min_w(px(320.))
+        };
+        let dialog = surface
             .id(SharedString::from(format!("{id}-surface")))
             .test_support()
             .role(Role::Dialog)
             .aria_label(SharedString::from(self.title))
-            .min_w(px(320.))
-            .max_w(px(548.))
+            .max_w(width)
+            .max_h((viewport.height - px(32.)).max(px(184.)))
             .min_h(px(184.))
             .rounded(px(8.))
             .border_1()
@@ -204,7 +223,11 @@ impl RenderOnce for ContentDialog {
             .flex_col()
             .child(
                 div()
-                    .flex_1()
+                    .id(SharedString::from(format!("{id}-content")))
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex_auto()
                     .p(px(24.))
                     .bg(layer_alt(cx))
                     .border_b_1()
@@ -212,6 +235,9 @@ impl RenderOnce for ContentDialog {
                     .text_color(cx.theme().foreground)
                     .child(
                         div()
+                            .id(SharedString::from(format!("{id}-title")))
+                            .test_support()
+                            .whitespace_normal()
                             .mb(px(12.))
                             .text_size(px(20.))
                             .line_height(px(28.))
@@ -220,12 +246,16 @@ impl RenderOnce for ContentDialog {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("{id}-body")))
+                            .test_support()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_size(px(14.))
                             .line_height(px(20.))
                             .child(self.body),
                     ),
             )
-            .child(div().p(px(24.)).child(row));
+            .child(div().flex_shrink_0().p(px(24.)).child(row));
         let dialog = popup_focus(SharedString::from(format!("{id}-focus")), move |focus| {
             let own = focus.clone();
             let escape = keys.clone();

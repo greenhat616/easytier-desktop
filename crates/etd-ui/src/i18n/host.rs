@@ -100,6 +100,16 @@ fn feature(name: &str) -> &str {
     }
 }
 
+pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnostic {
+    let mut message = failure(cause);
+    if kind == OperationKind::SetAllowList
+        && matches!(&cause.0, CallError::Rejected(detail) if detail.code() == ErrorCode::InvalidSpec)
+    {
+        message.summary = t!("UI3-admin.access.invalid_list").to_owned();
+    }
+    message
+}
+
 pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let error = &failure.0;
     let summary = match error {
@@ -126,6 +136,17 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
             if reason == "the host did not answer in time" || reason.ends_with(" timed out") =>
         {
             t!("error.timeout")
+        }
+        CallError::Unavailable(reason)
+            if matches!(
+                reason.as_str(),
+                "the host is not connected; confirm again after connecting"
+                    | "the host connection or its state changed; review the current state and confirm again"
+                    | "the host reconnected since confirmation; review the current state and confirm again"
+                    | "the host is not currently synchronized and serving; review and confirm again when it is ready"
+            ) =>
+        {
+            t!("UI3-admin.session_changed")
         }
         CallError::Unavailable(_) => t!("error.unreachable"),
         CallError::SessionChanged => t!("error.session_changed"),

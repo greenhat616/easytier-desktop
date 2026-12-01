@@ -23,7 +23,7 @@ pub(super) fn title(page: SettingsPage) -> &'static str {
     }
 }
 
-pub(super) fn group(title: &'static str, content: AnyElement, cx: &gpui_kit::App) -> AnyElement {
+pub(crate) fn group(title: &'static str, content: AnyElement, cx: &gpui_kit::App) -> AnyElement {
     div()
         .flex()
         .flex_col()

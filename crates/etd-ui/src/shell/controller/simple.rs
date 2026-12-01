@@ -40,6 +40,7 @@ impl UiController {
         self.cancel_startup_reconnect();
         self.model.update(cx, |m, cx| {
             m.onboarding_mode = mode;
+            m.confirm_service_uninstall = false;
             m.simple_settings = false;
             cx.notify();
         });

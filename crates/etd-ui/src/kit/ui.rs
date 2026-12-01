@@ -424,10 +424,17 @@ pub fn progress_ring_colored(
         .into_any_element()
 }
 
-/// The appearance section of the sidebar menu, with all choices visible.
+/// Appearance choices for the gallery or an unrestricted desktop.
 /// A checked button represents the saved choice, not the effective OS mode.
 #[inline(never)]
 pub fn theme_menu(cx: &App) -> AnyElement {
+    theme_menu_when(|_| true, cx)
+}
+
+pub(crate) fn theme_menu_when(
+    writable: impl Fn(&App) -> bool + Clone + 'static,
+    cx: &App,
+) -> AnyElement {
     use crate::{preferences::ThemePreference, theme};
     let current = theme::preference(cx);
     let mut menu = div()
@@ -449,25 +456,21 @@ pub fn theme_menu(cx: &App) -> AnyElement {
         ("theme-light", ThemePreference::Light),
         ("theme-dark", ThemePreference::Dark),
     ] {
-        menu = menu.child(theme_choice_button(id, choice, current == choice));
+        let writable = writable.clone();
+        menu = menu.child(FluentAlignedRow {
+            id: id.into(),
+            label: crate::preferences::theme_label(choice).into(),
+            selected: current == choice,
+            appearance_choice: true,
+            disabled: !writable(cx),
+            on_click: Box::new(move |_, window, cx| {
+                if writable(cx) {
+                    crate::theme::set_preference(choice, window, cx);
+                }
+            }),
+        });
     }
     menu.into_any_element()
-}
-
-#[inline(never)]
-fn theme_choice_button(
-    id: &'static str,
-    choice: crate::preferences::ThemePreference,
-    selected: bool,
-) -> AnyElement {
-    FluentAlignedRow {
-        id: id.into(),
-        label: crate::preferences::theme_label(choice).into(),
-        selected,
-        appearance_choice: true,
-        on_click: Box::new(move |_, window, cx| crate::theme::set_preference(choice, window, cx)),
-    }
-    .into_any_element()
 }
 
 /// Start-aligned row button for clickable list entries. The containing card
@@ -483,6 +486,7 @@ pub fn list_choice_button(
         label: label.into(),
         selected,
         appearance_choice: false,
+        disabled: false,
         on_click: Box::new(on_click),
     }
     .into_any_element()
@@ -494,6 +498,7 @@ struct FluentAlignedRow {
     label: SharedString,
     selected: bool,
     appearance_choice: bool,
+    disabled: bool,
     on_click: ClickHandler,
 }
 
@@ -520,6 +525,7 @@ impl RenderOnce for FluentAlignedRow {
             .line_height(px(20.))
             .child(self.label);
         let btn = BaseButton::new(self.id)
+            .disabled(self.disabled)
             .track_focus(&focus)
             .selected(selected)
             .aria_selected(selected)
@@ -532,7 +538,11 @@ impl RenderOnce for FluentAlignedRow {
             .gap_2()
             .px(px(8.))
             .rounded(px(4.))
-            .text_color(t.foreground)
+            .text_color(if self.disabled {
+                t.muted_foreground
+            } else {
+                t.foreground
+            })
             .bg(if appearance && selected {
                 subtle
             } else {

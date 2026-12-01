@@ -22,6 +22,24 @@ pub(super) enum StartupReconnect {
 }
 
 impl UiController {
+    pub(crate) fn settings_root_visible(&self, mode: Option<UiMode>, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        if model.mode != mode || model.choosing_privilege {
+            return false;
+        }
+        match mode {
+            Some(UiMode::Pro) => self.pro_page_visible(crate::model::Section::Settings, cx),
+            Some(UiMode::Simple) => {
+                let window = self.window_tray.borrow();
+                model.simple_settings
+                    && model.settings_page == SettingsPage::Root
+                    && window.visibility() == etd_app::window_tray::Visibility::Shown
+                    && !window.is_exiting()
+            }
+            None => false,
+        }
+    }
+
     /// Arm a single reconnect attempt at app launch; saving a preference
     /// later in Settings must not initiate an unrequested connection.
     pub fn begin_startup_reconnect(&self, cx: &mut App) {
@@ -216,9 +234,16 @@ impl UiController {
     }
 
     pub(crate) fn confirm_service_removal(&self, show: bool, cx: &mut App) {
+        if show
+            && self.model.read(cx).mode == Some(UiMode::Pro)
+            && !self.pro_page_visible(crate::model::Section::Settings, cx)
+        {
+            return;
+        }
         self.model.update(cx, |m, cx| {
             m.confirm_service_uninstall = show
-                && m.service_installed
+                && !m.settings_read_only()
+                && m.settings_service_installed()
                 && !matches!(m.install_status, Some(InstallStatus::InProgress))
                 && !matches!(m.uninstall_status, Some(InstallStatus::InProgress));
             cx.notify();
@@ -228,7 +253,10 @@ impl UiController {
     pub(crate) fn request_service_uninstall(&self, cx: &mut App) {
         let m = self.model.read(cx);
         if !m.confirm_service_uninstall
-            || !m.service_installed
+            || m.settings_read_only()
+            || (m.mode == Some(UiMode::Pro)
+                && !self.pro_page_visible(crate::model::Section::Settings, cx))
+            || !m.settings_service_installed()
             || matches!(m.install_status, Some(InstallStatus::InProgress))
             || matches!(m.uninstall_status, Some(InstallStatus::InProgress))
         {

@@ -275,6 +275,7 @@ pub fn tray_menu(open_label: &str, exit_label: &str) -> TrayMenu {
                 id: id.to_owned(),
                 label: label.to_owned(),
                 enabled: true,
+                checked: false,
             })
             .collect(),
     }

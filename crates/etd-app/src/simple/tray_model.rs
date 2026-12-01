@@ -101,6 +101,7 @@ impl SimpleTrayModel {
             id: id.into(),
             label: label.into(),
             enabled,
+            checked: false,
         };
         let mut items = vec![item(STATUS_ID, status, false)];
         if let Some(label) = ip.filter(|_| self.ip.is_some()) {

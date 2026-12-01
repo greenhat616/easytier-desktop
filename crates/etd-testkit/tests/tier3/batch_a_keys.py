@@ -33,7 +33,8 @@ class ProofFailure(AssertionError):
 
 RPC_STAGES = (
     "transport", "handshake", "markers", "snapshot", "nodes", "redacted-spec",
-    "routes-traffic", "receipt", "reclaim", "typed-error", "log-stream", "event-stream",
+    "routes-traffic", "receipt", "reclaim", "typed-error", "log-stream-open",
+    "log-stream-read", "log-stream-empty", "event-stream",
 )
 
 
@@ -127,10 +128,11 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results):
                    '[network_identity]', f'network_name = {json.dumps(configuration["network_name"])}']
         if secret is not None:
             content.append(f'network_secret = {json.dumps(secret)}')
-        content.extend(['[secure_mode]', 'enabled = true',
-                        f'local_private_key = {json.dumps(key["private"])}',
-                        f'local_public_key = {json.dumps(key["public"])}', '[flags]',
-                        'no_tun = true', 'use_smoltcp = true', 'enable_ipv6 = false',
+        if key is not None:
+            content.extend(['[secure_mode]', 'enabled = true',
+                            f'local_private_key = {json.dumps(key["private"])}',
+                            f'local_public_key = {json.dumps(key["public"])}'])
+        content.extend(['[flags]', 'no_tun = true', 'use_smoltcp = true', 'enable_ipv6 = false',
                         'disable_udp_hole_punching = true', 'disable_upnp = true'])
         for entry in grants:
             content.append('[[managed_credentials]]')
@@ -174,7 +176,7 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results):
                             except KeyLeak:
                                 debug_clear = False
                             observed += len(chunk)
-                            overlap = (overlap + chunk)[-max(map(len, patterns)):]
+                            overlap = (overlap + chunk)[-max(map(len, patterns)):] if patterns else b""
             debug_results.append((observed > 0, debug_clear))
 
 
@@ -284,9 +286,15 @@ def run(case, form):
                         require(process.poll() is None, "peer-exited-before-admission")
                         result = public_check(host, instance, request, patterns, True,
                                               "proof_key_admission", diagnostic)
-                        if result is False:
+                        if result is None:
+                            return None
+                        if not result["peer_seen"]:
                             diagnostic[:] = ["peer-absent-from-nodes"]
-                        return result
+                            if result["remote_nodes"] == 0:
+                                diagnostic[:] = ["no-remote-nodes"]
+                            elif result["remote_ipv4"] == 0:
+                                diagnostic[:] = ["remote-nodes-no-ipv4"]
+                        return result["peer_seen"]
                     eventually("authorized test peer admission", admitted, lambda value: value is True)
                     require(process.poll() is None, "peer-exited-after-admission")
                     stage = f"epoch {view['epoch']} publication"

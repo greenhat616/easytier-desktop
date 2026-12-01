@@ -191,3 +191,9 @@ fn batch_a_keys_managed_credentials() {
 fn batch_a_keys_session_managed_credentials() {
     run_script("batch_a_keys.py", "managed_credentials:session");
 }
+
+#[test]
+#[ignore = "requires a disposable runner and a key-free local peer"]
+fn batch_a_key_baseline() {
+    run_script("batch_a_key_baseline.py", "service");
+}

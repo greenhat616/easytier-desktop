@@ -12,6 +12,10 @@ on:
         description: Run only the protected batch A key proof on its candidate branch
         type: boolean
         default: false
+      key_baseline_only:
+        description: Run only the key-free Linux and Windows peer controls
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -44,7 +48,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -326,7 +330,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
-    if: ${{ !inputs.key_proof_only }}
+    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -401,7 +405,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-proof:
-    if: ${{ inputs.key_proof_only && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -485,4 +489,73 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "ETD_G2_KEY_FIXTURE=$ETD_G2_KEY_FIXTURE" \
+            "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  batch-a-key-baseline:
+    if: ${{ inputs.key_baseline_only && github.ref_name == 'wbs/CA-proof2' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      ETD_G2_CI: '1'
+      ETD_G2_FILTER: test(=batch_a_key_baseline)
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux libraries and network inspection tools
+        if: runner.os == 'Linux'
+        run: |
+          bash .github/scripts/install-ubuntu-packages.sh libdbus-1-dev libssl-dev mold nftables iproute2
+          sudo systemctl start systemd-resolved
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - name: Set up the tier-three Python interpreter
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Allow for native control cleanup
+        shell: pwsh
+        run: |
+          @'
+
+          [[profile.privileged.overrides]]
+          filter = 'test(=batch_a_key_baseline)'
+          slow-timeout = { period = "120s", terminate-after = 15 }
+          '@ | Add-Content -LiteralPath .config/nextest.toml
+      - name: Fetch the verified release kernel beside the host image
+        run: cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+      - name: Build the host with the committed release hashes
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked -p etd-host -p etd-ctl
+          $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
+          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
+      - name: Native proof (administrator)
+        if: runner.os == 'Windows'
+        run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E "$env:ETD_G2_FILTER" --success-output immediate
+      - name: Native proof (root)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
+          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
+            "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
+            "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate

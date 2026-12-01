@@ -40,6 +40,18 @@ fn check_key_message<T: Message + std::fmt::Debug>(value: &T, patterns: &[Vec<u8
     check_key_bytes(format!("{value:?}").as_bytes(), patterns);
 }
 
+// Return only counts and the expected test-owned peer verdict.
+fn node_summary(nodes: &etd_contract::v1::NodeList, peer: &str) -> serde_json::Value {
+    let remote = nodes.nodes.iter().filter(|node| !node.is_self);
+    json!({
+        "peer_seen": remote.clone().any(|node| node.ipv4_cidr.split('/').next() == Some(peer)),
+        "nodes": nodes.nodes.len(),
+        "remote_nodes": remote.clone().count(),
+        "remote_ipv4": remote.clone().filter(|node| !node.ipv4_cidr.is_empty()).count(),
+        "remote_tunnel_indicators": remote.map(|node| node.tunnels.len()).sum::<usize>(),
+    })
+}
+
 // Invoked directly by the test binary. Ordinary nextest discovery does no IO.
 #[tokio::test]
 async fn peer() -> anyhow::Result<()> {
@@ -160,6 +172,22 @@ async fn peer() -> anyhow::Result<()> {
                 .into_inner()
                 .receipt
         }
+        "proof_baseline_nodes" => {
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let peer: String = serde_json::from_str(&input)?;
+            let nodes = client
+                .query(request(QueryRequest {
+                    instance_id: instance,
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
+                anyhow::bail!("expected node query response");
+            };
+            fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
+            return Ok(());
+        }
         "proof_key_admission" | "proof_key_publication" => {
             // Secret markers are stdin-only, never command-line or environment values.
             eprintln!("KEY_PROOF_STAGE=markers");
@@ -191,7 +219,7 @@ async fn peer() -> anyhow::Result<()> {
                 !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
             });
             if action == "proof_key_admission" {
-                fs::write(reply, serde_json::to_vec(&admitted)?)?;
+                fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
                 return Ok(());
             }
             if expected_active {
@@ -247,7 +275,7 @@ async fn peer() -> anyhow::Result<()> {
             };
             check_key_bytes(error.message().as_bytes(), &patterns);
             check_key_bytes(error.details(), &patterns);
-            eprintln!("KEY_PROOF_STAGE=log-stream");
+            eprintln!("KEY_PROOF_STAGE=log-stream-open");
             let mut logs = client
                 .stream_logs(request(StreamLogsRequest {
                     instance_id: instance.clone(),
@@ -256,10 +284,14 @@ async fn peer() -> anyhow::Result<()> {
                 }))
                 .await?
                 .into_inner();
+            eprintln!("KEY_PROOF_STAGE=log-stream-read");
             let mut log_count = 0;
             while let Some(line) = logs.message().await? {
                 check_key_message(&line, &patterns);
                 log_count += 1;
+            }
+            if log_count == 0 {
+                eprintln!("KEY_PROOF_STAGE=log-stream-empty");
             }
             assert!(log_count > 0, "empty publication log sample");
             eprintln!("KEY_PROOF_STAGE=event-stream");

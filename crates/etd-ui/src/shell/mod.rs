@@ -29,6 +29,10 @@ use crate::{
     model::Section,
 };
 
+/// Reveal the selected page when navigation originates outside the window.
+struct ShowProDetail;
+impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
+
 /// Main desktop window view.
 pub struct MainView {
     pub controller: UiController,
@@ -53,6 +57,11 @@ impl MainView {
             if let Some(review) = &mut view.purge_review {
                 review.observe(model.read(cx));
             }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&controller.model, |view, _, _: &ShowProDetail, cx| {
+            view.narrow_detail = true;
             cx.notify();
         })
         .detach();

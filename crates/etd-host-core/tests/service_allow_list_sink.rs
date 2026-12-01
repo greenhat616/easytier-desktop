@@ -94,12 +94,14 @@ async fn unavailable_native_adapter_rejects_new_start_before_commit() {
 }
 
 fn replacement() -> SetAllowListRequest {
+    let mut entries = admin_entries();
+    entries.push(entry(20, Role::Control));
     SetAllowListRequest {
         header: Some(MutationHeader {
             request_id: "acl-change".into(),
             expected_revision: 1,
         }),
-        entries: vec![entry(0, Role::Admin), entry(20, Role::Control)],
+        entries,
     }
 }
 

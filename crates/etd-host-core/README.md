@@ -37,8 +37,11 @@ Frozen items (see `src/lib.rs`) are marked (F).
   guard: version metadata, peer credentials from the IPC layer, role from the
   authorizer. A service host maps peers through the ledger allow list; an admin
   entry counts only for an elevated peer, otherwise it acts as control and admin
-  methods answer `ELEVATION_REQUIRED`. A user host grants admin to its owning user
-  only. An elevated session host grants control to its owning user in its own Windows
+  methods answer `ELEVATION_REQUIRED`. Service allow-list replacements enforce the
+  administrator retention and broad-principal role rules in the
+  [host architecture notes](../../docs/architecture/host.md#authenticating-a-connection)
+  before the ledger commit or listener ACL update. A user host grants admin to its
+  owning user only. An elevated session host grants control to its owning user in its own Windows
   session and admin only when that peer is elevated (otherwise admin methods answer
   `ELEVATION_REQUIRED`); it has no allow list. Mutations are idempotent by request ID and
   content digest (the network secret enters the digest only as a keyed MAC): a known

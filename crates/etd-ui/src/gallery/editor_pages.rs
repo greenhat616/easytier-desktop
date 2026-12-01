@@ -5,6 +5,7 @@ use crate::{
     i18n::t,
     kit::{
         code_box::{TextStyle, code_box},
+        date_picker::DatePicker,
         field::{FieldState, field},
         row_list::{EditorRow, row_list},
         secret_field::SecretField,
@@ -36,9 +37,10 @@ pub(super) enum Specimen {
     Multiline,
     Code,
     Suggest,
+    Date,
 }
 impl Specimen {
-    pub(super) const PAGES: [(Self, &'static str); 8] = [
+    pub(super) const PAGES: [(Self, &'static str); 9] = [
         (Self::Field, "edit-field"),
         (Self::Secret, "edit-secret"),
         (Self::Rows, "edit-rows"),
@@ -47,6 +49,7 @@ impl Specimen {
         (Self::Multiline, "edit-multiline"),
         (Self::Code, "edit-code"),
         (Self::Suggest, "edit-suggest"),
+        (Self::Date, "edit-date"),
     ];
     pub(super) fn title(self) -> &'static str {
         match self {
@@ -59,6 +62,7 @@ impl Specimen {
             Self::Multiline => t!("kit.multiline"),
             Self::Code => t!("kit.code_box"),
             Self::Suggest => t!("kit.suggestions"),
+            Self::Date => t!("K4.date_picker"),
         }
     }
 }
@@ -75,6 +79,7 @@ pub(super) struct Demo {
     prose: Entity<TextareaState>,
     code: Entity<TextareaState>,
     suggest: Entity<SuggestBox>,
+    date: Entity<DatePicker>,
 }
 impl Demo {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Gallery>) -> Self {
@@ -128,6 +133,7 @@ impl Demo {
                     .rows(6)
                     .default_value("hostname = \"atlas\"\nlisteners = [\"tcp://0.0.0.0:11010\"]")
             }),
+            date: cx.new(|_| expiry_picker()),
             suggest: cx.new(|cx| {
                 SuggestBox::new(
                     "node-suggest",
@@ -139,6 +145,17 @@ impl Demo {
         }
     }
 }
+fn expiry_picker() -> DatePicker {
+    let today = jiff::ZonedDateTime::now().date();
+    DatePicker::new(
+        "expiry-date",
+        t!("K4.expiry"),
+        None,
+        today.tomorrow().ok(),
+        None,
+    )
+}
+
 fn fields(view: &Gallery, cx: &Context<Gallery>) -> Vec<AnyElement> {
     let demo = &view.editor;
     let validity = if demo.required.read(cx).value().trim().is_empty() {
@@ -266,6 +283,7 @@ pub(super) fn page(view: &Gallery, page: Specimen, cx: &mut Context<Gallery>) ->
         Specimen::Url => demo.url.clone().into_any_element(),
         Specimen::Tokens => demo.tokens.clone().into_any_element(),
         Specimen::Suggest => demo.suggest.clone().into_any_element(),
+        Specimen::Date => demo.date.clone().into_any_element(),
         Specimen::Multiline => code_box(
             "prose",
             t!("kit.multiline"),
@@ -295,6 +313,14 @@ pub(super) fn capture_screenshots(
             if page == Specimen::Suggest {
                 window.click("node-suggest", cx);
                 window.press("down", cx);
+            } else if page == Specimen::Date {
+                window.click("expiry-date", cx);
+                window.render_frame(cx);
+                assert!(
+                    window
+                        .find((ElementId::from("expiry-date"), "calendar"))
+                        .visible()
+                );
             } else if page == Specimen::Secret {
                 window.click("secret-policy-1", cx);
             }
@@ -312,7 +338,55 @@ pub(super) fn capture_screenshots(
             .unwrap()
             .save(output.join(format!("gallery-{id}-{name}.png")))
             .unwrap();
+        if matches!(page, Specimen::Date | Specimen::Suggest) {
+            cx.update_window(handle, |_, window, cx| {
+                window.press("escape", cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
     }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(super) fn capture_narrow_date(cx: &mut gpui_kit::HeadlessAppContext, output: &std::path::Path) {
+    use gpui_kit::{Bounds, WindowBounds, WindowOptions, px, size, test::TestWindowExt as _};
+    let (handle, _) = cx.update(|cx| {
+        gpui_kit::open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(360.), px(440.)),
+                ))),
+                focus: false,
+                show: false,
+                ..Default::default()
+            },
+            cx,
+            |_, cx| cx.new(|_| expiry_picker()),
+        )
+        .unwrap()
+    });
+    cx.update_window(handle, |_, w, cx| {
+        crate::theme::set_preference(crate::preferences::ThemePreference::Light, w, cx);
+        w.render_frame(cx);
+        w.click("expiry-date", cx);
+        w.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.find((ElementId::from("expiry-date"), "calendar"))
+                .visible()
+        );
+    })
+    .unwrap();
+    cx.capture_screenshot(handle)
+        .unwrap()
+        .save(output.join("gallery-edit-date-zh-CN-narrow.png"))
+        .unwrap();
 }
 
 #[cfg(test)]

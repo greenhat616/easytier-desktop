@@ -237,3 +237,144 @@ fn tray_hide_and_restore_preserves_state_and_exits_from_menu(cx: &mut TestAppCon
         etd_app::window_tray::Visibility::Shown
     );
 }
+
+#[gpui_kit::test]
+fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut TestAppContext) {
+    use super::harness::{connected_store, make_entry};
+    use etd_app::ui_prefs::UiMode;
+    use etd_contract::{
+        Desired, InstanceId, InstanceState, Role, capability, v1::ManagementAccess,
+    };
+    use etd_ui::Section;
+
+    let (tray, _, updates) = FakeTray::available();
+    let menu = tray.menu.clone();
+    let events = tray.events.clone();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let ctrl = &harness.controller;
+    cx.update(|cx| ctrl.model.update(cx, |m, _| m.mode = Some(UiMode::Pro)));
+    let mut store = connected_store(&[capability::INSTANCES, capability::RECLAIM]);
+    store.connection_generation = Some(7);
+    for (id, name, state) in [
+        ("a", "R&D", InstanceState::ReadyFull),
+        ("b", "Office", InstanceState::Stopped),
+        ("c", "Lab", InstanceState::GaveUp),
+    ] {
+        let row = make_entry(id, name, state, ManagementAccess::Available, false);
+        store.instances.insert(row.id.clone(), row);
+    }
+    store.reclaim.candidates.push(Default::default());
+    store.reclaim.conflicts = vec![Default::default(); 2];
+    harness.push_store(store.clone(), cx);
+    let items = menu.lock().unwrap().items.clone();
+    assert_eq!(items.len(), 7);
+    assert_eq!(items[0].label, "1 running");
+    assert!(!items[0].enabled);
+    assert_eq!(items[1].label, "R&D");
+    assert!(items[1].checked && items[1].enabled);
+    assert_eq!(items[2].label, "Office");
+    assert!(!items[2].checked && items[2].enabled);
+    assert!(items[3].label.starts_with("Lab ("));
+    assert!(!items[3].enabled);
+    assert_eq!(items[4].label, "Cleanup report (1 pending)");
+    assert_eq!(
+        updates.lock().unwrap().last().unwrap().1,
+        "EasyTier Desktop: 1 running, 1 failed, 1 pending cleanup"
+    );
+    let click = |index: usize| {
+        events
+            .lock()
+            .unwrap()
+            .push_back(TrayEvent::Menu(items[index].id.clone()))
+    };
+    harness.drain_commands();
+    click(1);
+    click(2);
+    click(3);
+    cx.update(|cx| ctrl.poll_tray(cx));
+    assert_eq!(
+        harness.drain_commands(),
+        [
+            UserCommand::SetDesired {
+                instance: InstanceId("a".into()),
+                desired: Desired::Stopped
+            },
+            UserCommand::SetDesired {
+                instance: InstanceId("b".into()),
+                desired: Desired::Running
+            },
+        ]
+    );
+
+    cx.simulate_window_resize(
+        harness.window,
+        gpui_kit::size(gpui_kit::px(520.), gpui_kit::px(650.)),
+    );
+    click(4);
+    cx.update(|cx| ctrl.poll_tray(cx));
+    cx.update_window(harness.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reclaim-report-view").is_some());
+    })
+    .unwrap();
+    cx.update(|cx| ctrl.handle_window_input(WindowInput::CloseRequested, cx));
+    click(4);
+    cx.update(|cx| {
+        ctrl.poll_tray(cx);
+        assert_eq!(ctrl.model.read(cx).active_section, Section::Reclaim);
+        assert_eq!(
+            ctrl.window_tray_snapshot().visibility(),
+            etd_app::window_tray::Visibility::Shown
+        );
+    });
+
+    store.reclaim.candidates.clear();
+    store.instances.remove(&InstanceId("b".into()));
+    let replacement = make_entry(
+        "a",
+        "R&D",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(replacement.id.clone(), replacement);
+    harness.push_store(store.clone(), cx);
+    assert!(
+        menu.lock()
+            .unwrap()
+            .items
+            .iter()
+            .all(|item| item.id != items[4].id)
+    );
+    cx.update(|cx| ctrl.select_section(Section::Instances, cx));
+    harness.drain_commands();
+    click(1);
+    click(2);
+    click(4);
+    cx.update(|cx| {
+        ctrl.poll_tray(cx);
+        assert_eq!(ctrl.model.read(cx).active_section, Section::Instances);
+    });
+    assert!(harness.drain_commands().is_empty());
+
+    let before_reconnect = menu.lock().unwrap().items[1].id.clone();
+    store.connection_generation = Some(8);
+    harness.push_store(store.clone(), cx);
+    events
+        .lock()
+        .unwrap()
+        .push_back(TrayEvent::Menu(before_reconnect));
+    cx.update(|cx| ctrl.poll_tray(cx));
+    assert!(harness.drain_commands().is_empty());
+    let before_downgrade = menu.lock().unwrap().items[1].id.clone();
+    store.negotiated.as_mut().unwrap().role = Role::Viewer;
+    harness.push_store(store, cx);
+    assert!(!menu.lock().unwrap().items[1].enabled);
+    events
+        .lock()
+        .unwrap()
+        .push_back(TrayEvent::Menu(before_downgrade));
+    cx.update(|cx| ctrl.poll_tray(cx));
+    assert!(harness.drain_commands().is_empty());
+}

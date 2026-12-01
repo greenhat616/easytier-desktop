@@ -1,12 +1,7 @@
 //! Simple-mode navigation, members subscription and tray actions on the UI thread.
 use super::UiController;
-use crate::{i18n::t, pages::simple::members};
-use etd_app::{
-    TrayBackend as _, UserCommand,
-    launcher_session::HostChoice,
-    ui_prefs::UiMode,
-    window_tray::{WindowInput, tray_menu},
-};
+use crate::pages::simple::members;
+use etd_app::{UserCommand, launcher_session::HostChoice, ui_prefs::UiMode};
 use etd_app::{
     simple::{
         tray_model,
@@ -358,41 +353,7 @@ impl UiController {
         self.model.update(cx, |m, cx| {
             m.observe_empty_members(cx.background_executor().now())
         });
-        let m = self.model.read(cx);
-        let menu = if m.mode == Some(UiMode::Simple) {
-            let tray = tray_model::SimpleTrayModel::derive(&m.store, m.simple_instance.as_ref());
-            let status = crate::pages::simple::tray_status(&tray);
-            let ip = tray.ip.as_ref().map(|ip| t!("UI1-ui.tray_ip", ip = ip));
-            let menu = tray.menu(
-                &status,
-                ip.as_deref(),
-                t!("UI2-lobby.disconnect"),
-                t!("shell.open_easytier_desktop"),
-                t!("host.exit"),
-            );
-            let summary = etd_app::window_tray::TraySummary {
-                indicator: tray.indicator,
-                tooltip: status,
-            };
-            let lost = self.tray_driver.borrow_mut().show(&summary);
-            if let Some(input) = lost {
-                self.handle_window_input(input, cx);
-            }
-            menu
-        } else {
-            tray_menu(t!("shell.open_easytier_desktop"), t!("host.exit"))
-        };
-        if self.model.read(cx).tray_available && self.shown_menu.borrow().as_ref() != Some(&menu) {
-            let result = self.tray_driver.borrow_mut().backend_mut().set_menu(&menu);
-            match result {
-                Ok(()) => *self.shown_menu.borrow_mut() = Some(menu),
-                Err(etd_app::TrayError::Unavailable(_)) => {
-                    self.shown_menu.borrow_mut().take();
-                    self.handle_window_input(WindowInput::TrayAvailability(false), cx);
-                }
-                Err(error) => tracing::debug!(%error, "could not update the tray menu"),
-            }
-        }
+        self.sync_tray(cx);
     }
 
     pub(super) fn handle_simple_tray(&self, id: &str, cx: &mut App) -> bool {

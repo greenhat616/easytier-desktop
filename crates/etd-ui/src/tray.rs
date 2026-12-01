@@ -19,13 +19,16 @@ use std::sync::{Mutex, OnceLock};
 
 use async_channel::{Receiver, Sender};
 use etd_app::{TrayBackend, TrayError, TrayEvent, TrayIndicator, TrayMenu};
-use muda::{Menu, MenuEvent, MenuId, MenuItem};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::assets::app_icons::{TraySize, TrayTheme, TrayVisualState, tray_icon_rgba};
 
+pub(crate) const PRO_NETWORK_PREFIX: &str = "pro.network:";
+
 pub(crate) fn localized_summary(
     counts: etd_app::window_tray::TrayCounts,
+    pending_cleanup: Option<usize>,
 ) -> etd_app::window_tray::TraySummary {
     let mut parts = vec![t!("UI3-tray.running", count = counts.running)];
     if counts.connecting != 0 {
@@ -34,8 +37,12 @@ pub(crate) fn localized_summary(
     if counts.failed != 0 {
         parts.push(t!("UI3-tray.failed", count = counts.failed));
     }
-    if counts.attention != 0 {
-        parts.push(t!("UI3-tray.attention", count = counts.attention));
+    match pending_cleanup {
+        Some(count) if count != 0 => parts.push(t!("UI3-tray.pending_cleanup", count = count)),
+        None if counts.attention != 0 => {
+            parts.push(t!("UI3-tray.attention", count = counts.attention))
+        }
+        _ => {}
     }
     etd_app::window_tray::TraySummary {
         indicator: counts.indicator(),
@@ -164,20 +171,31 @@ fn ensure_global_handlers_installed() {
     });
 }
 
-fn build_muda_menu(menu: &TrayMenu) -> Result<(Menu, Vec<MenuItem>), TrayError> {
+fn build_muda_menu(menu: &TrayMenu) -> Result<Menu, TrayError> {
     let muda_menu = Menu::new();
-    let mut items = Vec::with_capacity(menu.items.len());
     for entry in &menu.items {
-        let item = MenuItem::with_id(MenuId::new(&entry.id), &entry.label, entry.enabled, None);
-        muda_menu.append(&item).map_err(|error| {
+        let id = MenuId::new(&entry.id);
+        // muda interprets '&' as a mnemonic; network names are literal text.
+        let label = entry.label.replace('&', "&&");
+        let result = if entry.checked || entry.id.starts_with(PRO_NETWORK_PREFIX) {
+            muda_menu.append(&CheckMenuItem::with_id(
+                id,
+                label,
+                entry.enabled,
+                entry.checked,
+                None,
+            ))
+        } else {
+            muda_menu.append(&MenuItem::with_id(id, label, entry.enabled, None))
+        };
+        result.map_err(|error| {
             TrayError::Backend(t!(
                 "UI3-tray.failed_to_build_tray_menu_error",
                 error = error
             ))
         })?;
-        items.push(item);
     }
-    Ok((muda_menu, items))
+    Ok(muda_menu)
 }
 
 /// Decodes the embedded Triad tray icon for `indicator` and `style` into
@@ -223,7 +241,6 @@ fn apply_icon(tray: &TrayIcon, icon: Icon) -> Result<(), TrayError> {
 /// Main-thread only (not `Send` on Windows).
 pub struct NativeTrayBackend {
     tray: Option<TrayIcon>,
-    menu_items: Vec<MenuItem>,
     current_indicator: TrayIndicator,
     applied_style: Option<TrayStyle>,
     event_tx: Sender<TrayEvent>,
@@ -238,7 +255,6 @@ impl NativeTrayBackend {
         let (wake_tx, wake_rx) = async_channel::bounded(1);
         Self {
             tray: None,
-            menu_items: Vec::new(),
             current_indicator: TrayIndicator::Idle,
             applied_style: None,
             event_tx,
@@ -283,7 +299,7 @@ impl Default for NativeTrayBackend {
 impl TrayBackend for NativeTrayBackend {
     fn install(&mut self, tooltip: &str, menu: &TrayMenu) -> Result<(), TrayError> {
         self.remove();
-        let (muda_menu, menu_items) = build_muda_menu(menu)?;
+        let muda_menu = build_muda_menu(menu)?;
         let style = resolved_tray_style();
         let icon = build_indicator_icon(TrayIndicator::Idle, style)?;
 
@@ -334,7 +350,6 @@ impl TrayBackend for NativeTrayBackend {
         }
 
         self.tray = Some(tray);
-        self.menu_items = menu_items;
         self.current_indicator = TrayIndicator::Idle;
         self.applied_style = Some(style);
         Ok(())
@@ -367,9 +382,8 @@ impl TrayBackend for NativeTrayBackend {
                 t!("UI3-tray.tray_icon_is_not_installed").into(),
             ));
         };
-        let (muda_menu, menu_items) = build_muda_menu(menu)?;
+        let muda_menu = build_muda_menu(menu)?;
         tray.set_menu(Some(Box::new(muda_menu)));
-        self.menu_items = menu_items;
         Ok(())
     }
 
@@ -383,7 +397,6 @@ impl TrayBackend for NativeTrayBackend {
             *slot = None;
         }
         self.tray = None;
-        self.menu_items.clear();
         self.applied_style = None;
     }
 }
@@ -398,17 +411,48 @@ impl Drop for NativeTrayBackend {
 mod tests {
     use super::*;
 
+    // The Linux StatusNotifier backend consumes this snapshot without a display server.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_menu_snapshot_preserves_checked_unchecked_and_plain_rows() {
+        use etd_app::TrayMenuItem;
+        use muda::{ContextMenu as _, MenuItemKindSnapshot};
+
+        let item = |id: &str, checked, enabled| TrayMenuItem {
+            id: id.into(),
+            label: id.into(),
+            checked,
+            enabled,
+        };
+        let menu = build_muda_menu(&TrayMenu {
+            items: vec![
+                item("pro.network:1:stop:a", true, false),
+                item("pro.network:1:start:b", false, true),
+                item("open", false, true),
+            ],
+        })
+        .unwrap();
+        let items = menu.snapshot_handle().items();
+        assert!(matches!(items.as_slice(),
+            [MenuItemKindSnapshot::Check(on), MenuItemKindSnapshot::Check(off), MenuItemKindSnapshot::MenuItem(_)]
+                if on.is_checked() && !on.is_enabled() && !off.is_checked() && off.is_enabled()
+        ));
+    }
+
     #[test]
     fn tooltip_uses_all_nonzero_counts_and_their_indicator() {
         use etd_app::window_tray::TrayCounts;
-        let idle = localized_summary(TrayCounts::default());
+        let idle = localized_summary(TrayCounts::default(), None);
         assert_eq!(idle.tooltip, "EasyTier Desktop: 0 running");
-        let active = localized_summary(TrayCounts {
-            running: 1,
-            connecting: 2,
-            failed: 3,
-            attention: 4,
-        });
+        let active = localized_summary(
+            TrayCounts {
+                running: 1,
+                connecting: 2,
+                failed: 3,
+                attention: 4,
+            },
+            None,
+        );
         assert_eq!(
             active.tooltip,
             "EasyTier Desktop: 1 running, 2 connecting, 3 failed, 4 need attention"

@@ -28,7 +28,7 @@ pub(super) struct FakeTray {
     removed: Arc<AtomicUsize>,
     updates: TrayUpdates,
     pub(super) menu: Arc<Mutex<TrayMenu>>,
-    pub(super) events: VecDeque<TrayEvent>,
+    pub(super) events: Arc<Mutex<VecDeque<TrayEvent>>>,
 }
 
 impl FakeTray {
@@ -42,7 +42,7 @@ impl FakeTray {
                 removed: removed.clone(),
                 updates: updates.clone(),
                 menu: Default::default(),
-                events: VecDeque::new(),
+                events: Default::default(),
             },
             removed,
             updates,
@@ -84,7 +84,7 @@ impl TrayBackend for FakeTray {
     }
 
     fn try_next_event(&mut self) -> Option<TrayEvent> {
-        self.events.pop_front()
+        self.events.lock().unwrap().pop_front()
     }
 
     fn remove(&mut self) {

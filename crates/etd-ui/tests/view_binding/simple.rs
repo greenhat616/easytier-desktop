@@ -349,8 +349,9 @@ fn member_window_tracks_live_rows_and_stops_watching_when_the_last_view_closes(
 #[gpui_kit::test]
 fn tray_actions_and_exit_target_only_the_simple_room(cx: &mut TestAppContext) {
     use etd_app::simple::tray_model::{COPY_IP_ID, DISCONNECT_ID};
-    let (mut tray, _, _) = FakeTray::available();
-    tray.events.extend([
+    let (tray, _, _) = FakeTray::available();
+    let menu = tray.menu.clone();
+    tray.events.lock().unwrap().extend([
         TrayEvent::Menu(COPY_IP_ID.into()),
         TrayEvent::Menu(DISCONNECT_ID.into()),
     ]);
@@ -380,6 +381,7 @@ fn tray_actions_and_exit_target_only_the_simple_room(cx: &mut TestAppContext) {
         })
     });
     harness.push_store(store, cx);
+    assert!(menu.lock().unwrap().items.iter().all(|item| !item.checked));
     let _ = harness.drain_commands();
     cx.update(|cx| {
         harness.controller.poll_tray(cx);

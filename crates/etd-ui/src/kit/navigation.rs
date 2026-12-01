@@ -277,52 +277,92 @@ pub fn nav_selection_indicator(
     to: usize,
     cx: &App,
 ) -> AnyElement {
-    use gpui_kit::{Animation, AnimationExt as _, base::animation::cubic_bezier};
-    const SIZE: f32 = 16.;
-    let y = |ix: usize| top + ix as f32 * NAV_ITEM_STRIDE + 2. + 10.;
-    let (from_y, to_y) = (y(from), y(to));
-    let pill = |top: f32, height: f32| {
-        div()
-            .id(id)
-            .test_support()
-            .absolute()
-            .inset_s(px(4.), cx)
-            .top(px(top))
-            .w(px(3.))
-            .h(px(height))
-            .rounded(px(2.))
-            .bg(theme::accent_fill(ControlState::Rest, cx))
-    };
-    if from == to {
-        return pill(to_y, SIZE).into_any_element();
+    NavIndicator {
+        id,
+        top,
+        from,
+        to,
+        color: theme::accent_fill(ControlState::Rest, cx),
     }
-    let distance = (to_y - from_y).abs();
-    let down = from_y < to_y;
-    pill(to_y, SIZE)
-        .with_animation(
-            SharedString::from(format!("{id}-{from}-{to}")),
-            Animation::new(std::time::Duration::from_millis(600)),
-            move |el, t| {
-                let (top, height) = if t < 1. / 3. {
-                    let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
-                    if down {
-                        (from_y, SIZE + grow)
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct NavIndicator {
+    id: &'static str,
+    top: f32,
+    from: usize,
+    to: usize,
+    color: Hsla,
+}
+
+impl gpui_kit::RenderOnce for NavIndicator {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::{Animation, AnimationExt as _, base::animation::cubic_bezier};
+        const SIZE: f32 = 16.;
+        let Self {
+            id,
+            top,
+            from,
+            to,
+            color,
+        } = self;
+        // The pane can remount with the shell still reporting the previous
+        // selection. Only start a transition observed by this mounted marker.
+        let slide = window.use_keyed_state((ElementId::from(id), "selection"), cx, |_, _| (to, to));
+        let (from, to) = slide.update(cx, |slide, cx| {
+            if cx.reduce_motion() || from == to {
+                *slide = (to, to);
+            } else if slide.1 != to {
+                *slide = (from, to);
+            }
+            *slide
+        });
+        let y = |ix: usize| top + ix as f32 * NAV_ITEM_STRIDE + 2. + 10.;
+        let (from_y, to_y) = (y(from), y(to));
+        let pill = |top: f32, height: f32| {
+            div()
+                .id(id)
+                .test_support()
+                .absolute()
+                .inset_s(px(4.), cx)
+                .top(px(top))
+                .w(px(3.))
+                .h(px(height))
+                .rounded(px(2.))
+                .bg(color)
+        };
+        if from == to {
+            return pill(to_y, SIZE).into_any_element();
+        }
+        let distance = (to_y - from_y).abs();
+        let down = from_y < to_y;
+        pill(to_y, SIZE)
+            .with_animation(
+                SharedString::from(format!("{id}-{from}-{to}")),
+                Animation::new(std::time::Duration::from_millis(600)),
+                move |el, t| {
+                    let (top, height) = if t < 1. / 3. {
+                        let grow = cubic_bezier(0.9, 0.1, 1., 0.2)(t * 3.) * distance;
+                        if down {
+                            (from_y, SIZE + grow)
+                        } else {
+                            (from_y - grow, SIZE + grow)
+                        }
                     } else {
-                        (from_y - grow, SIZE + grow)
-                    }
-                } else {
-                    let left =
-                        (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)) * distance;
-                    if down {
-                        (to_y - left, SIZE + left)
-                    } else {
-                        (to_y, SIZE + left)
-                    }
-                };
-                el.top(px(top)).h(px(height))
-            },
-        )
-        .into_any_element()
+                        let left =
+                            (1. - cubic_bezier(0.1, 0.9, 0.2, 1.)((t - 1. / 3.) * 1.5)) * distance;
+                        if down {
+                            (to_y - left, SIZE + left)
+                        } else {
+                            (to_y, SIZE + left)
+                        }
+                    };
+                    el.top(px(top)).h(px(height))
+                },
+            )
+            .into_any_element()
+    }
 }
 
 /// WinUI BreadcrumbBar (BreadcrumbBar.xaml, BreadcrumbBar_themeresources):
@@ -692,6 +732,63 @@ mod tests {
     use crate::kit::feedback::{Status, status_colors};
     use crate::kit::progress::{ProgressState, indicator_color};
     use crate::theme::{self, ControlState, contrast};
+
+    #[gpui_kit::test]
+    fn nav_marker_skips_stale_slide_on_mount_and_under_reduced_motion(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _, Window,
+            WindowOptions, div, px, test::TestWindowExt as _,
+        };
+        struct Pane {
+            shown: bool,
+            from: usize,
+            to: usize,
+        }
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().relative().size_full().children(
+                    self.shown.then(|| {
+                        super::nav_selection_indicator("marker", 0., self.from, self.to, cx)
+                    }),
+                )
+            }
+        }
+        let (handle, pane) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            cx.set_reduce_motion(false);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Pane {
+                    shown: true,
+                    from: 0,
+                    to: 3,
+                })
+            })
+            .unwrap()
+        });
+        let mut render = |shown, from, to, reduced| {
+            cx.update_window(handle, |_, w, cx| {
+                cx.set_reduce_motion(reduced);
+                pane.update(cx, |pane, cx| {
+                    pane.shown = shown;
+                    pane.from = from;
+                    pane.to = to;
+                    cx.notify();
+                });
+                w.render_frame(cx);
+                w.try_find("marker").map(|marker| marker.bounds())
+            })
+            .unwrap()
+        };
+        let initial = render(true, 0, 3, false).unwrap();
+        assert_eq!(initial.top(), px(12. + 3. * super::NAV_ITEM_STRIDE));
+        let reduced = render(true, 3, 1, true).unwrap();
+        assert_eq!(reduced.top(), px(12. + super::NAV_ITEM_STRIDE));
+        assert_eq!(reduced.size.height, px(16.));
+        assert_eq!(render(true, 3, 1, false), Some(reduced));
+        assert_eq!(render(false, 3, 1, false), None);
+        assert_eq!(render(true, 3, 1, false), Some(reduced));
+    }
 
     /// `top` composited over the opaque `bottom`, as 0xRRGGBB.
     fn over(top: Hsla, bottom: Hsla) -> u32 {

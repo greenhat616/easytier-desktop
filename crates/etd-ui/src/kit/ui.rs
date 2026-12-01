@@ -395,18 +395,21 @@ fn focus_for(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
         .clone()
 }
 
-/// Generic indeterminate Fluent progress ring (Kit owns animation and a11y).
+/// An indeterminate Fluent progress ring. Reduced motion keeps a stationary
+/// ring with the same dimensions, color and progress semantics.
 #[inline(never)]
 pub fn progress_ring(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     size: Size,
 ) -> AnyElement {
-    ProgressCircle::new(id)
-        .loading(true)
-        .with_size(size)
-        .accessibility_label(label)
-        .into_any_element()
+    ProgressRing {
+        id: id.into(),
+        label: label.into(),
+        size,
+        color: None,
+    }
+    .into_any_element()
 }
 
 #[inline(never)]
@@ -416,12 +419,50 @@ pub fn progress_ring_colored(
     size: Size,
     color: Hsla,
 ) -> AnyElement {
-    ProgressCircle::new(id)
-        .loading(true)
-        .with_size(size)
-        .color(color)
-        .accessibility_label(label)
-        .into_any_element()
+    ProgressRing {
+        id: id.into(),
+        label: label.into(),
+        size,
+        color: Some(color),
+    }
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct ProgressRing {
+    id: ElementId,
+    label: SharedString,
+    size: Size,
+    color: Option<Hsla>,
+}
+
+impl RenderOnce for ProgressRing {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = self.color.unwrap_or(cx.theme().progress_bar);
+        if cx.reduce_motion() {
+            let ring = gpui_kit::base::Progress::new(self.id)
+                .indeterminate(true)
+                .accessibility_label(self.label)
+                .rounded_full()
+                .border_2()
+                .border_color(color);
+            // Match the Size mapping in gpui-component's ProgressCircle.
+            return match self.size {
+                Size::XSmall => ring.size_2(),
+                Size::Small => ring.size_3(),
+                Size::Medium => ring.size_4(),
+                Size::Large => ring.size_5(),
+                Size::Size(size) => ring.size(size * 0.75),
+            }
+            .into_any_element();
+        }
+        ProgressCircle::new(self.id)
+            .loading(true)
+            .with_size(self.size)
+            .color(color)
+            .accessibility_label(self.label)
+            .into_any_element()
+    }
 }
 
 /// Appearance choices for the gallery or an unrestricted desktop.
@@ -1131,6 +1172,57 @@ mod tests {
         AppContext as _, Context, Render, TestAppContext, WindowOptions, size,
         test::{TestEventExt as _, TestWindowExt as _},
     };
+
+    #[gpui_kit::test]
+    fn progress_rings_keep_their_size_label_and_color_under_reduced_motion(
+        cx: &mut TestAppContext,
+    ) {
+        struct Rings;
+        impl Render for Rings {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .items_start()
+                    .child(progress_ring("ring", "Connecting", Size::Medium))
+                    .child(progress_ring_colored(
+                        "colored-ring",
+                        "Saving",
+                        Size::Small,
+                        rgb(0xe7363a).into(),
+                    ))
+            }
+        }
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::install_palette(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Rings)).unwrap()
+        });
+        let mut normal_size = None;
+        for reduced in [false, true, false] {
+            cx.update_window(handle, |_, window, cx| {
+                cx.set_reduce_motion(reduced);
+                window.render_frame(cx);
+                let plain = window.find("ring");
+                let colored = window.find("colored-ring");
+                assert_eq!(plain.role(), Some(Role::ProgressIndicator));
+                assert_eq!(colored.role(), Some(Role::ProgressIndicator));
+                assert_eq!(plain.label(), Some("Connecting"));
+                assert_eq!(colored.label(), Some("Saving"));
+                let sizes = (plain.bounds().size, colored.bounds().size);
+                assert_eq!(sizes, *normal_size.get_or_insert(sizes));
+                for color in [cx.theme().progress_bar, rgb(0xe7363a).into()] {
+                    assert_eq!(
+                        window
+                            .painted_quads()
+                            .iter()
+                            .any(|q| q.border_color == color),
+                        reduced
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
 
     struct ControlDemo {
         checked: bool,

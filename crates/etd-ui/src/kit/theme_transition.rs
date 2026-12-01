@@ -174,13 +174,23 @@ impl Move {
 /// puts it. GPUI only knows the new place after layout, so the slide
 /// starts one frame after the move.
 pub fn reposition(id: impl Into<SharedString>, motion: Move, content: AnyElement) -> AnyElement {
+    reposition_row(id, motion, content, None)
+}
+
+/// Fade a live row from its insertion time, even if it leaves the viewport and renders again.
+pub(crate) fn reposition_row(
+    id: impl Into<SharedString>,
+    motion: Move,
+    content: AnyElement,
+    added_at: Option<Instant>,
+) -> AnyElement {
     Reposition {
         id: id.into(),
         motion,
         content,
         scroll: None,
         list_generation: None,
-        added_at: None,
+        added_at,
     }
     .into_any_element()
 }

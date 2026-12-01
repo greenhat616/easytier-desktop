@@ -545,6 +545,53 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 window.click("btn-select-instance-m1", cx);
             })
             .unwrap();
+            let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+            let mut entry = make_entry(
+                "hosted",
+                "Hosted mesh",
+                InstanceState::Stopped,
+                ManagementAccess::Pending,
+                true,
+            );
+            entry.desired.as_mut().unwrap().spec.as_mut().unwrap().peers =
+                vec!["tcp://relay.example.invalid:11010".into()];
+            store.instances.insert(entry.id.clone(), entry);
+            harness.push_store(store, &mut cx);
+            cx.update_window(harness.window, |_, window, cx| {
+                window.click("btn-select-instance-hosted", cx);
+                window.click("btn-edit-hosted", cx);
+                assert_ne!(window.find("editor-submit-start").disabled(), Some(true));
+                window.render_frame(cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "secret-mode-1",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "secret-mode-replacement",
+                    cx,
+                );
+                window.input(&etd_app::new_instance_id().0, cx);
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-peer-clear-0",
+                    cx,
+                );
+                super::harness::click_scrolled(
+                    window,
+                    "network-editor-scroll",
+                    "editor-compose-peer",
+                    cx,
+                );
+                assert!(window.find("editor-peer-composer-host").visible());
+                window.click("editor-compose-peer-cancel", cx);
+                window.click("editor-cancel", cx);
+            })
+            .unwrap();
         })
         .expect("spawn 768 KiB stack thread");
 

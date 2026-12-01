@@ -4,10 +4,19 @@
 use std::collections::BTreeMap;
 
 use etd_app::{
-    StateStore,
+    OperationKind, OperationStatus, StateStore,
     launcher_session::{HostChoice, UiElevation},
 };
-use etd_contract::{InstanceId, v1::CandidateAction};
+use etd_client::CallError;
+use etd_contract::{ErrorCode, InstanceId, v1::CandidateAction};
+
+/// Only canonical registry IDs and the typed error code are retained.
+/// Free-form feature strings and host diagnostic text are not copied.
+#[derive(Debug, Clone)]
+pub(crate) struct ApplyFieldRejection {
+    pub fields: Vec<String>,
+    pub code: ErrorCode,
+}
 
 /// Top-level workspace section shown in the main window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -101,6 +110,7 @@ pub struct UiModel {
     pub active_section: Section,
     pub selected_instance: Option<InstanceId>,
     pub detail_tab: DetailTab,
+    pub(crate) apply_field_rejections: BTreeMap<InstanceId, ApplyFieldRejection>,
     /// Per-item decisions keyed by `candidate_id` or `conflict_id`.
     pub candidate_decisions: BTreeMap<String, CandidateAction>,
     pub install_status: Option<InstallStatus>,
@@ -146,6 +156,7 @@ impl UiModel {
             active_section: Section::Instances,
             selected_instance: None,
             detail_tab: DetailTab::Overview,
+            apply_field_rejections: BTreeMap::new(),
             candidate_decisions: BTreeMap::new(),
             install_status: None,
             ui_elevation: None,
@@ -158,6 +169,49 @@ impl UiModel {
     /// instance, capability-gated tab, stale candidate decisions).
     pub fn apply_store(&mut self, store: StateStore) {
         self.reconcile_candidate_decisions(&store);
+        for operation in store
+            .operations
+            .iter()
+            .filter(|op| op.kind == OperationKind::Apply)
+        {
+            let Some(id) = &operation.instance else {
+                continue;
+            };
+            let rejection = match &operation.status {
+                OperationStatus::Failed(failure) => match &failure.0 {
+                    CallError::Rejected(detail) => {
+                        let fields = etd_app::pro::fields::FIELDS
+                            .iter()
+                            .filter(|row| {
+                                detail
+                                    .features
+                                    .iter()
+                                    .any(|feature| row.matches_rejection(feature))
+                            })
+                            .map(|row| row.id.to_owned())
+                            .collect::<Vec<_>>();
+                        (!fields.is_empty()).then_some(ApplyFieldRejection {
+                            fields,
+                            code: detail.code(),
+                        })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(rejection) = rejection {
+                self.apply_field_rejections.insert(id.clone(), rejection);
+            } else {
+                self.apply_field_rejections.remove(id);
+            }
+        }
+        self.apply_field_rejections.retain(|id, _| {
+            store.instance(id).is_some()
+                || store
+                    .profiles
+                    .iter()
+                    .any(|profile| &profile.instance_id == id)
+        });
         self.store = store;
         self.reconcile_pro_selection();
     }
@@ -169,5 +223,42 @@ impl UiModel {
             self.ui_elevation,
             Some(UiElevation::Limited | UiElevation::Elevated)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_app::{Failure, Operation, Profile};
+    use etd_contract::{NetworkSpec, RequestId, v1::ErrorDetail};
+
+    #[test]
+    fn field_rejection_cache_contains_only_registry_ids_and_a_typed_code() {
+        let id = InstanceId("profile".into());
+        let mut store = StateStore::default();
+        store.profiles.push(Profile {
+            instance_id: id.clone(),
+            spec: NetworkSpec::default(),
+            updated_at: Default::default(),
+        });
+        store.operations.push(Operation {
+            request_id: RequestId("rejected-apply".into()),
+            kind: OperationKind::Apply,
+            instance: Some(id.clone()),
+            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                features: vec![
+                    "windows.magic_dns".into(),
+                    "arbitrary diagnostic fragment".into(),
+                ],
+                message: "unstructured diagnostic".into(),
+                ..Default::default()
+            }))),
+        });
+        let mut model = UiModel::new(false);
+        model.apply_store(store);
+        let cached = &model.apply_field_rejections[&id];
+        assert_eq!(cached.fields, ["magic_dns"]);
+        assert_eq!(cached.code, ErrorCode::FeatureRejected);
     }
 }

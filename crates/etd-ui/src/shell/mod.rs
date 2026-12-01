@@ -315,6 +315,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.editor.wide_toc = window.viewport_size().width >= px(1000.);
         if self
             .last_page
             .as_ref()

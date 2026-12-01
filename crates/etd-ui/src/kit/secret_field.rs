@@ -1,7 +1,9 @@
 //! Keep, replace or explicitly clear a host-held secret. Only replacement has an input buffer.
 use crate::{SecretMode, i18n::t, kit::controls::fluent_radio_group};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Styled as _, Window,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::input::{Input, InputContentType, InputState},
     div,
 };
@@ -15,6 +17,12 @@ pub struct SecretField {
 pub struct SecretFieldOptions {
     pub allow_keep: bool,
     pub disabled: bool,
+}
+
+pub(crate) struct SecretFieldDecoration {
+    pub row_id: &'static str,
+    pub hint_id: &'static str,
+    pub hint: &'static str,
 }
 
 impl Default for SecretField {
@@ -76,6 +84,20 @@ impl SecretField {
         on_select: impl Fn(SecretMode, &mut Window, &mut App) + 'static,
         cx: &App,
     ) -> AnyElement {
+        self.render_decorated(id, label, options, None, on_select, cx)
+    }
+
+    /// Attach row semantics and help to the field itself rather than nesting
+    /// the password input in additional editor layout wrappers.
+    pub(crate) fn render_decorated(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        options: SecretFieldOptions,
+        decoration: Option<SecretFieldDecoration>,
+        on_select: impl Fn(SecretMode, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
         let SecretFieldOptions {
             allow_keep,
             disabled,
@@ -110,22 +132,40 @@ impl SecretField {
             cx,
         );
         div()
+            .id(decoration.as_ref().map_or_else(
+                || SharedString::from(format!("{id}-field")),
+                |d| d.row_id.into(),
+            ))
+            .test_support()
+            .aria_label(label)
             .flex()
             .flex_col()
             .gap_2()
+            .children(decoration.map(|d| {
+                div()
+                    .id(d.hint_id)
+                    .test_support()
+                    .aria_label(d.hint)
+                    .text_sm()
+                    .text_color(crate::theme::text_secondary(cx))
+                    .child(d.hint)
+            }))
             .child(choices)
-            .children(
-                self.replacement
-                    .as_ref()
-                    .filter(|_| !disabled)
-                    .map(|input| {
-                        Input::new(input)
-                            .id(format!("{id}-replacement"))
-                            .aria_label(t!("kit.enter_new_secret"))
-                            .content_type(InputContentType::Password)
-                            .mask_toggle()
-                    }),
-            )
+            .children((!disabled).then(|| self.render_replacement(id)).flatten())
             .into_any_element()
+    }
+
+    /// Keep the mask-toggle widget in a shallow panel when the caller embeds
+    /// the mode choices inside a deeply nested editor.
+    #[inline(never)]
+    fn render_replacement(&self, id: &'static str) -> Option<AnyElement> {
+        self.replacement.as_ref().map(|input| {
+            Input::new(input)
+                .id(format!("{id}-replacement"))
+                .aria_label(t!("kit.enter_new_secret"))
+                .content_type(InputContentType::Password)
+                .mask_toggle()
+                .into_any_element()
+        })
     }
 }

@@ -59,13 +59,16 @@ pub fn field(
         .readonly(matches!(
             status,
             FieldState::ReadOnly | FieldState::Locked(_)
-        ));
-    let mut frame = div().relative().child(input);
-    let message = match status {
-        FieldState::Editable => None,
-        FieldState::Invalid(message) => {
-            let color = status_colors(Status::Critical, cx).0;
-            frame = frame.child(
+        ))
+        .into_any_element();
+    // Only invalid fields need a positioning wrapper for the red underline.
+    // Avoid an extra layout stack frame for ordinary nested editor inputs.
+    let frame = if matches!(status, FieldState::Invalid(_)) {
+        let color = status_colors(Status::Critical, cx).0;
+        div()
+            .relative()
+            .child(input)
+            .child(
                 div()
                     .absolute()
                     .bottom_0()
@@ -73,7 +76,15 @@ pub fn field(
                     .right_0()
                     .h(px(2.))
                     .bg(color),
-            );
+            )
+            .into_any_element()
+    } else {
+        input
+    };
+    let message = match status {
+        FieldState::Editable => None,
+        FieldState::Invalid(message) => {
+            let color = status_colors(Status::Critical, cx).0;
             Some((message, color, Role::Alert))
         }
         FieldState::ReadOnly => Some((

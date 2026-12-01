@@ -83,7 +83,7 @@ an "Open log folder" entry in S4 that opens this directory in the desktop file m
 | `composition` | Production services; elevation-aware launcher (an elevated UI refuses to start a user host and offers the service instead); platform service installer. |
 | `shell/controller.rs` | `UiController`: applies `WindowAction`s, pumps tray events, runs the exit gate. When GPUI quits without our exit command (logoff or shutdown; on macOS also Quit from the Dock), its quit hook runs the gate with `ExitReason::SessionEnd`, blocking under the gate's deadlines because the process ends right after. |
 | `vm/model.rs`, `vm/{simple,pro}.rs` | Shared model, simple room state, and professional navigation and capability gates. |
-| `pages/editor.rs` | Network editor. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
+| `pages/pro/editor/` | Eleven registry-driven editor groups. Suggested listeners come from `etd_app::SUGGESTED_LISTENERS` (port 11010 set, no `faketcp`). |
 | `shell/mod.rs`, `shell/navigation.rs` | Root routing, responsive professional navigation pane and page transitions. |
 | `pages/onboarding.rs`, `pages/simple/` | Mode and privilege choices, room form, connected members and settings. The lobby and the pop-out share the members panel. |
 | `shell/controller/{simple,pro,notify}.rs` | Simple room commands and subscriptions, professional navigation and member notifications. |

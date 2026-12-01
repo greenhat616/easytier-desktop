@@ -3,7 +3,7 @@ use super::{EndpointRow, can_edit, endpoint_row, field_label, is_local, rows};
 use crate::{
     i18n::t,
     kit::{
-        row_list::{EditorRow, row_list},
+        row_list::{EditorRow, row_list_inlined},
         theme_transition::{Move, reposition_scrolled},
         ui::{BtnStyle, action_button, fluent_switch},
     },
@@ -11,8 +11,8 @@ use crate::{
 };
 use etd_app::{SUGGESTED_LISTENERS, pro::fields::FieldGroup};
 use gpui_kit::{
-    AnyElement, Context, ElementId, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _,
+    AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{Size, button::ButtonVariant, input::Input},
     div,
 };
@@ -20,6 +20,11 @@ use gpui_kit::{
 #[inline(never)]
 fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement {
     let writable = can_edit(view, cx) && (peers || !view.editor.checked("no_listener"));
+    let motion = if peers {
+        view.editor.peer_motion
+    } else {
+        view.editor.listener_motion
+    };
     let endpoints = if peers {
         &view.editor.peers
     } else {
@@ -92,10 +97,11 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
             label: label.into(),
             editor: reposition_scrolled(
                 motion_id,
-                view.editor.movement,
+                motion.movement,
                 content,
                 &view.editor.scroll,
-                row.added,
+                motion.generation,
+                row.added_at,
             ),
         });
     }
@@ -108,7 +114,7 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
             .into_any_element();
     }
     let weak = cx.weak_entity();
-    row_list(
+    row_list_inlined(
         if peers {
             "editor-add-peer"
         } else {
@@ -122,13 +128,17 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
         },
         cx.listener(move |this, _, window, cx| {
             if can_edit(this, cx) && (peers || !this.editor.checked("no_listener")) {
-                let row = endpoint_row("", false, window, cx);
+                let row = endpoint_row("", false, true, window, cx);
                 if peers {
                     this.editor.peers.push(row);
                 } else {
                     this.editor.listeners.push(row);
                 }
-                this.editor.movement = Move::make_room();
+                if peers {
+                    this.editor.peer_motion.change(Move::make_room());
+                } else {
+                    this.editor.listener_motion.change(Move::make_room());
+                }
                 cx.notify();
             }
         }),
@@ -140,8 +150,16 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
                     } else {
                         &mut this.editor.listeners
                     };
+                    let before = list.len();
                     list.retain(|row| ElementId::from(("endpoint", row.value.entity_id())) != *key);
-                    this.editor.movement = Move::close_gap();
+                    if list.len() == before {
+                        return;
+                    }
+                    if peers {
+                        this.editor.peer_motion.change(Move::close_gap());
+                    } else {
+                        this.editor.listener_motion.change(Move::close_gap());
+                    }
                     cx.notify();
                 }
             });
@@ -150,7 +168,7 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
 }
 
 #[inline(never)]
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
     rows(FieldGroup::Listeners, view, cx, |row, view, cx| {
         let peers = match row.id {
             "peers" => true,
@@ -158,6 +176,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             _ => return None,
         };
         let mut content = div()
+            .id(SharedString::from(format!("editor-row-{}", row.id)))
+            .test_support()
+            .aria_label(field_label(row))
             .flex()
             .flex_col()
             .gap_2()
@@ -184,6 +205,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     cx.listener(|this, _, window, cx| {
                         if can_edit(this, cx) {
                             this.editor.toggles.insert("no_listener", false);
+                            let before = this.editor.listeners.len();
                             for uri in SUGGESTED_LISTENERS {
                                 if !this
                                     .editor
@@ -193,10 +215,12 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                                 {
                                     this.editor
                                         .listeners
-                                        .push(endpoint_row(uri, false, window, cx));
+                                        .push(endpoint_row(uri, false, true, window, cx));
                                 }
                             }
-                            this.editor.movement = Move::make_room();
+                            if this.editor.listeners.len() != before {
+                                this.editor.listener_motion.change(Move::make_room());
+                            }
                             cx.notify();
                         }
                     }),
@@ -233,8 +257,8 @@ pub(super) fn composer(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
                             if let Ok(uri) = this.editor.peer_composer.read(cx).endpoint(cx) {
                                 this.editor
                                     .peers
-                                    .push(endpoint_row(&uri, false, window, cx));
-                                this.editor.movement = Move::make_room();
+                                    .push(endpoint_row(&uri, false, true, window, cx));
+                                this.editor.peer_motion.change(Move::make_room());
                                 this.editor.validation_error = None;
                                 this.editor.show_peer_composer = false;
                             } else {

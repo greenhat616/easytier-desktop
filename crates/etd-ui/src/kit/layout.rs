@@ -52,6 +52,21 @@ pub fn expander(
     on_toggle: Handler,
     cx: &App,
 ) -> AnyElement {
+    expander_items(id, header, vec![content], 0., expanded, on_toggle, cx)
+}
+
+/// Stack fields directly inside the expander card rather than nesting another
+/// flex column. This matters on the Windows main-thread stack.
+#[inline(never)]
+pub fn expander_items(
+    id: &'static str,
+    header: impl Into<SharedString>,
+    content: Vec<AnyElement>,
+    gap: f32,
+    expanded: bool,
+    on_toggle: Handler,
+    cx: &App,
+) -> AnyElement {
     let header = header.into();
     let stroke = theme::card_stroke(cx);
     let subtle = theme::subtle_fill_secondary(cx);
@@ -135,7 +150,10 @@ pub fn expander(
                 .text_size(px(14.))
                 .line_height(px(20.))
                 .text_color(fg)
-                .child(content)
+                .flex()
+                .flex_col()
+                .gap(px(gap))
+                .children(content)
                 .into_any_element(),
         ))
         .into_any_element()

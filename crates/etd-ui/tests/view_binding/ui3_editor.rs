@@ -546,6 +546,42 @@ fn all_base_fields_roundtrip_without_exposing_the_secret(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn compression_select_changes_the_submitted_algorithm(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let entry = make_entry(
+        "select",
+        "Mesh",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        false,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store, cx);
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-select", cx);
+        w.click("btn-edit-select", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-compression", cx);
+        w.click("editor-compression-item-2", cx);
+        assert_eq!(w.find("editor-compression").value(), Some("zstd"));
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let commands = h.drain_commands();
+    let draft = commands
+        .iter()
+        .find_map(|command| match command {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("expected Apply");
+    assert_eq!(draft.spec.get().flags.as_ref().unwrap().compression, "zstd");
+}
+
+#[gpui_kit::test]
 fn peer_clear_control_marks_only_the_unchanged_peer(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();
@@ -612,6 +648,12 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
     cx.update_window(h.window, |_, w, cx| {
         w.click("btn-select-instance-ext", cx);
         w.click("btn-edit-ext", cx);
+        assert!(w.find("editor-toc-rail").visible());
+        assert!(w.try_find("editor-toc-expander").is_none());
+        assert_eq!(
+            w.find("editor-current-ipv6_cidr").label(),
+            Some("fd00::2/64")
+        );
         for row in etd_app::pro::fields::FIELDS {
             assert_eq!(
                 w.find_all(gpui_kit::SharedString::from(format!(
@@ -626,6 +668,12 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
         }
         w.click("editor-submit-save", cx);
         assert!(w.find("editor-validation-error").visible());
+        assert!(
+            w.find("editor-validation-error")
+                .label()
+                .unwrap()
+                .contains("IPv6 address")
+        );
     })
     .unwrap();
     assert!(
@@ -633,6 +681,70 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
             .iter()
             .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
     );
+}
+
+#[gpui_kit::test]
+fn host_rejection_marks_the_correct_field_until_a_new_apply(cx: &mut TestAppContext) {
+    use etd_app::{Failure, Operation, OperationKind, OperationStatus};
+    use etd_client::CallError;
+    use etd_contract::{ErrorCode, RequestId, v1::ErrorDetail};
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    let entry = make_entry(
+        "rejected",
+        "Mesh",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        false,
+    );
+    let id = entry.id.clone();
+    store.instances.insert(id.clone(), entry);
+    store.operations.push(Operation {
+        request_id: RequestId("failed-apply".into()),
+        kind: OperationKind::Apply,
+        instance: Some(id.clone()),
+        status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            features: vec!["windows.magic_dns".into(), "unknown-feature".into()],
+            message: "unstructured diagnostic".into(),
+            ..Default::default()
+        }))),
+    });
+    h.push_store(store.clone(), cx);
+    // Evict the operation from the bounded history. The last field error is
+    // still available for this instance without retaining host text.
+    store.operations.clear();
+    h.push_store(store.clone(), cx);
+    h.controller.model.update(cx, |model, cx| {
+        model.simple_instance = Some(id.clone());
+        cx.notify();
+    });
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-rejected", cx);
+        w.click("btn-edit-rejected", cx);
+        let mark = w.find("editor-rejected-magic_dns");
+        assert!(mark.label().unwrap().starts_with("Rejected by host:"));
+        assert!(!mark.label().unwrap().contains("unstructured diagnostic"));
+        assert!(w.try_find("editor-rejected-hostname").is_none());
+        assert_eq!(
+            w.find("editor-network-name").label(),
+            Some("Network name (room name) *")
+        );
+    })
+    .unwrap();
+    store.operations.push(Operation {
+        request_id: RequestId("next-apply".into()),
+        kind: OperationKind::Apply,
+        instance: Some(id),
+        status: OperationStatus::Queued,
+    });
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-rejected-magic_dns").is_none());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -737,6 +849,11 @@ pub(super) fn capture_editor_screenshots() {
             window.click("btn-select-instance-demo", cx);
             window.click("btn-edit-demo", cx);
             window.render_frame(cx);
+            if width >= 1000. {
+                assert!(window.find("editor-toc-rail").visible());
+            } else {
+                assert!(window.find("editor-toc-expander-header").visible());
+            }
         })
         .unwrap();
         for group in [

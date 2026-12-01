@@ -14,9 +14,9 @@ pub(crate) mod wireguard;
 use crate::{
     i18n::{self, t},
     kit::{
-        controls::Handler,
+        controls::{Handler, combo_box},
         field::{FieldState as InputStatus, field},
-        layout::expander,
+        layout::{expander, expander_items},
         secret_field::SecretField,
         theme_transition::Move,
         toc::table_of_contents,
@@ -35,9 +35,9 @@ use etd_contract::{
     v1::{NetworkFlags, PortForward, TransportProtocol, network_spec::Ipv4},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Size, StyledExt as _,
         button::ButtonVariant,
@@ -59,14 +59,139 @@ pub(super) struct EndpointRow {
     pub value: Entity<InputState>,
     pub original: Option<String>,
     pub clear: bool,
-    pub added: bool,
+    pub added_at: Option<std::time::Instant>,
 }
 
 pub(super) struct ForwardRow {
-    pub protocol: Entity<InputState>,
+    pub protocol: Option<usize>,
     pub bind: Entity<InputState>,
     pub destination: Entity<InputState>,
-    pub added: bool,
+    pub added_at: Option<std::time::Instant>,
+}
+
+const COMPRESSION: [&str; 4] = ["", "none", "zstd", "lzo"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChoiceTarget {
+    Compression,
+    Forward(EntityId),
+}
+
+/// The Fluent ComboBox is the select control; its lightweight trigger keeps
+/// nested rows within the Windows main-thread stack budget.
+#[inline(never)]
+pub(super) fn select_choice(
+    view: &MainView,
+    target: ChoiceTarget,
+    label: &'static str,
+    selected: Option<usize>,
+    writable: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let compression = [t!("UI3-editor.value_default"), "none", "zstd", "lzo"];
+    let protocols = ["TCP", "UDP"];
+    let (id, options): (SharedString, &[&'static str]) = match target {
+        ChoiceTarget::Compression => ("editor-compression".into(), &compression),
+        ChoiceTarget::Forward(key) => (
+            format!("editor-forward-protocol-{key:?}").into(),
+            &protocols,
+        ),
+    };
+    if !writable {
+        let value = selected
+            .and_then(|index| options.get(index))
+            .copied()
+            .unwrap_or(t!("UI3-editor.value_unset"));
+        return div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(label)
+            .child(
+                div()
+                    .id(id)
+                    .test_support()
+                    .role(Role::Note)
+                    .aria_label(label)
+                    .aria_value(value)
+                    .text_color(crate::theme::text_secondary(cx))
+                    .child(value),
+            )
+            .into_any_element();
+    }
+    let weak = cx.weak_entity();
+    let dismiss = weak.clone();
+    combo_box(
+        id,
+        Some(label),
+        options,
+        selected.unwrap_or(usize::MAX),
+        view.editor.choice_open == Some(target),
+        142.,
+        cx.listener(move |this, _, _, cx| {
+            if can_edit(this, cx) {
+                this.editor.choice_open = if this.editor.choice_open == Some(target) {
+                    None
+                } else {
+                    Some(target)
+                };
+                cx.notify();
+            }
+        }),
+        move |index, _, app| {
+            let _ = weak.update(app, |this, cx| {
+                if can_edit(this, cx) && this.editor.choice_open == Some(target) {
+                    match target {
+                        ChoiceTarget::Compression if index < COMPRESSION.len() => {
+                            this.editor.compression = Some(index)
+                        }
+                        ChoiceTarget::Forward(key) if index < 2 => {
+                            if let Some(row) = this
+                                .editor
+                                .forwards
+                                .iter_mut()
+                                .find(|row| row.bind.entity_id() == key)
+                            {
+                                row.protocol = Some(index);
+                            }
+                        }
+                        _ => {}
+                    }
+                    this.editor.choice_open = None;
+                    cx.notify();
+                }
+            });
+        },
+        move |_, app| {
+            let _ = dismiss.update(app, |this, cx| {
+                if this.editor.choice_open == Some(target) {
+                    this.editor.choice_open = None;
+                    cx.notify();
+                }
+            });
+        },
+        cx,
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ListMotion {
+    movement: Move,
+    generation: u64,
+}
+
+impl ListMotion {
+    fn new() -> Self {
+        Self {
+            movement: Move::make_room(),
+            generation: 0,
+        }
+    }
+
+    fn change(&mut self, movement: Move) {
+        self.movement = movement;
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 /// The unsaved form owns all input buffers. Only its scrubbed spec enters the store.
@@ -87,7 +212,12 @@ pub struct NetworkEditorState {
     pub(super) peer_composer: Entity<UrlInput>,
     pub(super) show_peer_composer: bool,
     pub(super) acl_example: Entity<TextareaState>,
-    pub(super) movement: Move,
+    pub(super) peer_motion: ListMotion,
+    pub(super) listener_motion: ListMotion,
+    pub(super) forward_motion: ListMotion,
+    pub(crate) wide_toc: bool,
+    compression: Option<usize>,
+    choice_open: Option<ChoiceTarget>,
     expanded: [bool; 11],
     toc_open: bool,
     scroll: ScrollHandle,
@@ -129,30 +259,32 @@ fn peer_composer(window: &mut Window, cx: &mut App) -> Entity<UrlInput> {
     })
 }
 
-fn endpoint_row(value: &str, existing: bool, window: &mut Window, cx: &mut App) -> EndpointRow {
+fn endpoint_row(
+    value: &str,
+    existing: bool,
+    added: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> EndpointRow {
     let value = etd_contract::without_uri_userinfo(value);
     EndpointRow {
         value: input(value.clone(), window, cx),
         original: existing.then_some(value),
         clear: false,
-        added: !existing,
+        added_at: added.then(|| cx.background_executor().now()),
     }
 }
 
 fn forward_row(forward: Option<&PortForward>, window: &mut Window, cx: &mut App) -> ForwardRow {
     ForwardRow {
-        protocol: input(
-            if forward.is_some_and(|f| f.protocol() == TransportProtocol::Udp) {
-                "udp"
-            } else {
-                "tcp"
-            },
-            window,
-            cx,
-        ),
+        protocol: match forward.map(|f| f.protocol()) {
+            None | Some(TransportProtocol::Tcp) => Some(0),
+            Some(TransportProtocol::Udp) => Some(1),
+            _ => None,
+        },
         bind: input(forward.map_or("", |f| &f.bind), window, cx),
         destination: input(forward.map_or("", |f| &f.destination), window, cx),
-        added: forward.is_none(),
+        added_at: forward.is_none().then(|| cx.background_executor().now()),
     }
 }
 
@@ -179,7 +311,12 @@ impl NetworkEditorState {
                     .rows(4)
                     .default_value(t!("UI3-editor.acl_placeholder"))
             }),
-            movement: Move::make_room(),
+            peer_motion: ListMotion::new(),
+            listener_motion: ListMotion::new(),
+            forward_motion: ListMotion::new(),
+            wide_toc: false,
+            compression: Some(0),
+            choice_open: None,
             expanded: [true; 11],
             toc_open: false,
             scroll: ScrollHandle::new(),
@@ -228,7 +365,17 @@ impl NetworkEditorState {
         self.scroll = ScrollHandle::new();
         self.peer_composer = peer_composer(window, cx);
         self.show_peer_composer = false;
-        self.movement = Move::make_room();
+        self.peer_motion = ListMotion::new();
+        self.listener_motion = ListMotion::new();
+        self.forward_motion = ListMotion::new();
+        self.compression = COMPRESSION.iter().position(|option| {
+            *option
+                == spec
+                    .flags
+                    .as_ref()
+                    .map_or("", |flags| flags.compression.as_str())
+        });
+        self.choice_open = None;
         let cidr = match &spec.ipv4 {
             Some(Ipv4::Ipv4Cidr(s)) => s.as_str(),
             _ => "",
@@ -254,10 +401,6 @@ impl NetworkEditorState {
                 } else {
                     spec.socks5_port.to_string()
                 },
-            ),
-            (
-                "compression",
-                f.map_or("", |f| f.compression.as_str()).into(),
             ),
         ] {
             self.text.insert(key, input(value, window, cx));
@@ -299,12 +442,12 @@ impl NetworkEditorState {
         self.peers = spec
             .peers
             .iter()
-            .map(|s| endpoint_row(s, host_backed, window, cx))
+            .map(|s| endpoint_row(s, host_backed, false, window, cx))
             .collect();
         self.listeners = spec
             .listeners
             .iter()
-            .map(|s| endpoint_row(s, host_backed, window, cx))
+            .map(|s| endpoint_row(s, host_backed, false, window, cx))
             .collect();
         self.forwards = spec
             .port_forwards
@@ -390,16 +533,9 @@ impl NetworkEditorState {
             .forwards
             .iter()
             .map(|row| {
-                let protocol = match row
-                    .protocol
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "tcp" => TransportProtocol::Tcp,
-                    "udp" => TransportProtocol::Udp,
+                let protocol = match row.protocol {
+                    Some(0) => TransportProtocol::Tcp,
+                    Some(1) => TransportProtocol::Udp,
                     _ => return Err(t!("UI3-editor.forward_protocol_invalid").into()),
                 };
                 let bind = row.bind.read(cx).value().trim().to_owned();
@@ -427,7 +563,11 @@ impl NetworkEditorState {
         flags.private_mode = self.checked("private_mode");
         flags.disable_ipv6 = self.checked("disable_ipv6");
         flags.use_smoltcp = self.checked("use_smoltcp");
-        flags.compression = self.value("compression", cx);
+        flags.compression = self
+            .compression
+            .and_then(|index| COMPRESSION.get(index))
+            .ok_or_else(|| t!("UI3-editor.compression_invalid").to_owned())?
+            .to_string();
         if self.checked("multi_thread") != old.and_then(|f| f.multi_thread).unwrap_or(true) {
             flags.multi_thread = Some(self.checked("multi_thread"));
         }
@@ -449,10 +589,17 @@ impl NetworkEditorState {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
-        if !etd_contract::configured_capabilities(&self.original).is_empty()
-            || host_spec.is_some_and(|spec| !etd_contract::configured_capabilities(spec).is_empty())
-        {
-            return Err(t!("UI3-editor.extended_apply_locked").into());
+        let original_caps = etd_contract::configured_capabilities(&self.original);
+        let current_caps = host_spec
+            .map(etd_contract::configured_capabilities)
+            .unwrap_or_default();
+        if !original_caps.is_empty() || !current_caps.is_empty() {
+            let settings = FIELDS.iter().filter(|row| {
+                matches!(row.availability, Availability::Core(cap) if original_caps.contains(&cap) || current_caps.contains(&cap))
+                    && (locked_value(&self.original, row.id).is_some_and(|(_, active)| active)
+                        || host_spec.and_then(|spec| locked_value(spec, row.id)).is_some_and(|(_, active)| active))
+            }).map(field_label).collect::<Vec<_>>().join(", ");
+            return Err(t!("UI3-editor.extended_apply_locked", settings = settings));
         }
         let instance_id = self
             .editing_instance
@@ -549,6 +696,178 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
     i18n::lookup(&format!("UI3-editor.{}", row.i18n_key)).unwrap_or(row.i18n_key)
 }
 
+fn editor_label(row: &FieldRow, view: &MainView, cx: &App) -> &'static str {
+    if row.id == "network_name"
+        && view
+            .editor
+            .editing_instance
+            .as_ref()
+            .is_some_and(|id| view.controller.model.read(cx).simple_instance.as_ref() == Some(id))
+    {
+        t!("UI3-editor.room_network_name")
+    } else {
+        field_label(row)
+    }
+}
+
+// Only typed, non-secret values are displayed. Write-only fields expose presence
+// hints, never the material itself. The active bit distinguishes an explicit
+// setting (including an empty list/default) from an inherited default.
+fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
+    use etd_contract::v1::secure_mode::KeySource;
+    let empty = NetworkFlags::default();
+    let flags = spec.flags.as_ref().unwrap_or(&empty);
+    let toggle = |value: bool| {
+        (
+            if value {
+                t!("UI3-editor.value_on")
+            } else {
+                t!("UI3-editor.value_off")
+            }
+            .to_owned(),
+            value,
+        )
+    };
+    let presence = |value: bool| {
+        (
+            if value {
+                t!("UI3-editor.value_set")
+            } else {
+                t!("UI3-editor.value_unset")
+            }
+            .to_owned(),
+            value,
+        )
+    };
+    let none = || t!("UI3-editor.value_default").to_owned();
+    let opt = |value: Option<&str>| {
+        (
+            value.map_or_else(none, |value| {
+                if value.is_empty() {
+                    t!("UI3-editor.value_empty").to_owned()
+                } else {
+                    value.to_owned()
+                }
+            }),
+            value.is_some(),
+        )
+    };
+    let list = |value: &[String], active: bool| {
+        let values = value
+            .iter()
+            .map(|value| etd_contract::without_uri_userinfo(value))
+            .collect::<Vec<_>>();
+        (
+            if !active {
+                none()
+            } else if values.is_empty() {
+                t!("UI3-editor.value_empty").to_owned()
+            } else {
+                values.join(", ")
+            },
+            active,
+        )
+    };
+    let key = spec
+        .secure_mode
+        .as_ref()
+        .and_then(|mode| mode.key_source.as_ref());
+    let keys = match key {
+        Some(KeySource::OwnKeys(keys)) => Some(keys),
+        _ => None,
+    };
+    macro_rules! number {
+        ($field:ident) => {{
+            let value = flags.$field;
+            (value.map_or_else(none, |v| v.to_string()), value.is_some())
+        }};
+    }
+    macro_rules! wrapped {
+        ($field:ident) => {{
+            let value = spec.$field.as_ref();
+            list(
+                value.map_or(&[], |value| value.values.as_slice()),
+                value.is_some(),
+            )
+        }};
+    }
+    Some(match id {
+        "secure_mode" => toggle(spec.secure_mode.is_some()),
+        "private_key" => presence(keys.is_some_and(|keys| keys.private_key_set)),
+        "public_key" => presence(keys.is_some_and(|keys| keys.public_key_set)),
+        "credential" => (
+            presence(matches!(key, Some(KeySource::Credential(value)) if value.secret_set)).0,
+            matches!(key, Some(KeySource::Credential(_))),
+        ),
+        "dhcp_ipv4_cidr" => opt(spec.dhcp_ipv4_cidr.as_deref()),
+        "ipv6_cidr" => opt(spec.ipv6_cidr.as_deref()),
+        "mapped_listeners" => list(&spec.mapped_listeners, !spec.mapped_listeners.is_empty()),
+        "default_protocol" => opt(flags.default_protocol.as_deref()),
+        "stun_servers" => wrapped!(stun_servers),
+        "stun_servers_v6" => wrapped!(stun_servers_v6),
+        "tcp_stun_servers" => wrapped!(tcp_stun_servers),
+        "proxy_networks" => {
+            let active = spec.proxy_networks.is_some();
+            let value = spec
+                .proxy_networks
+                .as_ref()
+                .map(|networks| {
+                    networks
+                        .values
+                        .iter()
+                        .map(|network| match &network.mapped_cidr {
+                            Some(mapped) => format!("{} → {mapped}", network.cidr),
+                            None => network.cidr.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            list(&value, active)
+        }
+        "manual_routes" => wrapped!(manual_routes),
+        "tcp_whitelist" => list(&spec.tcp_whitelist, !spec.tcp_whitelist.is_empty()),
+        "udp_whitelist" => list(&spec.udp_whitelist, !spec.udp_whitelist.is_empty()),
+        "managed_credentials" => {
+            let active = spec.managed_credentials.is_some();
+            let count = spec
+                .managed_credentials
+                .as_ref()
+                .map_or(0, |value| value.values.len());
+            (
+                if active {
+                    t!("UI3-editor.value_count", count = count)
+                } else {
+                    none()
+                },
+                active,
+            )
+        }
+        "relay_network_whitelist" => wrapped!(relay_network_whitelist),
+        "foreign_relay_bps_limit" => number!(foreign_relay_bps_limit),
+        "instance_recv_bps_limit" => number!(instance_recv_bps_limit),
+        "multi_thread_count" => number!(multi_thread_count),
+        "encryption_algorithm" => opt(flags.encryption_algorithm.as_deref()),
+        "p2p_only" => toggle(flags.p2p_only),
+        "lazy_p2p" => toggle(flags.lazy_p2p),
+        "need_p2p" => toggle(flags.need_p2p),
+        "disable_tcp_hole_punching" => toggle(flags.disable_tcp_hole_punching),
+        "disable_sym_hole_punching" => toggle(flags.disable_sym_hole_punching),
+        "disable_upnp" => toggle(flags.disable_upnp),
+        "disable_relay_data" => toggle(flags.disable_relay_data),
+        "prefer_peer_relay" => toggle(flags.prefer_peer_relay),
+        "disable_relay_kcp" => toggle(flags.disable_relay_kcp),
+        "disable_relay_quic" => toggle(flags.disable_relay_quic),
+        "enable_relay_foreign_network_kcp" => toggle(flags.enable_relay_foreign_network_kcp),
+        "enable_relay_foreign_network_quic" => toggle(flags.enable_relay_foreign_network_quic),
+        "disable_kcp_input" => toggle(flags.disable_kcp_input),
+        "disable_quic_input" => toggle(flags.disable_quic_input),
+        "enable_udp_fec" => toggle(flags.enable_udp_fec),
+        "enable_udp_fec_kcp" => toggle(flags.enable_udp_fec_kcp),
+        "enable_udp_fec_quic" => toggle(flags.enable_udp_fec_quic),
+        _ => return None,
+    })
+}
+
 pub(super) fn locked_reason(row: &FieldRow, view: &MainView, cx: &App) -> Option<&'static str> {
     match row.availability {
         Availability::Locked => Some(t!("UI3-editor.lock_contract")),
@@ -570,26 +889,67 @@ pub(super) fn rows(
     view: &MainView,
     cx: &mut Context<MainView>,
     mut custom: impl FnMut(&'static FieldRow, &MainView, &mut Context<MainView>) -> Option<AnyElement>,
-) -> AnyElement {
-    let mut result = div().flex().flex_col().gap_3().min_w_0();
+) -> Vec<AnyElement> {
+    let mut result = Vec::new();
     for row in FIELDS.iter().filter(|row| row.group == group) {
         let control = custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, cx));
-        result = result.child(
+        let model = view.controller.model.read(cx);
+        let rejection = view
+            .editor
+            .editing_instance
+            .as_ref()
+            .and_then(|id| model.apply_field_rejections.get(id))
+            .filter(|rejection| {
+                row.state(&model.store, None, &rejection.fields) == FieldState::RejectedByHost
+            })
+            .map(|rejection| {
+                let reason = i18n::host::error_summary(rejection.code);
+                let message = t!("UI3-editor.rejected_by_host", reason = reason);
+                div()
+                    .id(SharedString::from(format!("editor-rejected-{}", row.id)))
+                    .test_support()
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(message)
+            });
+        if matches!(
+            row.id,
+            "network_secret" | "peers" | "listeners" | "port_forwards"
+        ) {
+            result.push(control);
+            result.extend(rejection.map(|element| element.into_any_element()));
+            continue;
+        }
+        result.push(
             div()
                 .id(SharedString::from(format!("editor-row-{}", row.id)))
                 .test_support()
-                .aria_label(field_label(row))
-                .child(control),
+                .aria_label(editor_label(row, view, cx))
+                .child(control)
+                .children(rejection)
+                .into_any_element(),
         );
     }
-    result.into_any_element()
+    result
 }
 
 #[inline(never)]
 fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    let label = field_label(row);
+    let label = editor_label(row, view, cx);
     let locked = locked_reason(row, view, cx);
     let writable = can_edit(view, cx);
+    if row.id == "compression" {
+        return select_choice(
+            view,
+            ChoiceTarget::Compression,
+            label,
+            view.editor.compression,
+            writable && locked.is_none(),
+            cx,
+        );
+    }
     if let Some(input) = view.editor.text.get(row.id) {
         return field(
             SharedString::from(format!("editor-{}", row.id.replace('_', "-"))),
@@ -626,6 +986,14 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
             .flex_col()
             .gap_1()
             .child(switch)
+            .children(
+                i18n::lookup(&format!("UI3-editor.help.{}", row.id)).map(|help| {
+                    div()
+                        .text_sm()
+                        .text_color(crate::theme::text_secondary(cx))
+                        .child(help)
+                }),
+            )
             .children(locked.map(|reason| {
                 div()
                     .text_sm()
@@ -634,10 +1002,30 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
             }))
             .into_any_element();
     }
-    locked_row(row, locked.unwrap_or(t!("UI3-editor.lock_contract")), cx)
+    let model = view.controller.model.read(cx);
+    let current = view
+        .editor
+        .editing_instance
+        .as_ref()
+        .and_then(|id| model.store.instance(id))
+        .and_then(|entry| entry.desired.as_ref())
+        .and_then(|desired| desired.spec.as_ref())
+        .unwrap_or(&view.editor.original);
+    let value = locked_value(current, row.id).map(|(value, _)| value);
+    locked_row(
+        row,
+        locked.unwrap_or(t!("UI3-editor.lock_contract")),
+        value,
+        cx,
+    )
 }
 
-pub(super) fn locked_row(row: &FieldRow, reason: &'static str, cx: &App) -> AnyElement {
+pub(super) fn locked_row(
+    row: &FieldRow,
+    reason: &'static str,
+    value: Option<String>,
+    cx: &App,
+) -> AnyElement {
     use gpui_kit::component::{Icon, Sizable as _};
     div()
         .flex()
@@ -658,6 +1046,18 @@ pub(super) fn locked_row(row: &FieldRow, reason: &'static str, cx: &App) -> AnyE
         )
         .child(
             div()
+                .id(SharedString::from(format!("editor-current-{}", row.id)))
+                .test_support()
+                .aria_label(
+                    value
+                        .clone()
+                        .unwrap_or_else(|| t!("UI3-editor.value_unavailable").to_owned()),
+                )
+                .text_sm()
+                .child(value.unwrap_or_else(|| t!("UI3-editor.value_unavailable").to_owned())),
+        )
+        .child(
+            div()
                 .text_sm()
                 .text_color(crate::theme::text_secondary(cx))
                 .child(reason),
@@ -665,7 +1065,7 @@ pub(super) fn locked_row(row: &FieldRow, reason: &'static str, cx: &App) -> AnyE
         .into_any_element()
 }
 
-type GroupRender = fn(&MainView, &mut Context<MainView>) -> AnyElement;
+type GroupRender = fn(&MainView, &mut Context<MainView>) -> Vec<AnyElement>;
 fn groups() -> [(&'static str, &'static str, GroupRender); 11] {
     [
         (
@@ -739,30 +1139,65 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         this.editor.toc_open = !this.editor.toc_open;
         cx.notify();
     }));
-    let toc = expander(
-        "editor-toc-expander",
-        t!("UI3-editor.contents"),
-        div()
-            .id("editor-toc-scroll")
-            .test_support()
-            .overflow_y_scroll()
-            .max_h(px(200.))
-            .child(toc)
-            .into_any_element(),
-        view.editor.toc_open,
-        toc_toggle,
-        cx,
-    );
+    let (top_toc, left_toc) = if view.editor.wide_toc {
+        (
+            None,
+            Some(
+                div()
+                    .id("editor-toc-rail")
+                    .test_support()
+                    .w(px(184.))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .child(toc)
+                    .into_any_element(),
+            ),
+        )
+    } else {
+        (
+            Some(expander(
+                "editor-toc-expander",
+                t!("UI3-editor.contents"),
+                div()
+                    .id("editor-toc-scroll")
+                    .test_support()
+                    .overflow_y_scroll()
+                    .max_h(px(200.))
+                    .child(toc)
+                    .into_any_element(),
+                view.editor.toc_open,
+                toc_toggle,
+                cx,
+            )),
+            None,
+        )
+    };
     let mut sections = Vec::new();
     for (i, (id, title, render)) in groups.into_iter().enumerate() {
         let toggle: Handler = Rc::new(cx.listener(move |this, _, _, cx| {
             this.editor.expanded[i] = !this.editor.expanded[i];
+            if i == 2 {
+                for row in this
+                    .editor
+                    .peers
+                    .iter_mut()
+                    .chain(&mut this.editor.listeners)
+                {
+                    row.added_at = None;
+                }
+            } else if i == 4 {
+                for row in &mut this.editor.forwards {
+                    row.added_at = None;
+                }
+            }
             cx.notify();
         }));
-        sections.push(expander(
+        sections.push(expander_items(
             id,
             title,
             render(view, cx),
+            12.,
             view.editor.expanded[i],
             toggle,
             cx,
@@ -773,6 +1208,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .test_support()
         .flex_1()
         .min_h_0()
+        .min_w_0()
         .overflow_y_scroll()
         .track_scroll(&view.editor.scroll)
         .flex()
@@ -782,6 +1218,19 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .children(sections);
     let composer =
         (view.editor.show_peer_composer && can_edit(view, cx)).then(|| peers::composer(view, cx));
+    let form = if let Some(rail) = left_toc {
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(rail)
+            .child(form)
+            .into_any_element()
+    } else {
+        form.into_any_element()
+    };
     div()
         .id("network-editor-view")
         .test_support()
@@ -798,7 +1247,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .map(|error| render_validation_error(error, cx)),
         )
         .children(composer)
-        .child(toc)
+        .children(top_toc)
         .child(form)
         .into_any_element()
 }
@@ -902,4 +1351,43 @@ fn render_validation_error(error: &str, cx: &Context<MainView>) -> AnyElement {
         .text_sm()
         .child(error.to_owned())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_extended_row_has_a_readonly_representation() {
+        for row in FIELDS
+            .iter()
+            .filter(|row| matches!(row.availability, Availability::Core(_)))
+        {
+            assert!(
+                locked_value(&NetworkSpec::default(), row.id).is_some(),
+                "missing {}",
+                row.id
+            );
+        }
+    }
+
+    #[test]
+    fn readonly_key_rows_show_only_presence() {
+        use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
+        let synthetic = new_instance_id().0;
+        let spec = NetworkSpec {
+            secure_mode: Some(SecureMode {
+                key_source: Some(KeySource::OwnKeys(OwnKeys {
+                    private_key: Some(synthetic.clone()),
+                    private_key_set: true,
+                    ..Default::default()
+                })),
+            }),
+            ..Default::default()
+        };
+        let (value, active) = locked_value(&spec, "private_key").unwrap();
+        assert!(active);
+        assert!(!value.contains(&synthetic));
+        assert_eq!(value, t!("UI3-editor.value_set"));
+    }
 }

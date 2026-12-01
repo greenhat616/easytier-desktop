@@ -1,14 +1,15 @@
 //! Identity and the write-only network secret.
 use super::{can_edit, field_label, is_local, rows};
-use crate::{i18n::t, kit::secret_field::SecretFieldOptions, shell::MainView};
-use etd_app::pro::fields::FieldGroup;
-use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+use crate::{
+    i18n::t,
+    kit::secret_field::{SecretFieldDecoration, SecretFieldOptions},
+    shell::MainView,
 };
+use etd_app::pro::fields::FieldGroup;
+use gpui_kit::{AnyElement, Context};
 
 #[inline(never)]
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
     rows(FieldGroup::Identity, view, cx, |row, view, cx| {
         if row.id != "network_secret" {
             return None;
@@ -31,13 +32,18 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             t!("UI3-editor.first_secret_choice")
         };
         let weak = cx.weak_entity();
-        let control = view.editor.secret.render_options(
+        let control = view.editor.secret.render_decorated(
             "secret-mode",
             field_label(row),
             SecretFieldOptions {
                 allow_keep,
                 disabled,
             },
+            Some(SecretFieldDecoration {
+                row_id: "editor-row-network_secret",
+                hint_id: "editor-secret-hint",
+                hint,
+            }),
             move |mode, window, app| {
                 let _ = weak.update(app, |this, cx| {
                     if can_edit(this, cx)
@@ -51,22 +57,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             },
             cx,
         );
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .id("editor-secret-hint")
-                        .test_support()
-                        .aria_label(hint)
-                        .text_sm()
-                        .text_color(crate::theme::text_secondary(cx))
-                        .child(hint),
-                )
-                .child(control)
-                .into_any_element(),
-        )
+        Some(control)
     })
 }

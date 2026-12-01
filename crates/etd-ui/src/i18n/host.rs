@@ -128,6 +128,7 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
         }
     };
     let summary = match error {
+        error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
             let details = if detail.features.is_empty() {
                 detail.message.clone()
@@ -156,10 +157,6 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
         CallError::Conflict { .. } => t!("error.revision_conflict"),
         CallError::RequestIdReused => t!("error.request_id_reused"),
         CallError::Cancelled => t!("error.cancelled"),
-        // etd-client retains the gRPC code as the prefix of unstructured transport errors.
-        CallError::Transport(reason) if reason.starts_with("DeadlineExceeded:") => {
-            t!("error.timeout")
-        }
         CallError::Transport(_) => t!("error.transport"),
         _ => t!("error.unknown"),
     };

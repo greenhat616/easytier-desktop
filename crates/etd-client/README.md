@@ -17,6 +17,7 @@ resumption and lost-reply recovery. It is on the UI side and never depends on Ea
 | `new_request_id()` (frozen) | Fresh UUID v4 `RequestId` for a `MutationHeader` |
 | `grpc::GrpcHostClient` | `new(connector, endpoint, options)`, `close()`; closes on drop |
 | `grpc::ClientOptions` | Client kind, build string, backoff and timeouts |
+| `grpc::is_deadline(error)` | Classifies client-generated deadlines and gRPC DeadlineExceeded without matching diagnostic prose in callers. |
 | `stub` | tonic client stubs for `etd.v1`, reusing `etd_contract::v1` messages |
 
 Mutations take the contract request messages unchanged. The caller fills the

@@ -1062,6 +1062,16 @@ mod tests {
             });
             ctrl.prepare_simple_exit(cx);
             assert!(matches!(received.try_recv(), Ok(UserCommand::DisconnectSimpleOnExit(id)) if id == owned));
+            // An unexpected closure is visible, but closure during the
+            // normal exit path must not show a reopen-app banner.
+            received.close();
+            assert!(ctrl.background_stopped(cx));
+            let _ = ctrl.window_tray.borrow_mut().handle(
+                etd_app::window_tray::WindowInput::ExitRequested(
+                    etd_app::window_tray::ExitReason::AppMenu,
+                ),
+            );
+            assert!(!ctrl.background_stopped(cx));
         });
     }
 }

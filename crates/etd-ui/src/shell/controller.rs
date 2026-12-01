@@ -334,7 +334,9 @@ impl UiController {
     }
 
     pub(crate) fn background_stopped(&self, cx: &App) -> bool {
-        self.model.read(cx).background_stopped || self.bridge.commands.is_closed()
+        !self.is_exiting()
+            && !self.window_tray.borrow().is_exiting()
+            && (self.model.read(cx).background_stopped || self.bridge.commands.is_closed())
     }
 
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.

@@ -436,10 +436,18 @@ fn local_failures_have_specific_localized_reasons_and_client_prose_is_not_matche
             CallError::Unavailable("socket closed".into()),
             "error.unreachable",
         ),
-        // Opaque client diagnostics are not a structured reason, however
-        // close the wording might be to an old local error.
+        // The client owns its deadline encoding and classifier; the UI
+        // retains the distinction from genuine loss of connection.
         (
             CallError::Unavailable("connecting timed out".into()),
+            "error.timeout",
+        ),
+        (
+            CallError::Unavailable("Apply timed out".into()),
+            "error.timeout",
+        ),
+        (
+            CallError::Unavailable("another operation timed out".into()),
             "error.unreachable",
         ),
         (

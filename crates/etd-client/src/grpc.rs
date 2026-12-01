@@ -141,6 +141,29 @@ pub(crate) fn call_error(method: &str, status: &Status) -> CallError {
     }
 }
 
+// CallError is frozen and carries local client deadlines as Unavailable.
+// Keep their construction and classification beside the producer, not in UI
+// prose matching. The scope is a contract RPC name or the connection attempt.
+const DEADLINE_SUFFIX: &str = " timed out";
+pub(crate) fn deadline_error(scope: &str) -> CallError {
+    CallError::Unavailable(format!("{scope}{DEADLINE_SUFFIX}"))
+}
+
+/// True when the client or an unstructured gRPC status reported a deadline.
+/// Opaque connection diagnostics are not assumed to be local deadlines.
+pub fn is_deadline(error: &CallError) -> bool {
+    match error {
+        CallError::Unavailable(message) => {
+            message.strip_suffix(DEADLINE_SUFFIX).is_some_and(|scope| {
+                scope == "connecting"
+                    || required_role(&format!("/{SERVICE_NAME}/{scope}")).is_some()
+            })
+        }
+        CallError::Transport(message) => message.starts_with("DeadlineExceeded:"),
+        _ => false,
+    }
+}
+
 /// Runs one call on `session` under the request timeout and the client's
 /// lifetime. A transport failure retires the session.
 pub(crate) async fn bounded<T>(
@@ -152,9 +175,7 @@ pub(crate) async fn bounded<T>(
     let limited = timeout(shared.options.request_timeout, call);
     match shared.closed.run_until_cancelled(limited).await {
         None => Err(Failure::Definite(CallError::Cancelled)),
-        Some(Err(_)) => Err(Failure::Ambiguous(CallError::Unavailable(format!(
-            "{method} timed out"
-        )))),
+        Some(Err(_)) => Err(Failure::Ambiguous(deadline_error(method))),
         Some(Ok(Ok(response))) => Ok(response.into_inner()),
         Some(Ok(Err(status))) => {
             let error = call_error(method, &status);
@@ -581,6 +602,32 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[test]
+    fn deadline_classifier_recognizes_the_client_producers_and_not_opaque_disconnects() {
+        for scope in [
+            "connecting",
+            "Apply",
+            "Snapshot",
+            "SelectCore",
+            "GetReceipt",
+        ] {
+            assert!(is_deadline(&deadline_error(scope)), "{scope}");
+        }
+        assert!(is_deadline(&call_error(
+            "Apply",
+            &Status::deadline_exceeded("expired")
+        )));
+        assert!(!is_deadline(&CallError::Unavailable(
+            "connection lost".into()
+        )));
+        assert!(!is_deadline(&CallError::Unavailable(
+            "another operation timed out".into()
+        )));
+        assert!(!is_deadline(&CallError::Transport(
+            "Internal: framing".into()
+        )));
+    }
 
     #[tokio::test]
     async fn confirmed_mutation_checks_the_pinned_session_not_only_the_watch() {

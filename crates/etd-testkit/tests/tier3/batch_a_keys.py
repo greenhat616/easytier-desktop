@@ -1,7 +1,7 @@
 """Private, runner-owned credential publication acceptance; no raw output."""
 
 import base64
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -25,6 +25,21 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 class KeyLeak(AssertionError):
     pass
+
+
+class ProofFailure(AssertionError):
+    """Only fixed, non-secret diagnostic codes may be emitted."""
+
+
+RPC_STAGES = (
+    "transport", "handshake", "markers", "snapshot", "nodes", "redacted-spec",
+    "routes-traffic", "receipt", "reclaim", "typed-error", "log-stream", "event-stream",
+)
+
+
+def require(condition, code):
+    if not condition:
+        raise ProofFailure(code)
 
 
 def check(data, patterns):
@@ -163,7 +178,7 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results):
             debug_results.append((observed > 0, debug_clear))
 
 
-def public_check(host, instance, request, patterns, active, action):
+def public_check(host, instance, request, patterns, active, action, diagnostic):
     with tempfile.TemporaryDirectory() as directory:
         desktop = Desktop(instance, request, "0", directory)
         if hasattr(host, "ui"):
@@ -174,6 +189,11 @@ def public_check(host, instance, request, patterns, active, action):
         check(result.stderr.encode(), patterns)
         if "KEY_PUBLICATION_LEAK" in result.stdout + result.stderr:
             raise KeyLeak("private fixture material appeared in contract publication")
+        # Only accept exact, compile-time stage markers. Never print RPC
+        # status text, native stderr, or arbitrary exception messages.
+        stages = [name for line in result.stderr.splitlines() for name in RPC_STAGES
+                  if line.strip() == f"KEY_PROOF_STAGE={name}"]
+        diagnostic[:] = [stages[-1] if stages else "unmarked-probe"]
         if result.returncode or not path.is_file():
             return None
         data = path.read_bytes()
@@ -192,30 +212,33 @@ def scan_log_files(paths, patterns):
                 overlap = (overlap + chunk)[-max(map(len, patterns)):]
 
 
-def verify_configuration(host, instance, view, snapshot, request, patterns, configuration, expected_key, active):
+def verify_configuration(host, instance, view, snapshot, request, patterns, configuration, expected_key, active, diagnostic):
     # Inspect only the protected test generation's logging state; never
     # print its configuration or raw logs.
+    diagnostic[:] = ["protected-configuration"]
     epoch = host.runtime / instance / str(view["epoch"])
     with (epoch / "config.toml").open("rb") as stream:
         rendered = tomllib.load(stream)
-    assert bool(rendered.get("secure_mode")) == active, "secure mode presence differs"
+    require(bool(rendered.get("secure_mode")) == active, "secure-mode-presence")
     if active:
-        assert rendered["secure_mode"].get("local_private_key") == expected_key["private"], "protected private key differs"
-        assert rendered["secure_mode"].get("local_public_key") == expected_key["public"], "protected public key differs"
+        require(rendered["secure_mode"].get("local_private_key") == expected_key["private"], "protected-private-key")
+        require(rendered["secure_mode"].get("local_public_key") == expected_key["public"], "protected-public-key")
         expected_grants = configuration.get("managed_credentials", [])
-        assert rendered.get("managed_credentials", []) == expected_grants, "protected managed list differs"
+        require(rendered.get("managed_credentials", []) == expected_grants, "protected-managed-list")
     else:
-        assert not rendered.get("managed_credentials"), "managed credentials remain after clear"
+        require(not rendered.get("managed_credentials"), "managed-list-cleared")
+    diagnostic[:] = ["production-log-policy"]
     for file in epoch.iterdir():
         if file.is_file() and "easytier.log" in file.name and active:
-            assert file.stat().st_size == 0, "production key-bearing file logger is not off"
+            require(file.stat().st_size == 0, "production-file-logger")
     scan_log_files(host.state.glob("host.log*"), patterns)
     if hasattr(host, "log"):
         scan_log_files([host.log], patterns)
     for action in ("status", "reclaim-report"):
+        diagnostic[:] = [action]
         check(json.dumps(host.ctl(action)).encode(), patterns)
-    result = public_check(host, instance, request, patterns, active, "proof_key_publication")
-    assert result is not None, "contract publication verification failed"
+    result = public_check(host, instance, request, patterns, active, "proof_key_publication", diagnostic)
+    require(result is not None, "contract-publication")
     return (view["epoch"], result["logs"], result["events"])
 
 
@@ -231,29 +254,59 @@ def run(case, form):
     captured = io.StringIO()
     debug_results = []
     publication_results = []
+    diagnostic = ["not-started"]
+    process = None
     try:
-        with redirect_stdout(captured), redirect_stderr(captured):
+        with redirect_stdout(captured), redirect_stderr(captured), ExitStack() as peer_stack:
+            def prepare():
+                nonlocal stage, process
+                stage = "private peer preparation"
+                diagnostic[:] = ["peer-start"]
+                require(process is None, "previous-peer-not-closed")
+                process = peer_stack.enter_context(peer(configuration, peer_key, peer_secret, peer_grants,
+                                                        port, patterns, debug_results))
+                diagnostic[:] = ["peer-listener"]
+                def listening():
+                    require(process.poll() is None, "peer-exited-before-listener")
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                            return True
+                    except OSError:
+                        return False
+                eventually("private loopback listener", listening, bool)
+                diagnostic[:] = ["host-generation-start"]
             def verify(host, instance, view, snapshot):
-                nonlocal stage
+                nonlocal stage, process
                 stage = f"epoch {view['epoch']} admission"
-                with peer(configuration, peer_key, peer_secret, peer_grants, port, patterns, debug_results) as process:
-                    eventually("authorized test peer admission", lambda: public_check(host, instance, request, patterns, True, "proof_key_admission"),
-                               lambda admitted: admitted is True)
-                    assert process.poll() is None, "fixture peer exited"
+                try:
+                    require(process is not None, "peer-not-prepared")
+                    def admitted():
+                        require(process.poll() is None, "peer-exited-before-admission")
+                        result = public_check(host, instance, request, patterns, True,
+                                              "proof_key_admission", diagnostic)
+                        if result is False:
+                            diagnostic[:] = ["peer-absent-from-nodes"]
+                        return result
+                    eventually("authorized test peer admission", admitted, lambda value: value is True)
+                    require(process.poll() is None, "peer-exited-after-admission")
                     stage = f"epoch {view['epoch']} publication"
                     publication_results.append(verify_configuration(
                         host, instance, view, snapshot, request, patterns, configuration,
-                        keys[2] if case == "credential" else keys[0], True))
+                        keys[2] if case == "credential" else keys[0], True, diagnostic))
                     stage = f"epoch {view['epoch']} native debug observation"
+                finally:
+                    peer_stack.close()
+                    process = None
             def cleared(host, instance, view, snapshot):
                 nonlocal stage
                 stage = "cleared generation publication"
                 publication_results.append(verify_configuration(
-                    host, instance, view, snapshot, request, patterns, replacement, None, False))
+                    host, instance, view, snapshot, request, patterns, replacement, None, False, diagnostic))
             replacement = {**configuration, "secure_mode": None, "managed_credentials": [],
                            "network_secret": "", "peers": []}
             args = dict(configuration=configuration, verify_configuration=verify,
                         replacement=replacement, verify_replacement=cleared, request_id=request,
+                        prepare_generation=prepare,
                         verify_output=lambda value: check(json.dumps(value).encode(), patterns))
             if form == "session":
                 assert os.name == "nt", "Windows-only session"
@@ -268,10 +321,17 @@ def run(case, form):
     except KeyLeak:
         print(f"key non-disclosure failed at {stage}", flush=True)
         raise SystemExit(1) from None
-    except Exception:
-        # The underlying exception might contain key material; never print
-        # it, the raw capture or a traceback. Preserve only a safe stage.
-        print(f"credential proof failed at {stage}", flush=True)
+    except ProofFailure as error:
+        # ProofFailure is created only by fixed-code require() calls above.
+        print(f"credential proof failed at {stage}: {diagnostic[0]} / {error}", flush=True)
+        raise SystemExit(1) from None
+    except Exception as error:
+        # Never print the exception text, raw capture or traceback. Only
+        # builtin exception classes selected by this fixed allowlist.
+        kinds = (AssertionError, TimeoutError, FileNotFoundError, PermissionError,
+                 OSError, ValueError, KeyError, subprocess.TimeoutExpired)
+        kind = next((cls.__name__ for cls in kinds if type(error) is cls), "other")
+        print(f"credential proof failed at {stage}: {diagnostic[0]} / {kind}", flush=True)
         raise SystemExit(1) from None
     finally:
         captured.close()

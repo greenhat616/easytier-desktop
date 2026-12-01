@@ -231,7 +231,8 @@ def machine_delta(before, after, adapter_indices):
     return delta
 
 
-def recovery(*, configuration=None, verify_configuration=None, replacement=None, verify_replacement=None, request_id=None, verify_output=None):
+def recovery(*, configuration=None, verify_configuration=None, replacement=None, verify_replacement=None, request_id=None, verify_output=None,
+             prepare_generation=None):
     """Start, kill the kernel, kill the host, then the next start's
     self-check reclaims; the lease grace ends the host; the purge leaves the
     machine as before (doc#13#wbs ES5, first item)."""
@@ -286,6 +287,8 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
         instance, request = str(uuid.uuid4()), request_id or str(uuid.uuid4())
         body = spec() if configuration is None else configuration
         revision = str(status["revision"])
+        if prepare_generation is not None:
+            prepare_generation()
         receipt = session.apply(body, instance, request, revision)
         if verify_output is not None:
             verify_output(receipt)
@@ -297,6 +300,8 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
         assert session.core.is_file(), "the kernel runs from the protected session store"
 
         old = first["epoch"]
+        if prepare_generation is not None:
+            prepare_generation()
         session.crash(session.core)
         first = session.ready(instance, after=old)
         session.track_adapter(before, instance, first)
@@ -312,6 +317,8 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
 
         old = first["epoch"]
         kernels = {(p.pid, p.create_time()) for p in session.kernels()}
+        if prepare_generation is not None:
+            prepare_generation()
         host_pid = session.crash(session.host)
         session.process = None
         session.drop_lease()

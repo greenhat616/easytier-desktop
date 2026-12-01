@@ -79,6 +79,13 @@ async fn peer() -> anyhow::Result<()> {
             HostMode::Service,
         ),
     };
+    let key_proof = matches!(
+        action.as_str(),
+        "proof_key_admission" | "proof_key_publication"
+    );
+    if key_proof {
+        eprintln!("KEY_PROOF_STAGE=transport");
+    }
     let connector = Arc::new(LocalConnector { expectation });
     // A session host started just before this peer publishes its pipe only
     // after its start-up checks: keep trying for a minute, like the UI.
@@ -98,6 +105,9 @@ async fn peer() -> anyhow::Result<()> {
         }
     };
     let mut client = HostServiceClient::new(channel);
+    if key_proof {
+        eprintln!("KEY_PROOF_STAGE=handshake");
+    }
     let hello = client
         .handshake(request(Hello {
             major: VERSION_MAJOR,
@@ -152,17 +162,20 @@ async fn peer() -> anyhow::Result<()> {
         }
         "proof_key_admission" | "proof_key_publication" => {
             // Secret markers are stdin-only, never command-line or environment values.
+            eprintln!("KEY_PROOF_STAGE=markers");
             let input = std::io::read_to_string(std::io::stdin().lock())?;
             let (patterns, peer, expected_active): (Vec<Vec<u8>>, String, bool) =
                 serde_json::from_str(&input)
                     .map_err(|_| anyhow::anyhow!("invalid private fixture"))?;
             assert!(!patterns.is_empty(), "empty secret markers");
             check_key_message(&hello, &patterns);
+            eprintln!("KEY_PROOF_STAGE=snapshot");
             let snapshot = client
                 .snapshot(request(SnapshotRequest {}))
                 .await?
                 .into_inner();
             check_key_message(&snapshot, &patterns);
+            eprintln!("KEY_PROOF_STAGE=nodes");
             let nodes = client
                 .query(request(QueryRequest {
                     instance_id: instance.clone(),
@@ -184,6 +197,7 @@ async fn peer() -> anyhow::Result<()> {
             if expected_active {
                 assert!(admitted, "admission not observed");
             }
+            eprintln!("KEY_PROOF_STAGE=redacted-spec");
             let spec = snapshot
                 .instances
                 .iter()
@@ -197,6 +211,7 @@ async fn peer() -> anyhow::Result<()> {
                 "KEY_PUBLICATION_LEAK"
             );
             assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
+            eprintln!("KEY_PROOF_STAGE=routes-traffic");
             for kind in [QueryKind::Routes, QueryKind::Traffic] {
                 let response = client
                     .query(request(QueryRequest {
@@ -207,17 +222,20 @@ async fn peer() -> anyhow::Result<()> {
                     .into_inner();
                 check_key_message(&response, &patterns);
             }
+            eprintln!("KEY_PROOF_STAGE=receipt");
             let receipt = client
                 .get_receipt(request(GetReceiptRequest { request_id: tag }))
                 .await?
                 .into_inner();
             assert!(receipt.receipt.is_some(), "expected durable receipt");
             check_key_message(&receipt, &patterns);
+            eprintln!("KEY_PROOF_STAGE=reclaim");
             let report = client
                 .get_reclaim_report(request(GetReclaimReportRequest {}))
                 .await?
                 .into_inner();
             check_key_message(&report, &patterns);
+            eprintln!("KEY_PROOF_STAGE=typed-error");
             let error = client
                 .query(request(QueryRequest {
                     instance_id: instance.clone(),
@@ -229,6 +247,7 @@ async fn peer() -> anyhow::Result<()> {
             };
             check_key_bytes(error.message().as_bytes(), &patterns);
             check_key_bytes(error.details(), &patterns);
+            eprintln!("KEY_PROOF_STAGE=log-stream");
             let mut logs = client
                 .stream_logs(request(StreamLogsRequest {
                     instance_id: instance.clone(),
@@ -243,6 +262,7 @@ async fn peer() -> anyhow::Result<()> {
                 log_count += 1;
             }
             assert!(log_count > 0, "empty publication log sample");
+            eprintln!("KEY_PROOF_STAGE=event-stream");
             let cursor = snapshot.cursor.expect("snapshot cursor");
             let mut events = client
                 .subscribe(request(SubscribeRequest {

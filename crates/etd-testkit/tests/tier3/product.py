@@ -130,7 +130,8 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
 
 
 def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
-             replacement=None, verify_replacement=None, request_id=None, verify_output=None):
+             replacement=None, verify_replacement=None, request_id=None, verify_output=None,
+             prepare_generation=None):
     service = Service()
     instance = str(uuid.uuid4())
     request = request_id or str(uuid.uuid4())
@@ -185,6 +186,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         keys.update(key for key in baseline.rows if key[0] == "runtime")
         revision = str(service.ctl("status")["revision"])
         desktop = Desktop(instance, request, revision, stack.enter_context(tempfile.TemporaryDirectory()))
+        if prepare_generation is not None:
+            prepare_generation()
         if configuration is None:
             with desktop.connected("apply"):
                 receipt = eventually("durable commit", lambda: service.receipt(request), bool)
@@ -209,6 +212,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         for image in crash_targets:
             old_epoch = first["epoch"]
             old_dir = service.runtime / instance / str(old_epoch)
+            if prepare_generation is not None:
+                prepare_generation()
             old_pid = service.crash_installed(image)
             first = service.ready(instance, after=old_epoch)
             service.verify_bundle()

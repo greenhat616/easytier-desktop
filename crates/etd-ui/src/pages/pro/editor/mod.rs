@@ -2,6 +2,7 @@
 pub(crate) mod acl;
 pub(crate) mod address;
 pub(crate) mod dns;
+mod extended;
 pub(crate) mod identity;
 pub(crate) mod p2p;
 pub(crate) mod peers;
@@ -75,6 +76,7 @@ const COMPRESSION: [&str; 4] = ["", "none", "zstd", "lzo"];
 pub(super) enum ChoiceTarget {
     Compression,
     Forward(EntityId),
+    Extended(&'static str),
 }
 
 /// The Fluent ComboBox is the select control; its lightweight trigger keeps
@@ -90,8 +92,28 @@ pub(super) fn select_choice(
 ) -> AnyElement {
     let compression = [t!("UI3-editor.value_default"), "none", "zstd", "lzo"];
     let protocols = ["TCP", "UDP"];
+    let direct = [
+        t!("UI3-editor.value_default"),
+        "tcp",
+        "udp",
+        "wg",
+        "quic",
+        "ws",
+        "wss",
+    ];
+    let encryption = [
+        t!("UI3-editor.value_default"),
+        "aes-gcm",
+        "aes-256-gcm",
+        "chacha20",
+    ];
     let (id, options): (SharedString, &[&'static str]) = match target {
         ChoiceTarget::Compression => ("editor-compression".into(), &compression),
+        ChoiceTarget::Extended("default_protocol") => ("editor-default-protocol".into(), &direct),
+        ChoiceTarget::Extended("encryption_algorithm") => {
+            ("editor-encryption-algorithm".into(), &encryption)
+        }
+        ChoiceTarget::Extended(_) => unreachable!("registered extended choice"),
         ChoiceTarget::Forward(key) => (
             format!("editor-forward-protocol-{key:?}").into(),
             &protocols,
@@ -138,12 +160,21 @@ pub(super) fn select_choice(
                 cx.notify();
             }
         }),
-        move |index, _, app| {
+        move |index, window, app| {
             let _ = weak.update(app, |this, cx| {
                 if can_edit(this, cx) && this.editor.choice_open == Some(target) {
                     match target {
                         ChoiceTarget::Compression if index < COMPRESSION.len() => {
                             this.editor.compression = Some(index)
+                        }
+                        ChoiceTarget::Extended(id) => {
+                            if FIELDS
+                                .iter()
+                                .find(|row| row.id == id)
+                                .is_some_and(|row| locked_reason(row, this, cx).is_none())
+                            {
+                                this.editor.extended.choose(id, index, window, cx);
+                            }
                         }
                         ChoiceTarget::Forward(key) if index < 2 => {
                             if let Some(row) = this
@@ -197,11 +228,13 @@ impl ListMotion {
 /// The unsaved form owns all input buffers. Only its scrubbed spec enters the store.
 pub struct NetworkEditorState {
     pub editing_instance: Option<InstanceId>,
+    pub(crate) new_draft_id: InstanceId,
     pub host_has_secret: bool,
     pub secret: SecretField,
     pub validation_error: Option<String>,
     pub(super) host_backed: bool,
     original: NetworkSpec,
+    extended: extended::ExtendedEditor,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
     pub(super) peers: Vec<EndpointRow>,
@@ -292,11 +325,13 @@ impl NetworkEditorState {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         let mut state = Self {
             editing_instance: None,
+            new_draft_id: new_instance_id(),
             host_has_secret: false,
             host_backed: false,
             secret: SecretField::default(),
             validation_error: None,
             original: NetworkSpec::default(),
+            extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
             peers: Vec::new(),
@@ -354,12 +389,14 @@ impl NetworkEditorState {
         cx: &mut App,
     ) {
         self.editing_instance = id;
+        self.new_draft_id = new_instance_id();
         self.host_backed = host_backed;
         self.host_has_secret = host_backed && spec.network_secret_set;
         self.clear_secret(window, cx);
         self.validation_error = None;
         self.original = spec.clone();
         etd_app::scrub_secret(&mut self.original);
+        self.extended = extended::ExtendedEditor::load(&self.original, window, cx);
         self.expanded = [true; 11];
         self.toc_open = false;
         self.scroll = ScrollHandle::new();
@@ -458,8 +495,13 @@ impl NetworkEditorState {
         self.exit_nodes = tokens("editor-exit-nodes", &spec.exit_nodes, window, cx);
     }
 
+    pub(crate) fn clear_unavailable_secrets(&mut self, caps: &[&str]) {
+        self.extended.clear_unavailable(caps);
+    }
+
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {
         self.secret = SecretField::default();
+        self.extended.clear_secrets();
         if !self.host_backed {
             self.secret.select(SecretMode::Set, window, cx);
         }
@@ -483,7 +525,7 @@ impl NetworkEditorState {
         Ok((
             self.editing_instance
                 .clone()
-                .unwrap_or_else(new_instance_id),
+                .unwrap_or_else(|| self.new_draft_id.clone()),
             SecretFreeSpec::new(spec),
         ))
     }
@@ -523,7 +565,9 @@ impl NetworkEditorState {
         } else {
             endpoint_values(&self.listeners, cx)?
         };
-        spec.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
+        if spec.proxy_networks.is_none() {
+            spec.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
+        }
         spec.exit_nodes = self.exit_nodes.read(cx).values_for_submit(cx);
         spec.enable_exit_node = self.checked("enable_exit_node");
         spec.no_tun = self.checked("no_tun");
@@ -586,26 +630,47 @@ impl NetworkEditorState {
         desired: Desired,
         host_spec: Option<&NetworkSpec>,
         tun_available: bool,
+        available_caps: &[&str],
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
         if let Some(rows) = extended_apply_locked_rows(&self.original, host_spec) {
-            let settings = rows
-                .into_iter()
-                .map(field_label)
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(t!("UI3-editor.extended_apply_locked", settings = settings));
+            let rows = rows.into_iter().filter(|row| matches!(row.availability, Availability::Core(cap) if !available_caps.contains(&cap))).collect::<Vec<_>>();
+            if !rows.is_empty() {
+                let settings = rows
+                    .into_iter()
+                    .map(field_label)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(t!("UI3-editor.extended_apply_locked", settings = settings));
+            }
         }
         let instance_id = self
             .editing_instance
             .clone()
-            .unwrap_or_else(new_instance_id);
+            .unwrap_or_else(|| self.new_draft_id.clone());
         let mut clean = self.collect_spec(host_spec, cx)?;
         if !tun_available {
             clean.no_tun = true;
         }
+        let same_identity = self.host_backed
+            && host_spec.is_some_and(|current| current.network_name == clean.network_name)
+            && self.secret.mode() == SecretMode::Keep;
+        let extended_secrets =
+            self.extended
+                .collect(&mut clean, available_caps, same_identity, cx)?;
+        if clean.proxy_networks.is_none() {
+            clean.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
+        }
+        let mut needed = etd_contract::configured_capabilities(&clean);
+        needed.extend(etd_contract::configured_capabilities(&self.original));
+        if let Some(current) = host_spec {
+            needed.extend(etd_contract::configured_capabilities(current));
+        }
         let mut spec = SecretFreeSpec::new(clean);
+        if !spec.declare_understood_capabilities(&needed) {
+            return Err(t!("CA-ui.awaiting_verification").into());
+        }
         for row in &self.peers {
             if row.clear {
                 let value = row.value.read(cx).value();
@@ -647,6 +712,7 @@ impl NetworkEditorState {
             instance_id,
             spec,
             secret,
+            extended_secrets,
             desired,
         })
     }
@@ -999,7 +1065,16 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
 pub(super) fn locked_reason(row: &FieldRow, view: &MainView, cx: &App) -> Option<&'static str> {
     match row.availability {
         Availability::Locked => Some(t!("UI3-editor.lock_contract")),
-        Availability::Core(_) => Some(t!("UI3-editor.lock_extended")),
+        Availability::Core(_) if is_local(view, cx) => Some(t!("CA-ui.awaiting_verification")),
+        Availability::Core(_) => {
+            let store = &view.controller.model.read(cx).store;
+            (row.state(
+                store,
+                etd_app::pro::fields::selected_config_core(store),
+                &[],
+            ) != FieldState::Available)
+                .then(|| t!("CA-ui.awaiting_verification"))
+        }
         _ if is_local(view, cx) => None,
         _ => {
             let store = &view.controller.model.read(cx).store;
@@ -1020,12 +1095,12 @@ pub(super) fn rows(
 ) -> Vec<AnyElement> {
     let mut result = Vec::new();
     for row in FIELDS.iter().filter(|row| row.group == group) {
-        let control = custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, cx));
         let model = view.controller.model.read(cx);
         let rejection = view
             .editor
             .editing_instance
             .as_ref()
+            .or(Some(&view.editor.new_draft_id))
             .and_then(|id| model.apply_field_rejections.get(id))
             .filter(|rejection| {
                 row.state(&model.store, None, &rejection.fields) == FieldState::RejectedByHost
@@ -1042,6 +1117,12 @@ pub(super) fn rows(
                     .text_color(cx.theme().danger)
                     .child(message)
             });
+        if row.id == "managed_credentials" && locked_reason(row, view, cx).is_none() {
+            result.extend(extended::render_managed(row, view, cx));
+            result.extend(rejection.map(|element| element.into_any_element()));
+            continue;
+        }
+        let control = custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, cx));
         if matches!(
             row.id,
             "network_secret" | "peers" | "listeners" | "port_forwards"
@@ -1068,6 +1149,11 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
     let label = editor_label(row, view, cx);
     let locked = locked_reason(row, view, cx);
     let writable = can_edit(view, cx);
+    if locked.is_none()
+        && let Some(element) = extended::ExtendedEditor::render(row, view, cx)
+    {
+        return element;
+    }
     if row.id == "compression" {
         return select_choice(
             view,

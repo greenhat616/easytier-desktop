@@ -110,6 +110,11 @@ impl MainView {
             .store
             .has_capability(capability::TUN);
         self.editor.load_new(tun_available, window, cx);
+        self.controller.model.update(cx, |m, cx| {
+            m.clear_new_editor();
+            m.new_editor_id = Some(self.editor.new_draft_id.clone());
+            cx.notify();
+        });
         self.controller.select_section(Section::Editor, cx);
         cx.notify();
     }
@@ -136,6 +141,9 @@ impl MainView {
                     .and_then(|desired| desired.spec.as_ref())
                     .is_some()
         };
+        self.controller
+            .model
+            .update(cx, |m, _| m.clear_new_editor());
         self.editor
             .load_existing(instance_id, spec, host_backed, window, cx);
         self.controller.select_section(Section::Editor, cx);
@@ -181,15 +189,44 @@ impl MainView {
             .and_then(|entry| entry.desired.as_ref())
             .and_then(|desired| desired.spec.clone());
         let tun_available = model.store.has_capability(capability::TUN);
-        match self
-            .editor
-            .build_draft(desired, host_spec.as_ref(), tun_available, window, cx)
-        {
+        let available_caps = etd_app::pro::fields::available_config_capabilities(&model.store);
+        match self.editor.build_draft(
+            desired,
+            host_spec.as_ref(),
+            tun_available,
+            &available_caps,
+            window,
+            cx,
+        ) {
             Ok(draft) => {
                 let id = draft.instance_id.clone();
-                self.controller
-                    .send_command(UserCommand::Apply(Box::new(draft)));
-                self.controller.select_instance(Some(id), cx);
+                if !self
+                    .controller
+                    .try_send_command(UserCommand::Apply(Box::new(draft)))
+                {
+                    self.editor.validation_error = Some(t!("CA-ui.apply_send_failed").into());
+                    cx.notify();
+                    return;
+                }
+                if self.editor.editing_instance.is_some() {
+                    self.controller.select_instance(Some(id), cx);
+                } else {
+                    self.controller.model.update(cx, |m, cx| {
+                        m.new_editor_previous = m
+                            .store
+                            .operations
+                            .iter()
+                            .rev()
+                            .find(|op| {
+                                op.instance.as_ref() == Some(&id)
+                                    && op.kind == etd_app::OperationKind::Apply
+                            })
+                            .map(|op| op.request_id.clone());
+                        m.new_editor_pending = true;
+                        m.apply_field_rejections.remove(&id);
+                        cx.notify();
+                    });
+                }
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);
@@ -346,8 +383,13 @@ impl Render for MainView {
             && !self.editor_is_current(window, cx)
         {
             self.editor.clear_secret(window, cx);
+            self.controller
+                .model
+                .update(cx, |m, _| m.clear_new_editor());
         }
         let model = self.controller.model.read(cx);
+        let caps = etd_app::pro::fields::available_config_capabilities(&model.store);
+        self.editor.clear_unavailable_secrets(&caps);
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
             self.core_confirmation = None;

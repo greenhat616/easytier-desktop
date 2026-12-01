@@ -807,6 +807,258 @@ fn icon_asset_source_serves_eye_svg() {
 }
 
 /// Gallery evidence uses the same fake bridge and never starts a host.
+#[gpui_kit::test]
+fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut TestAppContext) {
+    use etd_app::{Failure, Operation, OperationKind, OperationStatus, pro::telemetry::LoadState};
+    use etd_client::CallError;
+    use etd_contract::{
+        ErrorCode, RequestId,
+        v1::{CoreEntry, CoreSupport, ErrorDetail, ListCoresResponse},
+    };
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[
+        capability::INSTANCES,
+        capability::TUN,
+        capability::CONFIG_IPV6_CIDR,
+        capability::CONFIG_SECURE_MODE,
+        capability::CONFIG_CREDENTIAL,
+    ]);
+    store.default_core_version = "fake-profile".into();
+    store.cores = LoadState::Loaded(ListCoresResponse {
+        default_version: store.default_core_version.clone(),
+        cores: vec![CoreEntry {
+            version: store.default_core_version.clone(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: [
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            ..Default::default()
+        }],
+    });
+    h.push_store(store.clone(), cx);
+    h.drain_commands();
+    let material = etd_app::new_instance_id().0;
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        assert!(w.try_find("editor-current-ipv6_cidr").is_none());
+        assert!(w.try_find("editor-current-manual_routes").is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-network-name", cx);
+        w.input("new-mesh", cx);
+        click_scrolled(w, "network-editor-scroll", "secret-mode-1", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-secure-source-2", cx);
+        assert!(w.try_find("credential-replacement").is_none());
+        click_scrolled(w, "network-editor-scroll", "credential-0", cx);
+        click_scrolled(w, "network-editor-scroll", "credential-replacement", cx);
+        w.input(&material, cx);
+        click_scrolled(w, "network-editor-scroll", "editor-ipv6-cidr", cx);
+        w.input("fd00::2/64", cx);
+        w.click("editor-submit-save", cx);
+        assert_eq!(w.find("editor-submit-save").disabled(), Some(true));
+        assert!(w.try_find("credential-replacement").is_none());
+    })
+    .unwrap();
+    let commands = h.drain_commands();
+    let draft = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("Apply");
+    assert_eq!(draft.spec.get().ipv6_cidr.as_deref(), Some("fd00::2/64"));
+    assert_eq!(
+        draft.extended_secrets.credential,
+        Some(SecretInput::Set(Secret::new(material.clone())))
+    );
+    assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
+    assert!(!format!("{draft:?}").contains(&material));
+    store.operations.push(Operation {
+        request_id: RequestId("new-rejected".into()),
+        kind: OperationKind::Apply,
+        instance: Some(draft.instance_id.clone()),
+        status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            features: vec!["ipv6_cidr".into()],
+            ..Default::default()
+        }))),
+    });
+    h.push_store(store.clone(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-rejected-ipv6_cidr").is_some());
+        assert_ne!(w.find("editor-submit-save").disabled(), Some(true));
+        assert!(w.try_find("credential-replacement").is_none());
+    })
+    .unwrap();
+    store.default_core_version = "unknown".into();
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-current-ipv6_cidr").is_some());
+        assert!(w.try_find("credential-replacement").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn all_advertised_1_1_rows_roundtrip_with_write_only_material_and_expiry(cx: &mut TestAppContext) {
+    use etd_app::pro::{
+        fields::{Availability, FIELDS},
+        telemetry::LoadState,
+    };
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, ListCoresResponse, ManagedCredential, ManagedCredentials,
+        NetworkFlags, OwnKeys, ProxyNetwork, ProxyNetworks, SecureMode, StringList,
+        secure_mode::KeySource,
+    };
+    let config_caps = FIELDS
+        .iter()
+        .filter_map(|row| match row.availability {
+            Availability::Core(cap) => Some(cap),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut caps = vec![capability::INSTANCES, capability::TUN];
+    caps.extend(config_caps.iter().copied());
+    let mut store = connected_store(&caps);
+    store.default_core_version = "all-advertised-fake".into();
+    store.cores = LoadState::Loaded(ListCoresResponse {
+        default_version: store.default_core_version.clone(),
+        cores: vec![CoreEntry {
+            version: store.default_core_version.clone(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: config_caps.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        }],
+    });
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut entry = make_entry(
+        "extended",
+        "Extended",
+        InstanceState::Stopped,
+        ManagementAccess::Pending,
+        true,
+    );
+    let spec = entry.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    let material = etd_app::new_instance_id().0;
+    spec.ipv4 = Some(etd_contract::v1::network_spec::Ipv4::Dhcp(true));
+    spec.dhcp_ipv4_cidr = Some("192.0.2.0/24".into());
+    spec.ipv6_cidr = Some("fd00::2/64".into());
+    spec.mapped_listeners = vec!["tcp://192.0.2.2:11010".into()];
+    spec.stun_servers = Some(StringList { values: vec![] });
+    spec.stun_servers_v6 = Some(StringList {
+        values: vec!["stun.example.invalid:3478".into()],
+    });
+    spec.tcp_stun_servers = Some(StringList { values: vec![] });
+    spec.relay_network_whitelist = Some(StringList {
+        values: vec!["mesh".into()],
+    });
+    spec.manual_routes = Some(StringList {
+        values: vec!["192.0.2.0/24".into()],
+    });
+    spec.proxy_networks = Some(ProxyNetworks {
+        values: vec![ProxyNetwork {
+            cidr: "192.0.2.0/24".into(),
+            mapped_cidr: Some("198.51.100.0/24".into()),
+        }],
+    });
+    spec.tcp_whitelist = vec!["80".into()];
+    spec.udp_whitelist = vec!["53".into()];
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: Some(material.clone()),
+            public_key: Some(material.clone()),
+            ..Default::default()
+        })),
+    });
+    spec.managed_credentials = Some(ManagedCredentials {
+        values: vec![ManagedCredential {
+            credential_id: "example".into(),
+            credential_secret: Some(material.clone()),
+            groups: vec!["group".into()],
+            allow_relay: true,
+            allowed_proxy_cidrs: vec!["192.0.2.0/24".into()],
+            expiry_unix: 2_100_000_123,
+            reusable: None,
+            secret_set: true,
+        }],
+    });
+    spec.flags = Some(NetworkFlags {
+        default_protocol: Some("udp".into()),
+        encryption_algorithm: Some("aes-gcm".into()),
+        p2p_only: true,
+        lazy_p2p: true,
+        need_p2p: true,
+        disable_tcp_hole_punching: true,
+        disable_sym_hole_punching: true,
+        disable_upnp: true,
+        disable_relay_data: true,
+        prefer_peer_relay: true,
+        disable_relay_kcp: true,
+        disable_relay_quic: true,
+        enable_relay_foreign_network_kcp: true,
+        enable_relay_foreign_network_quic: true,
+        foreign_relay_bps_limit: Some(0),
+        instance_recv_bps_limit: Some(1),
+        multi_thread_count: Some(4),
+        disable_kcp_input: true,
+        disable_quic_input: true,
+        enable_udp_fec: true,
+        enable_udp_fec_kcp: true,
+        enable_udp_fec_quic: true,
+        ..Default::default()
+    });
+    let clean = etd_app::SecretFreeSpec::new(spec.clone());
+    store.instances.insert(entry.id.clone(), entry);
+    h.push_store(store, cx);
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-select-instance-extended", cx);
+        w.click("btn-edit-extended", cx);
+        for row in FIELDS
+            .iter()
+            .filter(|row| matches!(row.availability, Availability::Core(_)))
+        {
+            assert!(
+                w.try_find(gpui_kit::SharedString::from(format!(
+                    "editor-current-{}",
+                    row.id
+                )))
+                .is_none(),
+                "locked: {}",
+                row.id
+            );
+        }
+        assert!(w.try_find("private_key-replacement").is_none());
+        assert!(w.try_find("public_key-replacement").is_none());
+        assert!(w.try_find("editor-managed-secret-replacement").is_none());
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let commands = h.drain_commands();
+    let draft = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("Apply");
+    assert_eq!(draft.spec.get(), clean.get());
+    assert_eq!(draft.extended_secrets.private_key, Some(SecretInput::Keep));
+    assert_eq!(draft.extended_secrets.public_key, Some(SecretInput::Keep));
+    assert_eq!(
+        draft.extended_secrets.managed.get("example"),
+        Some(&SecretInput::Keep)
+    );
+    assert!(!format!("{draft:?}").contains(&material));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn capture_editor_screenshots() {
     use etd_app::AppBridge;
@@ -851,7 +1103,43 @@ pub(super) fn capture_editor_screenshots() {
                 std::rc::Rc::new(|_| {}),
                 cx,
             );
-            let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+            use etd_app::pro::telemetry::LoadState;
+            use etd_contract::v1::{CoreEntry, CoreSupport, ListCoresResponse};
+            let config_caps = [
+                capability::CONFIG_DHCP_IPV4_CIDR,
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_DEFAULT_PROTOCOL,
+                capability::CONFIG_STUN_SERVERS,
+                capability::CONFIG_PROXY_NETWORK_MAPPING,
+                capability::CONFIG_DISABLE_RELAY_DATA,
+                capability::CONFIG_PREFER_PEER_RELAY,
+                capability::CONFIG_RELAY_NETWORK_WHITELIST,
+                capability::CONFIG_FOREIGN_RELAY_CONTROLS,
+                capability::CONFIG_P2P_POLICY,
+                capability::CONFIG_MULTI_THREAD_COUNT,
+                capability::CONFIG_ENCRYPTION_ALGORITHM,
+                capability::CONFIG_DISABLE_KCP_INPUT,
+                capability::CONFIG_DISABLE_QUIC_INPUT,
+                capability::CONFIG_UDP_FEC,
+                capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
+            ];
+            let mut caps = vec![
+                capability::INSTANCES,
+                capability::TUN,
+                capability::ADMIN_CORES,
+            ];
+            caps.extend(config_caps);
+            let mut store = connected_store(&caps);
+            store.default_core_version = "gallery-profile".into();
+            store.cores = LoadState::Loaded(ListCoresResponse {
+                default_version: store.default_core_version.clone(),
+                cores: vec![CoreEntry {
+                    version: store.default_core_version.clone(),
+                    support: CoreSupport::Profiled as i32,
+                    config_capabilities: config_caps.map(str::to_owned).to_vec(),
+                    ..Default::default()
+                }],
+            });
             let mut entry = make_entry(
                 "demo",
                 "Office mesh",

@@ -56,10 +56,12 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod extended_secrets;
 mod professional;
 mod request;
 mod tasks;
 
+pub use extended_secrets::ExtendedSecretInputs;
 use request::{Body, Intent, Job, Outcome, Request, execute, limited, unavailable};
 use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
@@ -107,8 +109,26 @@ impl SecretFreeSpec {
         })
     }
 
-    /// Used by the spec constructor only, after it has preserved the full
-    /// configuration from the snapshot. The ordinary editor claims no rows.
+    /// Record only contract capabilities represented by the editor. The actor
+    /// rechecks the actual selected core and host before dispatch.
+    pub fn declare_understood_capabilities(&mut self, caps: &[&str]) -> bool {
+        use crate::pro::fields::{Availability, FIELDS};
+        if !caps.iter().all(|cap| {
+            FIELDS
+                .iter()
+                .any(|row| matches!(row.availability, Availability::Core(name) if name == *cap))
+        }) {
+            return false;
+        }
+        self.1 = caps.iter().map(|cap| (*cap).to_owned()).collect();
+        self.1.sort_unstable();
+        self.1.dedup();
+        true
+    }
+
+    /// Used by simple-mode construction after preserving the full
+    /// configuration from the snapshot. The professional editor declares
+    /// the capabilities it actually understands explicitly.
     pub(crate) fn from_preserved_spec(spec: NetworkSpec) -> Self {
         let understood = etd_contract::configured_capabilities(&spec)
             .into_iter()
@@ -147,6 +167,8 @@ pub struct ApplyDraft {
     pub spec: SecretFreeSpec,
     /// The user's choice; asked on every create and edit.
     pub secret: SecretInput,
+    /// Separate write-only contract 1.1 inputs. Never persisted.
+    pub extended_secrets: ExtendedSecretInputs,
     /// `Unspecified` keeps the current desired state.
     pub desired: Desired,
 }
@@ -158,6 +180,7 @@ impl ApplyDraft {
             instance_id: new_instance_id(),
             spec: SecretFreeSpec::new(spec),
             secret,
+            extended_secrets: ExtendedSecretInputs::default(),
             desired: Desired::Unspecified,
         }
     }
@@ -1035,6 +1058,7 @@ impl Actor {
                     instance_id: join.instance,
                     spec: SecretFreeSpec::new(spec),
                     secret,
+                    extended_secrets: ExtendedSecretInputs::default(),
                     desired: Desired::Running,
                 }
             }
@@ -1378,7 +1402,29 @@ impl Actor {
                     .instance(&draft.instance_id)
                     .and_then(|entry| entry.desired.as_ref())
                     .and_then(|desired| desired.spec.as_ref());
-                if !draft.spec.clears_match_host(current) {
+                let available = crate::pro::fields::available_config_capabilities(&self.store);
+                let supported = |cap: &str| {
+                    available.contains(&cap)
+                        && draft.spec.1.iter().any(|understood| understood == cap)
+                };
+                let config_matches = draft.spec.1.iter().all(|cap| supported(cap))
+                    && etd_contract::configured_capabilities(draft.spec.get())
+                        .into_iter()
+                        .all(supported)
+                    && current.is_none_or(|current| {
+                        etd_contract::configured_capabilities(current)
+                            .into_iter()
+                            .all(supported)
+                    });
+                if !draft.spec.clears_match_host(current)
+                    || !config_matches
+                    || !draft.extended_secrets.valid_for(
+                        draft.spec.get(),
+                        &draft.spec.1,
+                        current,
+                        &draft.secret,
+                    )
+                {
                     self.fail_job_with(
                         job,
                         CallError::Conflict {

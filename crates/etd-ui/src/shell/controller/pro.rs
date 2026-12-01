@@ -14,7 +14,7 @@ use gpui_kit::App;
 pub(super) struct ProWatches {
     /// A narrow window can show the navigation list without the selected page.
     content_hidden: bool,
-    admin: Option<(Section, u64, String)>,
+    admin: Option<(Section, u64, String, String)>,
     network: Option<NetworkWatch>,
     logs: Option<LogTarget>,
 }
@@ -55,13 +55,13 @@ impl UiController {
             && !window.is_exiting()
     }
 
-    fn admin_read_intent(&self, cx: &App) -> Option<(Section, u64, String)> {
+    fn admin_read_intent(&self, cx: &App) -> Option<(Section, u64, String, String)> {
         let m = self.model.read(cx);
         let section = m.active_section;
         if !matches!(
             section,
-            Section::Cores | Section::Access | Section::Settings
-        ) || (section == Section::Settings
+            Section::Cores | Section::Access | Section::Settings | Section::Editor
+        ) || (matches!(section, Section::Settings | Section::Editor)
             && !m
                 .store
                 .has_capability(etd_contract::capability::ADMIN_CORES))
@@ -77,12 +77,19 @@ impl UiController {
             section,
             m.store.connection_generation?,
             m.store.negotiated.as_ref()?.stream_id.clone(),
+            if section == Section::Editor {
+                m.store.default_core_version.clone()
+            } else {
+                String::new()
+            },
         ))
     }
 
     fn send_admin_read(&self, section: Section) -> bool {
         match section {
-            Section::Settings | Section::Cores => self.try_send_command(UserCommand::LoadCores),
+            Section::Settings | Section::Cores | Section::Editor => {
+                self.try_send_command(UserCommand::LoadCores)
+            }
             Section::Access => self.try_send_command(UserCommand::LoadAllowList),
             _ => false,
         }
@@ -174,6 +181,9 @@ impl UiController {
             if section != Section::Settings {
                 m.confirm_service_uninstall = false;
             }
+            if section != Section::Editor {
+                m.clear_new_editor();
+            }
             m.active_section = section;
             m.simple_settings = section == Section::Settings;
             cx.notify();
@@ -197,6 +207,7 @@ impl UiController {
             m.detail_tab = DetailTab::Overview;
             m.selected_instance = instance;
             m.confirm_service_uninstall = false;
+            m.clear_new_editor();
             m.active_section = Section::Instances;
             m.simple_settings = false;
             cx.notify();

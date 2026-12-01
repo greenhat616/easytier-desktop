@@ -77,11 +77,11 @@ def macos():
 
 
 @contextmanager
-def windows():
+def windows(*, product_marked=True):
     import winreg
     with ExitStack() as stack:
         tag = str(uuid.uuid4())
-        name = "easytier-desk-g2-" + tag[:8]
+        name = ("easytier-desk-g2-" if product_marked else "g2-foreign-") + tag[:8]
         # A disabled, never-started service with a known system image.
         command("sc.exe", "create", name, "start=", "disabled", "binPath=",
                 str(Path(os.environ["SystemRoot"]) / "System32" / "where.exe"))
@@ -109,7 +109,7 @@ def windows():
         def ps(script):
             return output("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                           "$ErrorActionPreference='Stop'; " + script).strip()
-        nic = "etd-" + tag[:8]
+        nic = ("etd-" if product_marked else "g2-foreign-") + tag[:8]
         import ipaddress
         local = ipaddress.IPv4Address(ps(
             "Start-Service iphlpsvc; "
@@ -131,8 +131,9 @@ def windows():
         route = f"-InterfaceIndex {index} -DestinationPrefix '{prefix}' -NextHop 0.0.0.0 -PolicyStore ActiveStore"
         ps(f"New-NetRoute {route} | Out-Null")
         stack.callback(ps, f"Remove-NetRoute {route} -Confirm:$false")
-        ps(f"New-NetFirewallRule -Name '{name}' -DisplayName 'EasyTier {name}' "
-           "-Group EasyTier -Direction Inbound -Action Block -Enabled False | Out-Null")
+        group = "EasyTier" if product_marked else "G2 unrelated fixture"
+        ps(f"New-NetFirewallRule -Name '{name}' -DisplayName '{group} {name}' "
+           f"-Group '{group}' -Direction Inbound -Action Block -Enabled False | Out-Null")
         stack.callback(ps, f"Remove-NetFirewallRule -Name '{name}'")
         rule = ps("Add-DnsClientNrptRule -Namespace '.g2-foreign.invalid' "
                   "-NameServers '192.0.2.53' -PassThru | Select-Object -ExpandProperty Name")

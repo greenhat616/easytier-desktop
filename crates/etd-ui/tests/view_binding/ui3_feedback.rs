@@ -131,6 +131,11 @@ fn retry_buttons_require_current_permission_for_the_original_command(cx: &mut Te
         capability::RECLAIM,
         capability::RECLAIM_CANDIDATES,
     ]);
+    store.connection_generation = Some(1);
+    store.cursor = Some(etd_contract::EventCursor {
+        stream_id: store.negotiated.as_ref().unwrap().stream_id.clone(),
+        ..Default::default()
+    });
     let cut = make_entry(
         "cut",
         "Stopped network",

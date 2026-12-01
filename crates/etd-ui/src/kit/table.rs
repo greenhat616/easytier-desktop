@@ -13,6 +13,20 @@ use gpui_kit::{
 };
 use std::time::Instant;
 
+pub(crate) fn table_header(
+    id: impl Into<gpui_kit::ElementId>,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .role(Role::Row)
+        .text_color(theme::text_secondary(cx))
+        .border_b_1()
+        .border_color(theme::card_stroke(cx))
+        .flex()
+        .flex_row()
+}
+
 const CELL_PADDING: Pixels = px(8.);
 const SORT_GLYPH: Pixels = px(12.);
 const SORT_GAP: Pixels = px(4.);
@@ -399,14 +413,7 @@ impl RenderOnce for LiveTable {
 impl Render for DataTable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.id;
-        let mut header = div()
-            .id((gpui_kit::ElementId::from(id), "header"))
-            .role(Role::Row)
-            .text_color(theme::text_secondary(cx))
-            .border_b_1()
-            .border_color(theme::card_stroke(cx))
-            .flex()
-            .flex_row();
+        let mut header = table_header((gpui_kit::ElementId::from(id), "header"), cx);
         // Size the header and virtualized body from one set of widths. The
         // sorted header reserves the glyph even before the first click.
         let widths = self

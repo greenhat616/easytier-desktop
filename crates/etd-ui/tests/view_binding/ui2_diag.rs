@@ -226,6 +226,8 @@ fn diagnosis_cleanup_link_opens_existing_report_and_returns_to_same_result(
         );
         w.click("diagnose-cleanup", cx);
         assert!(w.find("reclaim-report-view").visible());
+        assert!(w.try_find("candidate-network-pending").is_none());
+        w.click("btn-reclaim-refresh", cx);
         w.click("diagnose-back", cx);
         assert!(w.find("diagnose-page").visible());
         assert!(
@@ -238,7 +240,7 @@ fn diagnosis_cleanup_link_opens_existing_report_and_returns_to_same_result(
         assert!(w.find("simple-lobby").visible());
     })
     .unwrap();
-    assert!(h.drain_commands().is_empty());
+    assert_eq!(h.drain_commands(), [etd_app::UserCommand::Refresh]);
 }
 
 #[gpui_kit::test]

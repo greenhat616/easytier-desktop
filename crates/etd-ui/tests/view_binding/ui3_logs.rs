@@ -101,14 +101,14 @@ fn filter_copy_and_target_switch_use_only_the_visible_snapshot(cx: &mut TestAppC
     let (window, page) = open(cx, store, network("a"));
     cx.update_window(window, |_, w, cx| {
         let text = copy(w, cx);
-        assert!(text.contains("Generation 5") && text.contains("Generation 6"));
+        assert!(text.contains("Run 5") && text.contains("Run 6"));
         assert!(text.contains("stdout  route ready") && text.contains("stderr  retry transport"));
         assert!(!text.contains("INFO") && !text.contains("ERROR"));
         w.click("logs-source", cx);
         w.click("logs-source-item-3", cx);
         let text = copy(w, cx);
         assert!(text.contains("retry transport"));
-        assert!(!text.contains("route ready") && !text.contains("Generation 5"));
+        assert!(!text.contains("route ready") && !text.contains("Run 5"));
         page.update(cx, |p, cx| {
             p.target = LogTarget::Host;
             cx.notify();
@@ -125,7 +125,7 @@ fn filter_copy_and_target_switch_use_only_the_visible_snapshot(cx: &mut TestAppC
         });
         let text = copy(w, cx);
         assert!(text.contains("host ready"));
-        assert!(!text.contains("Generation") && !text.contains("transport"));
+        assert!(!text.contains("Run ") && !text.contains("transport"));
     })
     .unwrap();
 }
@@ -217,13 +217,9 @@ fn network_events_show_its_notices_and_every_exit_and_host_events_include_all(
         w.render_frame(cx);
         w.click("logs-events", cx);
         w.render_frame(cx);
-        for (i, expected) in [
-            "Generation 5 exited",
-            "listener busy",
-            "Generation 4 exited",
-        ]
-        .iter()
-        .enumerate()
+        for (i, expected) in ["Run 5 exited", "listener busy", "Run 4 exited"]
+            .iter()
+            .enumerate()
         {
             let row = w.find(("session-event", i));
             let label = row.label().unwrap();
@@ -248,7 +244,7 @@ fn network_events_show_its_notices_and_every_exit_and_host_events_include_all(
             w.find(("session-event", 3usize))
                 .label()
                 .unwrap()
-                .contains("Generation 4 exited")
+                .contains("Run 4 exited")
         );
     })
     .unwrap();
@@ -295,7 +291,7 @@ fn diagnostic_host_shows_stream_error_with_retained_tail_and_clears_on_disconnec
         assert!(w.try_find("logs-error").is_none());
         assert_eq!(
             w.find("logs-empty").label(),
-            Some("Logs are available when the host is connected.")
+            Some("Logs are available when the background service is connected.")
         );
     })
     .unwrap();

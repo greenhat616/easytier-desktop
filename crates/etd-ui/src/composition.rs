@@ -435,8 +435,8 @@ impl ServiceInstaller for PlatformServiceInstaller {
         };
         result.map_err(|error| {
             Diagnostic::new(
-                t!("UI2-settings.uninstall_failed"),
-                error.details.unwrap_or(error.summary),
+                t!("UI2-settings.uninstall_failed", reason = error.summary),
+                error.details.unwrap_or_default(),
             )
         })?;
         // Windows may hand the final image deletion to a protected helper;

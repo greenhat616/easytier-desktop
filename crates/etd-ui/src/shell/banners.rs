@@ -157,13 +157,19 @@ fn title_status(
 }
 
 #[inline(never)]
-pub fn render_header(view: &MainView, compact: bool, cx: &mut Context<MainView>) -> AnyElement {
+pub fn render_header(
+    view: &MainView,
+    width: gpui_kit::Pixels,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    // Reserve room beside the navigation pane for the longest connection labels.
+    let compact = width < gpui_kit::px(1440.);
     let warn = cx.theme().warning;
     let title_bar = crate::theme::chrome_fill(cx, cx.theme().title_bar);
     let model = view.controller.model.read(cx);
     let tray_available = model.tray_available;
     let session_available = model.session_form_available();
-    let tray_note = (!tray_available).then(|| {
+    let mut tray_note = (!tray_available).then(|| {
         let note = t!("host.no_system_tray");
         div()
             .id("header-no-tray-badge")
@@ -250,29 +256,28 @@ pub fn render_header(view: &MainView, compact: bool, cx: &mut Context<MainView>)
         .child(user_btn)
         .child(refresh_btn)
         .child(exit_btn);
-    let (left, right) = if compact {
+    let right = if compact {
+        let flyout_note = if width < gpui_kit::px(1000.) {
+            tray_note.take()
+        } else {
+            None
+        };
         let extras = div()
             .flex()
             .flex_col()
             .gap_2()
-            .children(tray_note)
+            .children(flyout_note)
             .child(commands);
-        (
-            div(),
-            title_status(view, Some(extras.into_any_element()), cx),
-        )
+        title_status(view, Some(extras.into_any_element()), cx)
     } else {
-        (
-            div().children(tray_note),
-            div()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(commands)
-                .child(title_status(view, None, cx))
-                .into_any_element(),
-        )
+        div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .items_center()
+            .child(commands)
+            .child(title_status(view, None, cx))
+            .into_any_element()
     };
 
     div()
@@ -287,7 +292,7 @@ pub fn render_header(view: &MainView, compact: bool, cx: &mut Context<MainView>)
         .px_4()
         .py_2()
         .bg(title_bar)
-        .child(left)
+        .child(div().children(tray_note))
         .child(right)
         .into_any_element()
 }
@@ -1090,6 +1095,15 @@ fn render_operation_row(
             reason = diagnostic.summary
         )
     };
+    let label = if can_retry
+        && matches!(
+            op.kind,
+            OperationKind::SetAllowList | OperationKind::PurgeAllData
+        ) {
+        t!("UI3-admin.review_again", outcome = label)
+    } else {
+        label
+    };
     let mut btns = Vec::new();
     if can_retry {
         btns.push(action_button(
@@ -1154,7 +1168,7 @@ fn retry_allowed(model: &UiModel, vm: &ProVm, op: &Operation) -> bool {
         OperationKind::RetryReclaim => model.store.has_capability(capability::RECLAIM),
         OperationKind::ResolveCandidates => model.can_resolve_candidates(),
         OperationKind::SelectCore => vm.can_select_core,
-        // These operations require an expected-session guard on the RPC transport.
+        // Reopening the review captures fresh authority and asks the user to confirm again.
         OperationKind::SetAllowList | OperationKind::PurgeAllData => false,
         OperationKind::Apply
         | OperationKind::Start

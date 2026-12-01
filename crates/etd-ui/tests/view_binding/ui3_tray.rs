@@ -20,7 +20,7 @@ async fn trayless_fallback_keeps_window_and_exit_gate_runs_before_quit(cx: &mut 
     let harness = TestHarness::new(cx, Box::new(FakeTray::unavailable()), installer, false);
     cx.update_window(harness.window, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("header-no-tray-badge").is_some());
+        assert!(window.find("header-no-tray-badge").visible());
     })
     .unwrap();
 

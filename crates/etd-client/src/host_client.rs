@@ -25,6 +25,9 @@ pub enum CallError {
     /// The host's Welcome did not list the capability this call needs.
     #[error("host does not offer capability {0}")]
     Unsupported(String),
+    /// The confirmed connection has changed; the guarded mutation was not sent.
+    #[error("the connection changed; review the current state and confirm again")]
+    SessionChanged,
     /// No connection (yet); the client keeps reconnecting in the background.
     #[error("host unavailable: {0}")]
     Unavailable(String),
@@ -61,6 +64,16 @@ pub enum ConnectionState {
     Closed,
 }
 
+/// Administrative mutations that require a fresh user confirmation on one
+/// observed connection. This is a client-side envelope, not a wire message.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum ConfirmedMutation {
+    PurgeAllData(PurgeAllDataRequest),
+    SetAllowList(SetAllowListRequest),
+    SelectCore(SelectCoreRequest),
+    ResolveCandidates(ResolveCandidatesRequest),
+}
 /// The UI's whole world. Mutations take the contract request messages; the
 /// caller fills `MutationHeader` (a fresh [`new_request_id`] per logical
 /// request, reused verbatim on retry).
@@ -96,6 +109,34 @@ pub trait HostClient: Send + Sync {
     async fn cores(&self) -> Result<ListCoresResponse, CallError>;
     async fn select_core(&self, req: SelectCoreRequest) -> Result<Receipt, CallError>;
     async fn purge_all_data(&self, req: PurgeAllDataRequest) -> Result<Receipt, CallError>;
+    /// Send a confirmed mutation on the connection publication the caller
+    /// observed. The caller must pass the receiver captured with its state,
+    /// without advancing its seen version after a reconnect.
+    ///
+    /// The compatibility default rejects a mismatched or changed watch and
+    /// delegates to the legacy RPC. It cannot pin a transport: an implementation
+    /// that chooses a session inside its legacy RPC may still race reconnect.
+    /// Implementations that own a transport must override this method and pin
+    /// that exact session before sending. A definite mismatch is SessionChanged,
+    /// not an ambiguous transport failure and not permission to retry.
+    async fn confirmed_mutation(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ConfirmedMutation,
+    ) -> Result<Receipt, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        match request {
+            ConfirmedMutation::PurgeAllData(req) => self.purge_all_data(req).await,
+            ConfirmedMutation::SetAllowList(req) => self.set_allow_list(req).await,
+            ConfirmedMutation::SelectCore(req) => self.select_core(req).await,
+            ConfirmedMutation::ResolveCandidates(req) => self.resolve_candidates(req).await,
+        }
+    }
 }
 
 /// A fresh client-side request id (UUID v4).

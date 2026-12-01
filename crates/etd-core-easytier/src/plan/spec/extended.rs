@@ -183,13 +183,13 @@ impl ExtraSettings {
             .ipv6_cidr
             .as_ref()
             .map(|value| {
-                let (address, len) = parse_ipv6(value)
-                    .ok_or_else(|| invalid("ipv6_cidr", "invalid IPv6 address/prefix"))?;
-                if address.is_unspecified()
-                    || address.is_multicast()
-                    || spec.no_tun
-                    || flags.disable_ipv6
-                {
+                let (address, len) = parse_ipv6(value).ok_or_else(|| {
+                    invalid(
+                        "ipv6_cidr",
+                        "requires global unicast or ULA with prefix 16 through 128",
+                    )
+                })?;
+                if spec.no_tun || flags.disable_ipv6 {
                     return Err(invalid(
                         "ipv6_cidr",
                         "requires a unicast address, TUN and IPv6 enabled",
@@ -360,7 +360,41 @@ fn parse_ipv6(value: &str) -> Option<(Ipv6Addr, u8)> {
     let (addr, prefix) = value.split_once('/')?;
     let addr: Ipv6Addr = addr.parse().ok()?;
     let len: u8 = prefix.parse().ok()?;
-    (len <= 128).then_some((addr, len))
+    let first = addr.segments()[0];
+    let global_unicast = first & 0xe000 == 0x2000;
+    let unique_local = first & 0xfe00 == 0xfc00;
+    ((16..=128).contains(&len) && (global_unicast || unique_local)).then_some((addr, len))
+}
+
+#[cfg(test)]
+mod ipv6_tests {
+    use super::parse_ipv6;
+
+    #[test]
+    fn static_ipv6_allows_global_unicast_and_ula_with_bounded_prefix() {
+        for value in [
+            "2001:db8::41/64",
+            "2001:db8::41/16",
+            "fd00::1/128",
+            "fc00::1/64",
+        ] {
+            assert!(parse_ipv6(value).is_some(), "{value}");
+        }
+        for value in [
+            "2001:db8::1/0",
+            "2001:db8::1/15",
+            "2001:db8::1/129",
+            "::/64",
+            "::1/128",
+            "fe80::1/64",
+            "ff02::1/64",
+            "::ffff:192.0.2.1/128",
+            "192.0.2.1/32",
+            "bad/64",
+        ] {
+            assert!(parse_ipv6(value).is_none(), "{value}");
+        }
+    }
 }
 
 fn overlaps(a: Ipv4Net, b: Ipv4Net) -> bool {

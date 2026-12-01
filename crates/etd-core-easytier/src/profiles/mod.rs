@@ -82,46 +82,59 @@ pub fn by_id(id: &str) -> Option<&'static Profile> {
     ALL.iter().find(|profile| profile.id == id)
 }
 
-/// The released and source-built 2.7.1 profiles share their configuration
-/// schema. Keep configuration rows with unproven platform/router effects
-/// absent until their runner tests demonstrate owned-object cleanup.
-/// Caller must first match an exact profile; lifecycle-only cores get none.
+// Rows verified independently of host privilege for both exact profiles.
+const VERIFIED_ROWS: &[&str] = &[
+    capability::CONFIG_DHCP_IPV4_CIDR,
+    capability::CONFIG_DEFAULT_PROTOCOL,
+    capability::CONFIG_STUN_SERVERS,
+    capability::CONFIG_P2P_POLICY,
+    capability::CONFIG_DISABLE_RELAY_DATA,
+    capability::CONFIG_PREFER_PEER_RELAY,
+    capability::CONFIG_RELAY_NETWORK_WHITELIST,
+    capability::CONFIG_FOREIGN_RELAY_CONTROLS,
+    capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
+    capability::CONFIG_MULTI_THREAD_COUNT,
+    capability::CONFIG_ENCRYPTION_ALGORITHM,
+    capability::CONFIG_DISABLE_KCP_INPUT,
+    capability::CONFIG_DISABLE_QUIC_INPUT,
+    capability::CONFIG_UDP_FEC,
+    capability::CONFIG_PROXY_NETWORK_MAPPING,
+];
+
+// Native runner proof covers this row for the exact bundled System release
+// only. Other effect-sensitive or secret-bearing rows remain locked.
+const RELEASE_SYSTEM_EXTRA: &[&str] = &[capability::CONFIG_IPV6_CIDR];
+static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        VERIFIED_ROWS
+            .iter()
+            .chain(RELEASE_SYSTEM_EXTRA)
+            .copied()
+            .collect()
+    });
+
+/// Known profile capabilities independent of privilege.
 pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
-    if !profile.is_some_and(|profile| {
+    if profile.is_some_and(|profile| {
         *profile == EASYTIER_2_7_1_C97F36B || *profile == EASYTIER_2_7_1_0D9C52B
     }) {
-        return &[];
+        VERIFIED_ROWS
+    } else {
+        &[]
     }
-    &[
-        capability::CONFIG_DHCP_IPV4_CIDR,
-        capability::CONFIG_DEFAULT_PROTOCOL,
-        capability::CONFIG_STUN_SERVERS,
-        capability::CONFIG_P2P_POLICY,
-        capability::CONFIG_DISABLE_RELAY_DATA,
-        capability::CONFIG_PREFER_PEER_RELAY,
-        capability::CONFIG_RELAY_NETWORK_WHITELIST,
-        capability::CONFIG_FOREIGN_RELAY_CONTROLS,
-        capability::CONFIG_INSTANCE_RECV_BPS_LIMIT,
-        capability::CONFIG_MULTI_THREAD_COUNT,
-        capability::CONFIG_ENCRYPTION_ALGORITHM,
-        capability::CONFIG_DISABLE_KCP_INPUT,
-        capability::CONFIG_DISABLE_QUIC_INPUT,
-        capability::CONFIG_UDP_FEC,
-        capability::CONFIG_PROXY_NETWORK_MAPPING,
-        // Secure mode, credential join and managed credentials remain
-        // locked until runner proof covers the entire publication path.
-        // IPv6, manual routes, mapped listeners, UPnP, hole-punching
-        // controls and port whitelists are also proof-gated.
-    ]
 }
 
-/// Privilege-aware entry for the driver. Today's verified rows are all
-/// kernel-local; neither privilege gets any of the proof-gated rows.
+/// The trusted System release has additional native runner evidence.
+/// Both advertisement and launch classification use this same table.
 pub(crate) fn config_capabilities_for_privilege(
     profile: Option<&Profile>,
-    _privilege: Privilege,
+    privilege: Privilege,
 ) -> &'static [&'static str] {
-    config_capabilities(profile)
+    if profile == Some(&EASYTIER_2_7_1_0D9C52B) && privilege == Privilege::System {
+        RELEASE_SYSTEM_ROWS.as_slice()
+    } else {
+        config_capabilities(profile)
+    }
 }
 
 #[cfg(test)]
@@ -174,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn driver_advertises_current_profile_rows_for_both_privileges() {
+    fn driver_advertises_ipv6_only_for_system_release() {
         use etd_core_api::CoreDriver;
         for descriptor in [
             core("2.7.1", "c97f36b"),
@@ -182,12 +195,25 @@ mod tests {
             core("2.7.1", "0123456"),
         ] {
             for privilege in [Privilege::System, Privilege::User] {
-                assert_eq!(
-                    crate::EasyTierDriver
-                        .config_capabilities(&descriptor, privilege)
-                        .as_slice(),
-                    config_capabilities(find(&descriptor))
-                );
+                let profile = find(&descriptor);
+                let rows = crate::EasyTierDriver.config_capabilities(&descriptor, privilege);
+                let mut expected = config_capabilities(profile).to_vec();
+                if profile == Some(&EASYTIER_2_7_1_0D9C52B) && privilege == Privilege::System {
+                    expected.push(capability::CONFIG_IPV6_CIDR);
+                }
+                assert_eq!(rows, expected);
+                for locked in [
+                    capability::CONFIG_SECURE_MODE,
+                    capability::CONFIG_CREDENTIAL,
+                    capability::CONFIG_MANAGED_CREDENTIALS,
+                    capability::CONFIG_MANUAL_ROUTES,
+                    capability::CONFIG_MAPPED_LISTENERS,
+                    capability::CONFIG_DISABLE_UPNP,
+                    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+                    capability::CONFIG_PORT_WHITELIST,
+                ] {
+                    assert!(!rows.contains(&locked));
+                }
             }
         }
     }

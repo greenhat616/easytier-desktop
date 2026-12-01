@@ -139,3 +139,16 @@ fn msi_installs_upgrades_rolls_back_and_uninstalls() {
 fn deb_installs_upgrades_rolls_back_and_purges() {
     run_script("deb.py", "deb_lifecycle");
 }
+
+#[test]
+#[ignore = "requires native IPv6 and installed service recovery on a disposable hosted runner"]
+fn batch_a_static_ipv6() {
+    run_script("batch_a.py", "service");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires native IPv6 and elevated session recovery on a disposable hosted runner"]
+fn batch_a_session_static_ipv6() {
+    run_script("batch_a.py", "session");
+}

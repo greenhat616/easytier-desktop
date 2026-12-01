@@ -151,7 +151,10 @@ fn render_page(
         SETTINGS_NAME => settings_identity::render_for(view, SettingsPage::Name, cx),
         SETTINGS_SERVERS => settings_identity::render_for(view, SettingsPage::Servers, cx),
         SETTINGS_SERVICE => settings_service::render(view, cx),
-        SETTINGS_CLEANUP | DIAGNOSE_CLEANUP => crate::pages::reclaim::render_reclaim_view(view, cx),
+        SETTINGS_CLEANUP | DIAGNOSE_CLEANUP => crate::pages::reclaim::render_compact(
+            view,
+            (page == DIAGNOSE_CLEANUP).then(|| cx.weak_entity()),
+        ),
         DIAGNOSE => diagnose::render(view, cx),
         PICK => picker(view, cx),
         _ => lobby::render(view, window, cx),

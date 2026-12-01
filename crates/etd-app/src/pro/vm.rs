@@ -54,12 +54,8 @@ pub fn read_only_reason(store: &StateStore) -> Option<ReadOnlyReason> {
 /// Captures the shown host run, observed connection and revision. Keep it
 /// across the confirmation dialog for revalidation before dispatch.
 ///
-/// This is not an atomic transport-session binding: `HostClient` selects
-/// its live session independently after the guard is checked. A reconnect
-/// in that interval can invalidate the confirmation. Do not enable purge
-/// or allow-list writes in the UI until the client accepts and enforces an
-/// expected-session guard on the administrative RPC itself (topic#73,
-/// msg#2819).
+/// The bridge pairs the guard with its observed connection publication;
+/// the transport-owning client pins the corresponding session before sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminGuard {
     generation: u64,
@@ -94,10 +90,13 @@ impl AdminGuard {
 
     pub(crate) fn failure(&self, store: &StateStore, capability: &str) -> Option<CallError> {
         let Some(negotiated) = store.negotiated.as_ref() else {
-            return Some(CallError::Unavailable(
-                "the host is not connected; confirm again after connecting".into(),
-            ));
+            return Some(CallError::SessionChanged);
         };
+        if store.connection_generation != Some(self.generation)
+            || negotiated.stream_id != self.stream_id
+        {
+            return Some(CallError::SessionChanged);
+        }
         if negotiated.role != Role::Admin {
             return Some(CallError::PermissionDenied {
                 required: Role::Admin,
@@ -105,11 +104,6 @@ impl AdminGuard {
         }
         if !store.has_capability(capability) {
             return Some(CallError::Unsupported(capability.into()));
-        }
-        if store.connection_generation != Some(self.generation)
-            || negotiated.stream_id != self.stream_id
-        {
-            return Some(CallError::Unavailable("the host connection or its state changed; review the current state and confirm again".into()));
         }
         if store.revision != self.revision {
             return Some(CallError::Conflict {

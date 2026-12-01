@@ -45,6 +45,7 @@ jobs:
           cargo test --locked -p etd-ui --test view_binding simple_gallery::capture_simple_screenshots -- --exact --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding ui3_logs::gallery::capture_log_pages -- --exact --ignored --nocapture
           cargo test --locked -p etd-ui --test view_binding ui3_admin_gallery::capture_admin_pages -- --exact --ignored --nocapture
+          cargo test --locked -p etd-ui --test view_binding ui3_reclaim::gallery::capture_cleanup_pages -- --exact --ignored --nocapture
           for locale in en zh-CN; do
             for theme in light dark; do
               for page in overview nodes routes traffic nodes-window nodes-addresses; do
@@ -52,6 +53,9 @@ jobs:
               done
               for page in kernels core-confirm access settings settings-startup settings-service; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-admin-$page-$locale-$theme.png"
+              done
+              for page in simple pro; do
+                test -s "$GALLERY_SCREENSHOT_DIR/cleanup-$page-$locale-$theme.png"
               done
               for page in network host events; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-logs-$page-$locale-$theme.png"

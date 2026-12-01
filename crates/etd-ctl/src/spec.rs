@@ -239,6 +239,7 @@ pub fn parse_with_capabilities(text: &str) -> Parsed<ParsedSpec> {
         acl: None,
         vpn_portal: None,
         dns: None,
+        console_log_level: None,
         managed_credentials: object
             .list("managed_credentials", managed_credential)?
             .map(|values| ManagedCredentials { values }),

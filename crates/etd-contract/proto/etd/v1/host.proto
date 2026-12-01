@@ -132,6 +132,18 @@ service HostService {
   rpc QueryEndpoints(EndpointQueryRequest) returns (QueryResponse) {
     option (required_role) = ROLE_CONTROL;
   }
+
+  rpc ValidateApply(ValidateApplyRequest) returns (ValidateApplyResponse) {
+    option (required_role) = ROLE_CONTROL;
+  }
+  // Uses the same mutation receipt as Apply.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  rpc ApplyRuntime(ApplyRuntimeRequest) returns (ApplyResponse) {
+    option (required_role) = ROLE_CONTROL;
+  }
+  rpc ChangeStatus(ChangeStatusRequest) returns (ChangeStatusResponse) {
+    option (required_role) = ROLE_VIEWER;
+  }
 }
 
 // ---------------------------------------------------------------- handshake
@@ -397,6 +409,8 @@ message NetworkSpec {
   AclPolicy acl = 39;
   PortalSpec vpn_portal = 40;
   DnsSpec dns = 41;
+
+  optional KernelLogLevel console_log_level = 42;
 }
 
 message DesiredInstance {
@@ -485,6 +499,8 @@ message InstanceStatus {
   int64 state_since_unix_ms = 12;
   // Residues and candidates keeping the current epoch open.
   uint32 open_residues = 13;
+
+  optional KernelLogLevel effective_console_log_level = 14;
 }
 
 message InstanceView {
@@ -1006,6 +1022,8 @@ enum ErrorCode {
   ERROR_CODE_UNKNOWN_CANDIDATE = 17;
 
   ERROR_CODE_PORTAL_CONFIG_CONSUMED = 18;
+
+  ERROR_CODE_UNKNOWN_CHANGE_TICKET = 19;
 }
 
 // Carried in the gRPC status details of every rejected call.
@@ -1245,4 +1263,57 @@ message PortalStatus {
 }
 message PortalStatusList {
   repeated PortalStatus devices = 1;
+}
+
+// Validation, runtime changes and realization status.
+
+enum ChangeMode {
+  CHANGE_MODE_UNSPECIFIED = 0;
+  CHANGE_MODE_NO_CHANGE = 1;
+  CHANGE_MODE_LIVE = 2;
+  CHANGE_MODE_RESTART = 3;
+  CHANGE_MODE_STOPPED = 4;
+  CHANGE_MODE_DEFERRED_NEXT_EPOCH = 5;
+}
+message ValidateApplyRequest {
+  string instance_id = 1;
+  NetworkSpec spec = 2;
+  repeated string understood_config_capabilities = 3;
+  uint64 expected_revision = 4;
+}
+message ValidateApplyResponse {
+  uint64 revision = 1;
+  uint64 epoch = 2;
+  ChangeMode mode = 3;
+  repeated string changed_paths = 4;
+}
+message ApplyRuntimeRequest {
+  ApplyRequest proposed = 1;
+  uint64 expected_epoch = 2;
+}
+enum Realization {
+  REALIZATION_UNSPECIFIED = 0;
+  REALIZATION_PENDING = 1;
+  REALIZATION_VERIFIED = 2;
+  REALIZATION_NEEDS_RECONCILE = 3;
+  REALIZATION_SUPERSEDED = 4;
+}
+message ChangeStatusRequest {
+  string ticket = 1;
+}
+message ChangeStatusResponse {
+  Realization state = 1;
+  string instance_id = 2;
+  uint64 epoch = 3;
+  uint64 revision = 4;
+  ErrorCode error = 5;
+}
+enum KernelLogLevel {
+  KERNEL_LOG_LEVEL_UNSPECIFIED = 0;
+  KERNEL_LOG_LEVEL_OFF = 1;
+  KERNEL_LOG_LEVEL_ERROR = 2;
+  KERNEL_LOG_LEVEL_WARN = 3;
+  KERNEL_LOG_LEVEL_INFO = 4;
+  KERNEL_LOG_LEVEL_DEBUG = 5;
+  KERNEL_LOG_LEVEL_TRACE = 6;
 }

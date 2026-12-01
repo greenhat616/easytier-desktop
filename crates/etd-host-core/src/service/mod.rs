@@ -1487,6 +1487,39 @@ impl HostService for ContractService {
             "Capability unavailable",
         ))
     }
+
+    async fn validate_apply(
+        &self,
+        request: Request<ValidateApplyRequest>,
+    ) -> Result<Response<ValidateApplyResponse>, Status> {
+        self.guard(&request, "ValidateApply")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn apply_runtime(
+        &self,
+        request: Request<ApplyRuntimeRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "ApplyRuntime")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn change_status(
+        &self,
+        request: Request<ChangeStatusRequest>,
+    ) -> Result<Response<ChangeStatusResponse>, Status> {
+        self.guard(&request, "ChangeStatus")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
 }
 
 #[cfg(test)]

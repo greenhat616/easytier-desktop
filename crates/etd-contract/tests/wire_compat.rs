@@ -125,6 +125,7 @@ fn spec() -> NetworkSpec {
         acl: Some(AclPolicy::default()),
         vpn_portal: Some(PortalSpec::default()),
         dns: Some(DnsSpec::default()),
+        console_log_level: Some(KernelLogLevel::Off as i32),
         managed_credentials: Some(ManagedCredentials {
             values: vec![managed_credential()],
         }),
@@ -192,6 +193,7 @@ fn status() -> InstanceStatus {
         core_version: "2.7.1".into(),
         state_since_unix_ms: 3,
         open_residues: 2,
+        effective_console_log_level: Some(KernelLogLevel::Info as i32),
     }
 }
 fn cursor() -> EventCursor {
@@ -416,6 +418,11 @@ all_messages! {
     AclHitList => AclHitList { items: vec![AclHit::default()] },
     PortalStatus => PortalStatus { state: PortalState::Offline as i32, peer_id: None, ..Default::default() },
     PortalStatusList => PortalStatusList { devices: vec![PortalStatus::default()] },
+    ValidateApplyRequest => ValidateApplyRequest { instance_id: "net".into(), spec: Some(spec()), expected_revision: 3, understood_config_capabilities: Vec::new() },
+    ValidateApplyResponse => ValidateApplyResponse { revision: 3, epoch: 4, mode: ChangeMode::DeferredNextEpoch as i32, changed_paths: vec!["console_log_level".into()] },
+    ApplyRuntimeRequest => ApplyRuntimeRequest { proposed: Some(ApplyRequest::default()), expected_epoch: 4 },
+    ChangeStatusRequest => ChangeStatusRequest { ticket: "t-1".into() },
+    ChangeStatusResponse => ChangeStatusResponse { state: Realization::Pending as i32, instance_id: "net".into(), revision: 3, epoch: 4, error: ErrorCode::Unspecified as i32 },
     ErrorDetail => ErrorDetail {
         code: ErrorCode::RevisionConflict as i32, message: "stale".into(), current_revision: 14,
         features: vec!["magic_dns".into()], instance_id: "3f9a1c2e".into(), host_major: 1, host_minor: 0,

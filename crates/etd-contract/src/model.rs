@@ -91,6 +91,10 @@ pub fn configured_capabilities(spec: &crate::NetworkSpec) -> Vec<&'static str> {
         (capability::CONFIG_ACL, spec.acl.is_some()),
         (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
         (capability::CONFIG_DNS, spec.dns.is_some()),
+        (
+            capability::CONFIG_CONSOLE_LOG_LEVEL,
+            spec.console_log_level.is_some(),
+        ),
         (capability::CONFIG_SECURE_MODE, spec.secure_mode.is_some()),
         (
             capability::CONFIG_CREDENTIAL,

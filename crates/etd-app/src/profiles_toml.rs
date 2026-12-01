@@ -453,8 +453,9 @@ impl TryFrom<&Profile> for StoredProfile {
             acl,
             vpn_portal,
             dns,
+            console_log_level,
         } = spec;
-        if acl.is_some() || vpn_portal.is_some() || dns.is_some() {
+        if acl.is_some() || vpn_portal.is_some() || dns.is_some() || console_log_level.is_some() {
             return Err(ProfileError::Corrupt(
                 "profile format cannot store this configuration row".into(),
             ));
@@ -574,6 +575,7 @@ impl TryFrom<StoredProfile> for Profile {
                 acl: None,
                 vpn_portal: None,
                 dns: None,
+                console_log_level: None,
                 managed_credentials: n.managed_credentials.map(|values| v1::ManagedCredentials {
                     values: values.into_iter().map(Into::into).collect(),
                 }),

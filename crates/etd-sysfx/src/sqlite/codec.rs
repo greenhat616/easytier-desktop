@@ -96,6 +96,7 @@ impl From<NetworkSpec> for Spec {
             acl: _,
             vpn_portal: _,
             dns: _,
+            console_log_level: _,
         } = value;
         Self {
             display_name,
@@ -211,6 +212,7 @@ impl From<Spec> for NetworkSpec {
             acl: None,
             vpn_portal: None,
             dns: None,
+            console_log_level: None,
             managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {
                 values: values.into_iter().map(Into::into).collect(),
             }),

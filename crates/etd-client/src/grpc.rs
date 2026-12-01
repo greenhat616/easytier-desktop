@@ -333,6 +333,7 @@ impl HostClient for GrpcHostClient {
                         capability::CONFIG_ACL
                             | capability::CONFIG_VPN_PORTAL
                             | capability::CONFIG_DNS
+                            | capability::CONFIG_CONSOLE_LOG_LEVEL
                     )
                 {
                     return Err(CallError::Unsupported(name.to_owned()));

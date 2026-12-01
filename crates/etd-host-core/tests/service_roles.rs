@@ -100,6 +100,18 @@ async fn call(service: &ContractService, method: &str, role: Role) -> Option<ton
             .query_endpoints(request(EndpointQueryRequest::default(), role))
             .await
             .err(),
+        "ValidateApply" => service
+            .validate_apply(request(ValidateApplyRequest::default(), role))
+            .await
+            .err(),
+        "ApplyRuntime" => service
+            .apply_runtime(request(ApplyRuntimeRequest::default(), role))
+            .await
+            .err(),
+        "ChangeStatus" => service
+            .change_status(request(ChangeStatusRequest::default(), role))
+            .await
+            .err(),
         _ => panic!("New method missing in test: {method}"),
     }
 }

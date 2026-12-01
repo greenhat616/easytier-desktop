@@ -1072,4 +1072,28 @@ impl HostService for ScriptedService {
         self.enter("QueryEndpoints", &request).await?;
         Err(Status::unimplemented("Capability unavailable"))
     }
+
+    async fn validate_apply(
+        &self,
+        request: Request<ValidateApplyRequest>,
+    ) -> Result<Response<ValidateApplyResponse>, Status> {
+        self.enter("ValidateApply", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn apply_runtime(
+        &self,
+        request: Request<ApplyRuntimeRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.enter("ApplyRuntime", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
+
+    async fn change_status(
+        &self,
+        request: Request<ChangeStatusRequest>,
+    ) -> Result<Response<ChangeStatusResponse>, Status> {
+        self.enter("ChangeStatus", &request).await?;
+        Err(Status::unimplemented("Capability unavailable"))
+    }
 }

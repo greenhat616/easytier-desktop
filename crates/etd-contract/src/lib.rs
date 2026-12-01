@@ -112,4 +112,13 @@ pub mod capability {
     pub const QUERY_PROXY_SESSIONS: &str = "query.proxy_sessions";
     pub const QUERY_ACL_HITS: &str = "query.acl_hits";
     pub const QUERY_PORTAL_DEVICES: &str = "query.portal_devices";
+    // Validation, runtime changes and realization status.
+    pub const RUNTIME_VALIDATE: &str = "runtime.validate";
+    pub const RUNTIME_APPLY: &str = "runtime.apply";
+    pub const RUNTIME_STATUS: &str = "runtime.status";
+    pub const RUNTIME_ACL: &str = "runtime.acl";
+    pub const RUNTIME_PORT_FORWARDS: &str = "runtime.port_forwards";
+    pub const RUNTIME_PORTAL_DEVICES: &str = "runtime.portal_devices";
+    pub const RUNTIME_HOSTNAME: &str = "runtime.hostname";
+    pub const CONFIG_CONSOLE_LOG_LEVEL: &str = "config.console_log_level";
 }

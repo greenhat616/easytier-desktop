@@ -716,6 +716,7 @@ mod tests {
                     acl: None,
                     vpn_portal: None,
                     dns: None,
+                    console_log_level: None,
                 },
             )
     }

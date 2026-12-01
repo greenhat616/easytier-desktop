@@ -410,3 +410,9 @@ Endpoint diagnostics (query.local_node, query.connections, query.proxy_sessions)
 require CONTROL. The VIEWER Query method adds query.acl_hits and
 query.portal_devices with restricted projections. New queries bind to the
 running epoch. Missing measurements remain absent and truncation is explicit.
+
+runtime.validate previews the impact without writing. runtime.apply returns an
+acceptance receipt; runtime.status reports realization. Live changes depend on
+individually proven runtime.acl, runtime.port_forwards, runtime.portal_devices
+and runtime.hostname. config.console_log_level distinguishes requested and
+effective levels; deferred changes take effect at the next epoch.

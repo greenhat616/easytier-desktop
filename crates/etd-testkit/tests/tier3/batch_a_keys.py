@@ -1,0 +1,292 @@
+"""Private, runner-owned credential publication acceptance; no raw output."""
+
+import base64
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import uuid
+
+from product import recovery, spec
+from service import Desktop, command, eventually, require_runner
+from inventory import digest
+
+PEER_IP = "192.0.2.42"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+class KeyLeak(AssertionError):
+    pass
+
+
+def check(data, patterns):
+    if any(pattern in data for pattern in patterns):
+        raise KeyLeak("private fixture material appeared in an observed output")
+
+
+def representations(keys, network_secret):
+    patterns = {network_secret.encode()}
+    for key in keys:
+        for value in key.values():
+            raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+            assert len(raw) == 32, "invalid ephemeral key length"
+            patterns.update((raw, value.encode(), raw.hex().encode(), raw.hex().upper().encode(),
+                             base64.b64encode(raw), base64.urlsafe_b64encode(raw),
+                             base64.b64encode(raw).rstrip(b"="), base64.urlsafe_b64encode(raw).rstrip(b"="),
+                             str(list(raw)).encode(), json.dumps(list(raw), separators=(",", ":")).encode()))
+    return sorted(patterns)
+
+
+def key_material():
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+        path = Path(directory) / "key-material.json"
+        result = command(os.environ["ETD_G2_KEY_FIXTURE"], "--ignored", "--exact", "proof_generate_key_material",
+                         env=dict(os.environ, ETD_G2_KEY_FILE=str(path)), check=False)
+        assert result.returncode == 0 and path.is_file(), "ephemeral material generation failed"
+        keys = json.loads(path.read_bytes())
+        path.unlink()
+    assert len(keys) == 3, "expected three independent fixture key pairs"
+    return keys
+
+
+def local_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def own(key):
+    return {"own_keys": {"private_key": key["private"], "public_key": key["public"]}}
+
+
+def credential(key):
+    return {"credential": {"secret": key["private"]}}
+
+
+def grant(key):
+    return {"credential_id": "runner-credential", "credential_secret": key["private"],
+            "groups": [], "allow_relay": False, "allowed_proxy_cidrs": [],
+            "expiry_unix": int(time.time()) + 3600, "reusable": True}
+
+
+def fixture_configuration(case, keys, network_secret, port):
+    host_key, peer_key, temporary = keys
+    configuration = spec()
+    configuration.update(network_name=f"batch-a-{uuid.uuid4()}", network_secret=network_secret,
+                         peers=[f"tcp://127.0.0.1:{port}"], stun_servers=[],
+                         stun_servers_v6=[], tcp_stun_servers=[])
+    peer_secret, peer_grants = network_secret, []
+    configuration["secure_mode"] = own(host_key)
+    if case == "credential":
+        configuration.update(network_secret="", secure_mode=credential(temporary))
+        peer_grants = [grant(temporary)]
+    elif case == "managed_credentials":
+        configuration["managed_credentials"] = [grant(temporary)]
+        peer_key, peer_secret = temporary, None
+    elif case != "own_keys":
+        raise ValueError("unknown credential proof case")
+    return configuration, peer_key, peer_secret, peer_grants
+
+
+@contextmanager
+def peer(configuration, key, secret, grants, port, patterns, debug_results):
+    require_runner()
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+        root = Path(directory)
+        bundle = root / "core"
+        shutil.copytree(Path(os.environ["ETD_G2_BIN"]) / "cores" / "2.7.1", bundle)
+        binary = bundle / ("easytier-core.exe" if os.name == "nt" else "easytier-core")
+        assert digest(binary) == os.environ["ETD_G2_SHA"], "fixture kernel digest differs"
+        # Only test-owned materials/configuration and a loopback listener.
+        content = [f'instance_name = "{uuid.uuid4()}"', f'instance_id = "{uuid.uuid4()}"',
+                   f'ipv4 = "{PEER_IP}/28"', f'listeners = ["tcp://127.0.0.1:{port}"]',
+                   'stun_servers = []', 'stun_servers_v6 = []', 'tcp_stun_servers = []',
+                   '[network_identity]', f'network_name = {json.dumps(configuration["network_name"])}']
+        if secret is not None:
+            content.append(f'network_secret = {json.dumps(secret)}')
+        content.extend(['[secure_mode]', 'enabled = true',
+                        f'local_private_key = {json.dumps(key["private"])}',
+                        f'local_public_key = {json.dumps(key["public"])}', '[flags]',
+                        'no_tun = true', 'use_smoltcp = true', 'enable_ipv6 = false',
+                        'disable_udp_hole_punching = true', 'disable_upnp = true'])
+        for entry in grants:
+            content.append('[[managed_credentials]]')
+            for field, value in entry.items():
+                content.append(f'{field} = {json.dumps(value)}')
+        path = root / "config.toml"
+        path.write_text("\n".join(content), encoding="utf-8")
+        log_path = root / "peer-output.log"
+        # Native debug observation is a separate, private test peer. The
+        # installed host retains its production logging policy.
+        try:
+            with log_path.open("wb") as log:
+                process = subprocess.Popen([binary, "-c", path, "--disable-env-parsing",
+                                            "--console-log-level", "debug", "--file-log-level", "debug",
+                                            "--file-log-dir", root, "--rpc-portal", f"127.0.0.1:{local_port()}",
+                                            "--rpc-portal-whitelist", "127.0.0.1/32"], cwd=root,
+                                           stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                           creationflags=NO_WINDOW)
+                try:
+                    yield process
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=10)
+        finally:
+            # No captured bytes are returned or uploaded. Scan every log file
+            # before the private directory is removed, including chunk boundaries.
+            observed = 0
+            debug_clear = True
+            for file in root.rglob("*"):
+                if file.is_file() and "log" in file.name:
+                    overlap = b""
+                    with file.open("rb") as stream:
+                        while chunk := stream.read(65536):
+                            try:
+                                check(overlap + chunk, patterns)
+                            except KeyLeak:
+                                debug_clear = False
+                            observed += len(chunk)
+                            overlap = (overlap + chunk)[-max(map(len, patterns)):]
+            debug_results.append((observed > 0, debug_clear))
+
+
+def public_check(host, instance, request, patterns, active, action):
+    with tempfile.TemporaryDirectory() as directory:
+        desktop = Desktop(instance, request, "0", directory)
+        if hasattr(host, "ui"):
+            desktop.env["ETD_G2_SESSION_DIR"] = str(host.dir)
+        args, env, path = desktop.args(action)
+        result = command(*args, env=env, input=json.dumps([[list(pattern) for pattern in patterns], PEER_IP, active]), check=False)
+        check(result.stdout.encode(), patterns)
+        check(result.stderr.encode(), patterns)
+        if "KEY_PUBLICATION_LEAK" in result.stdout + result.stderr:
+            raise KeyLeak("private fixture material appeared in contract publication")
+        if result.returncode or not path.is_file():
+            return None
+        data = path.read_bytes()
+        check(data, patterns)
+        return json.loads(data)
+
+
+def scan_log_files(paths, patterns):
+    for path in paths:
+        if not path.is_file():
+            continue
+        overlap = b""
+        with path.open("rb") as stream:
+            while chunk := stream.read(65536):
+                check(overlap + chunk, patterns)
+                overlap = (overlap + chunk)[-max(map(len, patterns)):]
+
+
+def verify_configuration(host, instance, view, snapshot, request, patterns, configuration, expected_key, active):
+    # Inspect only the protected test generation's logging state; never
+    # print its configuration or raw logs.
+    epoch = host.runtime / instance / str(view["epoch"])
+    with (epoch / "config.toml").open("rb") as stream:
+        rendered = tomllib.load(stream)
+    assert bool(rendered.get("secure_mode")) == active, "secure mode presence differs"
+    if active:
+        assert rendered["secure_mode"].get("local_private_key") == expected_key["private"], "protected private key differs"
+        assert rendered["secure_mode"].get("local_public_key") == expected_key["public"], "protected public key differs"
+        expected_grants = configuration.get("managed_credentials", [])
+        assert rendered.get("managed_credentials", []) == expected_grants, "protected managed list differs"
+    else:
+        assert not rendered.get("managed_credentials"), "managed credentials remain after clear"
+    for file in epoch.iterdir():
+        if file.is_file() and "easytier.log" in file.name and active:
+            assert file.stat().st_size == 0, "production key-bearing file logger is not off"
+    scan_log_files(host.state.glob("host.log*"), patterns)
+    if hasattr(host, "log"):
+        scan_log_files([host.log], patterns)
+    for action in ("status", "reclaim-report"):
+        check(json.dumps(host.ctl(action)).encode(), patterns)
+    result = public_check(host, instance, request, patterns, active, "proof_key_publication")
+    assert result is not None, "contract publication verification failed"
+    return (view["epoch"], result["logs"], result["events"])
+
+
+def run(case, form):
+    require_runner()
+    keys = key_material()
+    network_secret = uuid.uuid4().hex + uuid.uuid4().hex
+    patterns = representations(keys, network_secret)
+    port = local_port()
+    configuration, peer_key, peer_secret, peer_grants = fixture_configuration(case, keys, network_secret, port)
+    request = str(uuid.uuid4())
+    stage = "initialization"
+    captured = io.StringIO()
+    debug_results = []
+    publication_results = []
+    try:
+        with redirect_stdout(captured), redirect_stderr(captured):
+            def verify(host, instance, view, snapshot):
+                nonlocal stage
+                stage = f"epoch {view['epoch']} admission"
+                with peer(configuration, peer_key, peer_secret, peer_grants, port, patterns, debug_results) as process:
+                    eventually("authorized test peer admission", lambda: public_check(host, instance, request, patterns, True, "proof_key_admission"),
+                               lambda admitted: admitted is True)
+                    assert process.poll() is None, "fixture peer exited"
+                    stage = f"epoch {view['epoch']} publication"
+                    publication_results.append(verify_configuration(
+                        host, instance, view, snapshot, request, patterns, configuration,
+                        keys[2] if case == "credential" else keys[0], True))
+                    stage = f"epoch {view['epoch']} native debug observation"
+            def cleared(host, instance, view, snapshot):
+                nonlocal stage
+                stage = "cleared generation publication"
+                publication_results.append(verify_configuration(
+                    host, instance, view, snapshot, request, patterns, replacement, None, False))
+            replacement = {**configuration, "secure_mode": None, "managed_credentials": [],
+                           "network_secret": "", "peers": []}
+            args = dict(configuration=configuration, verify_configuration=verify,
+                        replacement=replacement, verify_replacement=cleared, request_id=request,
+                        verify_output=lambda value: check(json.dumps(value).encode(), patterns))
+            if form == "session":
+                assert os.name == "nt", "Windows-only session"
+                from session import recovery as session_recovery
+                session_recovery(**args)
+            elif form == "service":
+                recovery(**args)
+            else:
+                raise ValueError("unknown host form")
+            stage = "captured host lifecycle and cleanup output"
+            check(captured.getvalue().encode(), patterns)
+    except KeyLeak:
+        print(f"key non-disclosure failed at {stage}", flush=True)
+        raise SystemExit(1) from None
+    except Exception:
+        # The underlying exception might contain key material; never print
+        # it, the raw capture or a traceback. Preserve only a safe stage.
+        print(f"credential proof failed at {stage}", flush=True)
+        raise SystemExit(1) from None
+    finally:
+        captured.close()
+    for epoch, logs, events in publication_results:
+        print(f"publication verified epoch {int(epoch)}, logs={int(logs)}, events={int(events)}", flush=True)
+    if len(debug_results) != 3 or not all(observed and clear for observed, clear in debug_results):
+        print(f"credential proof {case}/{form}: host publication/lifecycle passed; private native debug evidence failed", flush=True)
+        raise SystemExit(1)
+    print(f"credential proof {case}/{form}: lifecycle, admission, publication, debug and cleanup passed", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        run(*sys.argv[1].split(":"))
+    except Exception:
+        # Even fixture initialization errors must not expose material.
+        print("credential proof initialization failed", flush=True)
+        raise SystemExit(1) from None

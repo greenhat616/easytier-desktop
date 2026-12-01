@@ -3,15 +3,16 @@ use etd_client::stub::host_service_client::HostServiceClient;
 use etd_contract::{
     VERSION_MAJOR, VERSION_METADATA_KEY, VERSION_MINOR,
     v1::{
-        ApplyRequest, ClientKind, Desired, GetReceiptRequest, Hello, HostMode, MutationHeader,
-        NetworkFlags, NetworkSpec, QueryKind, QueryRequest, StreamLogsRequest, network_spec::Ipv4,
-        query_response,
+        ApplyRequest, ClientKind, Desired, EventCursor, GetReceiptRequest, GetReclaimReportRequest,
+        Hello, HostMode, MutationHeader, NetworkFlags, NetworkSpec, QueryKind, QueryRequest,
+        SnapshotRequest, StreamLogsRequest, SubscribeRequest, network_spec::Ipv4, query_response,
     },
     version_metadata_value,
 };
 use etd_ipc::{
     Endpoint, ServerExpectation, ServerRequirement, platform::LocalConnector, tonic_io::ClientIo,
 };
+use prost::Message;
 use serde_json::json;
 use std::{env, fs, path::PathBuf, sync::Arc};
 
@@ -22,6 +23,21 @@ fn request<T>(body: T) -> tonic::Request<T> {
         version_metadata_value().parse().unwrap(),
     );
     request
+}
+
+fn check_key_bytes(data: &[u8], patterns: &[Vec<u8>]) {
+    assert!(
+        patterns.iter().all(|pattern| !pattern.is_empty()
+            && !data
+                .windows(pattern.len())
+                .any(|part| part == pattern.as_slice())),
+        "KEY_PUBLICATION_LEAK"
+    );
+}
+
+fn check_key_message<T: Message + std::fmt::Debug>(value: &T, patterns: &[Vec<u8>]) {
+    check_key_bytes(&value.encode_to_vec(), patterns);
+    check_key_bytes(format!("{value:?}").as_bytes(), patterns);
 }
 
 // Invoked directly by the test binary. Ordinary nextest discovery does no IO.
@@ -133,6 +149,127 @@ async fn peer() -> anyhow::Result<()> {
                 .await?
                 .into_inner()
                 .receipt
+        }
+        "proof_key_admission" | "proof_key_publication" => {
+            // Secret markers are stdin-only, never command-line or environment values.
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let (patterns, peer, expected_active): (Vec<Vec<u8>>, String, bool) =
+                serde_json::from_str(&input)
+                    .map_err(|_| anyhow::anyhow!("invalid private fixture"))?;
+            assert!(!patterns.is_empty(), "empty secret markers");
+            check_key_message(&hello, &patterns);
+            let snapshot = client
+                .snapshot(request(SnapshotRequest {}))
+                .await?
+                .into_inner();
+            check_key_message(&snapshot, &patterns);
+            let nodes = client
+                .query(request(QueryRequest {
+                    instance_id: instance.clone(),
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            check_key_message(&nodes, &patterns);
+            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
+                anyhow::bail!("expected node query response");
+            };
+            let admitted = nodes.nodes.iter().any(|node| {
+                !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
+            });
+            if action == "proof_key_admission" {
+                fs::write(reply, serde_json::to_vec(&admitted)?)?;
+                return Ok(());
+            }
+            if expected_active {
+                assert!(admitted, "admission not observed");
+            }
+            let spec = snapshot
+                .instances
+                .iter()
+                .filter_map(|view| view.desired.as_ref())
+                .find(|desired| desired.instance_id == instance)
+                .and_then(|desired| desired.spec.as_ref())
+                .expect("test instance spec");
+            assert!(
+                etd_contract::configuration_secrets(spec).is_empty()
+                    && spec.network_secret.is_none(),
+                "KEY_PUBLICATION_LEAK"
+            );
+            assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
+            for kind in [QueryKind::Routes, QueryKind::Traffic] {
+                let response = client
+                    .query(request(QueryRequest {
+                        instance_id: instance.clone(),
+                        kind: kind as i32,
+                    }))
+                    .await?
+                    .into_inner();
+                check_key_message(&response, &patterns);
+            }
+            let receipt = client
+                .get_receipt(request(GetReceiptRequest { request_id: tag }))
+                .await?
+                .into_inner();
+            assert!(receipt.receipt.is_some(), "expected durable receipt");
+            check_key_message(&receipt, &patterns);
+            let report = client
+                .get_reclaim_report(request(GetReclaimReportRequest {}))
+                .await?
+                .into_inner();
+            check_key_message(&report, &patterns);
+            let error = client
+                .query(request(QueryRequest {
+                    instance_id: instance.clone(),
+                    kind: QueryKind::Unspecified as i32,
+                }))
+                .await;
+            let Err(error) = error else {
+                anyhow::bail!("expected typed invalid query");
+            };
+            check_key_bytes(error.message().as_bytes(), &patterns);
+            check_key_bytes(error.details(), &patterns);
+            let mut logs = client
+                .stream_logs(request(StreamLogsRequest {
+                    instance_id: instance.clone(),
+                    tail_lines: 1000,
+                    follow: false,
+                }))
+                .await?
+                .into_inner();
+            let mut log_count = 0;
+            while let Some(line) = logs.message().await? {
+                check_key_message(&line, &patterns);
+                log_count += 1;
+            }
+            assert!(log_count > 0, "empty publication log sample");
+            let cursor = snapshot.cursor.expect("snapshot cursor");
+            let mut events = client
+                .subscribe(request(SubscribeRequest {
+                    after: Some(EventCursor {
+                        stream_id: cursor.stream_id.clone(),
+                        seq: 0,
+                    }),
+                }))
+                .await?
+                .into_inner();
+            let mut event_count = 0;
+            let mut observed = 0;
+            while observed < cursor.seq {
+                let event =
+                    tokio::time::timeout(std::time::Duration::from_secs(15), events.message())
+                        .await??
+                        .expect("event before snapshot cursor");
+                check_key_message(&event, &patterns);
+                observed = event.cursor.expect("event cursor").seq;
+                event_count += 1;
+            }
+            assert!(event_count > 0, "empty publication event sample");
+            fs::write(
+                reply,
+                serde_json::to_vec(&json!({"logs": log_count, "events": event_count}))?,
+            )?;
+            return Ok(());
         }
         "proof_self_ipv6" => {
             let result = client

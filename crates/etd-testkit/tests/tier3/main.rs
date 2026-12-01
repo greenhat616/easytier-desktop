@@ -152,3 +152,42 @@ fn batch_a_static_ipv6() {
 fn batch_a_session_static_ipv6() {
     run_script("batch_a.py", "session");
 }
+
+#[test]
+#[ignore = "requires an isolated credential fixture on a disposable hosted runner"]
+fn batch_a_keys_own_keys() {
+    run_script("batch_a_keys.py", "own_keys:service");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated elevated-session credential fixture on a disposable hosted runner"]
+fn batch_a_keys_session_own_keys() {
+    run_script("batch_a_keys.py", "own_keys:session");
+}
+
+#[test]
+#[ignore = "requires an isolated credential fixture on a disposable hosted runner"]
+fn batch_a_keys_credential() {
+    run_script("batch_a_keys.py", "credential:service");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated elevated-session credential fixture on a disposable hosted runner"]
+fn batch_a_keys_session_credential() {
+    run_script("batch_a_keys.py", "credential:session");
+}
+
+#[test]
+#[ignore = "requires an isolated credential fixture on a disposable hosted runner"]
+fn batch_a_keys_managed_credentials() {
+    run_script("batch_a_keys.py", "managed_credentials:service");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated elevated-session credential fixture on a disposable hosted runner"]
+fn batch_a_keys_session_managed_credentials() {
+    run_script("batch_a_keys.py", "managed_credentials:session");
+}

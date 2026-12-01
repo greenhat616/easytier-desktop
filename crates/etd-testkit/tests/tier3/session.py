@@ -172,7 +172,7 @@ class Session:
         tuns = [r for r in self.effects() if r["kind"] == "win.tun"
                 and r["scope"] == scope(instance, view["epoch"]) and r["state"] != "reclaimed"]
         assert len(tuns) == 1, "expected a single adapter record for the running generation"
-        record_windows_adapter(baseline, live, tuns[0]["key"], view["interface_name"], self.adapter_indices)
+        record_windows_adapter(baseline, live, tuns[0]["key"], view["interface_name"] or tuns[0]["key"]["name"], self.adapter_indices)
 
     def purge(self):
         """Purge the session root. A root a shared driver's registration
@@ -231,7 +231,7 @@ def machine_delta(before, after, adapter_indices):
     return delta
 
 
-def recovery(*, configuration=None, verify_configuration=None, replacement=None, verify_replacement=None):
+def recovery(*, configuration=None, verify_configuration=None, replacement=None, verify_replacement=None, request_id=None, verify_output=None):
     """Start, kill the kernel, kill the host, then the next start's
     self-check reclaims; the lease grace ends the host; the purge leaves the
     machine as before (doc#13#wbs ES5, first item)."""
@@ -283,10 +283,12 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
                                  session.adapter_indices, set())
                 assert_foreign(before, live, foreign_keys)
                 verify(session, instance, view, live)
-        instance, request = str(uuid.uuid4()), str(uuid.uuid4())
+        instance, request = str(uuid.uuid4()), request_id or str(uuid.uuid4())
         body = spec() if configuration is None else configuration
         revision = str(status["revision"])
         receipt = session.apply(body, instance, request, revision)
+        if verify_output is not None:
+            verify_output(receipt)
         first = session.ready(instance)
         session.track_adapter(before, instance, first)
         if verify_configuration is not None:
@@ -303,7 +305,10 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
         check_closed(session, instance, old)
         print(f"after the kernel crash: epoch {first['epoch']}", flush=True)
         if configuration is not None:
-            assert session.apply(body, instance, request, revision) == receipt
+            replay = session.apply(body, instance, request, revision)
+            if verify_output is not None:
+                verify_output(replay)
+            assert replay == receipt
 
         old = first["epoch"]
         kernels = {(p.pid, p.create_time()) for p in session.kernels()}
@@ -323,20 +328,27 @@ def recovery(*, configuration=None, verify_configuration=None, replacement=None,
               f"now epoch {first['epoch']}", flush=True)
 
         if configuration is not None:
-            assert session.apply(body, instance, request, revision) == receipt
+            replay = session.apply(body, instance, request, revision)
+            if verify_output is not None:
+                verify_output(replay)
+            assert replay == receipt
         if replacement is not None:
             old = first["epoch"]
             old_dir = session.runtime / instance / str(old)
             kernels = {(p.pid, p.create_time()) for p in session.kernels()}
             replacement_revision = str(session.ctl("status")["revision"])
-            session.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            replacement_receipt = session.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            if verify_output is not None:
+                verify_output(replacement_receipt)
             first = session.ready(instance, after=old)
             session.track_adapter(before, instance, first)
             check_closed(session, instance, old)
             assert_exited(kernels, timeout=30)
             assert not old_dir.exists(), "old generation directory remains after replacement"
             verify_live(first, verify=verify_replacement)
-        session.ctl("stop", instance)
+        stop_receipt = session.ctl("stop", instance)
+        if verify_output is not None:
+            verify_output(stop_receipt)
         eventually("stopped instance", lambda: session.view(instance),
                    lambda body: body.get("state") == "stopped", timeout=240)
         check_closed(session, instance, first["epoch"])

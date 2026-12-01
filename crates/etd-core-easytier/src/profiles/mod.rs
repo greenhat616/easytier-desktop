@@ -101,9 +101,15 @@ const VERIFIED_ROWS: &[&str] = &[
     capability::CONFIG_PROXY_NETWORK_MAPPING,
 ];
 
-// Native runner proof covers this row for the exact bundled System release
-// only. Other effect-sensitive or secret-bearing rows remain locked.
-const RELEASE_SYSTEM_EXTRA: &[&str] = &[capability::CONFIG_IPV6_CIDR];
+// Native proof covers IPv6 for the exact bundled System release only.
+// The three secret rows below are candidates for this proof branch only.
+const RELEASE_SYSTEM_EXTRA: &[&str] = &[
+    capability::CONFIG_IPV6_CIDR,
+    // Candidate rows on the proof branch only; not reviewed for production.
+    capability::CONFIG_SECURE_MODE,
+    capability::CONFIG_CREDENTIAL,
+    capability::CONFIG_MANAGED_CREDENTIALS,
+];
 static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         VERIFIED_ROWS
@@ -187,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn driver_advertises_ipv6_only_for_system_release() {
+    fn driver_advertises_proof_candidates_only_for_system_release() {
         use etd_core_api::CoreDriver;
         for descriptor in [
             core("2.7.1", "c97f36b"),
@@ -199,13 +205,15 @@ mod tests {
                 let rows = crate::EasyTierDriver.config_capabilities(&descriptor, privilege);
                 let mut expected = config_capabilities(profile).to_vec();
                 if profile == Some(&EASYTIER_2_7_1_0D9C52B) && privilege == Privilege::System {
-                    expected.push(capability::CONFIG_IPV6_CIDR);
+                    expected.extend([
+                        capability::CONFIG_IPV6_CIDR,
+                        capability::CONFIG_SECURE_MODE,
+                        capability::CONFIG_CREDENTIAL,
+                        capability::CONFIG_MANAGED_CREDENTIALS,
+                    ]);
                 }
                 assert_eq!(rows, expected);
                 for locked in [
-                    capability::CONFIG_SECURE_MODE,
-                    capability::CONFIG_CREDENTIAL,
-                    capability::CONFIG_MANAGED_CREDENTIALS,
                     capability::CONFIG_MANUAL_ROUTES,
                     capability::CONFIG_MAPPED_LISTENERS,
                     capability::CONFIG_DISABLE_UPNP,

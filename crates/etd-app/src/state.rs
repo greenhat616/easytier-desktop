@@ -3,6 +3,7 @@
 //! [`StateStore`] is the whole read model of the UI: views bind to it and
 //! never talk to the host themselves. It never holds a network secret.
 use crate::pro::telemetry::{LoadState, LogBuffer, SessionExitHistory, ThroughputSeries};
+use crate::simple::public_nodes::PublicNodesState;
 use crate::{LaunchError, Profile, SessionRefusal};
 use etd_client::CallError;
 use etd_contract::v1::{
@@ -475,6 +476,8 @@ pub struct StateStore {
     pub cores: LoadState<ListCoresResponse>,
     /// The current service's allow list with the revision returned by the host.
     pub allow_list: LoadState<GetAllowListResponse>,
+    /// Community directory result, independent of a local host connection.
+    pub public_nodes: PublicNodesState,
     /// An explicit simple-room join waiting for its privileged host snapshot.
     /// The pending form and password are never published here.
     pub simple_connecting: Option<InstanceId>,

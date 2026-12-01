@@ -689,7 +689,121 @@ pub(super) fn can_edit(view: &MainView, cx: &App) -> bool {
 }
 
 pub(super) fn field_label(row: &FieldRow) -> &'static str {
-    i18n::lookup(&format!("UI3-editor.{}", row.i18n_key)).unwrap_or(row.i18n_key)
+    // Resolve the registry's stable translation keys through literal calls so
+    // the exact-use catalog check can validate them.
+    match row.i18n_key {
+        "field.display_name" => t!("UI3-editor.field.display_name"),
+        "field.network_name" => t!("UI3-editor.field.network_name"),
+        "field.network_secret" => t!("UI3-editor.field.network_secret"),
+        "field.secure_mode" => t!("UI3-editor.field.secure_mode"),
+        "field.private_key" => t!("UI3-editor.field.private_key"),
+        "field.public_key" => t!("UI3-editor.field.public_key"),
+        "field.credential" => t!("UI3-editor.field.credential"),
+        "field.hostname" => t!("UI3-editor.field.hostname"),
+        "field.ipv4_cidr" => t!("UI3-editor.field.ipv4_cidr"),
+        "field.dhcp" => t!("UI3-editor.field.dhcp"),
+        "field.dhcp_ipv4_cidr" => t!("UI3-editor.field.dhcp_ipv4_cidr"),
+        "field.ipv6_cidr" => t!("UI3-editor.field.ipv6_cidr"),
+        "field.dhcpv6" => t!("UI3-editor.field.dhcpv6"),
+        "field.public_ipv6_provider" => t!("UI3-editor.field.public_ipv6_provider"),
+        "field.ipv6_public_addr_auto" => t!("UI3-editor.field.ipv6_public_addr_auto"),
+        "field.ipv6_public_addr_prefix" => t!("UI3-editor.field.ipv6_public_addr_prefix"),
+        "field.mtu" => t!("UI3-editor.field.mtu"),
+        "field.peers" => t!("UI3-editor.field.peers"),
+        "field.listeners" => t!("UI3-editor.field.listeners"),
+        "field.no_listener" => t!("UI3-editor.field.no_listener"),
+        "field.mapped_listeners" => t!("UI3-editor.field.mapped_listeners"),
+        "field.default_protocol" => t!("UI3-editor.field.default_protocol"),
+        "field.stun_servers" => t!("UI3-editor.field.stun_servers"),
+        "field.stun_servers_v6" => t!("UI3-editor.field.stun_servers_v6"),
+        "field.tcp_stun_servers" => t!("UI3-editor.field.tcp_stun_servers"),
+        "field.socket_mark" => t!("UI3-editor.field.socket_mark"),
+        "field.bind_device" => t!("UI3-editor.field.bind_device"),
+        "field.proxy_cidrs" => t!("UI3-editor.field.proxy_cidrs"),
+        "field.proxy_networks" => t!("UI3-editor.field.proxy_networks"),
+        "field.proxy_forward_by_system" => t!("UI3-editor.field.proxy_forward_by_system"),
+        "field.manual_routes" => t!("UI3-editor.field.manual_routes"),
+        "field.exit_nodes" => t!("UI3-editor.field.exit_nodes"),
+        "field.enable_exit_node" => t!("UI3-editor.field.enable_exit_node"),
+        "field.socks5_port" => t!("UI3-editor.field.socks5_port"),
+        "field.port_forwards" => t!("UI3-editor.field.port_forwards"),
+        "field.udp_broadcast_relay" => t!("UI3-editor.field.udp_broadcast_relay"),
+        "field.magic_dns" => t!("UI3-editor.field.magic_dns"),
+        "field.magic_dns_domain" => t!("UI3-editor.field.magic_dns_domain"),
+        "field.magic_dns_records" => t!("UI3-editor.field.magic_dns_records"),
+        "field.vpn_portal" => t!("UI3-editor.field.vpn_portal"),
+        "field.vpn_portal_listen" => t!("UI3-editor.field.vpn_portal_listen"),
+        "field.vpn_portal_private_key" => t!("UI3-editor.field.vpn_portal_private_key"),
+        "field.vpn_portal_clients" => t!("UI3-editor.field.vpn_portal_clients"),
+        "field.acl" => t!("UI3-editor.field.acl"),
+        "field.tcp_whitelist" => t!("UI3-editor.field.tcp_whitelist"),
+        "field.udp_whitelist" => t!("UI3-editor.field.udp_whitelist"),
+        "field.managed_credentials" => t!("UI3-editor.field.managed_credentials"),
+        "field.relay_all_peer_rpc" => t!("UI3-editor.field.relay_all_peer_rpc"),
+        "field.disable_relay_data" => t!("UI3-editor.field.disable_relay_data"),
+        "field.prefer_peer_relay" => t!("UI3-editor.field.prefer_peer_relay"),
+        "field.relay_network_whitelist" => t!("UI3-editor.field.relay_network_whitelist"),
+        "field.disable_relay_kcp" => t!("UI3-editor.field.disable_relay_kcp"),
+        "field.disable_relay_quic" => t!("UI3-editor.field.disable_relay_quic"),
+        "field.enable_relay_foreign_network_kcp" => {
+            t!("UI3-editor.field.enable_relay_foreign_network_kcp")
+        }
+        "field.enable_relay_foreign_network_quic" => {
+            t!("UI3-editor.field.enable_relay_foreign_network_quic")
+        }
+        "field.foreign_relay_bps_limit" => t!("UI3-editor.field.foreign_relay_bps_limit"),
+        "field.private_mode" => t!("UI3-editor.field.private_mode"),
+        "field.disable_p2p" => t!("UI3-editor.field.disable_p2p"),
+        "field.disable_udp_hole_punching" => t!("UI3-editor.field.disable_udp_hole_punching"),
+        "field.disable_tcp_hole_punching" => t!("UI3-editor.field.disable_tcp_hole_punching"),
+        "field.disable_sym_hole_punching" => t!("UI3-editor.field.disable_sym_hole_punching"),
+        "field.p2p_only" => t!("UI3-editor.field.p2p_only"),
+        "field.lazy_p2p" => t!("UI3-editor.field.lazy_p2p"),
+        "field.need_p2p" => t!("UI3-editor.field.need_p2p"),
+        "field.disable_upnp" => t!("UI3-editor.field.disable_upnp"),
+        "field.latency_first" => t!("UI3-editor.field.latency_first"),
+        "field.multi_thread" => t!("UI3-editor.field.multi_thread"),
+        "field.multi_thread_count" => t!("UI3-editor.field.multi_thread_count"),
+        "field.disable_encryption" => t!("UI3-editor.field.disable_encryption"),
+        "field.encryption_algorithm" => t!("UI3-editor.field.encryption_algorithm"),
+        "field.compression" => t!("UI3-editor.field.compression"),
+        "field.enable_kcp_proxy" => t!("UI3-editor.field.enable_kcp_proxy"),
+        "field.disable_kcp_input" => t!("UI3-editor.field.disable_kcp_input"),
+        "field.enable_quic_proxy" => t!("UI3-editor.field.enable_quic_proxy"),
+        "field.disable_quic_input" => t!("UI3-editor.field.disable_quic_input"),
+        "field.enable_udp_fec" => t!("UI3-editor.field.enable_udp_fec"),
+        "field.enable_udp_fec_kcp" => t!("UI3-editor.field.enable_udp_fec_kcp"),
+        "field.enable_udp_fec_quic" => t!("UI3-editor.field.enable_udp_fec_quic"),
+        "field.use_smoltcp" => t!("UI3-editor.field.use_smoltcp"),
+        "field.no_tun" => t!("UI3-editor.field.no_tun"),
+        "field.disable_ipv6" => t!("UI3-editor.field.disable_ipv6"),
+        "field.instance_recv_bps_limit" => t!("UI3-editor.field.instance_recv_bps_limit"),
+        _ => row.i18n_key,
+    }
+}
+
+fn switch_help(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "dhcp" => t!("UI3-editor.help.dhcp"),
+        "no_listener" => t!("UI3-editor.help.no_listener"),
+        "enable_exit_node" => t!("UI3-editor.help.enable_exit_node"),
+        "no_tun" => t!("UI3-editor.help.no_tun"),
+        "magic_dns" => t!("UI3-editor.help.magic_dns"),
+        "public_ipv6_provider" => t!("UI3-editor.help.public_ipv6_provider"),
+        "latency_first" => t!("UI3-editor.help.latency_first"),
+        "disable_encryption" => t!("UI3-editor.help.disable_encryption"),
+        "enable_kcp_proxy" => t!("UI3-editor.help.enable_kcp_proxy"),
+        "enable_quic_proxy" => t!("UI3-editor.help.enable_quic_proxy"),
+        "disable_p2p" => t!("UI3-editor.help.disable_p2p"),
+        "disable_udp_hole_punching" => t!("UI3-editor.help.disable_udp_hole_punching"),
+        "relay_all_peer_rpc" => t!("UI3-editor.help.relay_all_peer_rpc"),
+        "private_mode" => t!("UI3-editor.help.private_mode"),
+        "disable_ipv6" => t!("UI3-editor.help.disable_ipv6"),
+        "use_smoltcp" => t!("UI3-editor.help.use_smoltcp"),
+        "multi_thread" => t!("UI3-editor.help.multi_thread"),
+        "bind_device" => t!("UI3-editor.help.bind_device"),
+        _ => return None,
+    })
 }
 
 fn editor_label(row: &FieldRow, view: &MainView, cx: &App) -> &'static str {
@@ -1000,14 +1114,12 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
             .flex_col()
             .gap_1()
             .child(switch)
-            .children(
-                i18n::lookup(&format!("UI3-editor.help.{}", row.id)).map(|help| {
-                    div()
-                        .text_sm()
-                        .text_color(crate::theme::text_secondary(cx))
-                        .child(help)
-                }),
-            )
+            .children(switch_help(row.id).map(|help| {
+                div()
+                    .text_sm()
+                    .text_color(crate::theme::text_secondary(cx))
+                    .child(help)
+            }))
             .children(locked.map(|reason| {
                 div()
                     .text_sm()
@@ -1370,6 +1482,18 @@ fn render_validation_error(error: &str, cx: &Context<MainView>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_registry_label_resolves_to_its_catalog_entry() {
+        for row in FIELDS {
+            assert_eq!(
+                Some(field_label(row)),
+                i18n::lookup(&format!("UI3-editor.{}", row.i18n_key)),
+                "missing literal resolver for {}",
+                row.id,
+            );
+        }
+    }
 
     #[test]
     fn every_configured_capability_names_a_setting_in_the_apply_refusal() {

@@ -62,7 +62,7 @@ jobs:
               done
               test -s "$GALLERY_SCREENSHOT_DIR/polish-forward-$locale-$theme.png"
               test -s "$GALLERY_SCREENSHOT_DIR/polish-key-logs-$locale-$theme.png"
-              for page in available partial viewer unavailable connections busy; do
+              for page in available partial viewer unavailable connections busy session-changed; do
                 test -s "$GALLERY_SCREENSHOT_DIR/cc-$page-$locale-$theme.png"
               done
               for state in live local submitting accepted pending applied reconcile superseded unconfirmed failed level logs; do

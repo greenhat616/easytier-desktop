@@ -3359,20 +3359,85 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     assert!(!format!("{data:?}").contains("192.0.2.1"));
     assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryEndpoints(request) if request.kind() == EndpointQueryKind::Connections && request.peer_id == Some(7) && request.expected_epoch == 9)));
 
-    // New epoch, old replies deliberately still scripted: they cannot
-    // republish the old endpoint or partial-source data.
+    let snapshots = |app: &App| {
+        app.host
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, HostCall::Snapshot))
+            .count()
+    };
+    let before = snapshots(&app);
+    app.host.fail_next_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        CallError::SessionChanged,
+    );
+    app.host.set_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        Ok(QueryResponse {
+            result: Some(Wire::LocalNode(LocalNode::default())),
+            epoch: 9,
+            at_unix_ms: 81,
+            ..Default::default()
+        }),
+    );
+    // One refused read invalidates all prior samples. The refreshed snapshot
+    // still proves epoch 9, so new observations can arrive automatically.
+    app.wait("same-epoch management session restored", |app, s| {
+        snapshots(app) > before && s.diagnostics.as_ref().is_some_and(|d| d.epoch == 9
+            && d.states.values().all(|s| matches!(s, DiagnosticState::Ready(_)))
+            && matches!(&d.states[&DiagnosticKind::LocalNode], DiagnosticState::Ready(s) if s.at_unix_ms == 81))
+    });
+    assert_eq!(snapshots(&app), before + 1);
+
+    let before = snapshots(&app);
     app.host.set_endpoint_query(
         EndpointQueryKind::LocalNode,
         None,
         Err(CallError::SessionChanged),
     );
-    // The host reports an epoch change before a new snapshot or event arrives.
-    // The previous run loses every sample and no busy retry can be offered.
-    wait_state(&mut app, |s| {
-        s.sync == SyncState::Synced && s.diagnostics.is_none()
+    let paused = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.values().all(|state| {
+                matches!(
+                    state,
+                    DiagnosticState::Failed(
+                        etd_app::pro::diagnostics::DiagnosticError::SessionChanged
+                    )
+                )
+            })
+        })
     })
     .await;
+    assert_eq!(snapshots(&app), before + 1);
+    assert!(
+        paused
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .states
+            .values()
+            .all(|s| s.can_retry() && !s.busy())
+    );
     script(&app.host, 9);
+    let guard = etd_app::pro::diagnostics::DiagnosticGuard::capture(&paused, &watch).unwrap();
+    app.send(UserCommand::RetryDiagnostics(
+        Box::new(guard),
+        DiagnosticKind::LocalNode,
+    ));
+    wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.epoch == 9
+                && d.states
+                    .values()
+                    .all(|s| matches!(s, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+    assert_eq!(snapshots(&app), before + 2);
+
+    // A newer epoch must not carry forward any previously scripted samples.
     status.epoch = 10;
     app.host
         .update_snapshot(|snapshot| snapshot.instances[0].status = Some(status.clone()));

@@ -103,6 +103,7 @@ struct Inner {
     changes: BTreeMap<String, Result<ChangeStatusResponse, CallError>>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
     endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
+    next_endpoint_errors: BTreeMap<(i32, Option<u32>), CallError>,
     release: Result<bool, CallError>,
     release_hangs: bool,
     calls: Vec<HostCall>,
@@ -172,6 +173,7 @@ impl FakeHostClient {
                 changes: BTreeMap::new(),
                 queries: BTreeMap::new(),
                 endpoint_queries: BTreeMap::new(),
+                next_endpoint_errors: BTreeMap::new(),
                 release: Ok(true),
                 release_hangs: false,
                 calls: Vec::new(),
@@ -323,6 +325,18 @@ impl FakeHostClient {
         self.lock()
             .endpoint_queries
             .insert((kind as i32, peer), reply);
+    }
+
+    /// Fail one read, then return the configured response on the next subscription.
+    pub fn fail_next_endpoint_query(
+        &self,
+        kind: EndpointQueryKind,
+        peer: Option<u32>,
+        cause: CallError,
+    ) {
+        self.lock()
+            .next_endpoint_errors
+            .insert((kind as i32, peer), cause);
     }
 
     /// Sets the core inventory returned by the next read.
@@ -677,7 +691,11 @@ impl HostClient for FakeHostClient {
         // Record actual requested kinds even if the fixture would not grant the
         // capability: app tests must establish admission independently of it.
         self.connected(HostCall::QueryEndpoints(request))?;
-        self.lock()
+        let mut inner = self.lock();
+        if let Some(cause) = inner.next_endpoint_errors.remove(&key) {
+            return Err(cause);
+        }
+        inner
             .endpoint_queries
             .get(&key)
             .cloned()

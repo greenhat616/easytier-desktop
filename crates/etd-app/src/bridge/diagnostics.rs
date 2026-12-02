@@ -45,12 +45,16 @@ impl Actor {
             self.stop_diagnostics();
             return;
         };
-        // The host has already rejected this run. Wait for new proof instead of
-        // repeatedly querying and reloading the same stale snapshot.
-        if self.invalid_diagnostic_guard.as_ref() == Some(&guard) {
+        if self.resynced_diagnostic_guard.as_ref() != Some(&guard) {
+            self.resynced_diagnostic_guard = None;
+        } else if self.store.diagnostics.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .states
+                .values()
+                .any(|s| matches!(s, DiagnosticState::Failed(DiagnosticError::SessionChanged)))
+        }) {
             return;
         }
-        self.invalid_diagnostic_guard = None;
         let same_guard = self
             .diagnostic_task
             .as_ref()
@@ -108,6 +112,38 @@ impl Actor {
         self.dirty = true;
     }
 
+    pub(super) fn retry_diagnostic(&mut self, expected: &DiagnosticGuard, kind: DiagnosticKind) {
+        if self
+            .diagnostic_intent
+            .as_ref()
+            .and_then(|w| DiagnosticGuard::capture(&self.store, w))
+            .as_ref()
+            != Some(expected)
+        {
+            return;
+        }
+        match self
+            .store
+            .diagnostics
+            .as_ref()
+            .and_then(|s| s.states.get(&kind))
+        {
+            Some(DiagnosticState::Failed(DiagnosticError::SessionChanged)) => {
+                self.stop_diagnostics();
+                self.request_resync();
+                self.resynced_diagnostic_guard = Some(expected.clone());
+            }
+            Some(state) if state.busy() => {
+                if let Some((_, guard, cancel, _)) = &self.diagnostic_task
+                    && guard == expected
+                {
+                    cancel.cancel();
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn on_diagnostic_query(
         &mut self,
         watch: u64,
@@ -138,13 +174,32 @@ impl Actor {
             result,
             Err(Failure::Call(etd_client::CallError::SessionChanged))
         ) {
-            self.invalid_diagnostic_guard = Some(guard.clone());
+            // The kernel's management session can change without advancing the
+            // epoch. Reload once, then let a repeated refusal wait for the user.
+            let guard = guard.clone();
             self.stop_diagnostics();
-            self.request_resync();
+            if self.resynced_diagnostic_guard.as_ref() == Some(&guard) {
+                let mut failed = DiagnosticSnapshot::new(&guard);
+                for state in failed.states.values_mut() {
+                    *state = DiagnosticState::Failed(DiagnosticError::SessionChanged);
+                }
+                self.store.diagnostics = Some(failed);
+            } else {
+                self.resynced_diagnostic_guard = Some(guard);
+                self.request_resync();
+            }
             return;
         }
         if let Some(snapshot) = self.store.diagnostics.as_mut() {
             snapshot.publish(kind, result);
+            if self.resynced_diagnostic_guard.as_ref() == Some(guard)
+                && snapshot
+                    .states
+                    .values()
+                    .all(|s| matches!(s, DiagnosticState::Ready(_)))
+            {
+                self.resynced_diagnostic_guard = None;
+            }
             self.dirty = true;
         }
     }

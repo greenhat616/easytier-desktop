@@ -288,6 +288,7 @@ impl fmt::Debug for DiagnosticSample {
 
 #[derive(Clone, PartialEq)]
 pub enum DiagnosticError {
+    SessionChanged,
     Request(Failure),
     InvalidResponse,
 }
@@ -297,6 +298,7 @@ impl fmt::Debug for DiagnosticError {
         match self {
             Self::Request(_) => f.write_str("Request(..)"),
             Self::InvalidResponse => f.write_str("InvalidResponse"),
+            Self::SessionChanged => f.write_str("SessionChanged"),
         }
     }
 }
@@ -355,6 +357,10 @@ pub enum DiagnosticState {
 }
 
 impl DiagnosticState {
+    pub fn can_retry(&self) -> bool {
+        self.busy() || matches!(self, Self::Failed(DiagnosticError::SessionChanged))
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self, Self::Failed(DiagnosticError::Request(e)) | Self::Stale { error: DiagnosticError::Request(e), .. } if e.code() == Some(ErrorCode::InstanceBusy))
     }

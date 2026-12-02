@@ -39,6 +39,7 @@ const QUERIES: [&str; 5] = [
 #[derive(Clone, Copy)]
 enum Scene {
     Busy,
+    SessionChanged,
     Available,
     Partial,
     Viewer,
@@ -209,6 +210,12 @@ fn fixture(scene: Scene) -> StateStore {
             )),
         );
     }
+    if matches!(scene, Scene::SessionChanged) {
+        for state in store.diagnostics.as_mut().unwrap().states.values_mut() {
+            *state =
+                DiagnosticState::Failed(etd_app::pro::diagnostics::DiagnosticError::SessionChanged);
+        }
+    }
     store
 }
 
@@ -228,23 +235,32 @@ fn busy_diagnostic_offers_a_retry_for_this_network(cx: &mut TestAppContext) {
         FakeInstaller::ok().0,
         false,
     );
-    h.push_store(fixture(Scene::Busy), cx);
-    cx.update(|cx| h.controller.select_instance(Some(id()), cx));
-    cx.update_window(h.window, |_, w, cx| {
-        reveal(w, "detail-scroll-0", "cc-local", cx);
-        let key = gpui_kit::ElementId::from("cc-local");
-        assert!(
-            w.find((key.clone(), "failed"))
-                .label()
-                .unwrap()
-                .contains("Diagnostics are busy")
-        );
-        w.click((key, "retry"), cx);
-    })
-    .unwrap();
-    assert!(h.drain_commands().iter().any(
-        |c| matches!(c, UserCommand::RetryDiagnostics(g, Kind::LocalNode) if g.instance == id())
-    ));
+    for (scene, expected) in [
+        (Scene::Busy, "Diagnostics are busy"),
+        (
+            Scene::SessionChanged,
+            "connection to the running network changed",
+        ),
+    ] {
+        h.push_store(fixture(scene), cx);
+        cx.update(|cx| h.controller.select_instance(Some(id()), cx));
+        cx.update_window(h.window, |_, w, cx| {
+            reveal(w, "detail-scroll-0", "cc-local", cx);
+            let key = gpui_kit::ElementId::from("cc-local");
+            assert!(
+                w.find((key.clone(), "failed"))
+                    .label()
+                    .unwrap()
+                    .contains(expected)
+            );
+            assert!(w.try_find("cc-local-fields").is_none());
+            w.click((key, "retry"), cx);
+        })
+        .unwrap();
+        assert!(h.drain_commands().iter().any(
+            |c| matches!(c, UserCommand::RetryDiagnostics(g, Kind::LocalNode) if g.instance == id())
+        ));
+    }
 }
 
 #[gpui_kit::test]
@@ -434,6 +450,7 @@ pub(super) fn capture(
             .unwrap();
         for (name, scene, anchor) in [
             ("busy", Scene::Busy, "cc-local"),
+            ("session-changed", Scene::SessionChanged, "cc-local"),
             ("available", Scene::Available, "cc-local"),
             ("partial", Scene::Partial, "cc-proxy"),
             ("viewer", Scene::Viewer, "cc-acl"),

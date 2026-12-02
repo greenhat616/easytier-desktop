@@ -182,6 +182,7 @@ fn status_line(id: &'static str, state: &'static str, text: String) -> impl Into
 
 fn failure(error: &DiagnosticError) -> String {
     match error {
+        DiagnosticError::SessionChanged => t!("POLISH.session_changed").into(),
         DiagnosticError::InvalidResponse => t!("CC-ui.invalid").to_owned(),
         DiagnosticError::Request(err)
             if err.code() == Some(etd_contract::ErrorCode::InstanceBusy) =>
@@ -286,7 +287,7 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
         .as_ref()
         .filter(|s| &s.instance == id && Some(s.epoch) == epoch)
         .and_then(|s| s.states.get(&kind));
-    let retry = state.filter(|s| s.busy()).and_then(|_| {
+    let retry = state.filter(|s| s.can_retry()).and_then(|_| {
         let intent = watch(
             controller.model.read(cx),
             id,

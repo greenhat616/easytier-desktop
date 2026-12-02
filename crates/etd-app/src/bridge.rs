@@ -662,7 +662,7 @@ struct Actor {
     runtime_preview: Option<runtime::PreviewTask>,
     runtime_status_tasks: BTreeMap<RequestId, (u64, CancellationToken)>,
     diagnostic_intent: Option<DiagnosticWatch>,
-    invalid_diagnostic_guard: Option<DiagnosticGuard>,
+    resynced_diagnostic_guard: Option<DiagnosticGuard>,
     diagnostic_task: Option<(u64, DiagnosticGuard, CancellationToken, AbortHandle)>,
     pro_watch: Option<InstanceId>,
     member_watch: Option<InstanceId>,
@@ -744,7 +744,7 @@ impl Actor {
             runtime_preview: None,
             runtime_status_tasks: BTreeMap::new(),
             diagnostic_intent: None,
-            invalid_diagnostic_guard: None,
+            resynced_diagnostic_guard: None,
             diagnostic_task: None,
             pro_watch: None,
             member_watch: None,
@@ -980,17 +980,7 @@ impl Actor {
             UserCommand::ConfirmRuntime { preview, draft } => self.confirm_runtime(preview, &draft),
             UserCommand::CancelRuntimePreview => self.stop_runtime_preview(),
             UserCommand::RetryDiagnostics(expected, kind) => {
-                if let Some((_, guard, cancel, _)) = &self.diagnostic_task
-                    && guard == expected.as_ref()
-                    && self
-                        .store
-                        .diagnostics
-                        .as_ref()
-                        .and_then(|s| s.states.get(&kind))
-                        .is_some_and(|s| s.busy())
-                {
-                    cancel.cancel();
-                }
+                self.retry_diagnostic(&expected, kind);
             }
             UserCommand::WatchDiagnostics(watch) => {
                 if self.diagnostic_intent != watch {

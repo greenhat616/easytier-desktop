@@ -22,7 +22,7 @@ pub(crate) fn configuration_for_privilege(
 ) -> Vec<FeatureVerdict> {
     configuration_with_supported(
         spec,
-        crate::profiles::config_capabilities_for_privilege(profile, privilege, platform),
+        crate::profiles::config_capabilities_for_platform(profile, privilege, platform),
     )
 }
 

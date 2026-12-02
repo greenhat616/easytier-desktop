@@ -149,9 +149,17 @@ pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str]
 }
 
 /// The trusted System release has additional native runner evidence, some
-/// of it per platform. Both advertisement (for [`Platform::current`]) and
-/// launch classification use this same table.
+/// of it per platform: what the driver advertises on this platform.
 pub(crate) fn config_capabilities_for_privilege(
+    profile: Option<&Profile>,
+    privilege: Privilege,
+) -> &'static [&'static str] {
+    config_capabilities_for_platform(profile, privilege, Platform::current())
+}
+
+/// [`config_capabilities_for_privilege`] for an explicit platform. Launch
+/// classification uses this same table for the planned platform.
+pub(crate) fn config_capabilities_for_platform(
     profile: Option<&Profile>,
     privilege: Privilege,
     platform: Platform,
@@ -268,7 +276,7 @@ mod tests {
         for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
             for profile in ALL.iter().map(Some).chain([None]) {
                 for privilege in [Privilege::System, Privilege::User] {
-                    let rows = config_capabilities_for_privilege(profile, privilege, platform);
+                    let rows = config_capabilities_for_platform(profile, privilege, platform);
                     let unlocked = platform == Platform::Linux
                         && profile == Some(&EASYTIER_2_7_1_0D9C52B)
                         && privilege == Privilege::System;

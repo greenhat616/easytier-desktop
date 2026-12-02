@@ -32,12 +32,7 @@ impl CoreDriver for EasyTierDriver {
         core: &CoreDescriptor,
         privilege: Privilege,
     ) -> Vec<&'static str> {
-        profiles::config_capabilities_for_privilege(
-            profiles::find(core),
-            privilege,
-            plan::Platform::current(),
-        )
-        .to_vec()
+        profiles::config_capabilities_for_privilege(profiles::find(core), privilege).to_vec()
     }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         plan::plan_launch(ctx)

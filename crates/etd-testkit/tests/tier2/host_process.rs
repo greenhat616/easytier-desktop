@@ -10,7 +10,7 @@ use etd_host_core::{
     api::{HostDeps, HostDirs},
     auth::allow_list::AllowListAuthorizer,
     core_store::{CoreUsage, VerifiedCore},
-    reclaimers::host_reclaimers,
+    reclaimers::host_reclaimers_with_identity,
 };
 use etd_ipc::{
     Endpoint, HostForm, OsUserId, ServerExpectation, ServerRequirement,
@@ -273,19 +273,24 @@ async fn fixture_host() {
     ));
     let reclaim = Arc::new(ReclaimEngineImpl::new(ReclaimDeps {
         ledger: ledger.clone(),
-        reclaimers: host_reclaimers(process.clone(), clock.clone(), run.clone())
-            .into_iter()
-            .map(|inner| {
-                if inner.kind() == EffectKind::RuntimeDir {
-                    Arc::new(GatedReclaimer {
-                        inner,
-                        root: root.clone(),
-                    }) as Arc<dyn Reclaimer>
-                } else {
-                    inner
-                }
-            })
-            .collect(),
+        reclaimers: host_reclaimers_with_identity(
+            process.clone(),
+            clock.clone(),
+            run.clone(),
+            Some(etd_sysfx_os::service::epoch_directory_identity),
+        )
+        .into_iter()
+        .map(|inner| {
+            if inner.kind() == EffectKind::RuntimeDir {
+                Arc::new(GatedReclaimer {
+                    inner,
+                    root: root.clone(),
+                }) as Arc<dyn Reclaimer>
+            } else {
+                inner
+            }
+        })
+        .collect(),
         sweeper: fake.sweeper(),
         boot_id: boot_id.clone(),
         repair_index: index.clone(),

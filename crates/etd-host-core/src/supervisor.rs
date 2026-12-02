@@ -31,6 +31,8 @@
 //!   before the spawn, else the start is refused; after basic readiness
 //!   their credential is refreshed only from a single confirmed rule, else
 //!   they become conflicts. Such starts run one at a time.
+mod diagnostics;
+
 use crate::api::{ClientPresence, LogStream, Reply};
 use crate::fence_seq::{self, FenceCheck};
 use crate::lifecycle::logs::{self, LineBuffer, LogBook};
@@ -88,7 +90,23 @@ pub(crate) enum SupCmd {
         device: String,
         reply: Reply<(u64, etd_core_api::PortalClientFile)>,
     },
+    Diagnostic {
+        epoch: Epoch,
+        selection: crate::api::DiagnosticSelection,
+        reply: Reply<QueryResponse>,
+        completed: mpsc::UnboundedSender<SupCmd>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    },
+    DiagnosticReady {
+        epoch: Epoch,
+        selection: crate::api::DiagnosticSelection,
+        session: Arc<dyn CoreSession>,
+        result: Result<QueryResponse, ErrorDetail>,
+        reply: Reply<QueryResponse>,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    },
     Query {
+        permit: tokio::sync::OwnedSemaphorePermit,
         kind: QueryKind,
         reply: Reply<QueryResponse>,
     },
@@ -1603,6 +1621,7 @@ impl Supervisor {
                         return Err(abandoned());
                     }
                     Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                         let _ = reply.send(Err(unavailable(&self.id)));
                     }
@@ -2516,6 +2535,7 @@ impl Supervisor {
                             break None;
                         }
                         Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                             let _ = reply.send(Err(unavailable(&self.id)));
                         }
@@ -2763,20 +2783,48 @@ impl Supervisor {
                 let _ = reply.send(result);
                 Flow::Continue
             }
-            SupCmd::Query { kind, reply } => {
+            SupCmd::Diagnostic {
+                epoch,
+                selection,
+                reply,
+                completed,
+                permit,
+            } => {
+                self.start_diagnostic(epoch, selection, reply, completed, permit);
+                Flow::Continue
+            }
+            SupCmd::DiagnosticReady {
+                epoch,
+                selection,
+                session,
+                result,
+                reply,
+                permit,
+            } => {
+                let result = self.finish_diagnostic(epoch, selection, &session, result);
+                let _ = reply.send(result);
+                drop(permit);
+                Flow::Continue
+            }
+            SupCmd::Query {
+                kind,
+                reply,
+                permit,
+            } => {
                 let session = match &self.phase {
-                    Phase::Live(l) if l.basic => l.session.clone(),
+                    Phase::Live(l) if l.basic => l.session.clone().map(|s| (l.epoch, s)),
                     _ => None,
                 };
                 match session {
                     None => {
                         let _ = reply.send(Err(unavailable(&self.id)));
                     }
-                    Some(session) => {
+                    Some((epoch, session)) => {
                         let id = self.id.clone();
                         let clock = self.ctx.deps.clock.clone();
                         let secrets = self.secrets.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let r = session.query(kind).await.map_err(|e| {
                                 error(
                                     ErrorCode::ManagementUnavailable,
@@ -2786,6 +2834,7 @@ impl Supervisor {
                             });
                             let r = r.map(|mut q| {
                                 secrets.redact_query(&mut q);
+                                q.epoch = epoch.0;
                                 if q.at_unix_ms == 0 {
                                     q.at_unix_ms = clock.wall_now().as_millisecond();
                                 }

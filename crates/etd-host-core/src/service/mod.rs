@@ -2,7 +2,7 @@
 //! the same version and role guard; identities come from IPC connect info.
 mod acl;
 mod allow_list;
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod portal;
 
 use crate::{
@@ -1450,27 +1450,46 @@ impl HostService for ContractService {
         request: Request<QueryRequest>,
     ) -> Result<Response<QueryResponse>, Status> {
         self.guard(&request, "Query")?;
-        let body = request.into_inner();
+        let body = request.get_ref();
         let instance = instance_id(&body.instance_id)?;
-        if body.expected_epoch.is_some()
-            || matches!(body.kind(), QueryKind::AclHits | QueryKind::PortalDevices)
-        {
-            return Err(rejection(
-                ErrorCode::FeatureRejected,
-                "Capability unavailable",
-            ));
-        }
-        if body.kind() == QueryKind::Unspecified {
-            return Err(invalid("Unknown query kind"));
-        }
         let kind = body.kind();
-        let response = self
-            .ask(|reply| Command::Query {
-                instance,
-                kind,
-                reply,
-            })
-            .await?;
+        let row =
+            diagnostics::viewer_capability(kind).ok_or_else(|| invalid("Unknown query kind"))?;
+        if body.expected_epoch == Some(0) {
+            return Err(invalid("Invalid diagnostic epoch"));
+        }
+        let extended = matches!(kind, QueryKind::AclHits | QueryKind::PortalDevices);
+        let response = if extended || body.expected_epoch.is_some() {
+            self.diagnostic_capability(row)?;
+            let epoch = self.diagnostic_epoch(&instance, body.expected_epoch)?;
+            let response = self
+                .ask(|reply| Command::Diagnostic {
+                    instance: instance.clone(),
+                    epoch: etd_sysfx::Epoch(epoch),
+                    selection: crate::api::DiagnosticSelection::Viewer(kind),
+                    reply,
+                })
+                .await?;
+            self.guard(&request, "Query")?;
+            self.diagnostic_epoch(&instance, Some(epoch))?;
+            if response.epoch != epoch {
+                return Err(rejection(
+                    ErrorCode::InstanceBusy,
+                    "Diagnostic epoch changed",
+                ));
+            }
+            response
+        } else {
+            let response = self
+                .ask(|reply| Command::Query {
+                    instance,
+                    kind,
+                    reply,
+                })
+                .await?;
+            self.guard(&request, "Query")?;
+            response
+        };
         diagnostics::check_viewer_result(kind, &response)?;
         Ok(Response::new(response))
     }
@@ -1613,10 +1632,34 @@ impl HostService for ContractService {
         request: Request<EndpointQueryRequest>,
     ) -> Result<Response<QueryResponse>, Status> {
         self.guard(&request, "QueryEndpoints")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        let body = request.get_ref();
+        let kind = diagnostics::validate_endpoints(body)?;
+        let row = diagnostics::endpoint_capability(kind)
+            .ok_or_else(|| invalid("Unknown endpoint query"))?;
+        self.diagnostic_capability(row)?;
+        let instance = instance_id(&body.instance_id)?;
+        let epoch = self.diagnostic_epoch(&instance, Some(body.expected_epoch))?;
+        let response = self
+            .ask(|reply| Command::Diagnostic {
+                instance: instance.clone(),
+                epoch: etd_sysfx::Epoch(epoch),
+                selection: crate::api::DiagnosticSelection::Endpoints {
+                    kind,
+                    peer_id: body.peer_id,
+                },
+                reply,
+            })
+            .await?;
+        self.guard(&request, "QueryEndpoints")?;
+        self.diagnostic_epoch(&instance, Some(epoch))?;
+        if response.epoch != epoch {
+            return Err(rejection(
+                ErrorCode::InstanceBusy,
+                "Diagnostic epoch changed",
+            ));
+        }
+        diagnostics::check_endpoint_result(kind, &response)?;
+        Ok(Response::new(response))
     }
 
     async fn validate_apply(

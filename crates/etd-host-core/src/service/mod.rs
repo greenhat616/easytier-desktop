@@ -2,6 +2,7 @@
 //! the same version and role guard; identities come from IPC connect info.
 mod acl;
 mod allow_list;
+mod diagnostics;
 mod portal;
 
 use crate::{
@@ -163,6 +164,7 @@ impl ContractService {
     ) -> Self {
         let mut capabilities = capabilities;
         portal::hide_unproved_capabilities(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
         let publisher = handle.clone();
@@ -1221,6 +1223,7 @@ impl HostService for ContractService {
             capabilities.extend(configuration);
         }
         portal::hide_unproved_capabilities(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1461,14 +1464,15 @@ impl HostService for ContractService {
             return Err(invalid("Unknown query kind"));
         }
         let kind = body.kind();
-        Ok(Response::new(
-            self.ask(|reply| Command::Query {
+        let response = self
+            .ask(|reply| Command::Query {
                 instance,
                 kind,
                 reply,
             })
-            .await?,
-        ))
+            .await?;
+        diagnostics::check_viewer_result(kind, &response)?;
+        Ok(Response::new(response))
     }
     type StreamLogsStream = BoxStream<'static, Result<LogLine, Status>>;
     async fn stream_logs(
@@ -1554,6 +1558,8 @@ impl HostService for ContractService {
         for core in &mut cores {
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+            diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
+            diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         for entry in &mut cores {

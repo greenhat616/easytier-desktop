@@ -5,6 +5,7 @@ mod diagnostics;
 mod events;
 mod mapping;
 mod portal;
+mod runtime;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -150,6 +151,38 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
                 sleep(Duration::from_millis(100)).await;
             }
         })
+        .await
+        .map_err(|_| CoreError::Timeout)?
+    }
+
+    async fn patch_runtime(
+        &self,
+        instance: &etd_contract::InstanceId,
+        edit: &etd_core_api::RuntimeEdit,
+    ) -> Result<(), CoreError> {
+        if crate::plan::spec::kernel_instance_id(instance) != self.instance {
+            return Err(runtime::unavailable());
+        }
+        timeout(
+            RPC_TIMEOUT,
+            runtime::patch(&self.state, self.instance, edit),
+        )
+        .await
+        .map_err(|_| CoreError::Timeout)?
+    }
+
+    async fn observe_runtime(
+        &self,
+        instance: &etd_contract::InstanceId,
+        edit: &etd_core_api::RuntimeEdit,
+    ) -> Result<bool, CoreError> {
+        if crate::plan::spec::kernel_instance_id(instance) != self.instance {
+            return Err(runtime::unavailable());
+        }
+        timeout(
+            RPC_TIMEOUT,
+            runtime::observe(&self.state, self.instance, edit),
+        )
         .await
         .map_err(|_| CoreError::Timeout)?
     }

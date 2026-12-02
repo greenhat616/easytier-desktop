@@ -1,5 +1,5 @@
 //! Instance-scoped diagnostics. Each source has a fixed service, method and domain.
-mod rpc;
+pub(super) mod rpc;
 mod wire;
 use super::{State, TunnelDialer, Uuid};
 use easytier_proto::{api::instance as kernel, common};

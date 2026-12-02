@@ -78,6 +78,17 @@ fn groups(refs: &[String], declared: &BTreeSet<&str>, location: &str) -> Result<
     Ok(())
 }
 
+pub(crate) fn runtime_policy(
+    policy: &etd_contract::v1::AclPolicy,
+) -> Result<kernel::Acl, CoreError> {
+    compile(&NetworkSpec {
+        acl: Some(policy.clone()),
+        ..Default::default()
+    })?
+    .map(|compiled| compiled.0)
+    .ok_or_else(|| invalid("acl", "missing policy"))
+}
+
 fn compile_rule(
     rule: &etd_contract::v1::AclRule,
     priority: u32,

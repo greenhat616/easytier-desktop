@@ -225,6 +225,7 @@ pub enum NetworkTab {
     Logs,
     Configuration,
     WireGuard,
+    Timeline,
 }
 
 /// Professional system navigation items, always independent of selection.

@@ -8,6 +8,9 @@ mod cb_dns;
 #[path = "view_binding/cb_wg.rs"]
 mod cb_wg;
 
+#[path = "view_binding/ce_ui.rs"]
+mod ce_ui;
+
 #[path = "view_binding/cc_diagnostics.rs"]
 mod cc_diagnostics;
 

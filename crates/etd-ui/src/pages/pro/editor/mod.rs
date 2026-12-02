@@ -11,6 +11,7 @@ pub(crate) mod relay;
 pub(crate) mod routes;
 mod runtime;
 pub(crate) mod services;
+pub(crate) mod transfer;
 pub(crate) mod wireguard;
 
 use crate::{
@@ -1674,6 +1675,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .overflow_hidden()
         .child(header)
         .children(runtime::render(view, cx))
+        .child(transfer::toolbar(view, cx))
         .children(
             view.editor
                 .validation_error
@@ -1683,6 +1685,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .children(composer)
         .children(top_toc)
         .child(form)
+        .children(transfer::dialog(view, cx))
         .into_any_element()
 }
 

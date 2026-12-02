@@ -43,6 +43,7 @@ pub enum DetailTab {
     Logs,
     Configuration,
     WireGuard,
+    Timeline,
 }
 
 /// Progress of an in-app service installation attempt.

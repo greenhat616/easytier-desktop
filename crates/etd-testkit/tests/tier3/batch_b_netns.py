@@ -690,26 +690,52 @@ class Proof:
          "wireguard": self.wireguard_case}[self.case]()
 
 
+def settle_link(namespace):
+    """The fresh veth must not change during the install-to-uninstall
+    comparison: no IPv6 on the host side, and its routes stable first."""
+    host_link = f"etdh{namespace.split('-', 1)[1]}"
+    command("sysctl", "-q", "-w", f"net.ipv6.conf.{host_link}.disable_ipv6=1")
+    command(IP, "netns", "exec", namespace, "sysctl", "-q", "-w",
+            "net.ipv6.conf.all.disable_ipv6=1")
+    def rows():
+        return [command(IP, "-j", family, "route", "show", "table", "all", "dev", host_link).stdout
+                for family in ("-4", "-6")]
+    end, last, stable = time.monotonic() + 60, None, 0
+    while stable < 4:
+        require(time.monotonic() < end, "link-routes-unsettled")
+        now = rows()
+        stable, last = (stable + 1 if now == last else 0), now
+        time.sleep(1)
+
+
 def failure_context(error, captured, proof):
     """Where the proof stopped, and what it printed, without any secret.
     Code locations are always safe. The captured lifecycle output and the
     exception text are printed only when they contain none of the run's
     marker forms, and only after that scan."""
     here = Path(__file__).resolve().parent
-    frames = []
-    trace = error.__traceback__
-    while trace is not None:
-        name = Path(trace.tb_frame.f_code.co_filename).resolve()
-        if here in name.parents or name.parent == here or name.parent.name == "sysdiff":
-            frames.append(f"{name.name}:{trace.tb_lineno}")
-        trace = trace.tb_next
-    print(f"failure location: {' > '.join(frames[-6:]) or 'unknown'}", flush=True)
+    # A cleanup failure can mask the first one: report the whole chain.
+    chain = []
+    while error is not None and len(chain) < 4:
+        chain.append(error)
+        error = error.__context__
     markers = proof.markers() if proof else []
     text = captured.getvalue()
-    found = hits(text.encode(), markers) + hits(str(error).encode(), markers)
+    found = hits(text.encode(), markers) + sum(hits(str(e).encode(), markers) for e in chain)
+    for depth, item in enumerate(chain):
+        frames = []
+        trace = item.__traceback__
+        while trace is not None:
+            name = Path(trace.tb_frame.f_code.co_filename).resolve()
+            if name.parent == here or name.parent.name == "sysdiff":
+                frames.append(f"{name.name}:{trace.tb_lineno}")
+            trace = trace.tb_next
+        print(f"failure location [{depth}] {type(item).__name__}: "
+              f"{' > '.join(frames[-6:]) or 'unknown'}", flush=True)
+        if markers and found == 0:
+            print(f"  error [{depth}]: {str(item)[:300]}", flush=True)
     print(f"captured lifecycle output: lines={len(text.splitlines())} marker hits={found}", flush=True)
     if markers and found == 0:
-        print(f"  error: {str(error)[:300]}", flush=True)
         for line in text.splitlines()[-40:]:
             print(f"  | {line[:300]}", flush=True)
 
@@ -728,6 +754,7 @@ def run(case):
     try:
         with redirect_stdout(captured), redirect_stderr(captured):
             with local_topology(host_address=link[0], peer_address=link[1]) as namespace:
+                settle_link(namespace)
                 proof = Proof(case, namespace, link)
                 proof.run()
                 proof.stage = "captured host lifecycle and cleanup output"

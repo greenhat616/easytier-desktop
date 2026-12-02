@@ -90,7 +90,7 @@ def host_socket_counts(service, port, address="127.0.0.1"):
 
 
 def sandbox_summary(observation):
-    if os.name == "nt":
+    if sys.platform != "linux":
         return
     fields = ("PrivateNetwork", "IPAddressDeny", "RestrictAddressFamilies")
     result = command("systemctl", "show", "easytier-desk-host.service",
@@ -140,7 +140,7 @@ def loopback_overlap(value):
 
 
 def linux_firewall_summary(service, port, observation):
-    if os.name == "nt":
+    if sys.platform != "linux":
         return
     # Read-only snapshots of the disposable runner's policy. Only counts of
     # possible matching denials are emitted; chain order, jumps, sets and

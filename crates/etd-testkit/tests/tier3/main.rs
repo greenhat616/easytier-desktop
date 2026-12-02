@@ -246,3 +246,24 @@ fn batch_a_netns_manual_routes_empty() {
 fn batch_a_netns_manual_routes_automatic() {
     run_script("batch_a_key_netns.py", "manual_routes_automatic");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires qualified loopback topology on a disposable hosted runner"]
+fn batch_a_macos_manual_routes() {
+    run_script("batch_a_key_netns.py", "manual_routes");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires qualified loopback topology on a disposable hosted runner"]
+fn batch_a_macos_manual_routes_empty() {
+    run_script("batch_a_key_netns.py", "manual_routes_empty");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires qualified loopback topology on a disposable hosted runner"]
+fn batch_a_macos_manual_routes_automatic() {
+    run_script("batch_a_key_netns.py", "manual_routes_automatic");
+}

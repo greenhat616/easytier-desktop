@@ -1,5 +1,5 @@
 """Single bounded plain peer qualification in an isolated Linux test link."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 import sys
@@ -62,7 +62,11 @@ def local_topology(route_prefix=False):
 
 
 def qualify_native(namespace, route_required=False):
-    env = dict(os.environ, ETD_G2_NETNS=namespace)
+    env = dict(os.environ)
+    env.pop("ETD_G2_NETNS", None)
+    env.pop("ETD_G2_ROUTE_QUALIFICATION", None)
+    if namespace is not None:
+        env["ETD_G2_NETNS"] = namespace
     if route_required:
         env["ETD_G2_ROUTE_QUALIFICATION"] = "1"
     result = command(os.environ["ETD_G2_NATIVE_PEER_FIXTURE"], "--ignored", "--exact",
@@ -90,7 +94,15 @@ def qualify_native(namespace, route_required=False):
 def run(case="service"):
     require_runner()
     route_required = case in ("manual_routes_empty", "manual_routes_automatic")
-    with local_topology(route_prefix=route_required) as namespace:
+    if sys.platform == "darwin":
+        assert case in ("manual_routes", "manual_routes_empty", "manual_routes_automatic")
+        # The previous macOS peer control used loopback. Do not install a
+        # competing native documentation-prefix route on the same OS stack.
+        topology = nullcontext(None)
+    else:
+        assert sys.platform == "linux"
+        topology = local_topology(route_prefix=route_required)
+    with topology as namespace:
         print("isolated fixture topology ready", flush=True)
         qualify_native(namespace)
         print("isolated plain native qualification passed; starting installed control", flush=True)

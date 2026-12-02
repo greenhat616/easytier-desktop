@@ -3,7 +3,9 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import ipaddress
 import json
+import sys
 import tempfile
+import time
 import tomllib
 import uuid
 
@@ -15,7 +17,7 @@ from product import recovery, spec
 from service import Desktop, command, eventually, require_runner
 
 ROUTE = "203.0.113.73/32"
-ADDRESS = "198.51.100.2"
+EMPTY_WINDOW = 150.0  # Twice the automatic-route 75s convergence deadline.
 
 
 def published_route(instance, request):
@@ -33,13 +35,14 @@ def published_route(instance, request):
 
 def run(case, namespace):
     require_runner()
-    assert namespace is not None
+    assert namespace is not None or sys.platform == "darwin"
+    address = "198.51.100.2" if namespace else "127.0.0.1"
     expected = {"manual_routes": [ROUTE], "manual_routes_empty": [],
                 "manual_routes_automatic": None}[case]
     port = local_port()
     configuration = spec()
     configuration.update(network_name=f"route-proof-{uuid.uuid4()}",
-                         peers=[f"tcp://{ADDRESS}:{port}"], stun_servers=[],
+                         peers=[f"tcp://{address}:{port}"], stun_servers=[],
                          stun_servers_v6=[], tcp_stun_servers=[])
     if expected is not None:
         configuration["manual_routes"] = expected
@@ -58,10 +61,10 @@ def run(case, namespace):
                 assert process is None
                 stage = "private peer preparation"
                 process = peers.enter_context(peer(configuration, None, None, [], port, (), debug_results,
-                                                   namespace=namespace, address=ADDRESS, proxy=proxy))
+                                                   namespace=namespace, address=address, proxy=proxy))
                 def listening():
                     assert process.poll() is None, "fixture exited before readiness"
-                    listener, _ = peer_sockets(process, port, ADDRESS, namespace)
+                    listener, _ = peer_sockets(process, port, address, namespace)
                     return listener is True
                 eventually("private fixture listener", listening, bool)
                 stage = "host generation start"
@@ -118,13 +121,24 @@ def run(case, namespace):
                         publication = eventually("expected documentation proxy publication", route_read,
                                                  lambda result: result is not None and result["published"])
                         stage = "native route ownership"
+                        started = time.monotonic()
+                        samples_in_window = 0
                         if expected is None:
                             eventually("automatic peer route", lambda: owners(host.inventory()),
                                        lambda devices: devices == {name})
                         else:
-                            for _ in range(3):
-                                positive(instance)
+                            while True:
+                                assert process is not None and process.poll() is None, "fixture exited"
+                                status = query_nodes(instance, request)
+                                assert status is not None and status["peer_seen"] and status["remote_nodes"] == 1
+                                advertised = route_read()
+                                assert advertised is not None and advertised["published"]
                                 assert not owners(host.inventory()), "explicit empty learned a route"
+                                samples_in_window += 1
+                                if time.monotonic() - started >= EMPTY_WINDOW and samples_in_window >= 3:
+                                    break
+                                time.sleep(2)
+                        elapsed = time.monotonic() - started
                         live = host.inventory()
                         delta = before.delta(live) - runner_noise(before, live)
                         if expected is None:
@@ -134,9 +148,9 @@ def run(case, namespace):
                         stage = "peer route withdrawal"
                         eventually("withdrawn peer route", lambda: owners(host.inventory()),
                                    lambda devices: not devices)
-                        samples.append((view["epoch"], publication["route_count"], True))
+                        samples.append((view["epoch"], publication["route_count"], True, elapsed, samples_in_window))
                     else:
-                        samples.append((view["epoch"], None, True))
+                        samples.append((view["epoch"], None, True, None, None))
                 finally:
                     close()
 
@@ -156,7 +170,9 @@ def run(case, namespace):
     finally:
         captured.close()
     assert len(samples) == 3, "expected three verified generations"
-    for epoch, count, verified in samples:
+    for epoch, count, verified, elapsed, sample_count in samples:
         route_count = "not-required" if count is None else str(int(count))
         print(f"manual-route epoch {int(epoch)}: verified={verified}, projected_routes={route_count}", flush=True)
+        if elapsed is not None:
+            print(f"manual-route epoch {int(epoch)}: ownership_window_seconds={elapsed:.1f}, negative_samples={sample_count}", flush=True)
     print(f"manual-route {case}: lifecycle, positive peer, wrapper, ownership and clear passed", flush=True)

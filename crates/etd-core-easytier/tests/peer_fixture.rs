@@ -16,7 +16,7 @@ use std::{
 use tokio::process::{Child, Command};
 
 // Reuse the production loopback framing without changing any adapter API.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "../src/session/transport.rs"]
 mod fixture_transport;
 
@@ -212,7 +212,7 @@ fn staged_binary() -> PathBuf {
     binary
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn local_proxy_count(endpoint: &CoreEndpoint) -> Option<(usize, bool)> {
     use easytier_core::rpc::standalone::StandAloneClient;
     use easytier_proto::{
@@ -259,6 +259,27 @@ async fn local_proxy_count(endpoint: &CoreEndpoint) -> Option<(usize, bool)> {
     .await
     .ok()
     .flatten()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn local_proxy_summary(text: &str, endpoint: &CoreEndpoint) -> serde_json::Value {
+    use easytier_core::config::toml::{ConfigLoader, TomlConfigLoader};
+    let parsed = TomlConfigLoader::new_from_str(text).ok().map(|loaded| {
+        let proxies = loaded.get_proxy_cidrs();
+        (
+            proxies.len(),
+            proxies.len() == 1
+                && proxies[0].cidr.network_length() == 32
+                && proxies[0].cidr.first_address() == std::net::Ipv4Addr::new(203, 0, 113, 73),
+        )
+    });
+    let local = local_proxy_count(endpoint).await;
+    serde_json::json!({
+        "parser_count": parsed.map(|v| v.0),
+        "parser_expected": parsed.map(|v| v.1),
+        "native_local_count": local.map(|v| v.0),
+        "native_local_expected": local.map(|v| v.1),
+    })
 }
 
 // The listener's management stays on its own namespace loopback. This
@@ -312,27 +333,10 @@ async fn observe_private_namespace_listener() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
     if env::var("ETD_G2_ROUTE_QUALIFICATION").as_deref() == Ok("1") {
-        use easytier_core::config::toml::{ConfigLoader, TomlConfigLoader};
         let text = fs::read_to_string(&config).expect("private fixture config");
-        let parsed = TomlConfigLoader::new_from_str(&text).ok().map(|loaded| {
-            let proxies = loaded.get_proxy_cidrs();
-            (
-                proxies.len(),
-                proxies.len() == 1
-                    && proxies[0].cidr.network_length() == 32
-                    && proxies[0].cidr.first_address() == std::net::Ipv4Addr::new(203, 0, 113, 73),
-            )
-        });
-        let local = local_proxy_count(&endpoint).await;
         fs::write(
             root.join("listener-proxy-summary"),
-            serde_json::to_vec(&serde_json::json!({
-                "parser_count": parsed.map(|v| v.0),
-                "parser_expected": parsed.map(|v| v.1),
-                "native_local_count": local.map(|v| v.0),
-                "native_local_expected": local.map(|v| v.1),
-            }))
-            .unwrap(),
+            serde_json::to_vec(&local_proxy_summary(&text, &endpoint).await).unwrap(),
         )
         .unwrap();
     }
@@ -375,7 +379,7 @@ async fn qualify_plain_native_peer_fixture() {
     }
     let route_required = env::var("ETD_G2_ROUTE_QUALIFICATION").as_deref() == Ok("1");
     assert!(
-        !route_required || namespace.is_some(),
+        !route_required || namespace.is_some() || cfg!(target_os = "macos"),
         "route control requires local isolated link"
     );
     let listener_port = reserve();
@@ -451,22 +455,32 @@ async fn qualify_plain_native_peer_fixture() {
     } else {
         None
     };
-    let local_proxy_ok = if route_required {
-        let value: serde_json::Value = serde_json::from_slice(
-            &fs::read(root.path().join("listener-proxy-summary")).expect("local proxy summary"),
-        )
-        .expect("typed local proxy summary");
-        println!("native local proxy aggregate: {value}");
-        value["parser_expected"] == true
-            && value["native_local_expected"] == true
-            && value["native_local_count"] == 1
-    } else {
-        true
-    };
     let listener_session = if observer.is_none() {
         Some(listener.ready(&driver, &descriptor).await)
     } else {
         None
+    };
+    let local_proxy_ok = if route_required {
+        let value: serde_json::Value = if namespace.is_some() {
+            serde_json::from_slice(
+                &fs::read(root.path().join("listener-proxy-summary")).expect("local proxy summary"),
+            )
+            .expect("typed local proxy summary")
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                local_proxy_summary(&listener_config, &listener.management).await
+            }
+            #[cfg(not(target_os = "macos"))]
+            unreachable!("route qualifier requires an isolated link")
+        };
+        println!("native local proxy aggregate: {value}");
+        value["parser_count"] == 1
+            && value["parser_expected"] == true
+            && value["native_local_expected"] == true
+            && value["native_local_count"] == 1
+    } else {
+        true
     };
     let mut dialer = Fixture::start(
         &binary,

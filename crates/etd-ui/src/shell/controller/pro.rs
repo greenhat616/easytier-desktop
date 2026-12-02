@@ -164,7 +164,7 @@ impl UiController {
                 etd_app::pro::diagnostics::diagnostic_available(
                     &m.store,
                     id,
-                    etd_app::pro::diagnostics::DiagnosticKind::Connections(0),
+                    crate::pages::pro::sessions::CONNECTIONS_PROBE,
                 ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending)
                     && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
             });

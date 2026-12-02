@@ -323,21 +323,20 @@ fn portal_devices(v: &PortalStatusList, viewer: bool, scope: SharedString) -> An
     table("cc-device-rows", scope, &cols, rows)
 }
 
-fn table(
+fn indexed_rows(
     id: &'static str,
-    scope: SharedString,
-    labels: &[&'static str],
     values: impl Iterator<Item = (String, Vec<String>)>,
-) -> AnyElement {
+) -> Vec<(SharedString, Row)> {
     let mut occurrences = HashMap::new();
-    let rows: Vec<_> = values
+    values
         .map(|(identity, cells)| {
             let mut hash = DefaultHasher::new();
             identity.hash(&mut hash);
             let key = hash.finish();
-            let index = occurrences.entry(key).or_insert(0usize);
-            let row_id = format!("{id}-{key:x}-{index}");
-            *index += 1;
+            // Index within matching sessions so an unrelated insertion preserves this key.
+            let duplicate_row_index = occurrences.entry(key).or_insert(0usize);
+            let row_id = format!("{id}-{key:x}-{duplicate_row_index}");
+            *duplicate_row_index += 1;
             (
                 row_id.into(),
                 Row {
@@ -346,7 +345,16 @@ fn table(
                 },
             )
         })
-        .collect();
+        .collect()
+}
+
+fn table(
+    id: &'static str,
+    scope: SharedString,
+    labels: &[&'static str],
+    values: impl Iterator<Item = (String, Vec<String>)>,
+) -> AnyElement {
+    let rows = indexed_rows(id, values);
     if rows.is_empty() {
         return div().child(t!("CC-ui.empty")).into_any_element();
     }
@@ -395,5 +403,26 @@ impl RenderOnce for DiagnosticTable {
                 .fold(column.width, |width, measured| width.max(measured));
         }
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_session_tuples_have_distinct_stable_row_indices() {
+        let keys = |tuples: &[&str]| {
+            indexed_rows(
+                "cc-session-rows",
+                tuples.iter().map(|tuple| (tuple.to_string(), vec![])),
+            )
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+        };
+        let original = keys(&["tcp:same", "tcp:same"]);
+        assert_ne!(original[0], original[1]);
+        assert_eq!(original, keys(&["quic:other", "tcp:same", "tcp:same"])[1..]);
     }
 }

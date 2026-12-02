@@ -28,6 +28,10 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
+/// Connections availability is a capability-level check, independent of peer ID.
+/// Only a peer explicitly selected from the current node list may enter a watch.
+pub(crate) const CONNECTIONS_PROBE: Kind = Kind::Connections(0);
+
 /// A queued selection from an old frame cannot authorize a query on a new network or run.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct PeerSelection {
@@ -319,7 +323,9 @@ pub(crate) fn connections(controller: &UiController, cx: &App) -> AnyElement {
         return div().into_any_element();
     };
     let peer = controller.diagnostic_peer().filter(|s| s.current(m));
-    let kind = Kind::Connections(peer.as_ref().map_or(0, |s| s.peer));
+    let kind = peer
+        .as_ref()
+        .map_or(CONNECTIONS_PROBE, |s| Kind::Connections(s.peer));
     if diagnostic_available(&m.store, id, kind).is_err() {
         return section(controller, id, kind, cx);
     }
@@ -342,7 +348,7 @@ impl RenderOnce for PeerPicker {
         let Some(id) = m.selected_instance.as_ref() else {
             return div().into_any_element();
         };
-        if diagnostic_available(&m.store, id, Kind::Connections(0)).is_err() {
+        if diagnostic_available(&m.store, id, CONNECTIONS_PROBE).is_err() {
             return div().into_any_element();
         }
         let mut choices = Vec::new();

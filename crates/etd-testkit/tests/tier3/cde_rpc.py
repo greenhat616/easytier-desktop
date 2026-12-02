@@ -35,7 +35,7 @@ def wait(label, observe, timeout=75):
 
 @contextmanager
 def connection():
-    options = (("grpc.use_local_subchannel_pool", 1),)
+    options = (("grpc.use_local_subchannel_pool", 1), ("grpc.default_authority", "localhost"), ("grpc.enable_http_proxy", 0))
     with grpc.insecure_channel(SOCKET, options=options) as channel:
         yield host_pb2_grpc.HostServiceStub(channel)
 
@@ -54,6 +54,7 @@ class Instance:
         try:
             response = getattr(self.client, method)(request, metadata=METADATA, timeout=15)
         except grpc.RpcError as failure:
+            failure.cde_method = method
             for data in error_bytes(failure):
                 self.scan("rpc-errors", data)
             raise

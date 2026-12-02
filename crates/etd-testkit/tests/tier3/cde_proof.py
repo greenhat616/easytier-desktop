@@ -118,7 +118,7 @@ def run(row):
     # Shared fixtures have verbose failure diagnostics. Keep them out of CI.
     try:
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
-            with local_topology() as namespace, service.installed():
+            with service.installed(), local_topology() as namespace:
                 stage = "peer"
                 with peer(config, peer_key, peer_secret, grants, port, namespace=namespace,
                           address="198.51.100.2"), connection() as client:
@@ -169,7 +169,11 @@ def run(row):
                 for data in error_bytes(failure):
                     scanner.check("rpc-errors", data)
                 detail = dict(failure.trailing_metadata() or ()).get("grpc-status-details-bin", b"")
-                info += " rpc=" + failure.code().name
+                info += " rpc=" + failure.code().name + " method=" + getattr(failure, "cde_method", "stream")
+                for category in ("rst_stream", "http2", "http/2", "http status", "deserialize", "serialize", "metadata",
+                                 "authority", "connect", "hpack", "protocol", "content-type", "compression", "header"):
+                    if category in (failure.details() or "").lower():
+                        info += " transport=" + category
                 if detail:
                     info += " contract_code=" + str(pb.ErrorDetail.FromString(detail).code)
             if isinstance(label, str) and label.startswith("pre-install to post-uninstall differences: native="):

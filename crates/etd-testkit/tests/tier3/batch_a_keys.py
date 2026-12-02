@@ -327,7 +327,8 @@ class ServiceLog:
     def scan(self, patterns, when):
         label = 'easytier-desk-host'
         predicate = (f'processImagePath == "{self.host}" OR processImagePath == "{self.core}" OR '
-                     f'(process == "launchd" AND eventMessage CONTAINS "{label}")')
+                     f'(process == "launchd" AND eventMessage CONTAINS "{label}") OR '
+                     'process IN {"pfctl", "route", "ifconfig"}')
         result = subprocess.run(["/usr/bin/log", "show", "--style", "json", "--info", "--debug",
                                  "--start", self.start, "--predicate", predicate],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
@@ -335,7 +336,7 @@ class ServiceLog:
         check(result.stdout, patterns, "unified-log")
         records = json.loads(result.stdout)
         require(isinstance(records, list), "unified-log-format")
-        counts = [0, 0, 0]
+        counts = [0, 0, 0, 0]
         size = 0
         for record in records:
             message = record.get("eventMessage")
@@ -348,6 +349,8 @@ class ServiceLog:
                 source = 1
             elif Path(image).name == "launchd" and label in message:
                 source = 2
+            elif Path(image).name in ("pfctl", "route", "ifconfig"):
+                source = 3
             else:
                 continue
             data = message.encode()
@@ -355,12 +358,39 @@ class ServiceLog:
             counts[source] += 1
             size += len(data)
         self.samples.append((when, *counts, size))
-        require(sum(counts) > 0, "unified-log-empty")
+        require(sum(counts[:3]) > 0, "unified-log-service-empty")
 
 
-def scan_files(host, patterns):
+def epoch_file_log_dir(host, instance, epoch):
+    import psutil
+    expected = (host.runtime / instance / str(epoch)).resolve(strict=True)
+    require(expected.is_dir(), "epoch-directory")
+    processes = [proc for proc in psutil.process_iter(["exe"]) if proc.info["exe"] == str(host.core)]
+    require(len(processes) == 1, "single-installed-kernel")
+    args = processes[0].cmdline()
+    paths = [Path(value) for flag, value in zip(args, args[1:]) if flag == "--file-log-dir"]
+    require(len(paths) == 1 and paths[0].is_absolute(), "single-absolute-file-log-dir")
+    actual = paths[0].resolve(strict=True)
+    require(actual == expected and actual.is_dir(), "file-log-dir-matches-epoch")
+    return actual
+
+
+def epoch_logs(root):
+    # scandir propagates listing errors. Inspect only ordinary files in the owned tree.
+    with os.scandir(root) as entries:
+        for item in entries:
+            require(not item.is_symlink(), "linked-epoch-entry")
+            if item.is_dir(follow_symlinks=False):
+                yield from epoch_logs(item.path)
+            elif ".log" in item.name and item.is_file(follow_symlinks=False):
+                yield Path(item.path)
+
+
+def scan_files(host, patterns, epoch_dir=None):
     files, size = scan_log_files(host.state.glob("host.log*"), patterns, "host.log*")
-    epochs, epoch_size = scan_log_files(host.runtime.rglob("*.log*"), patterns, "epoch-logs")
+    if epoch_dir is None and not host.runtime.exists():
+        return files, size, 0, 0
+    epochs, epoch_size = scan_log_files(epoch_logs(epoch_dir or host.runtime), patterns, "epoch-logs")
     return files, size, epochs, epoch_size
 
 
@@ -395,7 +425,11 @@ def verify_rendered(host, instance, view, configuration, expected_key, active, d
 
 def verify_publication(host, instance, view, request, patterns, active, diagnostic, journal):
     diagnostic[:] = ["host-log-files"]
-    files, size, epochs, epoch_size = scan_files(host, patterns)
+    directory = epoch_file_log_dir(host, instance, view["epoch"])
+    files, size, epochs, epoch_size = scan_files(host, patterns, directory)
+    if active:
+        require(epoch_size == 0, "key-epoch-raw-file-logger")
+    require(files > 0 and size > 0, "host-files-empty")
     if hasattr(host, "log"):
         scan_log_files([host.log], patterns, "session-host-log")
     for action in ("status", "reclaim-report"):
@@ -555,13 +589,14 @@ def run(case, form, *, namespace=None):
         print(f"publication verified epoch {int(epoch)}: contract {'/'.join(CONTRACT_SINKS[:-2])} "
               f"hits=0, host-stream={host_logs} instance-stream={logs} hits=0, "
               f"events={int(events)} hits=0, ctl status/reclaim-report hits=0, "
-              f"host.log* files={files} bytes={size} hits=0, epoch logs files={epochs} bytes={epoch_size} hits=0", flush=True)
+              f"host.log* files={files} bytes={size} hits=0, actual-dir=verified epoch-files={epochs} bytes={epoch_size} hits=0", flush=True)
     for row in stopped_samples:
         print(f"after-stop host-stream={row['host_logs']} instance-stream={row['logs']} events={row['events']} hits=0", flush=True)
     for when, files, size, epochs, epoch_size in teardown_files:
         print(f"{when} host-files={files} bytes={size} epoch-files={epochs} bytes={epoch_size} hits=0", flush=True)
-    for when, host, kernel, launchd, size in journal.samples:
-        print(f"unified-log {when} cumulative host={host} kernel={kernel} launchd={launchd} bytes={size} hits=0", flush=True)
+    print("unified-log scope: stored records visible to log show; private argument placeholders remain redacted", flush=True)
+    for when, host, kernel, launchd, helpers, size in journal.samples:
+        print(f"unified-log {when} cumulative host={host} kernel={kernel} launchd={launchd} helpers={helpers} bytes={size} hits=0", flush=True)
     print(f"credential proof {case}/{form}: lifecycle, admission, publication and cleanup passed", flush=True)
 
 

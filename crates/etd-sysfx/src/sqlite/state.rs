@@ -12,6 +12,7 @@ pub struct LedgerState {
     pub(super) spec_revisions: BTreeMap<InstanceId, Revision>,
     pub(super) removal_pending: BTreeSet<InstanceId>,
     pub(super) settings: HostSettings,
+    pub(super) runtime: BTreeMap<String, super::runtime::Entry>,
     pub(super) portals: BTreeMap<InstanceId, super::portal::PrivateGeneration>,
     pub(super) requests: BTreeMap<RequestId, (RequestRecord, Ticket)>,
     pub(super) high_water: BTreeMap<InstanceId, Epoch>,
@@ -71,6 +72,7 @@ impl LedgerState {
         }
         if self.is_purge_ticket(ticket) {
             self.portals.clear();
+            self.runtime.clear();
         }
         let (_, t) = self
             .requests

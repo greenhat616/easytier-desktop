@@ -3,6 +3,7 @@
 //! is staged and published only after its transaction has committed.
 mod codec;
 mod portal;
+mod runtime;
 mod state;
 mod storage;
 
@@ -236,6 +237,44 @@ impl Ledger for SqliteLedger {
         let instance = instance.clone();
         Ok(self
             .read(move |state| Ok(state.portal_key(&instance)))
+            .await?)
+    }
+
+    async fn commit_runtime(
+        &self,
+        expected: Revision,
+        request: RequestRecord,
+        change: RuntimeCommit,
+    ) -> Result<Receipt, RuntimeError> {
+        self.call(move |worker| {
+            Ok(worker
+                .write(move |state, boot| state.commit_runtime(expected, request, change, boot)))
+        })
+        .await?
+    }
+
+    async fn settle_runtime(
+        &self,
+        ticket: &str,
+        epoch: Epoch,
+        verified: bool,
+    ) -> Result<(), RuntimeError> {
+        let ticket = ticket.to_owned();
+        self.call(move |worker| {
+            Ok(worker.write(move |state, _| state.settle_runtime(&ticket, epoch, verified)))
+        })
+        .await?
+    }
+
+    async fn runtime_status(
+        &self,
+        ticket: &str,
+        caller: Option<&str>,
+    ) -> Result<Option<etd_contract::v1::ChangeStatusResponse>, RuntimeError> {
+        let ticket = ticket.to_owned();
+        let caller = caller.map(str::to_owned);
+        Ok(self
+            .read(move |state| Ok(state.runtime_status(&ticket, caller.as_deref())))
             .await?)
     }
 

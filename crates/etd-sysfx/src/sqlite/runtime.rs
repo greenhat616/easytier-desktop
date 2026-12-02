@@ -79,7 +79,9 @@ impl LedgerState {
             return;
         };
         let entry = self.runtime.get_mut(&key).expect("ticket exists");
-        if self.spec_revisions.get(id) == Some(&entry.equivalent_revision.unwrap_or(entry.revision))
+        if entry.outcome != Outcome::NeedsReconcile
+            && self.spec_revisions.get(id)
+                == Some(&entry.equivalent_revision.unwrap_or(entry.revision))
             && same_effective_config(saved, proposed)
         {
             entry.equivalent_revision = Some(self.revision);
@@ -89,12 +91,17 @@ impl LedgerState {
     pub fn runtime_epoch_for_spec(&self, id: &InstanceId, revision: Revision) -> Option<Epoch> {
         self.runtime
             .get(&format!("ticket-{revision:020}"))
-            .filter(|entry| entry.instance == id.as_str())
+            .filter(|entry| {
+                entry.instance == id.as_str() && entry.outcome != Outcome::NeedsReconcile
+            })
             .map(|entry| entry.epoch)
             .or_else(|| {
                 let epoch = *self.high_water.get(id)?;
                 let key = self.latest_kernel_ticket(id, epoch)?;
-                (self.runtime[key].equivalent_revision == Some(revision)).then_some(epoch)
+                let entry = &self.runtime[key];
+                (entry.outcome != Outcome::NeedsReconcile
+                    && entry.equivalent_revision == Some(revision))
+                .then_some(epoch)
             })
     }
 

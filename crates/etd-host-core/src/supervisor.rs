@@ -184,6 +184,7 @@ enum LaunchFail {
 struct Live {
     applied_spec: Option<etd_contract::NetworkSpec>,
     recheck_desired: bool,
+    awaiting_runtime_settlement: Option<String>,
     epoch: Epoch,
     inputs: LaunchInputs,
     plan: LaunchPlan,
@@ -1325,6 +1326,7 @@ impl Supervisor {
         Ok(Box::new(Live {
             applied_spec: None,
             recheck_desired: false,
+            awaiting_runtime_settlement: None,
             epoch,
             inputs,
             plan,
@@ -1366,7 +1368,9 @@ impl Supervisor {
         let Phase::Live(mut live) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             unreachable!()
         };
-        if live.recheck_desired && self.desired_requires_restart(&mut live).await {
+        if self.runtime_settlement_requires_restart(&mut live).await
+            || (live.recheck_desired && self.desired_requires_restart(&mut live).await)
+        {
             return self.stop_live(live, Then::Settle).await;
         }
         match self.live_tick(&mut live).await {
@@ -2818,7 +2822,15 @@ impl Supervisor {
                 edit,
                 reply,
             } => {
-                let _ = reply.send(self.realize_runtime(epoch, ticket.as_deref(), &edit).await);
+                let result = self.realize_runtime(epoch, ticket.as_deref(), &edit).await;
+                if let Some(ticket) = ticket
+                    && let Phase::Live(live) = &mut self.phase
+                    && live.epoch == epoch
+                {
+                    live.recheck_desired |= result.is_err();
+                    live.awaiting_runtime_settlement = Some(ticket);
+                }
+                let _ = reply.send(result);
                 Flow::Continue
             }
             SupCmd::PortalClient {

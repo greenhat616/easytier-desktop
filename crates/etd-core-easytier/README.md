@@ -38,14 +38,23 @@ crates and this adapter serve both.
 ### Identify and profiles
 
 The two exact 2.7.1 profiles expose the verified contract 1.1 configuration
-rows. Secure mode, credential join and managed credentials remain locked
-pending redaction proof on the real host publication path. Static IPv6 is
-verified only for the exact bundled release (`0d9c52b`) under System privilege;
-it requires global unicast or ULA with prefix length 16 through 128, enabled
-IPv6 and TUN. Manual routes, mapped listeners, UPnP, TCP/symmetric
-hole-punching controls and port whitelists remain unadvertised pending runner
-proof of their effects. The adapter refuses any active unadvertised row instead
-of rendering it as an older default. No UI controls are enabled by this change.
+rows. A few more rows are verified only for the exact bundled release
+(`0d9c52b`) under System privilege:
+
+- Static IPv6, on every platform. It requires global unicast or ULA with
+  prefix length 16 through 128, enabled IPv6 and TUN.
+- Manual routes, on every platform (Windows on render evidence). The host
+  advertises and accepts them on the system service host only.
+- Secure mode (own keys), credential join and managed credentials, on Linux
+  only. Their native proof covers the real host publication path: no private
+  marker in any contract output, StreamLogs, events, `host.log*` or the service
+  unit's journal. The host advertises and accepts them on the system service
+  host only. macOS and Windows stay locked until their own proof.
+
+Mapped listeners, UPnP, TCP/symmetric hole-punching controls and port
+whitelists remain unadvertised pending runner proof of their effects. The
+adapter refuses any active unadvertised row instead of rendering it as an older
+default.
 
 `identify` runs the binary with `--version` from its bundle directory, with an empty
 environment and a fixed system `PATH`, a 10 s timeout and a 4 KiB output limit, and

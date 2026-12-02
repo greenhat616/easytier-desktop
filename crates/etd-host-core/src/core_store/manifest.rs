@@ -308,9 +308,9 @@ impl CoreStore for ManifestCoreStore {
                     .config_capabilities(&entry.descriptor(), privilege)
                     .into_iter()
                     // System privilege also includes ElevatedSession, which
-                    // lacks manual-route acceptance evidence.
+                    // lacks manual-route and key-row acceptance evidence.
                     .filter(|row| {
-                        *row != etd_contract::capability::CONFIG_MANUAL_ROUTES
+                        !crate::lifecycle::plan::SERVICE_ONLY_ROWS.contains(row)
                             || self.mode == HostMode::Service
                     })
                     .map(str::to_owned)

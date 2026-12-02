@@ -105,6 +105,92 @@ fn manual_routes_plan_only_for_exact_system_release() {
     }
 }
 
+/// The key rows have Linux native proof only (topic#69): they plan for the
+/// verified System release on Linux, and nowhere else.
+#[test]
+fn key_rows_plan_only_for_linux_system_release() {
+    use etd_contract::{
+        NetworkSpec, capability,
+        v1::{
+            CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+            secure_mode::KeySource,
+        },
+    };
+    // Inert, well-formed X25519 material (32 bytes, base64); not a secret.
+    let key = || "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=".to_owned();
+    let mut own = basic();
+    own.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: Some(key()),
+            ..Default::default()
+        })),
+    });
+    let mut credential = basic();
+    credential.network_secret = Some(String::new());
+    credential.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::Credential(CredentialJoin {
+            secret: Some(key()),
+            secret_set: false,
+        })),
+    });
+    let mut managed = own.clone();
+    managed.managed_credentials = Some(ManagedCredentials {
+        values: vec![ManagedCredential {
+            credential_id: "classify-test".into(),
+            credential_secret: Some(key()),
+            expiry_unix: 4_102_444_800,
+            ..Default::default()
+        }],
+    });
+    let rows: &[(&NetworkSpec, &[&str])] = &[
+        (&own, &[capability::CONFIG_SECURE_MODE]),
+        (
+            &credential,
+            &[
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+            ],
+        ),
+        (
+            &managed,
+            &[
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_MANAGED_CREDENTIALS,
+            ],
+        ),
+    ];
+    for (spec, features) in rows {
+        let rejected = |result: Result<etd_core_api::LaunchPlan, CoreError>| {
+            matches!(result, Err(CoreError::FeatureRejected { feature, .. })
+                if features.contains(&feature.as_str()))
+        };
+        for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+            // First profile: never.
+            assert!(rejected(plan_for(&ctx((*spec).clone()), platform)));
+            let mut launch = ctx((*spec).clone());
+            launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+            launch.inputs.core.proto_revision = "0d9c52b1".into();
+            if platform == Platform::Linux {
+                let plan = plan_for(&launch, platform).expect("verified Linux System release");
+                for feature in *features {
+                    assert_eq!(class_of(&plan, feature), FeatureClass::Supported);
+                }
+            } else {
+                assert!(rejected(plan_for(&launch, platform)), "{platform:?}");
+            }
+            // A user host, or an unknown kernel: never.
+            launch.inputs.privilege = Privilege::User;
+            launch.inputs.guard = ManagementGuard::Unguarded;
+            assert!(rejected(plan_for(&launch, platform)));
+            launch.inputs.privilege = Privilege::System;
+            launch.inputs.core.profile = None;
+            launch.inputs.core.proto_revision = "0123456".into();
+            launch.inputs.guard = ManagementGuard::LifecycleOnly;
+            assert!(rejected(plan_for(&launch, platform)));
+        }
+    }
+}
+
 fn class_of(plan: &etd_core_api::LaunchPlan, feature: &str) -> FeatureClass {
     plan.features
         .iter()

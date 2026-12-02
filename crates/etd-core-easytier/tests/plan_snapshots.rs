@@ -69,6 +69,8 @@ fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
                     "--disable-env-parsing",
                     "--console-log-level",
                     "--file-log-dir",
+                    // Key-bearing generations turn the kernel file logger off.
+                    "--file-log-level",
                 ]
                 .contains(&arg.as_ref()),
                 "unexpected option {arg}"
@@ -144,6 +146,128 @@ fn dhcp_with_listeners() {
     let loaded = TomlConfigLoader::new_from_str(&toml_of(&plan)).unwrap();
     assert!(loaded.get_dhcp_config().enabled());
     assert_eq!(loaded.get_listeners().unwrap().len(), 2);
+}
+
+/// Linux, verified System release: the three key rows plan and render, and
+/// upstream's loader reads them back. Fresh throwaway keys; never printed.
+#[test]
+fn linux_key_rows_render_and_parse_back_for_system_release() {
+    use easytier_core::config::normalize_secure_mode_config;
+    use easytier_proto::common::SecureModeConfig;
+    use etd_contract::v1::{
+        CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+        secure_mode::KeySource,
+    };
+    let keys = || {
+        normalize_secure_mode_config(SecureModeConfig {
+            enabled: true,
+            local_private_key: None,
+            local_public_key: None,
+        })
+        .unwrap()
+    };
+    let (node, joined, managed) = (keys(), keys(), keys());
+    let file_logger_off = |plan: &LaunchPlan| {
+        plan.command
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--file-log-level" && pair[1] == "off")
+    };
+    let release = |spec: NetworkSpec| {
+        let mut launch = ctx(spec);
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        launch
+    };
+
+    // own_keys, with the network secret kept.
+    let mut spec = basic();
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: node.local_private_key.clone(),
+            public_key: node.local_public_key.clone(),
+            ..Default::default()
+        })),
+    });
+    let launch = release(spec);
+    let rendered = plan(&launch, Platform::Linux);
+    check_invariants(&launch, &rendered);
+    assert!(file_logger_off(&rendered));
+    let loaded = TomlConfigLoader::new_from_str(&toml_of(&rendered)).unwrap();
+    let secure = loaded.get_secure_mode().unwrap();
+    // Do not print either side of a failed comparison.
+    assert!(secure.local_private_key == node.local_private_key);
+    assert!(secure.local_public_key == node.local_public_key);
+    assert!(
+        loaded
+            .get_network_identity()
+            .network_secret
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // credential: no legacy network secret, the key derives from the secret.
+    let mut spec = basic();
+    spec.network_secret = Some(String::new());
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::Credential(CredentialJoin {
+            secret: joined.local_private_key.clone(),
+            secret_set: false,
+        })),
+    });
+    let launch = release(spec);
+    let rendered = plan(&launch, Platform::Linux);
+    check_invariants(&launch, &rendered);
+    assert!(file_logger_off(&rendered));
+    let loaded = TomlConfigLoader::new_from_str(&toml_of(&rendered)).unwrap();
+    assert!(
+        loaded
+            .get_network_identity()
+            .network_secret
+            .is_none_or(|value| value.is_empty())
+    );
+    let secure = loaded.get_secure_mode().unwrap();
+    assert!(secure.local_private_key == joined.local_private_key);
+    assert!(secure.local_public_key == joined.local_public_key);
+
+    // managed_credentials beside own keys: one grant, exact fields.
+    let mut spec = basic();
+    spec.secure_mode = Some(SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: node.local_private_key.clone(),
+            public_key: node.local_public_key.clone(),
+            ..Default::default()
+        })),
+    });
+    spec.managed_credentials = Some(ManagedCredentials {
+        values: vec![ManagedCredential {
+            credential_id: "render-test".into(),
+            credential_secret: managed.local_private_key.clone(),
+            expiry_unix: 4_102_444_800,
+            reusable: Some(true),
+            ..Default::default()
+        }],
+    });
+    let launch = release(spec);
+    let rendered = plan(&launch, Platform::Linux);
+    check_invariants(&launch, &rendered);
+    assert!(file_logger_off(&rendered));
+    let text = toml_of(&rendered);
+    TomlConfigLoader::new_from_str(&text).expect("upstream accepts managed credentials");
+    let raw: toml::Table = toml::from_str(&text).unwrap();
+    let grants = raw["managed_credentials"].as_array().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0]["credential_id"].as_str(), Some("render-test"));
+    assert!(grants[0]["credential_secret"].as_str() == managed.local_private_key.as_deref());
+    assert_eq!(grants[0]["expiry_unix"].as_integer(), Some(4_102_444_800));
+    assert_eq!(grants[0]["reusable"].as_bool(), Some(true));
+
+    // Cleared: nothing key-bearing is written.
+    let launch = release(basic());
+    let rendered = plan(&launch, Platform::Linux);
+    assert!(!file_logger_off(&rendered));
+    let text = toml_of(&rendered);
+    let raw: toml::Table = toml::from_str(&text).unwrap();
+    assert!(!raw.contains_key("secure_mode") && !raw.contains_key("managed_credentials"));
 }
 
 #[test]
@@ -325,8 +449,8 @@ fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
             secret_set: false,
         })),
     });
-    // Pure renderer coverage for a locked row: the production planner must
-    // still reject it until the host-side publication proof is complete.
+    // Pure renderer coverage: on Windows the production planner still
+    // rejects the key rows (Linux proof only, topic#69).
     let ctx = ctx(spec);
     assert!(matches!(
         plan_for(&ctx, Platform::Windows),

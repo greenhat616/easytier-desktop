@@ -5,6 +5,7 @@
 //! whether its deny-all management configuration has been verified. A kernel
 //! that matches no profile runs lifecycle-only on a user host and is refused
 //! on a privileged one.
+use crate::plan::Platform;
 use etd_contract::capability;
 use etd_core_api::{AdapterProfile, CoreDescriptor, Privilege};
 
@@ -118,6 +119,24 @@ static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             .collect()
     });
 
+// The key rows have a Linux native proof only (topic#69 msg#3755: four host
+// epochs per row, no private marker in any product sink or journald). Like
+// manual routes they also require a Service host, which the host layer
+// enforces. macOS and Windows stay locked until their own proof.
+const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
+    capability::CONFIG_SECURE_MODE,
+    capability::CONFIG_CREDENTIAL,
+    capability::CONFIG_MANAGED_CREDENTIALS,
+];
+static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        RELEASE_SYSTEM_ROWS
+            .iter()
+            .chain(RELEASE_SYSTEM_LINUX_EXTRA)
+            .copied()
+            .collect()
+    });
+
 /// Known profile capabilities independent of privilege.
 pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str] {
     if profile.is_some_and(|profile| {
@@ -129,16 +148,20 @@ pub fn config_capabilities(profile: Option<&Profile>) -> &'static [&'static str]
     }
 }
 
-/// The trusted System release has additional native runner evidence.
-/// Both advertisement and launch classification use this same table.
+/// The trusted System release has additional native runner evidence, some
+/// of it per platform. Both advertisement (for [`Platform::current`]) and
+/// launch classification use this same table.
 pub(crate) fn config_capabilities_for_privilege(
     profile: Option<&Profile>,
     privilege: Privilege,
+    platform: Platform,
 ) -> &'static [&'static str] {
-    if profile == Some(&EASYTIER_2_7_1_0D9C52B) && privilege == Privilege::System {
-        RELEASE_SYSTEM_ROWS.as_slice()
-    } else {
+    if profile != Some(&EASYTIER_2_7_1_0D9C52B) || privilege != Privilege::System {
         config_capabilities(profile)
+    } else if platform == Platform::Linux {
+        RELEASE_SYSTEM_LINUX_ROWS.as_slice()
+    } else {
+        RELEASE_SYSTEM_ROWS.as_slice()
     }
 }
 
@@ -191,8 +214,14 @@ mod tests {
         assert!(by_id("9.9.9-0000000").is_none());
     }
 
+    const KEY_ROWS: [&str; 3] = [
+        capability::CONFIG_SECURE_MODE,
+        capability::CONFIG_CREDENTIAL,
+        capability::CONFIG_MANAGED_CREDENTIALS,
+    ];
+
     #[test]
-    fn driver_advertises_ipv6_and_manual_routes_only_for_system_release() {
+    fn driver_advertises_extra_rows_only_for_system_release() {
         use etd_core_api::CoreDriver;
         for descriptor in [
             core("2.7.1", "c97f36b"),
@@ -208,18 +237,44 @@ mod tests {
                         capability::CONFIG_IPV6_CIDR,
                         capability::CONFIG_MANUAL_ROUTES,
                     ]);
+                    // The key rows: Linux native proof only.
+                    if cfg!(target_os = "linux") {
+                        expected.extend(KEY_ROWS);
+                    }
                 }
                 assert_eq!(rows, expected);
+                for row in KEY_ROWS {
+                    assert_eq!(
+                        rows.contains(&row),
+                        cfg!(target_os = "linux")
+                            && profile == Some(&EASYTIER_2_7_1_0D9C52B)
+                            && privilege == Privilege::System
+                    );
+                }
                 for locked in [
-                    capability::CONFIG_SECURE_MODE,
-                    capability::CONFIG_CREDENTIAL,
-                    capability::CONFIG_MANAGED_CREDENTIALS,
                     capability::CONFIG_MAPPED_LISTENERS,
                     capability::CONFIG_DISABLE_UPNP,
                     capability::CONFIG_HOLE_PUNCHING_CONTROLS,
                     capability::CONFIG_PORT_WHITELIST,
                 ] {
                     assert!(!rows.contains(&locked));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn key_rows_are_linux_only_for_the_system_release() {
+        for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+            for profile in ALL.iter().map(Some).chain([None]) {
+                for privilege in [Privilege::System, Privilege::User] {
+                    let rows = config_capabilities_for_privilege(profile, privilege, platform);
+                    let unlocked = platform == Platform::Linux
+                        && profile == Some(&EASYTIER_2_7_1_0D9C52B)
+                        && privilege == Privilege::System;
+                    for row in KEY_ROWS {
+                        assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
+                    }
                 }
             }
         }

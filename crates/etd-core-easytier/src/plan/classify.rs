@@ -18,10 +18,11 @@ pub(crate) fn configuration_for_privilege(
     spec: &etd_contract::NetworkSpec,
     profile: Option<&crate::profiles::Profile>,
     privilege: Privilege,
+    platform: Platform,
 ) -> Vec<FeatureVerdict> {
     configuration_with_supported(
         spec,
-        crate::profiles::config_capabilities_for_privilege(profile, privilege),
+        crate::profiles::config_capabilities_for_privilege(profile, privilege, platform),
     )
 }
 

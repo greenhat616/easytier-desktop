@@ -238,14 +238,27 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
     Ok(core)
 }
 
+/// Configuration rows whose acceptance evidence covers only the system
+/// service host: manual routes, and the key rows (Linux proof, topic#69).
+pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
+    etd_contract::capability::CONFIG_MANUAL_ROUTES,
+    etd_contract::capability::CONFIG_SECURE_MODE,
+    etd_contract::capability::CONFIG_CREDENTIAL,
+    etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+];
+
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
 fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
-    // Manual-route evidence applies only to Service. Enforce this for both
-    // fresh planning and replay, including a present-empty list.
-    if spec.manual_routes.is_some() && mode != HostMode::Service {
+    // Manual-route and key-row evidence applies only to Service. Enforce this
+    // for both fresh planning and replay, including a present-empty list.
+    if mode != HostMode::Service
+        && let Some(feature) = etd_contract::configured_capabilities(spec)
+            .into_iter()
+            .find(|row| SERVICE_ONLY_ROWS.contains(row))
+    {
         return Err(PlanFailure::Prerequisite {
-            feature: etd_contract::capability::CONFIG_MANUAL_ROUTES.into(),
+            feature: feature.into(),
             reason: "requires the system service host".into(),
         });
     }
@@ -834,6 +847,61 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_rows_require_service_host_on_plan_and_replay() {
+        use etd_contract::{
+            capability,
+            v1::{
+                CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+                secure_mode::KeySource,
+            },
+        };
+        // Inert placeholders: the prerequisite looks at presence only.
+        let own = SecureMode {
+            key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
+        };
+        let credential = SecureMode {
+            key_source: Some(KeySource::Credential(CredentialJoin::default())),
+        };
+        let managed = ManagedCredentials {
+            values: vec![ManagedCredential::default()],
+        };
+        let cases = [
+            (Some(own), None, capability::CONFIG_SECURE_MODE),
+            (Some(credential), None, capability::CONFIG_SECURE_MODE),
+            (None, Some(managed), capability::CONFIG_MANAGED_CREDENTIALS),
+            (
+                None,
+                Some(ManagedCredentials::default()),
+                capability::CONFIG_MANAGED_CREDENTIALS,
+            ),
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            for (secure_mode, managed_credentials, row) in cases.clone() {
+                let spec = NetworkSpec {
+                    no_tun: true,
+                    secure_mode,
+                    managed_credentials,
+                    ..Default::default()
+                };
+                let result = check_prerequisites(mode, &spec);
+                if mode == HostMode::Service {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(PlanFailure::Prerequisite { feature, .. }) if feature == row
+                    ));
+                }
+            }
+        }
+    }
 
     #[test]
     fn manual_routes_require_service_host_on_plan_and_replay() {

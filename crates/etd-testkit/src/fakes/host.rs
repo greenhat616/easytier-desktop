@@ -34,6 +34,8 @@ pub enum HostCall {
     ResolveCandidates(ResolveCandidatesRequest),
     Receipt(RequestId),
     Query(InstanceId, QueryKind),
+    QueryAtEpoch(QueryRequest),
+    QueryEndpoints(EndpointQueryRequest),
     ReleaseLease(LeaseRelease),
     Logs(StreamLogsRequest),
     Cores,
@@ -90,6 +92,7 @@ struct Inner {
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
+    endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
     release: Result<bool, CallError>,
     release_hangs: bool,
     calls: Vec<HostCall>,
@@ -152,6 +155,7 @@ impl FakeHostClient {
                 receipt_errors: VecDeque::new(),
                 committed: BTreeMap::new(),
                 queries: BTreeMap::new(),
+                endpoint_queries: BTreeMap::new(),
                 release: Ok(true),
                 release_hangs: false,
                 calls: Vec::new(),
@@ -281,6 +285,17 @@ impl FakeHostClient {
 
     pub fn set_query(&self, kind: QueryKind, reply: Result<QueryResponse, CallError>) {
         self.lock().queries.insert(kind as i32, reply);
+    }
+
+    pub fn set_endpoint_query(
+        &self,
+        kind: EndpointQueryKind,
+        peer: Option<u32>,
+        reply: Result<QueryResponse, CallError>,
+    ) {
+        self.lock()
+            .endpoint_queries
+            .insert((kind as i32, peer), reply);
     }
 
     /// Sets the core inventory returned by the next read.
@@ -493,6 +508,53 @@ impl HostClient for FakeHostClient {
         self.lock()
             .queries
             .get(&(kind as i32))
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
+    async fn query_at_epoch(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        id: InstanceId,
+        kind: QueryKind,
+        expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.connected(HostCall::QueryAtEpoch(QueryRequest {
+            instance_id: id.0,
+            kind: kind as i32,
+            expected_epoch: Some(expected_epoch),
+        }))?;
+        self.lock()
+            .queries
+            .get(&(kind as i32))
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
+    async fn query_endpoints(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let key = (request.kind, request.peer_id);
+        // Record actual requested kinds even if the fixture would not grant the
+        // capability: app tests must establish admission independently of it.
+        self.connected(HostCall::QueryEndpoints(request))?;
+        self.lock()
+            .endpoint_queries
+            .get(&key)
             .cloned()
             .unwrap_or_else(|| Ok(QueryResponse::default()))
     }

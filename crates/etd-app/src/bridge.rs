@@ -22,6 +22,7 @@ use crate::{
     LocalFailure, Operation, OperationKind, OperationStatus, Profile, Secret, SecretInput,
     StateStore, SyncState, WatchedInstance, new_instance_id,
     pro::{
+        diagnostics::{DiagnosticGuard, DiagnosticKind, DiagnosticWatch},
         reclaim::ReclaimGuard,
         telemetry::{LoadState, LogTarget},
         vm::{AdminGuard, PurgeConfirmation},
@@ -59,6 +60,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod diagnostics;
 mod extended_secrets;
 mod professional;
 mod public_nodes;
@@ -242,6 +244,8 @@ pub enum UserCommand {
     DismissOperation(RequestId),
     /// Poll the management pages of one instance (`None`: stop).
     Watch(Option<InstanceId>),
+    /// Watch only the selected Batch C diagnostic kinds on one instance.
+    WatchDiagnostics(Option<DiagnosticWatch>),
     /// Poll nodes only at three-second intervals while either simple window
     /// is visible. None cancels the poll immediately.
     WatchMembers(Option<InstanceId>),
@@ -473,6 +477,11 @@ enum Msg {
         kind: QueryKind,
         result: Result<QueryResponse, Failure>,
     },
+    DiagnosticQueried {
+        watch: u64,
+        kind: DiagnosticKind,
+        result: Result<QueryResponse, Failure>,
+    },
     Log {
         watch: u64,
         result: Result<LogLine, Failure>,
@@ -546,6 +555,8 @@ struct Actor {
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
     watch_epoch: Option<u64>,
+    diagnostic_intent: Option<DiagnosticWatch>,
+    diagnostic_task: Option<(u64, DiagnosticGuard, CancellationToken)>,
     pro_watch: Option<InstanceId>,
     member_watch: Option<InstanceId>,
     log_intent: Option<LogTarget>,
@@ -623,6 +634,8 @@ impl Actor {
             forget_on_accept: BTreeMap::new(),
             watch: None,
             watch_epoch: None,
+            diagnostic_intent: None,
+            diagnostic_task: None,
             pro_watch: None,
             member_watch: None,
             log_intent: None,
@@ -675,6 +688,7 @@ impl Actor {
             self.advance_simple_join();
             self.refresh_members_watch();
             self.refresh_pro_watch();
+            self.refresh_diagnostics();
             self.refresh_logs();
             self.dispatch();
             self.publish();
@@ -742,6 +756,7 @@ impl Actor {
         }
         self.member_watch = None;
         self.pro_watch = None;
+        self.diagnostic_intent = None;
         self.stop_watch();
         self.log_intent = None;
         self.clear_professional_reads();
@@ -850,6 +865,12 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
+            UserCommand::WatchDiagnostics(watch) => {
+                if self.diagnostic_intent != watch {
+                    self.stop_diagnostics();
+                    self.diagnostic_intent = watch;
+                }
+            }
             UserCommand::Watch(instance) => {
                 self.member_watch = None;
                 self.pro_watch = instance;
@@ -2273,6 +2294,11 @@ impl Actor {
                     self.dirty = true;
                 }
             }
+            Msg::DiagnosticQueried {
+                watch,
+                kind,
+                result,
+            } => self.on_diagnostic_query(watch, kind, result),
             Msg::Log { watch, result } => {
                 if self.current_connection().is_some()
                     && self.log_watch.as_ref().is_some_and(|(id, _)| *id == watch)

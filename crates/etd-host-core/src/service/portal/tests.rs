@@ -264,3 +264,23 @@ async fn revocation_after_durable_claim_discards_file_and_replay_returns_only_re
     Arc::into_inner(db).unwrap().close().await.unwrap();
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn claim_for_a_device_not_in_the_configuration_names_it_unknown() {
+    let path =
+        std::env::temp_dir().join(format!("etd-portal-test-{}.sqlite", uuid::Uuid::new_v4()));
+    seed(&path).await;
+    let (svc, reads, db) = service(&path, false, false).await;
+    let mut removed = claim();
+    removed.device_name = "laptop".into();
+    let err = svc.claim_device(request(removed, 7)).await.unwrap_err();
+    let detail = ErrorDetail::decode(err.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [super::PORTAL_DEVICE_UNKNOWN]);
+    // Refused before the kernel is asked and before anything is recorded.
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    assert!(svc.claim_device(request(claim(), 7)).await.is_ok());
+    drop(svc);
+    Arc::into_inner(db).unwrap().close().await.unwrap();
+    let _ = std::fs::remove_file(&path);
+}

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import sys
 import tempfile
 import tomllib
 from xml.etree import ElementTree
@@ -37,8 +38,28 @@ def query_nodes(instance, request):
         }
 
 
-def peer_sockets(process, port, address="127.0.0.1"):
+def peer_sockets(process, port, address="127.0.0.1", namespace=None):
     """Read only the disposable fixture's own sockets, not other processes."""
+    if namespace is not None:
+        # psutil's Linux TCP table is scoped to the observer's network
+        # namespace, not merely the inspected PID. Enter the *test-owned*
+        # namespace for this passive observation, keeping all RPC loopback.
+        result = command("/usr/sbin/ip", "netns", "exec", namespace, sys.executable,
+                         "-B", "-c",
+                         """import json, psutil, sys
+pid, address, port = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+try:
+    sockets = psutil.Process(pid).net_connections(kind="tcp")
+    matches = [c for c in sockets if c.laddr and c.laddr.ip == address and c.laddr.port == port]
+    print(json.dumps([any(c.status == psutil.CONN_LISTEN for c in matches),
+                      sum(c.status == psutil.CONN_ESTABLISHED for c in matches)]))
+except (psutil.Error, OSError, NotImplementedError):
+    print("[null,null]")
+""", process.pid, address, port, check=False)
+        if result.returncode:
+            return None, None
+        listener, established = json.loads(result.stdout)
+        return listener, established
     try:
         sockets = psutil.Process(process.pid).net_connections(kind="tcp")
     except (psutil.Error, OSError, NotImplementedError):
@@ -308,6 +329,7 @@ def run(namespace=None):
     observation = {"nodes": None, "remote_nodes": None, "remote_ipv4": None,
                    "remote_tunnel_indicators": None, "peer_seen": False,
                    "fixture_listener_matches_configured_dial": None,
+                   "fixture_observer_available": None, "fixture_alive_during_readiness": None,
                    "fixture_established_connections": None,
                    "fixture_peak_established_connections": None,
                    "kernel_reported_listener_match": None,
@@ -334,16 +356,21 @@ def run(namespace=None):
     capture = io.StringIO()
     debug_results = []
     passed = False
+    failure_class = None
     try:
         with redirect_stdout(capture), redirect_stderr(capture):
             with service.installed():
                 phase = "plain-peer-start"
                 with peer(configuration, None, None, [], port, (), debug_results, namespace=namespace, address=address) as process:
                     def listening():
-                        assert process.poll() is None, "fixture exited"
-                        listener, _ = peer_sockets(process, port, address)
+                        observation["fixture_alive_during_readiness"] = process.poll() is None
+                        assert observation["fixture_alive_during_readiness"], "fixture exited"
+                        listener, established = peer_sockets(process, port, address, namespace)
+                        observation["fixture_observer_available"] = listener is not None
+                        observation["fixture_listener_matches_configured_dial"] = listener
+                        observation["fixture_established_connections"] = established
                         return listener is True
-                    eventually("private loopback listener", listening, bool)
+                    eventually("private fixture listener", listening, bool)
                     phase = "plain-host-start"
                     revision = str(service.ctl("status")["revision"])
                     service.apply(configuration, instance, request, revision)
@@ -355,7 +382,8 @@ def run(namespace=None):
                     phase = "nodes-observation"
                     def observe():
                         assert process.poll() is None, "fixture exited"
-                        listener, established = peer_sockets(process, port, address)
+                        listener, established = peer_sockets(process, port, address, namespace)
+                        observation["fixture_observer_available"] = listener is not None
                         observation["fixture_listener_matches_configured_dial"] = (
                             listener and configuration["peers"] == [dial]
                             if listener is not None else None)
@@ -399,15 +427,19 @@ def run(namespace=None):
                                lambda body: body.get("state") == "stopped")
                 phase = "uninstall-cleanup"
             passed = True
-    except Exception:
-        # No exception text, stdout, stderr, native log or path is published.
-        pass
+    except Exception as error:
+        # Only fixed class labels, never arbitrary exception text or logs.
+        failure_class = next((cls.__name__ for cls in
+                              (AssertionError, TimeoutError, FileNotFoundError, PermissionError,
+                               ValueError, OSError, RuntimeError)
+                              if type(error) is cls), "other")
     finally:
         capture.close()
         # Query's public schema has no reported listener or connect-error
         # counters; preserve null, not an invented zero.
         print("key-free baseline aggregate:", json.dumps(observation, sort_keys=True), flush=True)
-        print("key-free baseline phase:", phase, "passed:", passed, flush=True)
+        print("key-free baseline phase:", phase, "passed:", passed,
+              "failure-class:", failure_class, flush=True)
     if not passed:
         raise SystemExit(1)
 

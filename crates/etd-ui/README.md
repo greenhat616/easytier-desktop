@@ -170,6 +170,14 @@ with the current tray. Viewers can change the local theme and language. Changes 
 the same host session. The access review protects seeded administrators, requires
 at least one administrator and limits all-users groups to view-only access.
 
+The professional editor opens access rules when the service and selected kernel
+both advertise support. Each direction has one chain. Rules run from highest to
+lowest priority, and moving a rule swaps the priorities of adjacent rules.
+Group declarations have write-only secrets. Imported groups and a changed
+network identity require fresh values. A Simple room with these declarations
+can carry its edited name and password into the Professional editor.
+Removing an existing policy remains available when the kernel lacks the row.
+
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network
 is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and

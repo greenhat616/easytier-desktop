@@ -157,6 +157,9 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let summary = match error {
         error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
+            if let Some(issue) = super::acl::Issue::parse(detail) {
+                return Diagnostic::new(issue.message(), "");
+            }
             let details = if detail.features.is_empty() {
                 detail.message.clone()
             } else {

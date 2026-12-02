@@ -26,6 +26,8 @@ import time
 import tomllib
 import uuid
 
+import psutil
+
 from batch_a_key_baseline import peer_sockets, query_nodes
 from batch_a_key_netns import local_topology
 from consistency import check_closed
@@ -38,6 +40,10 @@ from service import Desktop, command, eventually, require_runner
 
 IP = "/usr/sbin/ip"
 HOST_IP, PEER_IP = "192.0.2.41", "192.0.2.42"
+# Forwarded traffic: a second namespace on a subnet the host proxies, so a
+# packet from the peer reaches the host addressed to an IP that is not its own.
+FORWARD_LINK = ("198.51.100.5", "198.51.100.6")
+FORWARD_SUBNET = "198.51.100.4/30"
 TRAFFIC = Path(__file__).with_name("batch_b_traffic.py")
 # The portal refuses documentation and loopback endpoints: its link uses a
 # private /30 that the runner does not route.
@@ -124,9 +130,10 @@ def free_udp_port():
 
 
 @contextmanager
-def tun_peer(namespace, address, port, network_name, network_secret, hostname):
+def tun_peer(namespace, address, port, network_name, network_secret, hostname, groups=()):
     """A plain EasyTier peer with its own TUN, inside the test namespace only.
-    Its configuration holds test-owned values; its output is discarded."""
+    Its configuration holds test-owned values (`groups`: throwaway ACL group
+    credentials it declares and is a member of); its output is discarded."""
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
         bundle = root / "core"
@@ -141,6 +148,13 @@ def tun_peer(namespace, address, port, network_name, network_secret, hostname):
                    f'network_secret = {json.dumps(network_secret)}',
                    '[flags]', 'no_tun = false', 'dev_name = "etdpeer0"', 'enable_ipv6 = false',
                    'disable_udp_hole_punching = true', 'disable_upnp = true']
+        if groups:
+            content.extend(['[acl.acl_v1.group]',
+                            f'members = {json.dumps([name for name, _ in groups])}'])
+            for name, secret in groups:
+                content.extend(['[[acl.acl_v1.group.declares]]',
+                                f'group_name = {json.dumps(name)}',
+                                f'group_secret = {json.dumps(secret)}'])
         path = root / "config.toml"
         path.write_text("\n".join(content), encoding="utf-8")
         management = local_port()
@@ -183,6 +197,34 @@ def rendered(host, instance, view):
     """The protected generation's launch file, in memory only."""
     with (host.runtime / instance / str(view["epoch"]) / "config.toml").open("rb") as stream:
         return tomllib.load(stream)
+
+
+def kernel_file_logs(host, instance, view, markers):
+    """The live kernel's own file log directory, read from its command line
+    while it runs. Every file there except the protected launch file is
+    scanned whole; a confirmed empty directory is allowed. Counts only."""
+    epoch_dir = host.runtime / instance / str(view["epoch"])
+    launch = str(epoch_dir / "config.toml")
+    kernels = []
+    for process in psutil.process_iter(["cmdline"]):
+        args = process.info["cmdline"] or []
+        if launch in args:
+            kernels.append(args)
+    require(len(kernels) == 1, "file-log-kernel")
+    args = kernels[0]
+
+    def value(flag):
+        return args[args.index(flag) + 1] if flag in args[:-1] else None
+    directory, level = value("--file-log-dir"), value("--file-log-level") or "default"
+    require(directory is not None and Path(directory).is_dir(), "file-log-dir")
+    files = size = 0
+    for path in sorted(Path(directory).rglob("*")):
+        if path.is_file() and str(path) != launch:
+            data = path.read_bytes()
+            files, size = files + 1, size + len(data)
+            check(data, markers, "kernel-file-log")
+    return {"dir": "epoch" if Path(directory) == epoch_dir else "other", "level": level,
+            "files": files, "bytes": size}
 
 
 def resolve(name):
@@ -282,6 +324,7 @@ class Proof:
         self.instance = None
         self.journal = []
         self.publications = []
+        self.file_logs = []
         self.observations = []
         self.diagnostic = ["not-started"]
         self.stage = "initialization"
@@ -305,8 +348,7 @@ class Proof:
                       "understood_extra": self.understood_extra, "patterns": wire(self.markers())},
                      self.markers())
         require("error_code" not in body,
-                f"apply-refused-{body.get('error_code')}-{'+'.join(body.get('features', []))}"
-                f" ({str(body.get('message', ''))[:200]})")
+                f"apply-refused-{body.get('error_code')}-{'+'.join(body.get('features', []))}")
         return body
 
     def claim(self, request):
@@ -328,6 +370,9 @@ class Proof:
         self.diagnostic[:] = ["contract-publication"]
         result = probe("proof_key_publication", self.instance, self.request,
                        [wire(markers), peer, active], markers)
+        self.diagnostic[:] = ["kernel-file-log"]
+        self.file_logs.append((int(view["epoch"]),
+                               kernel_file_logs(host, self.instance, view, markers)))
         self.diagnostic[:] = ["journald"]
         scan_journal(markers, f"epoch-{int(view['epoch'])}", self.journal)
         self.publications.append((view["epoch"], result["logs"], result["events"], files, size))
@@ -342,44 +387,77 @@ class Proof:
 
     # -- ACL -----------------------------------------------------------------
     def acl_case(self):
-        ports = {name: local_port() for name in ("allow", "deny", "other", "order")}
+        # Inbound: from the peer namespace to the host.
+        inbound = ("allow", "deny", "other", "order", "cidr", "cidr_miss", "group", "group_miss")
+        ports = {name: local_port() for name in inbound}
         ports["rate"] = free_udp_port()
-        control = local_port()
-        acl_secret = secrets.token_hex(32)
-        self.add_secret(acl_secret.encode(), private=False)
+        # Host-initiated (outbound) targets in the peer namespace, and
+        # forwarded targets in the proxied namespace.
+        for name in ("control", "out", "fwd_ok", "fwd_drop"):
+            ports[name] = local_port()
+        acl_secret, other_secret = secrets.token_hex(32), secrets.token_hex(32)
+        for secret in (acl_secret, other_secret):
+            self.add_secret(secret.encode(), private=False)
         peer_port = local_port()
+        forward_target = FORWARD_LINK[1]
+
+        def rule(name, priority, protocol, action, port=None, **extra):
+            body = {"name": name, "priority": priority, "enabled": True,
+                    "protocol": protocol, "action": action, **extra}
+            if port is not None:
+                body["ports"] = [port]
+            return body
 
         def policy(stage):
-            def rule(name, priority, protocol, action, port=None, **extra):
-                body = {"name": name, "priority": priority, "enabled": True,
-                        "protocol": protocol, "action": action, **extra}
-                if port is not None:
-                    body["ports"] = [port]
-                return body
             limited = {"packets_per_second": 2, "burst": 3} if stage == "A" else {}
             rules = [
                 rule("icmp", 900, "icmp", "allow"),
                 {**rule("allow", 800, "tcp", "allow", ports["allow"]), "enabled": stage != "B"},
                 rule("deny", 700, "tcp", "drop", ports["deny"]),
-                # Reorder: the higher priority wins; B swaps the two.
+                # Reorder: the higher priority wins; B and D swap the two.
                 rule("order-drop", 600 if stage == "A" else 500, "tcp", "drop", ports["order"]),
                 rule("order-allow", 500 if stage == "A" else 600, "tcp", "allow", ports["order"]),
                 rule("rate", 400, "udp", "allow", ports["rate"], **limited),
             ]
-            return {"chains": [{"name": "proof-inbound", "direction": "in",
-                                "enabled": stage != "C", "default_action": "drop",
-                                "rules": rules}],
-                    "declares": [{"name": "etd-proof", "secret": acl_secret}],
+            chains = [{"name": "proof-inbound", "direction": "in", "enabled": stage != "C",
+                       "default_action": "drop", "rules": rules}]
+            if stage == "D":
+                rules += [
+                    rule("cidr", 300, "tcp", "allow", ports["cidr"],
+                         source_cidrs=[f"{PEER_IP}/32"]),
+                    rule("cidr-miss", 290, "tcp", "allow", ports["cidr_miss"],
+                         source_cidrs=["192.0.2.46/32"]),
+                    rule("group", 200, "tcp", "allow", ports["group"],
+                         source_groups=["etd-proof"]),
+                    rule("group-miss", 190, "tcp", "allow", ports["group_miss"],
+                         source_groups=["etd-other"]),
+                ]
+                chains += [
+                    {"name": "proof-outbound", "direction": "out", "enabled": True,
+                     "default_action": "allow",
+                     "rules": [rule("out-drop", 100, "tcp", "drop", ports["out"],
+                                    destination_cidrs=[f"{PEER_IP}/32"])]},
+                    {"name": "proof-forward", "direction": "forward", "enabled": True,
+                     "default_action": "allow",
+                     "rules": [rule("fwd-drop", 100, "tcp", "drop", ports["fwd_drop"],
+                                    destination_cidrs=[f"{forward_target}/32"])]},
+                ]
+            return {"chains": chains,
+                    "declares": [{"name": "etd-proof", "secret": acl_secret},
+                                 {"name": "etd-other", "secret": other_secret}],
                     "members": ["etd-proof"]}
 
-        base = self.base_spec(peer_port)
-        stages = {stage: {**base, "acl": policy(stage)} for stage in "ABC"}
-        # Expected outcomes, initiated from the peer namespace.
+        base = {**self.base_spec(peer_port), "proxy_cidrs": [FORWARD_SUBNET]}
+        stages = {stage: {**base, "acl": policy(stage)} for stage in "ABCD"}
+        closed = {"cidr": 0, "cidr_miss": 0, "group": 0, "group_miss": 0}
         expected = {
-            "A": {"allow": 1, "deny": 0, "other": 0, "order": 0},
-            "B": {"allow": 0, "deny": 0, "other": 0, "order": 1},
-            "C": {"allow": 1, "deny": 1, "other": 1, "order": 1},
+            "A": {"allow": 1, "deny": 0, "other": 0, "order": 0, **closed},
+            "B": {"allow": 0, "deny": 0, "other": 0, "order": 1, **closed},
+            "C": {name: 1 for name in inbound},
+            "D": {"allow": 1, "deny": 0, "other": 0, "order": 1,
+                  "cidr": 1, "cidr_miss": 0, "group": 1, "group_miss": 0},
         }
+        chain_counts = {"A": 1, "B": 1, "C": 0, "D": 3}
         burst = 40
 
         def verify(stage):
@@ -387,16 +465,24 @@ class Proof:
                 self.stage = f"acl {stage} epoch {view['epoch']}"
                 self.diagnostic[:] = ["rendered-acl"]
                 chains = rendered(host, instance, view).get("acl", {}).get("acl_v1", {}).get("chains", [])
-                require(len(chains) == (0 if stage == "C" else 1), "rendered-acl-chains")
+                require(len(chains) == chain_counts[stage], "rendered-acl-chains")
                 self.admitted()
                 self.diagnostic[:] = ["data-path"]
                 eventually("peer reaches the host over the TUN",
                            lambda: ping(self.namespace, HOST_IP, 1), lambda n: n == 1, timeout=90)
                 seen = {}
-                for name in ("allow", "deny", "other", "order"):
+                for name in inbound:
                     self.diagnostic[:] = [f"tcp-{name}"]
-                    seen[name] = traffic(self.namespace, "tcp", HOST_IP, str(ports[name]), TCP_TIMEOUT)
-                    require(seen[name] == expected[stage][name], f"acl-{stage}-{name}")
+                    want = expected[stage][name]
+
+                    def attempt(name=name):
+                        return traffic(self.namespace, "tcp", HOST_IP, str(ports[name]),
+                                       TCP_TIMEOUT)
+                    # Group membership arrives with the peer's routes.
+                    seen[name] = (eventually("group-matched rule", attempt, lambda n: n == 1,
+                                             timeout=60)
+                                  if name == "group" and want == 1 else attempt())
+                    require(seen[name] == want, f"acl-{stage}-{name}")
                 self.diagnostic[:] = ["udp-rate"]
                 replies = traffic(self.namespace, "udp", HOST_IP, str(ports["rate"]), str(burst), "3")
                 if stage == "A":
@@ -407,21 +493,40 @@ class Proof:
                 # opus msg#3296 m1: a reply to a locally initiated connection
                 # passes the inbound default drop (statistics-only tracking).
                 self.diagnostic[:] = ["local-initiated-control"]
-                controlled = traffic(None, "tcp", PEER_IP, str(control), TCP_TIMEOUT)
-                require(controlled == 1, "acl-local-reply-control")
-                self.observe(view, stage, **seen, rate=f"{replies}/{burst}", control=controlled)
+                seen["control"] = traffic(None, "tcp", PEER_IP, str(ports["control"]), TCP_TIMEOUT)
+                require(seen["control"] == 1, "acl-local-reply-control")
+                self.diagnostic[:] = ["outbound"]
+                seen["out"] = traffic(None, "tcp", PEER_IP, str(ports["out"]), TCP_TIMEOUT)
+                require(seen["out"] == (0 if stage == "D" else 1), f"acl-{stage}-out")
+                # Forwarded: from the peer to the proxied subnet through the
+                # host. The open port first, so a 0 on the dropped port is the
+                # rule and not a missing route.
+                self.diagnostic[:] = ["forward-open"]
+                seen["fwd_ok"] = eventually(
+                    "forwarded open port", lambda: traffic(
+                        self.namespace, "tcp", forward_target, str(ports["fwd_ok"]), TCP_TIMEOUT),
+                    lambda n: n == 1, timeout=90)
+                self.diagnostic[:] = ["forward-dropped"]
+                seen["fwd_drop"] = traffic(self.namespace, "tcp", forward_target,
+                                           str(ports["fwd_drop"]), TCP_TIMEOUT)
+                require(seen["fwd_drop"] == (0 if stage == "D" else 1), f"acl-{stage}-forward")
+                self.observe(view, stage, **seen, rate=f"{replies}/{burst}")
                 self.publication(host, view, PEER_IP, True)
             return run
 
         with ExitStack() as stack:
-            stack.enter_context(servers(None, [ports[n] for n in ("allow", "deny", "other", "order")],
-                                        [ports["rate"]]))
-            stack.enter_context(servers(self.namespace, [control]))
+            proxied = stack.enter_context(
+                local_topology(host_address=FORWARD_LINK[0], peer_address=FORWARD_LINK[1]))
+            settle_link(proxied)
+            stack.enter_context(servers(None, [ports[name] for name in inbound], [ports["rate"]]))
+            stack.enter_context(servers(self.namespace, [ports["control"], ports["out"]]))
+            stack.enter_context(servers(proxied, [ports["fwd_ok"], ports["fwd_drop"]]))
             stack.enter_context(tun_peer(self.namespace, self.peer_address, peer_port,
                                          base["network_name"], self.network_secret,
-                                         f"etd-peer-{secrets.token_hex(4)}"))
-            self.lifecycle(stages["A"], verify("A"), [(stages["B"], verify("B")),
-                                                      (stages["C"], verify("C"))])
+                                         f"etd-peer-{secrets.token_hex(4)}",
+                                         groups=[("etd-proof", acl_secret)]))
+            self.lifecycle(stages["A"], verify("A"),
+                           [(stages[stage], verify(stage)) for stage in "BCD"])
 
     # -- Magic DNS -----------------------------------------------------------
     def dns_case(self):
@@ -526,6 +631,9 @@ class Proof:
                                lambda result: result["addresses"] == [PEER_IP], timeout=90)
                     outcome = resolve(real)
                     category = "real" if public(outcome) else f"shadowed-{outcome['status']}"
+                    # The accepted design (msg#3982): the zone takes over the
+                    # whole suffix, so a real name under it is NXDOMAIN.
+                    require(category == "shadowed-nxdomain", "overlap-not-shadowed")
                     self.diagnostic[:] = ["overlap-unrelated"]
                     require(public(resolve(unrelated)), "overlap-unrelated-affected")
                     self.observe(view, stage, inside="ok", real_name=category, unrelated="real")
@@ -549,9 +657,8 @@ class Proof:
                       self.network_secret, f"etd-peer-{secrets.token_hex(4)}"):
             self.lifecycle({**base, "dns": zone}, verify("A"), [(base, verify("cleared"))],
                            after_stop=after_stop)
-        # Categories for the real name must agree across the A epochs.
-        categories = {values["real_name"] for _, stage, values in self.observations if stage == "A"}
-        require(len(categories) == 1, "overlap-inconsistent")
+        shadowed = [values["real_name"] for _, stage, values in self.observations if stage == "A"]
+        require(shadowed == ["shadowed-nxdomain"] * 3, "overlap-shadowing-epochs")
 
     # -- WireGuard portal -----------------------------------------------------
     def wireguard_case(self):
@@ -710,19 +817,14 @@ def settle_link(namespace):
 
 
 def failure_context(error, captured, proof):
-    """Where the proof stopped, and what it printed, without any secret.
-    Code locations are always safe. The captured lifecycle output and the
-    exception text are printed only when they contain none of the run's
-    marker forms, and only after that scan."""
+    """Where the proof stopped: exception class names, tier-three code
+    locations and counts only. Never exception text or captured output."""
     here = Path(__file__).resolve().parent
     # A cleanup failure can mask the first one: report the whole chain.
     chain = []
     while error is not None and len(chain) < 4:
         chain.append(error)
         error = error.__context__
-    markers = proof.markers() if proof else []
-    text = captured.getvalue()
-    found = hits(text.encode(), markers) + sum(hits(str(e).encode(), markers) for e in chain)
     for depth, item in enumerate(chain):
         frames = []
         trace = item.__traceback__
@@ -733,12 +835,10 @@ def failure_context(error, captured, proof):
             trace = trace.tb_next
         print(f"failure location [{depth}] {type(item).__name__}: "
               f"{' > '.join(frames[-6:]) or 'unknown'}", flush=True)
-        if markers and found == 0:
-            print(f"  error [{depth}]: {str(item)[:300]}", flush=True)
-    print(f"captured lifecycle output: lines={len(text.splitlines())} marker hits={found}", flush=True)
-    if markers and found == 0:
-        for line in text.splitlines()[-40:]:
-            print(f"  | {line[:300]}", flush=True)
+    markers = proof.markers() if proof else []
+    text = captured.getvalue()
+    print(f"captured lifecycle output: lines={len(text.splitlines())} "
+          f"marker hits={hits(text.encode(), markers)}", flush=True)
 
 
 def run(case):
@@ -790,6 +890,9 @@ def run(case):
               f"hits=0, StreamLogs lines={int(logs)} hits=0, events={int(events)} hits=0, "
               f"ctl status/reclaim-report hits=0, host.log* files={int(files)} "
               f"bytes={int(size)} hits=0", flush=True)
+    for epoch, logs in proof.file_logs:
+        print(f"kernel file log epoch {int(epoch)}: dir={logs['dir']} level={logs['level']} "
+              f"files={int(logs['files'])} bytes={int(logs['bytes'])} hits=0", flush=True)
     for when, lines, size, found in proof.journal:
         print(f"journald {SERVICE_UNIT} {when}: lines={int(lines)} bytes={int(size)} hits={int(found)}",
               flush=True)

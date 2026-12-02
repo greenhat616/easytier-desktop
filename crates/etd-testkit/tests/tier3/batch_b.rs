@@ -96,6 +96,10 @@ fn acl_rule(rule: &Value) -> Result<AclRule> {
         protocol: protocol as i32,
         action: verdict(rule.get("action").and_then(Value::as_str))?,
         destination_ports: ports,
+        source_cidrs: texts(rule, "source_cidrs"),
+        destination_cidrs: texts(rule, "destination_cidrs"),
+        source_groups: texts(rule, "source_groups"),
+        destination_groups: texts(rule, "destination_groups"),
         packets_per_second: number(rule, "packets_per_second").unwrap_or_default(),
         burst: number(rule, "burst").unwrap_or_default(),
         ..Default::default()
@@ -204,6 +208,7 @@ pub(super) fn spec(value: &Value) -> Result<(NetworkSpec, Vec<String>)> {
         hostname: text(value, "hostname").unwrap_or_default(),
         ipv4: text(value, "ipv4_cidr").map(Ipv4::Ipv4Cidr),
         peers: texts(value, "peers"),
+        proxy_cidrs: texts(value, "proxy_cidrs"),
         listeners: texts(value, "listeners"),
         no_listener: flag(value, "no_listener"),
         magic_dns: flag(value, "magic_dns"),
@@ -255,8 +260,6 @@ fn refusal(
     check_key_bytes(sinks.1, status.details(), patterns);
     let detail = ErrorDetail::decode(status.details()).ok();
     json!({
-        // Checked above: no marker form. The proof re-scans the reply.
-        "message": status.message(),
         "error_code": detail.as_ref().map_or("UNDECODED", |d| d.code().as_str_name()),
         "features": detail.map(|d| d.features).unwrap_or_default(),
         "grpc": format!("{:?}", status.code()),
@@ -419,12 +422,21 @@ fn proof_spec_builder_maps_rows_and_claims_markers() {
     let value = json!({
         "network_name": "n", "network_secret": "inert", "ipv4_cidr": "192.0.2.41/28",
         "stun_servers": [], "magic_dns": true, "hostname": "h",
+        "proxy_cidrs": ["198.51.100.4/30"],
         "flags": {"disable_ipv6": true},
         "acl": {"chains": [{"name": "in", "direction": "in", "enabled": true,
                             "default_action": "drop",
                             "rules": [{"name": "r", "priority": 0, "enabled": true,
                                        "protocol": "udp", "action": "allow", "ports": [7],
-                                       "packets_per_second": 2, "burst": 3}]}],
+                                       "packets_per_second": 2, "burst": 3,
+                                       "source_cidrs": ["192.0.2.42/32"],
+                                       "destination_cidrs": ["192.0.2.43/32"],
+                                       "source_groups": ["g"],
+                                       "destination_groups": ["h"]}]},
+                           {"name": "out", "direction": "out", "enabled": true,
+                            "default_action": "allow", "rules": []},
+                           {"name": "fwd", "direction": "forward", "enabled": true,
+                            "default_action": "allow", "rules": []}],
                 "declares": [{"name": "g", "secret": "inert"}], "members": ["g"]},
         "dns": {"domain": "proof.test.", "zones": [{"origin": "zone.proof.test.",
                 "records": [{"owner": "api", "type": "A", "value": "192.0.2.42"}]}]},
@@ -441,11 +453,31 @@ fn proof_spec_builder_maps_rows_and_claims_markers() {
             capability::CONFIG_VPN_PORTAL,
         ]
     );
+    assert_eq!(built.proxy_cidrs, ["198.51.100.4/30"]);
     let acl = built.acl.unwrap();
     let rule = &acl.chains[0].rules[0];
     assert_eq!(rule.priority, Some(0));
     assert_eq!((rule.packets_per_second, rule.burst), (2, 3));
     assert_eq!(rule.destination_ports, [PortRange { first: 7, last: 7 }]);
+    assert_eq!(
+        (
+            &rule.source_cidrs[..],
+            &rule.destination_cidrs[..],
+            &rule.source_groups[..],
+            &rule.destination_groups[..]
+        ),
+        (
+            &["192.0.2.42/32".to_owned()][..],
+            &["192.0.2.43/32".to_owned()][..],
+            &["g".to_owned()][..],
+            &["h".to_owned()][..]
+        )
+    );
+    let directions: Vec<_> = acl.chains.iter().map(|c| c.direction()).collect();
+    assert_eq!(
+        directions,
+        [AclDirection::In, AclDirection::Out, AclDirection::Forward]
+    );
     assert_eq!(acl.chains[0].default_action, AclVerdict::Drop as i32);
     assert_eq!(acl.members, ["g"]);
     assert_eq!(

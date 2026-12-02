@@ -113,6 +113,7 @@ pub enum Command {
         instance: InstanceId,
         epoch: Option<etd_sysfx::Epoch>,
         core: Box<crate::core_store::VerifiedCore>,
+        probe: Option<Arc<etd_core_api::RuntimeEdit>>,
         spec: Box<NetworkSpec>,
         reply: Reply<()>,
     },
@@ -121,7 +122,7 @@ pub enum Command {
         instance: InstanceId,
         epoch: etd_sysfx::Epoch,
         ticket: String,
-        edit: Box<etd_core_api::RuntimeEdit>,
+        edit: Arc<etd_core_api::RuntimeEdit>,
         reply: Reply<()>,
     },
     /// A mutation is durable; its ticket is pending in the ledger.

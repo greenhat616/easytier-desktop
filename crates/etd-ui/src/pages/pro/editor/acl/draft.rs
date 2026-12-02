@@ -219,7 +219,7 @@ impl Chain {
             .or_else(|| (0..=u16::MAX).find(|v| !used.contains(v)));
         let mut rule = Rule::load(
             &AclRule {
-                enabled: true,
+                enabled: false,
                 priority: priority.map(u32::from),
                 protocol: AclProtocol::Any as i32,
                 action: AclVerdict::Allow as i32,

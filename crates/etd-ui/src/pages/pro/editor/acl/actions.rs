@@ -8,6 +8,7 @@ use gpui_kit::{App, EntityId, Window};
 pub(super) enum Action {
     Create,
     Clear,
+    UndoClear,
     Chain(AclDirection),
     RemoveChain,
     AddRule,
@@ -34,10 +35,11 @@ impl Action {
     }
     pub(super) fn execute(
         self,
-        a: &mut AclEditor,
+        editor: &mut super::super::NetworkEditorState,
         w: &mut Window,
         cx: &mut App,
     ) -> Result<(), String> {
+        let a = &mut editor.acl;
         match self {
             Self::Create => {
                 a.present = true;
@@ -46,6 +48,9 @@ impl Action {
             Self::Clear => {
                 *a = AclEditor::load(None, false, w, cx);
                 a.cleared = true;
+            }
+            Self::UndoClear => {
+                *a = AclEditor::load(editor.original.acl.as_ref(), editor.host_backed, w, cx);
             }
             Self::Chain(dir) => {
                 if let Some(i) = a.chains.iter().position(|c| c.direction == dir as i32) {

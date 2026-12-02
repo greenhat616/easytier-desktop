@@ -178,6 +178,9 @@ fn locked_policy_can_be_explicitly_removed(cx: &mut TestAppContext) {
         reveal(w, SCROLL, "editor-row-acl", cx);
         assert!(w.try_find("acl-add-rule").is_none());
         click_scrolled(w, SCROLL, "acl-clear", cx);
+        click_scrolled(w, SCROLL, "acl-undo-clear", cx);
+        assert!(w.try_find("acl-add-rule").is_none());
+        click_scrolled(w, SCROLL, "acl-clear", cx);
         w.click("editor-submit-save", cx);
     })
     .unwrap();
@@ -197,6 +200,30 @@ fn locked_policy_can_be_explicitly_removed(cx: &mut TestAppContext) {
     let mut expected = etd_app::SecretFreeSpec::new(draft.spec.get().clone());
     assert!(expected.declare_understood_capabilities(&[capability::CONFIG_ACL]));
     assert_eq!(draft.spec, expected);
+}
+#[gpui_kit::test]
+fn legacy_host_has_no_clear_action(cx: &mut TestAppContext) {
+    let mut s = fixture(true, Some(rules()));
+    s.negotiated.as_mut().unwrap().minor = 1;
+    let h = setup(cx, s);
+    cx.update_window(h.window, |_, w, cx| {
+        reveal(w, SCROLL, "editor-row-acl", cx);
+        assert!(w.try_find("acl-clear").is_none());
+        assert!(w.try_find("acl-add-rule").is_none());
+    })
+    .unwrap();
+}
+#[gpui_kit::test]
+fn new_rule_starts_disabled_until_explicitly_enabled(cx: &mut TestAppContext) {
+    let h = setup(cx, fixture(true, Some(rules())));
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, SCROLL, "acl-add-rule", cx);
+        reveal(w, SCROLL, "acl-rule-enabled", cx);
+        assert_eq!(w.find("acl-rule-enabled").checked(), Some(false));
+        w.click("acl-rule-enabled", cx);
+        assert_eq!(w.find("acl-rule-enabled").checked(), Some(true));
+    })
+    .unwrap();
 }
 #[gpui_kit::test]
 fn located_host_rejection_uses_chain_and_rule_numbers(cx: &mut TestAppContext) {
@@ -422,6 +449,7 @@ pub(super) fn capture(
                 rejection(&mut s);
             }
             app.update(|cx| {
+                ctrl.apply_store(StateStore::default(), cx);
                 ctrl.apply_store(s.clone(), cx);
                 ctrl.select_instance(None, cx);
                 cx.refresh_windows();
@@ -435,7 +463,9 @@ pub(super) fn capture(
                 if state == "reorder" {
                     click_scrolled(w, SCROLL, "acl-down", cx);
                 }
-                reveal(w, SCROLL, anchor, cx);
+                reveal(w, SCROLL, "editor-row-acl", cx);
+                w.scroll(SCROLL, ScrollDelta::Pixels(point(px(0.), px(62.))), cx);
+                w.render_frame(cx);
                 assert!(w.find(anchor).visible(), "{state} {locale} {theme}");
             })
             .unwrap();

@@ -99,7 +99,7 @@ impl Controls<'_> {
                 {
                     return;
                 }
-                v.editor.validation_error = action.execute(&mut v.editor.acl, w, cx).err();
+                v.editor.validation_error = action.execute(&mut v.editor, w, cx).err();
                 cx.notify();
             });
         }
@@ -116,7 +116,8 @@ fn selection_keys(a: &AclEditor) -> (Option<gpui_kit::EntityId>, Option<gpui_kit
 fn authorized(action: Action, view: &MainView, writable: bool, cx: &App) -> bool {
     let a = &view.editor.acl;
     match action {
-        Action::Clear => a.present && can_edit(view, cx),
+        Action::Clear => a.present && can_clear(view, cx),
+        Action::UndoClear => a.cleared && can_edit(view, cx),
         Action::KeepGroup(id) => {
             writable
                 && a.groups
@@ -127,6 +128,17 @@ fn authorized(action: Action, view: &MainView, writable: bool, cx: &App) -> bool
     }
 }
 
+fn can_clear(v: &MainView, cx: &App) -> bool {
+    let model = v.controller.model.read(cx);
+    let id = v.editor.editing_instance.as_ref();
+    model.can_save_local_profile(id)
+        || (model.can_apply_editor(id)
+            && model
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|welcome| welcome.minor >= 2))
+}
 fn can_keep(v: &MainView, g: &Group, cx: &App) -> bool {
     let current = v
         .editor
@@ -158,6 +170,8 @@ fn field_input(
     writable: bool,
 ) -> AnyElement {
     column()
+        .min_w(gpui_kit::px(152.))
+        .flex_grow(1.)
         .child(label)
         .child(Input::new(f).id(id).aria_label(label).readonly(!writable))
         .into_any_element()
@@ -168,7 +182,10 @@ fn group_tokens(
     edit: bool,
     cx: &App,
 ) -> AnyElement {
-    let body = column().child(label);
+    let body = column()
+        .min_w(gpui_kit::px(152.))
+        .flex_grow(1.)
+        .child(label);
     if edit {
         body.child(state.clone()).into_any_element()
     } else {
@@ -202,6 +219,20 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
             writable: enabled(view, cx),
         };
         let mut body = column();
+        if a.cleared {
+            return Some(
+                body.child(t!("CB-acl.pending_clear"))
+                    .child(controls.button(
+                        "acl-undo-clear",
+                        t!("CB-acl.undo_clear"),
+                        Action::UndoClear,
+                        false,
+                        true,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
         if let Some(reason) = locked_reason(row, view, cx) {
             let summary = a.present.then(|| {
                 t!(
@@ -231,7 +262,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
                 .child(chains(&controls, cx))
                 .child(groups(&controls, cx));
         }
-        if a.present && can_edit(view, cx) {
+        if a.present && can_clear(view, cx) {
             body = body.child(controls.button(
                 "acl-clear",
                 t!("CB-acl.clear"),
@@ -318,7 +349,7 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                     cx,
                 )),
         );
-    let mut entries = column();
+    let mut entries = column().child(t!("CB-acl.order_hint"));
     let order = c.ordered(cx);
     for &idx in &order {
         let r = &c.rules[idx];

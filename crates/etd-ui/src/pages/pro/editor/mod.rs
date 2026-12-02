@@ -1237,15 +1237,16 @@ pub(super) fn rows(
             result.extend(rejection.map(|element| element.into_any_element()));
             continue;
         }
-        result.push(
-            div()
-                .id(SharedString::from(format!("editor-row-{}", row.id)))
-                .test_support()
-                .aria_label(editor_label(row, view, cx))
-                .child(control)
-                .children(rejection)
-                .into_any_element(),
-        );
+        let wrapper = div()
+            .id(SharedString::from(format!("editor-row-{}", row.id)))
+            .test_support()
+            .aria_label(editor_label(row, view, cx));
+        let wrapper = if row.id == "acl" {
+            wrapper.children(rejection).child(control)
+        } else {
+            wrapper.child(control).children(rejection)
+        };
+        result.push(wrapper.into_any_element());
     }
     result
 }

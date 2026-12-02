@@ -67,3 +67,6 @@ CB-acl.direction_invalid: "Use one chain per direction: inbound, outbound or for
 CB-acl.whitelist: "An enabled inbound chain conflicts with the port allowlist. Choose one."
 CB-acl.verdict_invalid: "Choose Allow or Drop."
 CB-acl.protocol_invalid: "Choose Any, TCP, UDP, ICMP or ICMPv6."
+CB-acl.pending_clear: "The access policy will be removed when you save."
+CB-acl.undo_clear: "Undo removal"
+CB-acl.order_hint: "Rules match from highest priority down."

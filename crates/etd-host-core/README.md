@@ -191,3 +191,7 @@ and each running epoch use the same binary digest and descriptor checks.
   the ordinary plan supplies only its directory and the key-bearing plan
   explicitly requests Off. Both running processes named an enumerable epoch
   directory with zero log-file bytes, and both installations passed cleanup.
+
+When updating the bundled kernel, re-prove console log levels for the new
+profile and digest. Until then, an instance with an explicit saved console
+level requires that setting to be cleared before it can start.

@@ -3,10 +3,10 @@
 //! `negotiate.rs` (C1).
 use async_trait::async_trait;
 use etd_contract::v1::{
-    ApplyRequest, GetAllowListResponse, LeaseRelease, ListCoresResponse, PurgeAllDataRequest,
-    ReleaseLeaseResponse, RemoveInstanceRequest, ResolveCandidatesRequest, RetryReclaimRequest,
-    RetryStartRequest, SelectCoreRequest, SetAllowListRequest, SetDesiredRequest,
-    StreamLogsRequest,
+    ApplyRequest, EndpointQueryRequest, GetAllowListResponse, LeaseRelease, ListCoresResponse,
+    PurgeAllDataRequest, ReleaseLeaseResponse, RemoveInstanceRequest, ResolveCandidatesRequest,
+    RetryReclaimRequest, RetryStartRequest, SelectCoreRequest, SetAllowListRequest,
+    SetDesiredRequest, StreamLogsRequest,
 };
 use etd_contract::{
     ErrorDetail, Event, EventCursor, HostSnapshot, InstanceId, LogLine, Negotiated, QueryKind,
@@ -93,6 +93,28 @@ pub trait HostClient: Send + Sync {
     /// Recovers the receipt of a mutation whose reply was lost.
     async fn receipt(&self, request_id: RequestId) -> Result<Option<Receipt>, CallError>;
     async fn query(&self, id: InstanceId, kind: QueryKind) -> Result<QueryResponse, CallError>;
+    /// Query on the exact observed connection and a nonzero instance epoch.
+    /// The default refuses; it must not fall back to an unguarded legacy query.
+    async fn query_at_epoch(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _id: InstanceId,
+        _kind: QueryKind,
+        _expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        Err(CallError::Unsupported("query.epoch".into()))
+    }
+
+    /// CONTROL/ADMIN endpoint diagnostics on the exact observed connection.
+    /// A default implementation never sends the Viewer-level Query instead.
+    async fn query_endpoints(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        Err(CallError::Unsupported("query.endpoints".into()))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

@@ -238,8 +238,17 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
     Ok(core)
 }
 
-/// A privileged Linux host needs the TUN device for a TUN instance.
+/// Check host-form capabilities and the privileged Linux TUN prerequisite.
 fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
+    // The adapter sees System privilege on both Service and ElevatedSession.
+    // Manual-route evidence applies only to Service. Enforce this for both
+    // fresh planning and replay, including a present-empty list.
+    if spec.manual_routes.is_some() && mode != HostMode::Service {
+        return Err(PlanFailure::Prerequisite {
+            feature: etd_contract::capability::CONFIG_MANUAL_ROUTES.into(),
+            reason: "requires the system service host".into(),
+        });
+    }
     if cfg!(target_os = "linux")
         && privilege(mode) == Privilege::System
         && !spec.no_tun
@@ -615,6 +624,39 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_routes_require_service_host_on_plan_and_replay() {
+        use etd_contract::{capability, v1::StringList};
+        let mut spec = NetworkSpec {
+            // Exercise the host-form prerequisite independently of the
+            // machine's TUN device; the adapter separately requires a TUN.
+            no_tun: true,
+            ..Default::default()
+        };
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            for routes in [vec!["203.0.113.0/24".into()], vec![]] {
+                spec.manual_routes = Some(StringList { values: routes });
+                let result = check_prerequisites(mode, &spec);
+                if mode == HostMode::Service {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(PlanFailure::Prerequisite { feature, .. })
+                            if feature == capability::CONFIG_MANUAL_ROUTES
+                    ));
+                }
+            }
+            spec.manual_routes = None;
+            assert!(check_prerequisites(mode, &spec).is_ok());
+        }
+    }
 
     #[test]
     fn acl_declarations_keep_by_identity_and_name_only() {

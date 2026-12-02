@@ -32,6 +32,7 @@
 //!   their credential is refreshed only from a single confirmed rule, else
 //!   they become conflicts. Such starts run one at a time.
 mod diagnostics;
+mod runtime;
 
 use crate::api::{ClientPresence, LogStream, Reply};
 use crate::fence_seq::{self, FenceCheck};
@@ -83,6 +84,12 @@ pub(crate) enum SupCmd {
         reason: String,
     },
     Cut {
+        reply: Reply<()>,
+    },
+    RealizeRuntime {
+        epoch: Epoch,
+        ticket: Option<String>,
+        edit: Arc<etd_core_api::RuntimeEdit>,
         reply: Reply<()>,
     },
     PortalClient {
@@ -175,6 +182,7 @@ enum LaunchFail {
 }
 
 struct Live {
+    applied_spec: Option<etd_contract::NetworkSpec>,
     epoch: Epoch,
     inputs: LaunchInputs,
     plan: LaunchPlan,
@@ -1314,6 +1322,7 @@ impl Supervisor {
         let now = self.now();
 
         Ok(Box::new(Live {
+            applied_spec: None,
             epoch,
             inputs,
             plan,
@@ -1647,6 +1656,7 @@ impl Supervisor {
                         self.stopping_for_exit = true;
                         return Err(abandoned());
                     }
+                    Some(SupCmd::RealizeRuntime { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
@@ -2561,7 +2571,8 @@ impl Supervisor {
                             cut = Some(reply);
                             break None;
                         }
-                        Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                        Some(SupCmd::RealizeRuntime { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                             let _ = reply.send(Err(unavailable(&self.id)));
@@ -2796,6 +2807,15 @@ impl Supervisor {
                 Flow::Continue
             }
             SupCmd::Cut { reply } => self.on_cut(reply).await,
+            SupCmd::RealizeRuntime {
+                epoch,
+                ticket,
+                edit,
+                reply,
+            } => {
+                let _ = reply.send(self.realize_runtime(epoch, ticket.as_deref(), &edit).await);
+                Flow::Continue
+            }
             SupCmd::PortalClient {
                 epoch,
                 device,
@@ -3017,7 +3037,18 @@ impl Supervisor {
             Phase::Live(live) => {
                 let current_spec_changed = match self.desired.as_ref().and_then(|d| d.spec.as_ref())
                 {
-                    Some(spec) => !plan::same_kernel_spec(spec, &live.inputs.spec),
+                    Some(spec) => {
+                        !runtime::same_running_spec(
+                            spec,
+                            live.applied_spec.as_ref().unwrap_or(&live.inputs.spec),
+                        ) && Self::ordinary_revision_requires_restart(
+                            self.ctx.deps.ledger.as_ref(),
+                            &self.id,
+                            live.epoch,
+                            spec,
+                        )
+                        .await
+                    }
                     None => spec_changed,
                 };
                 if self.desired.is_none() {

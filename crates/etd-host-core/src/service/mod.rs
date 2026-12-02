@@ -4,6 +4,7 @@ mod acl;
 mod allow_list;
 pub(crate) mod diagnostics;
 mod portal;
+mod runtime;
 
 pub use diagnostics::DiagnosticConnection;
 
@@ -167,6 +168,7 @@ impl ContractService {
     ) -> Self {
         let mut capabilities = capabilities;
         portal::hide_unproved_capabilities(&mut capabilities);
+        runtime::hide_unproved_capabilities(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
@@ -1229,6 +1231,7 @@ impl HostService for ContractService {
             capabilities.extend(configuration);
         }
         portal::hide_unproved_capabilities(&mut capabilities);
+        runtime::hide_unproved_capabilities(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
@@ -1302,7 +1305,12 @@ impl HostService for ContractService {
             let mut reserved = [
                 (
                     capability::CONFIG_CONSOLE_LOG_LEVEL,
-                    spec.console_log_level.is_some(),
+                    spec.console_log_level.is_some()
+                        && !self
+                            .inner
+                            .capabilities
+                            .iter()
+                            .any(|row| row == capability::CONFIG_CONSOLE_LOG_LEVEL),
                 ),
                 (capability::CONFIG_DNS, spec.dns.is_some()),
                 (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
@@ -1582,7 +1590,9 @@ impl HostService for ContractService {
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+            runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
@@ -1672,33 +1682,21 @@ impl HostService for ContractService {
         &self,
         request: Request<ValidateApplyRequest>,
     ) -> Result<Response<ValidateApplyResponse>, Status> {
-        self.guard(&request, "ValidateApply")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.preview_change(&request).await.map(Response::new)
     }
 
     async fn apply_runtime(
         &self,
         request: Request<ApplyRuntimeRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.guard(&request, "ApplyRuntime")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.submit_runtime(request).await.map(Response::new)
     }
 
     async fn change_status(
         &self,
         request: Request<ChangeStatusRequest>,
     ) -> Result<Response<ChangeStatusResponse>, Status> {
-        self.guard(&request, "ChangeStatus")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.read_runtime_status(&request).await.map(Response::new)
     }
 
     async fn import_toml(

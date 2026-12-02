@@ -140,3 +140,24 @@ the verified kernel entry's `operation_capabilities` for the proven platform
 and host form. Check both Welcome and ListCores, then query the same running
 generation. The host checks the kernel version, protocol revision and binary
 hash again before sampling.
+
+### Runtime changes
+
+Preview runs the launch parser against an in-memory proposal and checks current
+claims for the running generation using its authenticated launch profile.
+Stopped-instance previews return a restart classification without consulting
+the core store. Preview returns field names, revision and epoch.
+
+A runtime receipt reserves the proposed configuration and any TCP listener in
+the same transaction as its ticket. Only the caller that commits may dispatch
+a patch. The supervisor checks the original process identity and reads the
+target back, even after a partial RPC failure. An unresolved change blocks
+further live submissions until the original generation is reclaimed. Reopening
+the ledger marks an interrupted ticket for reconciliation.
+
+DNS changes require a restart. The saved console level takes effect when the
+next process launches. Production runtime capabilities stay closed pending
+per-field platform evidence. The pinned adapter can read the running hostname
+and the host can corroborate a TCP listener against its owner. ACL counters
+omit effective chain defaults and memberships, and a missing portal row gives
+no proof of credential revocation.

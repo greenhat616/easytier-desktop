@@ -834,27 +834,72 @@ impl Actor {
         }
     }
 
+    fn route_runtime(
+        &self,
+        instance: &InstanceId,
+        epoch: etd_sysfx::Epoch,
+        ticket: Option<String>,
+        edit: Arc<etd_core_api::RuntimeEdit>,
+        reply: crate::api::Reply<()>,
+    ) {
+        if let Some(supervisor) = self.supervisors.get(instance) {
+            if let Err(mpsc::error::SendError(SupCmd::RealizeRuntime { reply, .. })) =
+                supervisor.tx.send(SupCmd::RealizeRuntime {
+                    epoch,
+                    ticket,
+                    edit,
+                    reply,
+                })
+            {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
+        } else {
+            let _ = reply.send(Err(unknown(instance)));
+        }
+    }
+
     async fn on_command(&mut self, cmd: Command) {
         if self.phase != HostPhase::Serving {
             return self.on_command_not_serving(cmd);
         }
         match cmd {
             Command::RunningRuntimeProfile {
-                instance, reply, ..
+                instance,
+                epoch,
+                reply,
             } => {
-                let _ = reply.send(Err(not_serving(instance.as_str())));
+                let _ =
+                    reply.send(plan::running_runtime_profile(&self.ctx, &instance, epoch).await);
             }
             Command::PreviewRuntime {
-                instance, reply, ..
-            }
-            | Command::RealizeRuntime {
-                instance, reply, ..
+                instance,
+                epoch,
+                core,
+                spec,
+                probe,
+                reply,
             } => {
-                let _ = reply.send(Err(error(
-                    ErrorCode::FeatureRejected,
-                    "Runtime changes unavailable",
-                    instance.as_str(),
-                )));
+                match (
+                    plan::preview_runtime(&self.ctx, &instance, epoch, &spec, &core).await,
+                    epoch,
+                    probe,
+                ) {
+                    (Ok(()), Some(epoch), Some(edit)) => {
+                        self.route_runtime(&instance, epoch, None, edit, reply);
+                    }
+                    (result, _, _) => {
+                        let _ = reply.send(result);
+                    }
+                }
+            }
+            Command::RealizeRuntime {
+                instance,
+                epoch,
+                ticket,
+                edit,
+                reply,
+            } => {
+                self.route_runtime(&instance, epoch, Some(ticket), edit, reply);
             }
             Command::Plan {
                 instance,

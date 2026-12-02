@@ -477,6 +477,9 @@ enum Msg {
         kind: QueryKind,
         result: Result<QueryResponse, Failure>,
     },
+    DiagnosticEnded {
+        watch: u64,
+    },
     DiagnosticQueried {
         watch: u64,
         kind: DiagnosticKind,
@@ -556,7 +559,7 @@ struct Actor {
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
     watch_epoch: Option<u64>,
     diagnostic_intent: Option<DiagnosticWatch>,
-    diagnostic_task: Option<(u64, DiagnosticGuard, CancellationToken)>,
+    diagnostic_task: Option<(u64, DiagnosticGuard, CancellationToken, AbortHandle)>,
     pro_watch: Option<InstanceId>,
     member_watch: Option<InstanceId>,
     log_intent: Option<LogTarget>,
@@ -2292,6 +2295,13 @@ impl Actor {
                 {
                     self.on_query(kind, result);
                     self.dirty = true;
+                }
+            }
+            Msg::DiagnosticEnded { watch } => {
+                if let Some((id, _, cancel, _)) = &self.diagnostic_task
+                    && *id == watch
+                {
+                    cancel.cancel();
                 }
             }
             Msg::DiagnosticQueried {

@@ -98,6 +98,7 @@ struct Inner {
     calls: Vec<HostCall>,
     log_subscribers: Vec<LogSubscriber>,
     cores: ListCoresResponse,
+    cores_error: Option<CallError>,
     allow_list: Vec<AllowEntry>,
 }
 
@@ -161,6 +162,7 @@ impl FakeHostClient {
                 calls: Vec::new(),
                 log_subscribers: Vec::new(),
                 cores: ListCoresResponse::default(),
+                cores_error: None,
                 allow_list: Vec::new(),
             }),
             connection,
@@ -300,7 +302,14 @@ impl FakeHostClient {
 
     /// Sets the core inventory returned by the next read.
     pub fn set_cores(&self, cores: ListCoresResponse) {
-        self.lock().cores = cores;
+        let mut inner = self.lock();
+        inner.cores = cores;
+        inner.cores_error = None;
+    }
+
+    /// Scripts a failed core inventory read until the next set_cores.
+    pub fn fail_cores(&self, error: CallError) {
+        self.lock().cores_error = Some(error);
     }
 
     /// Sets the allow list returned by the next read.
@@ -627,7 +636,11 @@ impl HostClient for FakeHostClient {
 
     async fn cores(&self) -> Result<ListCoresResponse, CallError> {
         self.connected(HostCall::Cores)?;
-        Ok(self.lock().cores.clone())
+        let inner = self.lock();
+        match &inner.cores_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(inner.cores.clone()),
+        }
     }
 
     async fn select_core(&self, req: SelectCoreRequest) -> Result<Receipt, CallError> {

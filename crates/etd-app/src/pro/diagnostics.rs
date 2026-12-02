@@ -1,9 +1,10 @@
 //! Batch C diagnostic reads. Availability is the verified Welcome intersected
 //! with the exact running core, not the configured default core.
-use crate::{Failure, HostLink, StateStore, SyncState, pro::telemetry::LoadState};
+use crate::{Failure, HostLink, LocalFailure, StateStore, SyncState, pro::telemetry::LoadState};
+use etd_client::CallError;
 use etd_contract::{
-    HostPhase, InstanceId, InstanceState, Negotiated, QueryResponse, Role, VERSION_MAJOR,
-    capability,
+    ErrorCode, HostPhase, InstanceId, InstanceState, Negotiated, QueryResponse, Role,
+    VERSION_MAJOR, capability,
     v1::{
         AclHitList, ConnectionList, CoreEntry, CoreSupport, InstanceStatus, LocalNode,
         PortalStatusList, ProxySessionList, query_response,
@@ -82,29 +83,61 @@ impl DiagnosticWatch {
     }
 }
 
-/// A view may expose a kind only when the current verified running kernel
-/// actually supports it. Missing/ambiguous catalog data is not permission.
+/// Why this view cannot make a diagnostic request. A missing proof is
+/// never permission, and a failed catalog can be retried with LoadCores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticUnavailable {
+    HostNotReady,
+    OlderHost,
+    Role,
+    HostUnsupported,
+    NotRunning,
+    CatalogPending,
+    CatalogFailed,
+    CatalogUnavailable,
+    CoreUnsupported,
+}
+
+/// Check the actual role, Welcome and current running kernel.
 pub fn diagnostic_available(
     store: &StateStore,
     instance: &InstanceId,
     kind: DiagnosticKind,
-) -> bool {
-    running_core(store, instance).is_some_and(|(core, _, role)| supported(store, core, role, kind))
+) -> Result<(), DiagnosticUnavailable> {
+    let (status, negotiated) = running_instance(store, instance)?;
+    check_welcome(negotiated, kind)?;
+    let core = running_core(store, status)?;
+    check_core(core, kind)
 }
 
-fn supported(store: &StateStore, core: &CoreEntry, role: Role, kind: DiagnosticKind) -> bool {
-    kind.allows_role(role)
-        && store.has_capability(kind.capability())
-        && core
-            .operation_capabilities
-            .iter()
-            .any(|cap| cap == kind.capability())
+fn check_welcome(
+    negotiated: &Negotiated,
+    kind: DiagnosticKind,
+) -> Result<(), DiagnosticUnavailable> {
+    if !kind.allows_role(negotiated.role) {
+        return Err(DiagnosticUnavailable::Role);
+    }
+    if !negotiated.has_capability(kind.capability()) {
+        return Err(DiagnosticUnavailable::HostUnsupported);
+    }
+    Ok(())
+}
+
+fn check_core(core: &CoreEntry, kind: DiagnosticKind) -> Result<(), DiagnosticUnavailable> {
+    if !core
+        .operation_capabilities
+        .iter()
+        .any(|cap| cap == kind.capability())
+    {
+        return Err(DiagnosticUnavailable::CoreUnsupported);
+    }
+    Ok(())
 }
 
 fn running_instance<'a>(
     store: &'a StateStore,
     instance: &InstanceId,
-) -> Option<(&'a InstanceStatus, &'a Negotiated)> {
+) -> Result<(&'a InstanceStatus, &'a Negotiated), DiagnosticUnavailable> {
     if store.link != HostLink::Connected
         || store.sync != SyncState::Synced
         || store.unverified_host.is_some()
@@ -112,19 +145,29 @@ fn running_instance<'a>(
         || store.phase != HostPhase::Serving
         || store.connection_generation.is_none()
     {
-        return None;
+        return Err(DiagnosticUnavailable::HostNotReady);
     }
-    let negotiated = store.negotiated.as_ref()?;
-    let cursor = store.cursor.as_ref()?;
-    if negotiated.major != VERSION_MAJOR
-        || negotiated.minor < 2
-        || negotiated.stream_id.is_empty()
-        || cursor.stream_id != negotiated.stream_id
-    {
-        return None;
+    let negotiated = store
+        .negotiated
+        .as_ref()
+        .ok_or(DiagnosticUnavailable::HostNotReady)?;
+    let cursor = store
+        .cursor
+        .as_ref()
+        .ok_or(DiagnosticUnavailable::HostNotReady)?;
+    if negotiated.major != VERSION_MAJOR || negotiated.minor < 2 {
+        return Err(DiagnosticUnavailable::OlderHost);
     }
-    let entry = store.instance(instance)?;
-    let status = entry.status.as_ref()?;
+    if negotiated.stream_id.is_empty() || cursor.stream_id != negotiated.stream_id {
+        return Err(DiagnosticUnavailable::HostNotReady);
+    }
+    let entry = store
+        .instance(instance)
+        .ok_or(DiagnosticUnavailable::NotRunning)?;
+    let status = entry
+        .status
+        .as_ref()
+        .ok_or(DiagnosticUnavailable::NotRunning)?;
     if status.epoch == 0
         || status.core_version.is_empty()
         || !matches!(
@@ -133,28 +176,34 @@ fn running_instance<'a>(
         )
         || !entry.management_available()
     {
-        return None;
+        return Err(DiagnosticUnavailable::NotRunning);
     }
-    Some((status, negotiated))
+    Ok((status, negotiated))
 }
 
 fn running_core<'a>(
     store: &'a StateStore,
-    instance: &InstanceId,
-) -> Option<(&'a CoreEntry, u64, Role)> {
-    let (status, negotiated) = running_instance(store, instance)?;
-    let LoadState::Loaded(catalog) = &store.cores else {
-        return None;
+    status: &InstanceStatus,
+) -> Result<&'a CoreEntry, DiagnosticUnavailable> {
+    if !store.has_capability(capability::ADMIN_CORES) {
+        return Err(DiagnosticUnavailable::CatalogUnavailable);
+    }
+    let catalog = match &store.cores {
+        LoadState::Loaded(catalog) => catalog,
+        LoadState::Idle | LoadState::Loading => return Err(DiagnosticUnavailable::CatalogPending),
+        LoadState::Failed(_) => return Err(DiagnosticUnavailable::CatalogFailed),
     };
     let mut candidates = catalog
         .cores
         .iter()
         .filter(|core| core.version == status.core_version);
-    let core = candidates.next()?;
+    let core = candidates
+        .next()
+        .ok_or(DiagnosticUnavailable::CoreUnsupported)?;
     if candidates.next().is_some() || core.support() != CoreSupport::Profiled {
-        return None;
+        return Err(DiagnosticUnavailable::CoreUnsupported);
     }
-    Some((core, status.epoch, negotiated.role))
+    Ok(core)
 }
 
 /// The actor may obtain a catalog only for a potentially supported,
@@ -162,10 +211,10 @@ fn running_core<'a>(
 pub(crate) fn catalog_needed(store: &StateStore, watch: &DiagnosticWatch) -> bool {
     matches!(store.cores, LoadState::Idle)
         && store.has_capability(capability::ADMIN_CORES)
-        && running_instance(store, &watch.instance).is_some_and(|(_, negotiated)| {
-            watch.kinds().any(|kind| {
-                kind.allows_role(negotiated.role) && negotiated.has_capability(kind.capability())
-            })
+        && running_instance(store, &watch.instance).is_ok_and(|(_, negotiated)| {
+            watch
+                .kinds()
+                .any(|kind| check_welcome(negotiated, kind).is_ok())
         })
 }
 
@@ -183,20 +232,23 @@ pub(crate) struct DiagnosticGuard {
 
 impl DiagnosticGuard {
     pub(crate) fn capture(store: &StateStore, watch: &DiagnosticWatch) -> Option<Self> {
-        let (core, epoch, role) = running_core(store, &watch.instance)?;
+        let (status, negotiated) = running_instance(store, &watch.instance).ok()?;
+        let core = running_core(store, status).ok()?;
         let kinds: Vec<_> = watch
             .kinds()
-            .filter(|kind| supported(store, core, role, *kind))
+            .filter(|kind| {
+                check_welcome(negotiated, *kind).is_ok() && check_core(core, *kind).is_ok()
+            })
             .collect();
         if kinds.is_empty() {
             return None;
         }
         Some(Self {
             instance: watch.instance.clone(),
-            epoch,
+            epoch: status.epoch,
             generation: store.connection_generation?,
             stream_id: store.negotiated.as_ref()?.stream_id.clone(),
-            role,
+            role: negotiated.role,
             core_version: core.version.clone(),
             kinds,
         })
@@ -295,6 +347,11 @@ pub enum DiagnosticState {
     Loading,
     Ready(DiagnosticSample),
     Failed(DiagnosticError),
+    /// Last observation, valid only in the current guard, after a transient failure.
+    Stale {
+        sample: DiagnosticSample,
+        error: DiagnosticError,
+    },
 }
 
 /// Results for the current authorized subscription only. Missing kinds are
@@ -324,14 +381,41 @@ impl DiagnosticSnapshot {
         let Some(state) = self.states.get_mut(&kind) else {
             return;
         };
+        let result = match result {
+            Ok(response) => DiagnosticSample::from_response(kind, self.epoch, response),
+            Err(error) => Err(DiagnosticError::Request(error)),
+        };
         *state = match result {
-            Ok(response) => match DiagnosticSample::from_response(kind, self.epoch, response) {
-                Ok(sample) => DiagnosticState::Ready(sample),
-                Err(error) => DiagnosticState::Failed(error),
+            Ok(sample) => DiagnosticState::Ready(sample),
+            Err(error) => match (&*state, &error) {
+                (
+                    DiagnosticState::Ready(sample) | DiagnosticState::Stale { sample, .. },
+                    DiagnosticError::Request(failure),
+                ) if transient_failure(failure) => DiagnosticState::Stale {
+                    sample: sample.clone(),
+                    error,
+                },
+                _ => DiagnosticState::Failed(error),
             },
-            Err(error) => DiagnosticState::Failed(DiagnosticError::Request(error)),
         };
     }
+}
+
+/// Permanent refusals are paused until a new authorization/epoch guard.
+pub(crate) fn pauses_kind(failure: &Failure) -> bool {
+    matches!(failure, Failure::Call(CallError::Unsupported(_)))
+        || matches!(
+            failure.code(),
+            Some(ErrorCode::PermissionDenied | ErrorCode::FeatureRejected)
+        )
+}
+
+fn transient_failure(failure: &Failure) -> bool {
+    matches!(
+        failure,
+        Failure::Local(LocalFailure::Timeout)
+            | Failure::Call(CallError::Unavailable(_) | CallError::Transport(_))
+    ) || failure.code() == Some(ErrorCode::ManagementUnavailable)
 }
 
 #[cfg(test)]
@@ -430,22 +514,20 @@ mod tests {
         negotiated
             .capabilities
             .retain(|cap| cap != capability::QUERY_LOCAL_NODE);
-        assert!(!diagnostic_available(
-            &store,
-            &watch.instance,
-            DiagnosticKind::LocalNode
-        ));
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, DiagnosticKind::LocalNode),
+            Err(DiagnosticUnavailable::HostUnsupported)
+        );
         let LoadState::Loaded(catalog) = &mut store.cores else {
             unreachable!()
         };
         catalog.cores[1]
             .operation_capabilities
             .retain(|cap| cap != capability::QUERY_CONNECTIONS);
-        assert!(!diagnostic_available(
-            &store,
-            &watch.instance,
-            DiagnosticKind::Connections(7)
-        ));
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, DiagnosticKind::Connections(7)),
+            Err(DiagnosticUnavailable::CoreUnsupported)
+        );
         store.negotiated.as_mut().unwrap().role = Role::Unspecified;
         assert!(DiagnosticGuard::capture(&store, &watch).is_none());
     }
@@ -478,6 +560,101 @@ mod tests {
             .unwrap()
             .epoch = 0;
         assert!(DiagnosticGuard::capture(&store, &watch).is_none());
+    }
+
+    #[test]
+    fn diagnostic_availability_reports_typed_reasons() {
+        use DiagnosticUnavailable as Why;
+        let (mut store, watch) = fixture(Role::Viewer);
+        let local = DiagnosticKind::LocalNode;
+        let safe = DiagnosticKind::AclHits;
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, local),
+            Err(Why::Role)
+        );
+        assert_eq!(diagnostic_available(&store, &watch.instance, safe), Ok(()));
+        store.negotiated.as_mut().unwrap().minor = 1;
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::OlderHost)
+        );
+        store.negotiated.as_mut().unwrap().minor = VERSION_MINOR;
+        store.sync = SyncState::Stale;
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::HostNotReady)
+        );
+        store.sync = SyncState::Synced;
+        store.cores = LoadState::Idle;
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::CatalogPending)
+        );
+        store.cores = LoadState::Failed(Failure::Local(LocalFailure::Timeout));
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::CatalogFailed)
+        );
+        store
+            .negotiated
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .retain(|cap| cap != capability::ADMIN_CORES);
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::CatalogUnavailable)
+        );
+        store.instances.clear();
+        assert_eq!(
+            diagnostic_available(&store, &watch.instance, safe),
+            Err(Why::NotRunning)
+        );
+    }
+
+    #[test]
+    fn diagnostic_transient_failure_retains_last_sample_but_refusal_clears_it() {
+        let (store, watch) = fixture(Role::Control);
+        let guard = DiagnosticGuard::capture(&store, &watch).unwrap();
+        let kind = DiagnosticKind::LocalNode;
+        let mut samples = DiagnosticSnapshot::new(&guard);
+        let reply = response(9, query_response::Result::LocalNode(LocalNode::default()));
+        samples.publish(kind, Ok(reply.clone()));
+        let DiagnosticState::Ready(original) = samples.states[&kind].clone() else {
+            panic!("ready");
+        };
+        let failure = Failure::Local(LocalFailure::Timeout);
+        for _ in 0..2 {
+            samples.publish(kind, Err(failure.clone()));
+            assert_eq!(
+                samples.states[&kind],
+                DiagnosticState::Stale {
+                    sample: original.clone(),
+                    error: DiagnosticError::Request(failure.clone()),
+                }
+            );
+        }
+        samples.publish(kind, Ok(reply));
+        assert_eq!(samples.states[&kind], DiagnosticState::Ready(original));
+        let refusal = Failure::Call(CallError::PermissionDenied {
+            required: Role::Control,
+        });
+        samples.publish(kind, Err(refusal.clone()));
+        assert_eq!(
+            samples.states[&kind],
+            DiagnosticState::Failed(DiagnosticError::Request(refusal.clone()))
+        );
+        assert!(pauses_kind(&refusal));
+        assert!(!pauses_kind(&failure));
+        assert!(pauses_kind(&Failure::Call(CallError::Unsupported(
+            "fixture".into()
+        ))));
+        assert!(pauses_kind(&Failure::Call(CallError::Rejected(
+            etd_contract::ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                ..Default::default()
+            }
+        ))));
     }
 
     #[test]

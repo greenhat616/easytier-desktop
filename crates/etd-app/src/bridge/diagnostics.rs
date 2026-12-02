@@ -3,14 +3,17 @@
 use super::{Actor, BridgeConfig, Msg, limited, spawn_cancellable};
 use crate::{
     Failure,
-    pro::diagnostics::{DiagnosticGuard, DiagnosticKind, DiagnosticSnapshot, catalog_needed},
+    pro::diagnostics::{
+        DiagnosticError, DiagnosticGuard, DiagnosticKind, DiagnosticSnapshot, DiagnosticState,
+        catalog_needed, pauses_kind,
+    },
 };
 use etd_client::{ConnectionState, HostClient};
 use etd_contract::{
     QueryKind, QueryResponse,
     v1::{EndpointQueryKind, EndpointQueryRequest},
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use tokio::{
     sync::{mpsc, watch},
     time::sleep,
@@ -18,7 +21,7 @@ use tokio::{
 
 impl Actor {
     pub(super) fn stop_diagnostics(&mut self) {
-        if let Some((_, _, cancel)) = self.diagnostic_task.take() {
+        if let Some((_, _, cancel, _)) = self.diagnostic_task.take() {
             cancel.cancel();
         }
         if self.store.diagnostics.take().is_some() {
@@ -42,34 +45,60 @@ impl Actor {
             self.stop_diagnostics();
             return;
         };
-        if self
+        let same_guard = self
             .diagnostic_task
             .as_ref()
-            .is_some_and(|(_, current, _)| *current == guard)
-        {
-            return;
+            .is_some_and(|(_, current, _, _)| *current == guard);
+        if same_guard {
+            let (_, _, cancel, task) = self.diagnostic_task.as_ref().expect("same guard");
+            if !task.is_finished() && !cancel.is_cancelled() {
+                return;
+            }
+            cancel.cancel();
+        } else {
+            self.stop_diagnostics();
         }
-        self.stop_diagnostics();
         let Some(session) = &self.session else {
             return;
         };
         let client = session.client.clone();
         let cancel = session.cancel.child_token();
         let watch = self.fresh_id();
-        self.store.diagnostics = Some(DiagnosticSnapshot::new(&guard));
+        if !same_guard {
+            self.store.diagnostics = Some(DiagnosticSnapshot::new(&guard));
+        }
+        let paused = self
+            .store
+            .diagnostics
+            .iter()
+            .flat_map(|snapshot| &snapshot.states)
+            .filter_map(|(kind, state)| match state {
+                DiagnosticState::Failed(DiagnosticError::Request(failure))
+                    if pauses_kind(failure) =>
+                {
+                    Some(*kind)
+                }
+                _ => None,
+            })
+            .collect();
         self.subscription_tasks.retain(|task| !task.is_finished());
-        self.subscription_tasks.push(spawn_cancellable(
-            cancel.clone(),
-            poll_diagnostics(
-                watch,
-                guard.clone(),
-                connection,
-                client,
-                self.inbox.clone(),
-                self.config,
-            ),
-        ));
-        self.diagnostic_task = Some((watch, guard, cancel));
+        let poll = poll_diagnostics(
+            watch,
+            guard.clone(),
+            connection,
+            client,
+            self.inbox.clone(),
+            self.config,
+            paused,
+        );
+        let inbox = self.inbox.clone();
+        let task = spawn_cancellable(cancel.clone(), async move {
+            poll.await;
+            let _ = inbox.send(Msg::DiagnosticEnded { watch }).await;
+        });
+        let handle = task.abort_handle();
+        self.subscription_tasks.push(task);
+        self.diagnostic_task = Some((watch, guard, cancel, handle));
         self.dirty = true;
     }
 
@@ -85,7 +114,7 @@ impl Actor {
         if self.current_connection().is_none() || self.exiting {
             return;
         }
-        let Some((id, guard, _)) = &self.diagnostic_task else {
+        let Some((id, guard, _, _)) = &self.diagnostic_task else {
             return;
         };
         if *id != watch
@@ -113,11 +142,15 @@ async fn poll_diagnostics(
     client: Arc<dyn HostClient>,
     inbox: mpsc::Sender<Msg>,
     config: BridgeConfig,
+    mut paused: BTreeSet<DiagnosticKind>,
 ) {
     loop {
         for &kind in &guard.kinds {
             if connection.has_changed().unwrap_or(true) {
                 return;
+            }
+            if paused.contains(&kind) {
+                continue;
             }
             let result = limited(config.call_timeout, async {
                 match kind {
@@ -164,6 +197,9 @@ async fn poll_diagnostics(
             if connection.has_changed().unwrap_or(true) {
                 return;
             }
+            if result.as_ref().is_err_and(pauses_kind) {
+                paused.insert(kind);
+            }
             if inbox
                 .send(Msg::DiagnosticQueried {
                     watch,
@@ -188,6 +224,77 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test(start_paused = true)]
+    async fn diagnostic_poll_pauses_refused_kind_but_continues_other_reads() {
+        let host = Arc::new(FakeHostClient::new(HostMode::Service));
+        let negotiated = host.negotiated().unwrap();
+        host.set_endpoint_query(
+            EndpointQueryKind::LocalNode,
+            None,
+            Err(etd_client::CallError::PermissionDenied {
+                required: Role::Control,
+            }),
+        );
+        let guard = DiagnosticGuard {
+            instance: InstanceId("fixture".into()),
+            epoch: 4,
+            generation: 1,
+            stream_id: negotiated.stream_id,
+            role: Role::Control,
+            core_version: "fixture-core".into(),
+            kinds: vec![DiagnosticKind::LocalNode, DiagnosticKind::AclHits],
+        };
+        let (inbox, mut received) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        let config = BridgeConfig::default();
+        let task = spawn_cancellable(
+            cancel.clone(),
+            poll_diagnostics(
+                7,
+                guard,
+                host.connection(),
+                host.clone(),
+                inbox,
+                config,
+                BTreeSet::new(),
+            ),
+        );
+        assert!(matches!(
+            received.recv().await,
+            Some(Msg::DiagnosticQueried {
+                kind: DiagnosticKind::LocalNode,
+                result: Err(_),
+                ..
+            })
+        ));
+        for _ in 0..3 {
+            assert!(matches!(
+                received.recv().await,
+                Some(Msg::DiagnosticQueried {
+                    kind: DiagnosticKind::AclHits,
+                    ..
+                })
+            ));
+            tokio::time::advance(config.query_interval).await;
+        }
+        cancel.cancel();
+        task.await.unwrap();
+        assert_eq!(
+            host.calls()
+                .iter()
+                .filter(|call| matches!(call, HostCall::QueryEndpoints(_)))
+                .count(),
+            1
+        );
+        assert!(
+            host.calls()
+                .iter()
+                .filter(|call| matches!(call, HostCall::QueryAtEpoch(_)))
+                .count()
+                >= 3
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn diagnostic_poll_stops_at_connection_change_without_following_new_role() {
         let host = Arc::new(FakeHostClient::new(HostMode::Service));
         let mut negotiated = host.negotiated().unwrap();
@@ -207,7 +314,15 @@ mod tests {
         let config = BridgeConfig::default();
         let task = spawn_cancellable(
             cancel.clone(),
-            poll_diagnostics(7, guard, host.connection(), host.clone(), inbox, config),
+            poll_diagnostics(
+                7,
+                guard,
+                host.connection(),
+                host.clone(),
+                inbox,
+                config,
+                BTreeSet::new(),
+            ),
         );
         assert!(matches!(
             received.recv().await,

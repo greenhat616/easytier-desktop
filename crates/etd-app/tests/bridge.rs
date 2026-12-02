@@ -2515,7 +2515,8 @@ fn extended_secret_choices_are_wire_only_and_capability_gated() {
 #[tokio::test]
 async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_sources() {
     use etd_app::pro::diagnostics::{
-        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticWatch,
+        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticUnavailable, DiagnosticWatch,
+        diagnostic_available,
     };
     use etd_contract::v1::{
         AclHitList, ConnectionDetail, ConnectionList, CoreEntry, CoreSupport, EndpointQueryKind,
@@ -2597,7 +2598,7 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     negotiated.capabilities.push(capability::ADMIN_CORES.into());
     app.host
         .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
-    app.host.set_cores(ListCoresResponse {
+    let catalog = ListCoresResponse {
         // An unrelated default core must never authorize the running room.
         default_version: "not-running".into(),
         cores: vec![
@@ -2613,7 +2614,9 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
                 ..Default::default()
             },
         ],
-    });
+    };
+    app.host
+        .fail_cores(CallError::Transport("fixture inventory unavailable".into()));
     script(&app.host, 9);
     app.send(UserCommand::Connect(HostMode::Service));
     wait_state(&mut app, |s| {
@@ -2621,6 +2624,17 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     })
     .await;
     app.send(UserCommand::WatchDiagnostics(Some(watch.clone())));
+    wait_state(&mut app, |s| {
+        diagnostic_available(s, &instance, DiagnosticKind::AclHits)
+            == Err(DiagnosticUnavailable::CatalogFailed)
+    })
+    .await;
+    assert!(!app.host.calls().iter().any(|call| matches!(
+        call,
+        HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
+    )));
+    app.host.set_cores(catalog);
+    app.send(UserCommand::LoadCores);
     let ready_viewer = |s: &StateStore| {
         s.diagnostics.as_ref().is_some_and(|d| {
             d.states.len() == 2

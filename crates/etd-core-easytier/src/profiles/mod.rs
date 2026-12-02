@@ -102,13 +102,14 @@ const VERIFIED_ROWS: &[&str] = &[
 ];
 
 // Native proof covers IPv6 for the exact bundled System release only.
-// The three secret rows below are candidates for this proof branch only.
+// The secret rows and manual routes below are candidates for this proof branch only.
 const RELEASE_SYSTEM_EXTRA: &[&str] = &[
     capability::CONFIG_IPV6_CIDR,
     // Candidate rows on the proof branch only; not reviewed for production.
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
+    capability::CONFIG_MANUAL_ROUTES,
 ];
 static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
@@ -210,11 +211,11 @@ mod tests {
                         capability::CONFIG_SECURE_MODE,
                         capability::CONFIG_CREDENTIAL,
                         capability::CONFIG_MANAGED_CREDENTIALS,
+                        capability::CONFIG_MANUAL_ROUTES,
                     ]);
                 }
                 assert_eq!(rows, expected);
                 for locked in [
-                    capability::CONFIG_MANUAL_ROUTES,
                     capability::CONFIG_MAPPED_LISTENERS,
                     capability::CONFIG_DISABLE_UPNP,
                     capability::CONFIG_HOLE_PUNCHING_CONTROLS,

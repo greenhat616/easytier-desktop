@@ -20,6 +20,10 @@ on:
         description: Run only the bounded Linux isolated-link peer control
         type: boolean
         default: false
+      key_netns_rows_only:
+        description: Run the six Linux isolated-link row proofs, each gated on its local control
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -52,7 +56,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -334,7 +338,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
-    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only }}
+    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -409,7 +413,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-proof:
-    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -496,11 +500,12 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-baseline:
-    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only) && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only || inputs.key_netns_rows_only) && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.key_netns_only && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON((inputs.key_netns_only || inputs.key_netns_rows_only) && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        case: ${{ fromJSON(inputs.key_netns_rows_only && '["own_keys","credential","managed_credentials","manual_routes","manual_routes_empty","manual_routes_automatic"]' || '["service"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -508,7 +513,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       ETD_G2_CI: '1'
-      ETD_G2_FILTER: test(=${{ inputs.key_netns_only && 'batch_a_key_netns_baseline' || 'batch_a_key_baseline' }})
+      ETD_G2_FILTER: test(=${{ inputs.key_netns_rows_only && format('batch_a_netns_{0}', matrix.case) || inputs.key_netns_only && 'batch_a_key_netns_baseline' || 'batch_a_key_baseline' }})
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -537,7 +542,7 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=batch_a_key_baseline) | test(=batch_a_key_netns_baseline)'
+          filter = 'test(=batch_a_key_baseline) | test(=batch_a_key_netns_baseline) | test(/^batch_a_netns_/)'
           slow-timeout = { period = "120s", terminate-after = 15 }
           '@ | Add-Content -LiteralPath .config/nextest.toml
       - name: Fetch the verified release kernel beside the host image
@@ -551,7 +556,7 @@ jobs:
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
       - name: Compile native peer fixture for the isolated-link runner
-        if: inputs.key_netns_only
+        if: inputs.key_netns_only || inputs.key_netns_rows_only
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -561,8 +566,19 @@ jobs:
           })
           if ($artifact.Count -ne 1) { throw 'expected one native fixture executable' }
           "ETD_G2_NATIVE_PEER_FIXTURE=$($artifact[0])" >> $env:GITHUB_ENV
+      - name: Compile private key fixture for the isolated-link row
+        if: ${{ inputs.key_netns_rows_only && contains(fromJSON('["own_keys","credential","managed_credentials"]'), matrix.case) }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $artifact = @(cargo test --locked -p etd-core-easytier --test key_fixture --no-run --message-format=json | ForEach-Object {
+            $item = ConvertFrom-Json -InputObject $_
+            if ($item.reason -eq 'compiler-artifact' -and $item.target.name -eq 'key_fixture' -and $item.executable) { $item.executable }
+          })
+          if ($artifact.Count -ne 1) { throw 'expected one private fixture executable' }
+          "ETD_G2_KEY_FIXTURE=$($artifact[0])" >> $env:GITHUB_ENV
       - name: Qualify two independent plain native peers
-        if: ${{ !inputs.key_netns_only }}
+        if: ${{ !inputs.key_netns_only && !inputs.key_netns_rows_only }}
         id: native_fixture
         run: cargo test --locked -p etd-core-easytier --test peer_fixture -- --ignored --exact qualify_plain_native_peer_fixture --nocapture
       - name: Native proof (administrator)
@@ -578,4 +594,5 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "ETD_G2_NATIVE_PEER_FIXTURE=${ETD_G2_NATIVE_PEER_FIXTURE:-}" \
+            "ETD_G2_KEY_FIXTURE=${ETD_G2_KEY_FIXTURE:-}" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate

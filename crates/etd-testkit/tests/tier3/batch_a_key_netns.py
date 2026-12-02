@@ -56,7 +56,7 @@ def local_topology():
         assert not any(errors), "isolated fixture topology cleanup failed"
 
 
-def run():
+def run(case="service"):
     require_runner()
     with local_topology() as namespace:
         print("isolated fixture topology ready", flush=True)
@@ -79,7 +79,15 @@ def run():
             raise SystemExit(1)
         print("isolated plain native qualification passed; starting installed control", flush=True)
         installed_control(namespace)
+        if case in ("own_keys", "credential", "managed_credentials"):
+            from batch_a_keys import run as key_proof
+            key_proof(case, "service", namespace=namespace)
+        elif case in ("manual_routes", "manual_routes_empty", "manual_routes_automatic"):
+            from batch_a_manual_netns import run as route_proof
+            route_proof(case, namespace)
+        elif case != "service":
+            raise ValueError("unknown isolated-link proof case")
 
 
 if __name__ == "__main__":
-    run()
+    run(sys.argv[1] if len(sys.argv) > 1 else "service")

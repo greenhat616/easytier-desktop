@@ -172,6 +172,33 @@ async fn peer() -> anyhow::Result<()> {
                 .into_inner()
                 .receipt
         }
+        "proof_manual_route" => {
+            let response = client
+                .query(request(QueryRequest {
+                    instance_id: instance,
+                    kind: QueryKind::Routes as i32,
+                }))
+                .await?
+                .into_inner();
+            let Some(query_response::Result::Routes(routes)) = response.result else {
+                anyhow::bail!("expected routes");
+            };
+            // Only the known test peer and documentation prefix, no raw routes.
+            let published = routes.routes.iter().any(|route| {
+                route.ipv4_cidr.split('/').next() == Some("192.0.2.42")
+                    && route
+                        .proxy_cidrs
+                        .iter()
+                        .any(|prefix| prefix == "203.0.113.73/32")
+            });
+            fs::write(
+                reply,
+                serde_json::to_vec(&json!({
+                    "published": published, "route_count": routes.routes.len(),
+                }))?,
+            )?;
+            return Ok(());
+        }
         "proof_baseline_nodes" => {
             let input = std::io::read_to_string(std::io::stdin().lock())?;
             let peer: String = serde_json::from_str(&input)?;

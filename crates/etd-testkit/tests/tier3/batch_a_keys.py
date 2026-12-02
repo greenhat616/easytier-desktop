@@ -93,11 +93,11 @@ def grant(key):
             "expiry_unix": int(time.time()) + 3600, "reusable": True}
 
 
-def fixture_configuration(case, keys, network_secret, port):
+def fixture_configuration(case, keys, network_secret, port, address="127.0.0.1"):
     host_key, peer_key, temporary = keys
     configuration = spec()
     configuration.update(network_name=f"batch-a-{uuid.uuid4()}", network_secret=network_secret,
-                         peers=[f"tcp://127.0.0.1:{port}"], stun_servers=[],
+                         peers=[f"tcp://{address}:{port}"], stun_servers=[],
                          stun_servers_v6=[], tcp_stun_servers=[])
     peer_secret, peer_grants = network_secret, []
     configuration["secure_mode"] = own(host_key)
@@ -113,7 +113,7 @@ def fixture_configuration(case, keys, network_secret, port):
 
 
 @contextmanager
-def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1"):
+def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1", proxy=None):
     require_runner()
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
@@ -138,6 +138,8 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results, *, n
             content.append('[[managed_credentials]]')
             for field, value in entry.items():
                 content.append(f'{field} = {json.dumps(value)}')
+        if proxy is not None:
+            content.extend(["[[proxy_network]]", f'cidr = {json.dumps(proxy)}'])
         path = root / "config.toml"
         path.write_text("\n".join(content), encoding="utf-8")
         log_path = root / "peer-output.log"
@@ -245,13 +247,16 @@ def verify_configuration(host, instance, view, snapshot, request, patterns, conf
     return (view["epoch"], result["logs"], result["events"])
 
 
-def run(case, form):
+def run(case, form, *, namespace=None):
     require_runner()
     keys = key_material()
     network_secret = uuid.uuid4().hex + uuid.uuid4().hex
     patterns = representations(keys, network_secret)
     port = local_port()
-    configuration, peer_key, peer_secret, peer_grants = fixture_configuration(case, keys, network_secret, port)
+    address = "198.51.100.2" if namespace else "127.0.0.1"
+    if namespace:
+        assert sys.platform == "linux" and form == "service"
+    configuration, peer_key, peer_secret, peer_grants = fixture_configuration(case, keys, network_secret, port, address)
     request = str(uuid.uuid4())
     stage = "initialization"
     captured = io.StringIO()
@@ -267,16 +272,21 @@ def run(case, form):
                 diagnostic[:] = ["peer-start"]
                 require(process is None, "previous-peer-not-closed")
                 process = peer_stack.enter_context(peer(configuration, peer_key, peer_secret, peer_grants,
-                                                        port, patterns, debug_results))
+                                                        port, patterns, debug_results,
+                                                        namespace=namespace, address=address))
                 diagnostic[:] = ["peer-listener"]
                 def listening():
                     require(process.poll() is None, "peer-exited-before-listener")
+                    if namespace:
+                        from batch_a_key_baseline import peer_sockets
+                        listener, _ = peer_sockets(process, port, address, namespace)
+                        return listener is True
                     try:
                         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
                             return True
                     except OSError:
                         return False
-                eventually("private loopback listener", listening, bool)
+                eventually("private fixture listener", listening, bool)
                 diagnostic[:] = ["host-generation-start"]
             def verify(host, instance, view, snapshot):
                 nonlocal stage, process

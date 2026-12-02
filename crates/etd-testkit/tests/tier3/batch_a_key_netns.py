@@ -10,12 +10,12 @@ from service import command, require_runner
 
 
 @contextmanager
-def local_topology(route_prefix=False):
+def local_topology(route_prefix=False, host_address="198.51.100.1", peer_address="198.51.100.2"):
     require_runner()
     assert sys.platform == "linux"
     # Do not add an overlapping fixture address to a pre-existing interface.
     existing = json.loads(command("/usr/sbin/ip", "-j", "addr", "show").stdout)
-    assert not any(info.get("local") in ("198.51.100.1", "198.51.100.2")
+    assert not any(info.get("local") in (host_address, peer_address)
                    for interface in existing for info in interface.get("addr_info", []))
     suffix = uuid.uuid4().hex[:8]
     namespace = f"etdqa-{suffix}"
@@ -28,10 +28,10 @@ def local_topology(route_prefix=False):
         command("/usr/sbin/ip", "link", "add", host_link, "type", "veth", "peer", "name", peer_link)
         created_link = True
         command("/usr/sbin/ip", "link", "set", peer_link, "netns", namespace)
-        command("/usr/sbin/ip", "addr", "add", "198.51.100.1/30", "dev", host_link)
+        command("/usr/sbin/ip", "addr", "add", f"{host_address}/30", "dev", host_link)
         command("/usr/sbin/ip", "link", "set", host_link, "up")
         command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",
-                "addr", "add", "198.51.100.2/30", "dev", peer_link)
+                "addr", "add", f"{peer_address}/30", "dev", peer_link)
         command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",
                 "link", "set", peer_link, "up")
         command("/usr/sbin/ip", "netns", "exec", namespace, "/usr/sbin/ip",

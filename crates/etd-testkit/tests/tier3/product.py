@@ -131,8 +131,17 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
 
 def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
              replacement=None, verify_replacement=None, request_id=None, verify_output=None,
-             prepare_generation=None):
+             prepare_generation=None, apply=None, replacements=(), after_stop=None,
+             revision_moves=False):
+    """`apply(spec, instance, request, revision)` replaces `etd-ctl apply` for
+    rows it cannot express; `replacements` are further (spec, verify) pairs
+    after `replacement`; `after_stop(service, instance)` runs once the last
+    generation is stopped and closed, and must leave the instance so.
+    `revision_moves`: a durable operation besides Apply (a portal claim)
+    advances the ledger revision; a replay still returns the same receipt."""
     service = Service()
+    apply = apply or service.apply
+    stages = ([(replacement, verify_replacement)] if replacement is not None else []) + list(replacements)
     instance = str(uuid.uuid4())
     request = request_id or str(uuid.uuid4())
     with ExitStack() as lifetime:
@@ -192,7 +201,7 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             with desktop.connected("apply"):
                 receipt = eventually("durable commit", lambda: service.receipt(request), bool)
         else:
-            receipt = service.apply(configuration, instance, request, revision)
+            receipt = apply(configuration, instance, request, revision)
         if verify_output is not None:
             verify_output(receipt)
         # Abrupt desktop exit after the durable request does not cancel launch.
@@ -242,17 +251,18 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             if configuration is None:
                 assert desktop.read("receipt") == desktop.read("replay") == receipt
             else:
-                replay = service.apply(configuration, instance, request, revision)
+                replay = apply(configuration, instance, request, revision)
                 if verify_output is not None:
                     verify_output(replay)
                 assert replay == receipt
             status = service.ctl("status")
-            assert len(status["instances"]) == 1 and status["revision"] == receipt["revision"]
-        if replacement is not None:
+            assert len(status["instances"]) == 1
+            assert revision_moves or status["revision"] == receipt["revision"]
+        for next_spec, verify_next in stages:
             old_epoch = first["epoch"]
             old_dir = service.runtime / instance / str(old_epoch)
             replacement_revision = str(service.ctl("status")["revision"])
-            replacement_receipt = service.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            replacement_receipt = apply(next_spec, instance, str(uuid.uuid4()), replacement_revision)
             if verify_output is not None:
                 verify_output(replacement_receipt)
             first = service.ready(instance, after=old_epoch)
@@ -261,7 +271,7 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             assert_exited(generation_processes)
             generation_processes.clear()
             assert not old_dir.exists(), "old generation directory remains after replacement"
-            after = verify_generation(inventory(), first, verify_replacement)
+            after = verify_generation(inventory(), first, verify_next)
             assert_foreign(baseline, after, keys)
         stop_receipt = service.ctl("stop", instance)
         if verify_output is not None:
@@ -270,6 +280,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
                    lambda status: status.get("state") == "stopped",
                    timeout=240 if os.name == "nt" else 75)
         check_closed(service, instance, first["epoch"])
+        if after_stop is not None:
+            after_stop(service, instance)
         stopped = inventory()
         assert_exited(generation_processes)
         service.settle_workers(baseline, stopped)

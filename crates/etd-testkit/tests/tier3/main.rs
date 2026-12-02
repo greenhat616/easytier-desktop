@@ -1,6 +1,7 @@
 //! Each case uses the installed product service on a fresh hosted runner.
 use etd_testkit::no_window::NoWindow;
 use std::{path::Path, process::Command};
+mod batch_b;
 mod desktop;
 mod takeover_management;
 #[cfg(target_os = "macos")]
@@ -151,4 +152,32 @@ fn batch_a_static_ipv6() {
 #[ignore = "requires native IPv6 and elevated session recovery on a disposable hosted runner"]
 fn batch_a_session_static_ipv6() {
     run_script("batch_a.py", "session");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a TUN peer on a disposable hosted runner"]
+fn batch_b_netns_acl() {
+    run_script("batch_b_netns.py", "acl");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a TUN peer on a disposable hosted runner"]
+fn batch_b_netns_dns() {
+    run_script("batch_b_netns.py", "dns");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace and public DNS on a disposable hosted runner"]
+fn batch_b_netns_dns_overlap() {
+    run_script("batch_b_netns.py", "dns_overlap");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a WireGuard device on a disposable hosted runner"]
+fn batch_b_netns_wireguard() {
+    run_script("batch_b_netns.py", "wireguard");
 }

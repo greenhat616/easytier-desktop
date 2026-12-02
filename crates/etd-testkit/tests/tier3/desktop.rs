@@ -16,7 +16,7 @@ use prost::Message;
 use serde_json::json;
 use std::{env, fs, path::PathBuf, sync::Arc};
 
-fn request<T>(body: T) -> tonic::Request<T> {
+pub(super) fn request<T>(body: T) -> tonic::Request<T> {
     let mut request = tonic::Request::new(body);
     request.metadata_mut().insert(
         VERSION_METADATA_KEY,
@@ -54,11 +54,11 @@ fn fail_on_hits(sink: &'static str, hits: usize) {
     }
 }
 
-fn check_key_bytes(sink: &'static str, data: &[u8], patterns: &[Vec<u8>]) {
+pub(super) fn check_key_bytes(sink: &'static str, data: &[u8], patterns: &[Vec<u8>]) {
     fail_on_hits(sink, key_hits(data, patterns));
 }
 
-fn check_key_message<T: Message + std::fmt::Debug>(
+pub(super) fn check_key_message<T: Message + std::fmt::Debug>(
     sink: &'static str,
     value: &T,
     patterns: &[Vec<u8>],
@@ -257,7 +257,8 @@ async fn peer() -> anyhow::Result<()> {
             // Secret markers are stdin-only, never command-line or environment values.
             eprintln!("KEY_PROOF_STAGE=markers");
             let input = std::io::read_to_string(std::io::stdin().lock())?;
-            let (patterns, peer, expected_active): (Vec<Vec<u8>>, String, bool) =
+            // A null peer: no plain test peer is expected (the portal proof).
+            let (patterns, peer, expected_active): (Vec<Vec<u8>>, Option<String>, bool) =
                 serde_json::from_str(&input)
                     .map_err(|_| anyhow::anyhow!("invalid private fixture"))?;
             assert!(!patterns.is_empty(), "empty secret markers");
@@ -281,14 +282,18 @@ async fn peer() -> anyhow::Result<()> {
             let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
                 anyhow::bail!("expected node query response");
             };
-            let admitted = nodes.nodes.iter().any(|node| {
-                !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
+            let admitted = peer.as_deref().is_some_and(|peer| {
+                nodes
+                    .nodes
+                    .iter()
+                    .any(|node| !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer))
             });
             if action == "proof_key_admission" {
+                let peer = peer.ok_or_else(|| anyhow::anyhow!("admission needs a peer"))?;
                 fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
                 return Ok(());
             }
-            if expected_active {
+            if expected_active && peer.is_some() {
                 assert!(admitted, "admission not observed");
             }
             eprintln!("KEY_PROOF_STAGE=redacted-spec");
@@ -422,6 +427,15 @@ async fn peer() -> anyhow::Result<()> {
                 reply,
                 serde_json::to_vec(&json!({"logs": log_count, "events": event_count}))?,
             )?;
+            return Ok(());
+        }
+        "proof_cb_apply" | "proof_cb_claim" | "proof_cb_rotate" => {
+            // Specs and markers are stdin-only, never command-line or environment values.
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let input: serde_json::Value =
+                serde_json::from_str(&input).map_err(|_| anyhow::anyhow!("invalid proof input"))?;
+            let body = super::batch_b::operate(&mut client, &action, &instance, tag, &input).await?;
+            fs::write(reply, serde_json::to_vec(&body)?)?;
             return Ok(());
         }
         "proof_self_ipv6" => {

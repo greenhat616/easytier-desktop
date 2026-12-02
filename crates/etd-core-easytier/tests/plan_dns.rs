@@ -36,6 +36,7 @@ fn zone(records: Vec<ZoneRecord>) -> DnsSpec {
 
 fn spec(dns: Option<DnsSpec>) -> etd_contract::NetworkSpec {
     etd_contract::NetworkSpec {
+        magic_dns: dns.is_some(),
         dns,
         ..fixtures::no_secret()
     }
@@ -176,26 +177,47 @@ fn production_plans_refuse_even_an_empty_dns_row_on_every_platform() {
 }
 
 #[test]
+fn dns_requires_magic_dns_and_multilabel_suffixes() {
+    let mut input = spec(Some(DnsSpec::default()));
+    input.magic_dns = false;
+    assert!(
+        matches!(Settings::from_spec(&input), Err(CoreError::InvalidSpec(msg)) if msg == "dns: Magic DNS must be on")
+    );
+    for suffix in ["com", "com.", r"one\.label."] {
+        let mut dns = zone(vec![]);
+        dns.zones[0].origin = suffix.into();
+        invalid(
+            dns,
+            "dns.zones[0].origin: DNS suffix must have at least two labels",
+        );
+        invalid(
+            DnsSpec {
+                domain: Some(suffix.into()),
+                zones: vec![],
+            },
+            "dns.domain: DNS suffix must have at least two labels",
+        );
+    }
+}
+
+#[test]
 fn publishing_zone_records_preserves_system_dns_intents_and_single_writer_claims() {
     use etd_core_easytier::plan::{classify, effects};
 
     // Exercise the production predictor under the closed profile gate.
     // The existing platform-specific effects/undo tests cover the legacy flag.
-    for enabled in [false, true] {
-        let mut base = fixtures::ctx(fixtures::no_secret());
-        base.inputs.spec.magic_dns = enabled;
-        let settings = Settings::from_spec(&base.inputs.spec).unwrap();
-        let mut with_zone = base.clone();
-        with_zone.inputs.spec.dns =
-            Some(zone(vec![record("host", ZoneRecordType::A, "192.0.2.1")]));
-        let zone_settings = Settings::from_spec(&with_zone.inputs.spec).unwrap();
-        for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-            let classify = |s: &Settings| classify::classify(s, platform, base.inputs.privilege);
-            assert_eq!(classify(&settings), classify(&zone_settings));
-            assert_eq!(
-                effects::predict(&base, &settings, platform),
-                effects::predict(&with_zone, &zone_settings, platform)
-            );
-        }
+    let mut base = fixtures::ctx(fixtures::no_secret());
+    base.inputs.spec.magic_dns = true;
+    let settings = Settings::from_spec(&base.inputs.spec).unwrap();
+    let mut with_zone = base.clone();
+    with_zone.inputs.spec.dns = Some(zone(vec![record("host", ZoneRecordType::A, "192.0.2.1")]));
+    let zone_settings = Settings::from_spec(&with_zone.inputs.spec).unwrap();
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+        let classify = |s: &Settings| classify::classify(s, platform, base.inputs.privilege);
+        assert_eq!(classify(&settings), classify(&zone_settings));
+        assert_eq!(
+            effects::predict(&base, &settings, platform),
+            effects::predict(&with_zone, &zone_settings, platform)
+        );
     }
 }

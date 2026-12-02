@@ -732,7 +732,7 @@ async fn assert_v3_marker_replays(marker: &str) {
 }
 
 #[tokio::test]
-async fn unproved_stored_dns_cannot_be_erased_by_a_full_replacement() {
+async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
     use etd_sysfx::Change;
     use etd_testkit::conformance::ledger::changes;
     let mut fixture = Fixture::new().await;
@@ -765,28 +765,36 @@ async fn unproved_stored_dns_cannot_be_erased_by_a_full_replacement() {
         .unwrap()
         .revision;
     let plans = fixture.start_commands();
-    for marker in [vec![], vec![capability::CONFIG_DNS.into()]] {
-        let result = fixture
-            .service
-            .apply(request(
-                ApplyRequest {
-                    header: Some(MutationHeader {
-                        request_id: "clear-dns".into(),
-                        expected_revision: revision,
-                    }),
-                    instance_id: INSTANCE.into(),
-                    spec: Some(NetworkSpec::default()),
-                    desired: Desired::Stopped as i32,
-                    understood_config_capabilities: marker,
-                },
-                Role::Control,
-            ))
-            .await
-            .unwrap_err();
-        let detail = ErrorDetail::decode(result.details()).unwrap();
-        assert_eq!(detail.code(), ErrorCode::FeatureRejected);
-        assert_eq!(detail.features, [capability::CONFIG_DNS]);
-    }
+    let mut clear = ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: "clear-dns".into(),
+            expected_revision: revision,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec::default()),
+        desired: Desired::Stopped as i32,
+        understood_config_capabilities: vec![],
+    };
+    let error = fixture
+        .service
+        .apply(request(clear.clone(), Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(error.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [capability::CONFIG_DNS]);
     assert_eq!(plans.load(Ordering::SeqCst), 0);
     assert!(fixture.ledger.desired().await.unwrap() == (revision, vec![saved]));
+    clear
+        .understood_config_capabilities
+        .push(capability::CONFIG_DNS.into());
+    fixture
+        .service
+        .apply(request(clear, Role::Control))
+        .await
+        .unwrap();
+    let (after, desired) = fixture.ledger.desired().await.unwrap();
+    assert_eq!(after, revision + 1);
+    assert!(desired[0].spec.as_ref().unwrap().dns.is_none());
+    assert_eq!(plans.load(Ordering::SeqCst), 1);
 }

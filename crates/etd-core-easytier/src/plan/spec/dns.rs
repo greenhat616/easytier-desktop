@@ -1,6 +1,6 @@
 //! DNS is a launch-file setting. System integration remains controlled by
 //! `magic_dns`, whose platform intents and claims are committed before spawn.
-use easytier_core::config::dns::compile_dns;
+use easytier_core::config::dns::{compile_dns, parse_origin};
 use easytier_proto::core_config::{DnsConfigRaw, DnsRecordRaw, DnsRecordType, DnsZoneConfigRaw};
 use etd_contract::v1::{DnsSpec, ZoneRecordType};
 use etd_core_api::CoreError;
@@ -23,9 +23,27 @@ fn check_ttl(ttl: Option<u32>, field: impl FnOnce() -> String) -> Result<(), Cor
     Ok(())
 }
 
-pub(super) fn compile(spec: &DnsSpec) -> Result<KernelDns, CoreError> {
+fn check_suffix(value: &str, field: &str) -> Result<(), CoreError> {
+    let name = parse_origin(value)
+        .map_err(|_| CoreError::InvalidSpec(format!("{field}: invalid DNS suffix")))?;
+    if name.num_labels() < 2 {
+        return Err(CoreError::InvalidSpec(format!(
+            "{field}: DNS suffix must have at least two labels"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn compile(spec: &DnsSpec, magic_dns: bool) -> Result<KernelDns, CoreError> {
+    if !magic_dns {
+        return Err(CoreError::InvalidSpec("dns: Magic DNS must be on".into()));
+    }
+    if let Some(domain) = &spec.domain {
+        check_suffix(domain, "dns.domain")?;
+    }
     let mut zones = Vec::with_capacity(spec.zones.len());
     for (i, zone) in spec.zones.iter().enumerate() {
+        check_suffix(&zone.origin, &format!("dns.zones[{i}].origin"))?;
         check_ttl(zone.ttl_seconds, || format!("dns.zones[{i}].ttl_seconds"))?;
         let mut records = Vec::with_capacity(zone.records.len());
         for (j, record) in zone.records.iter().enumerate() {
@@ -64,6 +82,8 @@ pub(super) fn compile(spec: &DnsSpec) -> Result<KernelDns, CoreError> {
         // can quote user input and must stay out of host errors and events.
         let message = error.to_string();
         let (field, detail) = message.split_once(": ").unwrap_or(("dns", ""));
+        let (field, default_reason) = contract_field(field, spec)
+            .unwrap_or_else(|| ("dns".into(), "invalid DNS configuration"));
         let reason = match detail {
             "duplicate RDATA" => "duplicate record",
             "RRset TTLs must match" => {
@@ -73,17 +93,18 @@ pub(super) fn compile(spec: &DnsSpec) -> Result<KernelDns, CoreError> {
             detail if detail.starts_with("CNAME cannot coexist ") => {
                 "a CNAME must be the only record at its owner"
             }
-            _ => "invalid DNS configuration",
+            "record is outside its zone" => "record owner is outside the zone",
+            "record name must not be empty" => "record owner is required",
+            _ => default_reason,
         };
-        let field = contract_field(field).unwrap_or_else(|| "dns".into());
         CoreError::InvalidSpec(format!("{field}: {reason}"))
     })?;
     Ok(KernelDns(raw))
 }
 
 // Only indices and known schema labels can reach an RPC rejection.
-fn contract_field(path: &str) -> Option<String> {
-    fn index(path: &str) -> Option<(u32, &str)> {
+fn contract_field(path: &str, spec: &DnsSpec) -> Option<(String, &'static str)> {
+    fn index(path: &str) -> Option<(usize, &str)> {
         let (digits, rest) = path.split_once("].")?;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -92,21 +113,33 @@ fn contract_field(path: &str) -> Option<String> {
     }
 
     if path == "dns.domain" {
-        return Some("dns.domain".into());
+        return Some(("dns.domain".into(), "invalid DNS suffix"));
     }
     let (zone, field) = index(path.strip_prefix("dns.zone[")?)?;
     if field == "origin" {
-        return Some(format!("dns.zones[{zone}].origin"));
+        return Some((format!("dns.zones[{zone}].origin"), "invalid zone origin"));
     }
     let (record, field) = index(field.strip_prefix("records[")?)?;
-    let field = match field {
-        "name" => "owner",
-        "type" => "type",
-        "value" => "value",
-        "ttl" => "ttl_seconds",
+    let source = spec.zones.get(zone)?.records.get(record)?;
+    let (field, reason) = match field {
+        "name" => ("owner", "invalid DNS record owner"),
+        "type" => ("type", "invalid DNS record type"),
+        "value" => (
+            "value",
+            match source.r#type() {
+                ZoneRecordType::A => "expected one IPv4 address",
+                ZoneRecordType::Aaaa => "expected one IPv6 address",
+                ZoneRecordType::Cname => "expected one CNAME target name",
+                ZoneRecordType::Unspecified => "invalid DNS record value",
+            },
+        ),
+        "ttl" => ("ttl_seconds", "invalid DNS TTL"),
         _ => return None,
     };
-    Some(format!("dns.zones[{zone}].records[{record}].{field}"))
+    Some((
+        format!("dns.zones[{zone}].records[{record}].{field}"),
+        reason,
+    ))
 }
 
 #[cfg(test)]
@@ -120,7 +153,7 @@ mod tests {
             "dns.zone[0].records[+1].value",
             "dns.zone[0].records[1].unknown",
         ] {
-            assert!(super::contract_field(path).is_none());
+            assert!(super::contract_field(path, &Default::default()).is_none());
         }
     }
 }

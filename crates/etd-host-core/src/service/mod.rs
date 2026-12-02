@@ -571,14 +571,10 @@ impl ContractService {
                 require_understood(&required, understood)?;
                 let mut spec = crate::lifecycle::plan::merge_secret(incoming, stored)
                     .map_err(|error| invalid(&error.to_string()))?;
-                let mut active: BTreeSet<_> = etd_contract::configured_capabilities(&spec)
+                let active: BTreeSet<_> = etd_contract::configured_capabilities(&spec)
                     .into_iter()
                     .collect();
                 require_understood(&active, understood)?;
-                if stored.is_some_and(|spec| spec.dns.is_some()) {
-                    // Removing the row also requires the selected core's DNS capability.
-                    active.insert(capability::CONFIG_DNS);
-                }
                 self.require_core_config(&active, None).await?;
                 let state =
                     Desired::try_from(*state).map_err(|_| invalid("Invalid desired state"))?;
@@ -1274,6 +1270,17 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
+        if request
+            .get_ref()
+            .spec
+            .as_ref()
+            .is_some_and(|s| s.dns.is_some() && !s.magic_dns)
+        {
+            return Err(config_rejection(
+                [capability::CONFIG_DNS],
+                "Magic DNS must be on",
+            ));
+        }
         // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [

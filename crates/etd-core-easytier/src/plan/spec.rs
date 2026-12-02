@@ -270,7 +270,11 @@ impl Settings {
             flags,
             compression,
             acl: acl::compile(spec)?,
-            dns: spec.dns.as_ref().map(dns::compile).transpose()?,
+            dns: spec
+                .dns
+                .as_ref()
+                .map(|dns| dns::compile(dns, spec.magic_dns))
+                .transpose()?,
             extra,
         })
     }

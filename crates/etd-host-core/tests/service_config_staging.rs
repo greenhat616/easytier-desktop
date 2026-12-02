@@ -418,11 +418,14 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .iter()
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
     );
-    assert!(
-        !welcome
+    // PROOF BRANCH ONLY (topic#118): a Linux service host opens the batch B rows.
+    let proof = cfg!(target_os = "linux");
+    assert_eq!(
+        welcome
             .capabilities
             .iter()
-            .any(|row| row == capability::CONFIG_VPN_PORTAL || row == capability::CONFIG_DNS)
+            .any(|row| row == capability::CONFIG_VPN_PORTAL || row == capability::CONFIG_DNS),
+        proof
     );
     let cores = fixture
         .service
@@ -430,10 +433,16 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(
-        cores.cores[0].config_capabilities,
-        [capability::CONFIG_STUN_SERVERS]
-    );
+    let expected: &[&str] = if proof {
+        &[
+            capability::CONFIG_STUN_SERVERS,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ]
+    } else {
+        &[capability::CONFIG_STUN_SERVERS]
+    };
+    assert_eq!(cores.cores[0].config_capabilities, expected);
     let plans = fixture.start_commands();
     let mut body = ApplyRequest {
         header: Some(MutationHeader {

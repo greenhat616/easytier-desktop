@@ -26,16 +26,16 @@ pub(super) fn check_apply_input(mode: HostMode, portal: &PortalSpec) -> Result<(
     Ok(())
 }
 
-pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>) {
-    rows.retain(|row| {
-        !matches!(
-            row.as_str(),
-            capability::CONFIG_VPN_PORTAL
-                | capability::PORTAL_CLAIM_CLIENT
-                | capability::PORTAL_REGENERATE_KEY
-                | capability::QUERY_PORTAL_DEVICES
-                | capability::RUNTIME_PORTAL_DEVICES
-        )
+pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>, mode: HostMode) {
+    // PROOF BRANCH ONLY: open on a Linux privileged host for the batch B native proof.
+    let open = super::PROOF_BRANCH_ROWS_OPEN
+        && matches!(mode, HostMode::Service | HostMode::ElevatedSession);
+    rows.retain(|row| match row.as_str() {
+        capability::CONFIG_VPN_PORTAL
+        | capability::PORTAL_CLAIM_CLIENT
+        | capability::PORTAL_REGENERATE_KEY => open,
+        capability::QUERY_PORTAL_DEVICES | capability::RUNTIME_PORTAL_DEVICES => false,
+        _ => true,
     });
 }
 

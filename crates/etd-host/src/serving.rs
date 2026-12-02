@@ -464,6 +464,14 @@ fn capabilities(mode: HostMode) -> Vec<String> {
         HostMode::User => values.push(capability::LEASE),
         HostMode::Unspecified => values.clear(),
     }
+    // PROOF BRANCH ONLY (wbs/CB-proof, topic#118 msg#3929), never merged:
+    // the portal operations for the batch B Linux native proof.
+    if cfg!(target_os = "linux") && matches!(mode, HostMode::Service | HostMode::ElevatedSession) {
+        values.extend([
+            capability::PORTAL_CLAIM_CLIENT,
+            capability::PORTAL_REGENERATE_KEY,
+        ]);
+    }
     values.into_iter().map(str::to_owned).collect()
 }
 

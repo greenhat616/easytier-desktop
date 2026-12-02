@@ -49,6 +49,11 @@ use std::{
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tonic::{Request, Response, Status};
 
+/// PROOF BRANCH ONLY (wbs/CB-proof, topic#118 msg#3929), never merged: the
+/// batch B rows (ACL, DNS, WireGuard portal) open on Linux for the native
+/// proof. The 0d9c52b System release profile advertises them on Linux only.
+pub(super) const PROOF_BRANCH_ROWS_OPEN: bool = cfg!(target_os = "linux");
+
 #[derive(Clone)]
 pub struct ContractService {
     inner: Arc<Inner>,
@@ -180,7 +185,7 @@ impl ContractService {
         allow_list_sink: Arc<dyn AllowListSink>,
     ) -> Self {
         let mut capabilities = capabilities;
-        portal::hide_unproved_capabilities(&mut capabilities);
+        portal::hide_unproved_capabilities(&mut capabilities, mode);
         runtime::hide_unproved_capabilities(&mut capabilities);
         portable::hide_unproved(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
@@ -527,7 +532,7 @@ impl ContractService {
         if required.is_empty() {
             return Ok(());
         }
-        if required.contains(capability::CONFIG_DNS) {
+        if required.contains(capability::CONFIG_DNS) && !PROOF_BRANCH_ROWS_OPEN {
             return Err(config_rejection(
                 [capability::CONFIG_DNS],
                 "DNS configuration awaits platform verification",
@@ -1267,10 +1272,12 @@ impl HostService for ContractService {
                 .collect();
             capabilities.extend(configuration);
         }
-        portal::hide_unproved_capabilities(&mut capabilities);
+        portal::hide_unproved_capabilities(&mut capabilities, self.inner.mode);
         runtime::hide_unproved_capabilities(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
-        capabilities.retain(|row| row != capability::CONFIG_DNS);
+        if !PROOF_BRANCH_ROWS_OPEN {
+            capabilities.retain(|row| row != capability::CONFIG_DNS);
+        }
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1349,8 +1356,14 @@ impl HostService for ContractService {
                             .iter()
                             .any(|row| row == capability::CONFIG_CONSOLE_LOG_LEVEL),
                 ),
-                (capability::CONFIG_DNS, spec.dns.is_some()),
-                (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
+                (
+                    capability::CONFIG_DNS,
+                    spec.dns.is_some() && !PROOF_BRANCH_ROWS_OPEN,
+                ),
+                (
+                    capability::CONFIG_VPN_PORTAL,
+                    spec.vpn_portal.is_some() && !PROOF_BRANCH_ROWS_OPEN,
+                ),
             ]
             .into_iter()
             .filter_map(|(name, present)| present.then_some(name))
@@ -1626,17 +1639,17 @@ impl HostService for ContractService {
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
-            portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            portal::hide_unproved_capabilities(&mut core.config_capabilities, self.inner.mode);
             portable::hide_unproved(&mut core.config_capabilities);
             portable::hide_unproved(&mut core.operation_capabilities);
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
-            portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+            portal::hide_unproved_capabilities(&mut core.operation_capabilities, self.inner.mode);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
-        for entry in &mut cores {
+        for entry in cores.iter_mut().filter(|_| !PROOF_BRANCH_ROWS_OPEN) {
             entry
                 .config_capabilities
                 .retain(|row| row != capability::CONFIG_DNS);

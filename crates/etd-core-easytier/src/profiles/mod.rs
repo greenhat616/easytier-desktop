@@ -128,11 +128,20 @@ const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
 ];
+// PROOF BRANCH ONLY (wbs/CB-proof, topic#118 msg#3929): opened for the
+// batch B Linux native proof, never merged. Unlock candidates are rebuilt
+// off main and reviewed separately.
+const PROOF_BRANCH_LINUX_EXTRA: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
 static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
             .iter()
             .chain(RELEASE_SYSTEM_LINUX_EXTRA)
+            .chain(PROOF_BRANCH_LINUX_EXTRA)
             .copied()
             .collect()
     });
@@ -228,6 +237,13 @@ mod tests {
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
 
+    // Proof branch only: the batch B rows under Linux native proof.
+    const PROOF_ROWS: [&str; 3] = [
+        capability::CONFIG_ACL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_VPN_PORTAL,
+    ];
+
     #[test]
     fn driver_advertises_extra_rows_only_for_system_release() {
         use etd_core_api::CoreDriver;
@@ -248,6 +264,7 @@ mod tests {
                     // The key rows: Linux native proof only.
                     if cfg!(target_os = "linux") {
                         expected.extend(KEY_ROWS);
+                        expected.extend(PROOF_ROWS);
                     }
                 }
                 assert_eq!(rows, expected);
@@ -280,7 +297,7 @@ mod tests {
                     let unlocked = platform == Platform::Linux
                         && profile == Some(&EASYTIER_2_7_1_0D9C52B)
                         && privilege == Privilege::System;
-                    for row in KEY_ROWS {
+                    for row in KEY_ROWS.into_iter().chain(PROOF_ROWS) {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
                 }

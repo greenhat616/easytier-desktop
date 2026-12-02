@@ -161,13 +161,17 @@ fn rejects_unknown_types_and_ttls_above_the_wire_maximum() {
 #[test]
 fn production_plans_refuse_even_an_empty_dns_row_on_every_platform() {
     for profile in etd_core_easytier::profiles::ALL {
-        for mut ctx in [
-            fixtures::ctx(spec(Some(DnsSpec::default()))),
-            fixtures::user_ctx(spec(Some(DnsSpec::default()))),
+        for (system, mut ctx) in [
+            (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
+            (false, fixtures::user_ctx(spec(Some(DnsSpec::default())))),
         ] {
             ctx.inputs.core.profile = Some(profile.id.into());
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+                // PROOF BRANCH ONLY (topic#118): the System release opens DNS on Linux.
+                if system && platform == Platform::Linux && profile.id == "2.7.1-0d9c52b" {
+                    continue;
+                }
                 assert!(
                     matches!(plan_for(&ctx, platform), Err(CoreError::FeatureRejected {feature, ..}) if feature == capability::CONFIG_DNS)
                 );

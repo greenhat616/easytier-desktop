@@ -433,6 +433,13 @@ mod tests {
         for profile in crate::profiles::ALL {
             for privilege in [Privilege::User, Privilege::System] {
                 for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+                    // PROOF BRANCH ONLY (topic#118): the System release opens ACL on Linux.
+                    if privilege == Privilege::System
+                        && platform == Platform::Linux
+                        && profile.id == "2.7.1-0d9c52b"
+                    {
+                        continue;
+                    }
                     let verdicts = classify::configuration_for_privilege(
                         &input,
                         Some(profile),

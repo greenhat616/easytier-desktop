@@ -258,6 +258,36 @@ pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<Str
         .collect()
 }
 
+/// Upstream 2.7.1 configures Magic DNS zones on Linux only through
+/// systemd-resolved, and only when it is in the system query path: the
+/// resolved stub in resolv.conf, or `resolve` on the nsswitch hosts line
+/// (`dns_server/system_config/linux.rs`, `uses_resolved`). The Linux native
+/// proof ran with systemd-resolved (topic#118 msg#3986); other resolvers stay
+/// refused.
+pub(crate) fn resolved_in_query_path(resolv_conf: &str, nsswitch: &str) -> bool {
+    fn words(line: &str) -> std::str::SplitWhitespace<'_> {
+        line.split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+    }
+    resolv_conf.lines().any(|line| {
+        let mut w = words(line);
+        w.next() == Some("nameserver") && matches!(w.next(), Some("127.0.0.53" | "127.0.0.54"))
+    }) || nsswitch.lines().any(|line| {
+        let mut w = words(line);
+        w.next() == Some("hosts:") && w.any(|word| word == "resolve")
+    })
+}
+
+fn system_resolver_supports_dns() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    resolved_in_query_path(&read("/etc/resolv.conf"), &read("/etc/nsswitch.conf"))
+}
+
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
 pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
@@ -281,6 +311,12 @@ pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<
         return Err(PlanFailure::Prerequisite {
             feature: "tun".into(),
             reason: "/dev/net/tun does not exist on this host".into(),
+        });
+    }
+    if spec.dns.is_some() && !system_resolver_supports_dns() {
+        return Err(PlanFailure::Prerequisite {
+            feature: etd_contract::capability::CONFIG_DNS.into(),
+            reason: "requires systemd-resolved in the system DNS query path".into(),
         });
     }
     Ok(())
@@ -626,10 +662,23 @@ async fn launch_for(
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
     let mut secrets = super::logs::Secrets::default();
     secrets.remember(spec);
+    let configured = etd_contract::configured_capabilities(spec);
+    // A configured row, or a named shape within it (`config.acl.source_ports`):
+    // fixed identifiers, never configuration text.
+    let named = |value: &str| {
+        configured.iter().any(|row| {
+            value == *row
+                || value
+                    .strip_prefix(row)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|name| {
+                        (1..=48).contains(&name.len())
+                            && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    })
+        })
+    };
     let stable_feature = |value: String| {
-        if !secrets.key_material
-            || etd_contract::configured_capabilities(spec).contains(&value.as_str())
-        {
+        if !secrets.key_material || named(&value) {
             value
         } else {
             "kernel.configuration".into()
@@ -876,6 +925,58 @@ fn is_placeholder(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dns_zones_need_systemd_resolved_in_the_query_path() {
+        use super::resolved_in_query_path as resolved;
+        assert!(resolved(
+            "nameserver 127.0.0.53
+options edns0
+",
+            ""
+        ));
+        assert!(resolved(
+            "nameserver 127.0.0.54 # stub
+",
+            ""
+        ));
+        assert!(resolved(
+            "nameserver 192.0.2.1
+",
+            "passwd: files
+hosts: files resolve [!UNAVAIL=return] dns
+"
+        ));
+        for (conf, nss) in [
+            (
+                "nameserver 192.0.2.1
+",
+                "hosts: files dns
+",
+            ),
+            (
+                "# nameserver 127.0.0.53
+nameserver 192.0.2.1
+",
+                "",
+            ),
+            (
+                "nameserver 127.0.0.530
+",
+                "hosts: files # resolve
+",
+            ),
+            (
+                "search 127.0.0.53
+",
+                "networks: resolve
+",
+            ),
+            ("", ""),
+        ] {
+            assert!(!resolved(conf, nss), "{conf:?} {nss:?}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1116,6 +1217,42 @@ mod tests {
             let detail = failure.detail(&InstanceId("instance".into()));
             assert_eq!(detail.features, ["kernel.configuration"]);
             assert!(!detail.message.contains(&opaque));
+        }
+        // A key-bearing ACL keeps the named shape refusal of its own row, and
+        // nothing that merely looks like one.
+        let acl = NetworkSpec {
+            acl: Some(etd_contract::v1::AclPolicy {
+                declares: vec![etd_contract::v1::AclDeclaration {
+                    name: "g".into(),
+                    secret: Some(key.clone()),
+                    secret_set: false,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (feature, kept) in [
+            ("config.acl.source_ports", true),
+            ("config.acl", true),
+            ("config.acl.Source", false),
+            ("config.acl.", false),
+            ("config.dns.zones", false),
+            ("config.aclx.source_ports", false),
+        ] {
+            let failure = core_plan_error(
+                CoreError::FeatureRejected {
+                    feature: feature.into(),
+                    reason: "inert".into(),
+                },
+                &acl,
+            );
+            let detail = failure.detail(&InstanceId("instance".into()));
+            let expected = if kept {
+                feature
+            } else {
+                "kernel.configuration"
+            };
+            assert_eq!(detail.features, [expected], "{feature}");
         }
     }
 

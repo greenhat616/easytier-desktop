@@ -1,6 +1,6 @@
 //! Scrub the generated configuration independently of the directory's reclaim rank.
 //! Process quarantine still holds every other effect until explicit retry.
-use super::{Ctx, ReclaimEngineImpl};
+use super::{Ctx, ReclaimEngineImpl, record::INDETERMINATE};
 use crate::{
     Effect, EffectId, EffectKind, EffectState, LedgerError, ObjectKey, Probe, StoredGeneration,
 };
@@ -17,6 +17,26 @@ pub enum ConfigCleanup {
 
 pub(super) type EpochConfigCleanup = dyn Fn(&Effect, ConfigCleanup) -> io::Result<()> + Send + Sync;
 
+const UNLINK_FAILURE: &str = "Standalone config.toml cleanup failed";
+const EXIT_FAILURE: &str = "config.toml retained";
+
+pub(super) enum ConfigSkip {
+    Incomplete(&'static str),
+    Present,
+    Indeterminate(String),
+}
+
+impl ConfigSkip {
+    pub(super) fn note(&self) -> String {
+        let reason = match self {
+            Self::Incomplete(why) => return format!("Skipped config.toml cleanup ({why})."),
+            Self::Present => "kernel process still present",
+            Self::Indeterminate(why) => why,
+        };
+        format!("{EXIT_FAILURE} ({reason}). Cleanup will retry.")
+    }
+}
+
 pub(super) fn eligible(dir: &Effect) -> bool {
     dir.kind == EffectKind::RuntimeDir
         && dir.scope.generation().is_some()
@@ -29,7 +49,7 @@ impl ReclaimEngineImpl {
         ctx: &mut Ctx<'_>,
         records: &[Effect],
         held: &mut Option<String>,
-    ) -> Result<BTreeMap<EffectId, String>, LedgerError> {
+    ) -> Result<BTreeMap<EffectId, ConfigSkip>, LedgerError> {
         let mut holds = BTreeMap::new();
         if self.epoch_config_cleanup.is_none() {
             return Ok(holds);
@@ -42,12 +62,24 @@ impl ReclaimEngineImpl {
                 continue;
             }
             let generation = ctx.ledger.generation(instance, epoch).await?;
-            if let Err(why) = self.config_exit_check(ctx, dir, generation.as_ref()).await {
-                held.get_or_insert_with(|| why.clone());
-                let note = format!("config.toml retained ({why}). Cleanup will retry.");
+            if let Err(skip) = self.config_exit_check(ctx, dir, generation.as_ref()).await {
+                let note = skip.note();
+                match &skip {
+                    ConfigSkip::Incomplete(_) => {}
+                    ConfigSkip::Present => {
+                        held.get_or_insert_with(|| note.clone());
+                    }
+                    ConfigSkip::Indeterminate(_) => {
+                        held.get_or_insert_with(|| note.clone());
+                        if dir.state != EffectState::Quarantined {
+                            ctx.reclaiming(dir).await?;
+                            ctx.fail(dir, &format!("{INDETERMINATE}{note}")).await?;
+                        }
+                    }
+                }
                 ctx.notes
                     .push(format!("{} epoch {}: {note}", instance, epoch.0));
-                holds.insert(dir.id.clone(), note);
+                holds.insert(dir.id.clone(), skip);
             }
         }
         Ok(holds)
@@ -70,7 +102,7 @@ impl ReclaimEngineImpl {
         &self,
         ctx: &mut Ctx<'_>,
         open: &[Effect],
-        holds: &BTreeMap<EffectId, String>,
+        holds: &BTreeMap<EffectId, ConfigSkip>,
         directory_failures: &BTreeMap<EffectId, u32>,
     ) -> Result<bool, LedgerError> {
         if self.epoch_config_cleanup.is_none() {
@@ -88,19 +120,20 @@ impl ReclaimEngineImpl {
                 .clean_config(dir, ConfigCleanup::RetainedDirectory)
                 .await
             else {
-                if dir
-                    .last_error
-                    .as_deref()
-                    .is_some_and(|note| note.starts_with("Standalone config.toml cleanup failed"))
-                {
-                    ctx.notes.push(format!(
-                        "{}: config.toml cleanup has succeeded. The directory remains open.",
-                        dir.id.0
-                    ));
+                // The snapshot comparison preserves a concurrent failure or
+                // observation. Directory quarantine has its own lifetime.
+                let config_failure = dir.last_error.as_deref().is_some_and(|detail| {
+                    detail.starts_with(UNLINK_FAILURE)
+                        || detail
+                            .strip_prefix(INDETERMINATE)
+                            .is_some_and(|why| why.starts_with(EXIT_FAILURE))
+                });
+                if config_failure {
+                    changed |= ctx.ledger.clear_failure_detail(dir).await?;
                 }
                 continue;
             };
-            let note = format!("Standalone config.toml cleanup failed ({error}).");
+            let note = format!("{UNLINK_FAILURE} ({error}).");
             ctx.notes.push(format!("{}: {note}", dir.id.0));
             // The full-directory attempt and standalone unlink can encounter the
             // same busy file in one pass. That counts as one failed pass.
@@ -129,24 +162,23 @@ impl ReclaimEngineImpl {
         ctx: &Ctx<'_>,
         dir: &Effect,
         generation: Option<&StoredGeneration>,
-    ) -> Result<(), String> {
-        let generation = generation.ok_or("missing generation plan")?;
+    ) -> Result<(), ConfigSkip> {
+        let generation = generation.ok_or(ConfigSkip::Incomplete("missing generation plan"))?;
+        let mut incomplete = None;
         if !matches!(&dir.key, ObjectKey::Path { path } if path == &generation.inputs.runtime_dir) {
-            return Err("kernel generation marker does not identify this directory".into());
+            incomplete = Some("kernel generation marker does not identify this directory");
         }
-        let processes: Vec<_> = generation
-            .effects
-            .iter()
-            .filter(|e| e.scope == dir.scope && e.kind == EffectKind::Process)
-            .collect();
-        if processes.is_empty() {
-            return Err("missing process record".into());
-        }
-        for process in processes {
+        let mut found_process = false;
+        for process in &generation.effects {
+            if process.scope != dir.scope || process.kind != EffectKind::Process {
+                continue;
+            }
+            found_process = true;
             if !matches!(&process.key, ObjectKey::Process { exe, cmdline_marker }
                 if exe == &generation.inputs.core.binary && cmdline_marker == &generation.inputs.runtime_dir)
             {
-                return Err("process identity key differs from the generation plan".into());
+                incomplete = Some("process identity key differs from the generation plan");
+                continue;
             }
             if ctx.boot.as_ref().is_some_and(|boot| *boot != process.boot) {
                 continue;
@@ -154,13 +186,19 @@ impl ReclaimEngineImpl {
             let reclaimer = self
                 .reclaimers
                 .get(&EffectKind::Process)
-                .ok_or("missing process reclaimer")?;
+                .ok_or(ConfigSkip::Incomplete("missing process reclaimer"))?;
             match reclaimer.probe(process).await {
                 Probe::Absent => {}
-                Probe::Present(_) => return Err("kernel process still present".into()),
-                Probe::Indeterminate(why) => return Err(why),
+                Probe::Present(_) => return Err(ConfigSkip::Present),
+                Probe::Indeterminate(why) => return Err(ConfigSkip::Indeterminate(why)),
             }
         }
-        Ok(())
+        if !found_process {
+            return Err(ConfigSkip::Incomplete("missing process record"));
+        }
+        match incomplete {
+            Some(why) => Err(ConfigSkip::Incomplete(why)),
+            None => Ok(()),
+        }
     }
 }

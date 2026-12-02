@@ -140,9 +140,13 @@ generation, or the ready product / core-binary records):
    directory when quarantine or an earlier rank retains its diagnostic logs. Standalone
    removal requires the device and file ID captured when the host created that directory
    exclusively. Legacy observations lack this proof. The report records ownership doubt
-   and uncertain process exit. Retryable standalone failures count once per reclaim pass
-   toward the directory's five-failure quarantine. At the normal directory rank, the
-   host attempts the wipe and proceeds with whole-directory reclamation.
+   and uncertain process exit. Missing or inconsistent generation metadata skips config
+   cleanup and leaves ordinary directory reclamation to its own ownership checks.
+   A live or indeterminate process probe holds the generation. Indeterminate probes
+   and retryable standalone failures count once per pass toward directory quarantine.
+   Successful config cleanup clears its earlier failure detail while preserving the
+   directory's quarantine. At the normal directory rank, the host attempts the wipe
+   and proceeds with whole-directory reclamation.
 4. **Rank by rank,** lowest first, ties by record id:
 
    | Rank | Kinds |

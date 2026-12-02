@@ -175,6 +175,14 @@ async fn repeated_unlink_failure_quarantines_the_directory_and_later_removes_onl
     let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
     assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
     assert!(!config.exists());
+    for current in [&report, &w.engine().report().await.unwrap().generations[0]] {
+        let dir = current
+            .residues
+            .iter()
+            .find(|r| r.kind == EffectKind::RuntimeDir)
+            .unwrap();
+        assert_eq!(dir.reason, ResidueReason::Pending);
+    }
     assert_eq!(std::fs::read(&log).unwrap(), b"fixture");
     assert!(!w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
 }
@@ -219,4 +227,107 @@ async fn legacy_ownership_doubt_is_persisted_once_while_directory_is_held() {
             .outcome,
         GenerationOutcome::Closed
     );
+}
+
+#[tokio::test]
+async fn mismatched_generation_directory_skips_config_but_allows_ranked_reclaim() {
+    use etd_sysfx::{EffectState, Ledger, ObjectKey};
+    use reclaim_support::Fate;
+    let w = World::new();
+    w.add_instance("a").await;
+    let mut intents = w.windows_intents("a", 1);
+    let dir = intents
+        .iter_mut()
+        .find(|e| e.kind == EffectKind::RuntimeDir)
+        .unwrap();
+    dir.key = ObjectKey::Path {
+        path: "run/a/legacy".into(),
+    };
+    for row in w.begin("a", intents).await {
+        if row.kind == EffectKind::Process {
+            w.memory
+                .transition(&row.id, EffectState::Reclaimed, None)
+                .await
+                .unwrap();
+        } else {
+            w.settle(&row, Fate::Applied).await;
+        }
+    }
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    let engine = w.engine().with_epoch_config_cleanup(move |_, _| {
+        observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    });
+    // An earlier rank can keep the directory around for a pass. The
+    // structural error must also skip standalone cleanup in that case.
+    w.sys.inject(
+        Fault::on(Step::Reclaim)
+            .kind(EffectKind::WinTunAdapter)
+            .times(1)
+            .fail(ReclaimError::Busy("retry".into())),
+    );
+    let first = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
+    assert_eq!(first.generations[0].outcome, GenerationOutcome::Pending);
+    assert!(
+        first
+            .notes
+            .iter()
+            .any(|note| note.contains("marker does not identify this directory"))
+    );
+    let second = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
+    assert_eq!(second.generations[0].outcome, GenerationOutcome::Closed);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
+    w.assert_clean();
+}
+
+#[tokio::test]
+async fn indeterminate_process_rechecks_count_once_each_pass_and_recover_in_place() {
+    use etd_sysfx::{EffectState, Ledger, QUARANTINE_AFTER};
+    let w = World::new();
+    let rows = w.running("a").await;
+    let process = rows.iter().find(|e| e.kind == EffectKind::Process).unwrap();
+    w.memory
+        .transition(&process.id, EffectState::Reclaimed, None)
+        .await
+        .unwrap();
+    let engine = w.engine().with_epoch_config_cleanup(|_, _| Ok(()));
+    w.sys
+        .inject(Fault::on(Step::Probe).kind(EffectKind::Process));
+    let a = InstanceId::from("a");
+    for failures in 1..=QUARANTINE_AFTER {
+        engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
+        let row = w
+            .open()
+            .await
+            .into_iter()
+            .find(|e| e.kind == EffectKind::RuntimeDir)
+            .unwrap();
+        assert_eq!(row.failures, failures);
+        assert_eq!(
+            row.state == EffectState::Quarantined,
+            failures == QUARANTINE_AFTER
+        );
+        assert!(
+            row.last_error
+                .as_deref()
+                .unwrap()
+                .contains("config.toml retained")
+        );
+    }
+    assert!(!w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
+    w.sys.clear_faults();
+    assert!(w.sys.vanish(EffectKind::Process, &process.key));
+    let report = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
+    assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
+    let row = w
+        .open()
+        .await
+        .into_iter()
+        .find(|e| e.kind == EffectKind::RuntimeDir)
+        .unwrap();
+    assert!(row.last_error.is_none());
+    assert_eq!(row.state, EffectState::Quarantined);
+    assert_eq!(row.failures, QUARANTINE_AFTER);
 }

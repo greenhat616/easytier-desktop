@@ -31,7 +31,7 @@ mod report;
 use crate::*;
 use async_trait::async_trait;
 pub use epoch_config::ConfigCleanup;
-use epoch_config::EpochConfigCleanup;
+use epoch_config::{ConfigSkip, EpochConfigCleanup};
 use etd_contract::{CandidateDecision, InstanceId, v1::CandidateAction};
 use record::{Ctx, RecordOutcome};
 use std::{
@@ -219,7 +219,7 @@ impl ReclaimEngineImpl {
         &self,
         ctx: &mut Ctx<'_>,
         records: Vec<Effect>,
-    ) -> Result<BTreeMap<EffectId, String>, LedgerError> {
+    ) -> Result<BTreeMap<EffectId, ConfigSkip>, LedgerError> {
         // Record-only effects never take part in the rank order; they close
         // after it, whatever it reached.
         let (record_only, mut records): (Vec<Effect>, Vec<Effect>) = records
@@ -275,6 +275,7 @@ impl ReclaimEngineImpl {
             }
             for dir in &records[i..end] {
                 if epoch_config::eligible(dir)
+                    && !config_holds.contains_key(&dir.id)
                     && dir.state != EffectState::Quarantined
                     && let Err(why) = self.clean_config(dir, ConfigCleanup::WholeDirectory).await
                 {
@@ -294,7 +295,7 @@ impl ReclaimEngineImpl {
         for e in &record_only {
             ctx.step(e).await?;
         }
-        Ok(BTreeMap::new())
+        Ok(config_holds)
     }
 
     /// Reclaim one generation and report on it.
@@ -311,7 +312,7 @@ impl ReclaimEngineImpl {
             .filter(|e| epoch_config::eligible(e))
             .map(|e| (e.id.clone(), e.failures))
             .collect();
-        let mut config_holds = self.run_group(ctx, records).await?;
+        let config_holds = self.run_group(ctx, records).await?;
         let mut open = self.deps.ledger.open_effects(&filter).await?;
         if self
             .clean_retained_configs(ctx, &open, &config_holds, &directory_failures)
@@ -321,8 +322,10 @@ impl ReclaimEngineImpl {
         }
         let mut report = report::generation(instance, epoch, &open);
         for residue in &mut report.residues {
-            if let Some(why) = config_holds.remove(&residue.effect) {
-                residue.reason = ResidueReason::Indeterminate(why);
+            if let Some(skip @ (ConfigSkip::Present | ConfigSkip::Indeterminate(_))) =
+                config_holds.get(&residue.effect)
+            {
+                residue.reason = ResidueReason::Indeterminate(skip.note());
             }
         }
         Ok(report)

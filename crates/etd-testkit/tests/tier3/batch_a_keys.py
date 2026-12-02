@@ -325,9 +325,28 @@ class ServiceLog:
         self.host, self.core = str(host.host), str(host.core)
 
     def scan(self, patterns, when):
-        label = 'easytier-desk-host'
-        predicate = (f'processImagePath == "{self.host}" OR processImagePath == "{self.core}" OR '
-                     f'(process == "launchd" AND eventMessage CONTAINS "{label}") OR '
+        deadline = time.monotonic() + 30
+        while True:
+            counts, size = self.read_counts(patterns)
+            if sum(counts[:3]) > 0 or time.monotonic() >= deadline:
+                break
+            time.sleep(3)
+        self.samples.append((when, *counts, size))
+        if not sum(counts[:3]):
+            raise ProofFailure(
+                f"unified-log-service-empty host={counts[0]} kernel={counts[1]} "
+                f"launchd={counts[2]} helpers={counts[3]}"
+            )
+
+    def read_counts(self, patterns):
+        label = "easytier-desk-host"
+        domain = f"system/{label}"
+        host_paths = (self.host, "/System/Volumes/Data" + self.host)
+        core_paths = (self.core, "/System/Volumes/Data" + self.core)
+        images = ", ".join(f'"{path}"' for path in (*host_paths, *core_paths))
+        predicate = (f'processImagePath IN {{{images}}} OR '
+                     f'(process == "launchd" AND (eventMessage CONTAINS "{label}" OR '
+                     f'category IN {{"{label}", "{domain}"}} OR category BEGINSWITH "{domain} [")) OR '
                      'process IN {"pfctl", "route", "ifconfig"}')
         result = subprocess.run(["/usr/bin/log", "show", "--style", "json", "--info", "--debug",
                                  "--start", self.start, "--predicate", predicate],
@@ -343,11 +362,13 @@ class ServiceLog:
             if not isinstance(message, str):
                 continue
             image = record.get("processImagePath", "")
-            if image == self.host:
+            category = record.get("category") or ""
+            if image in host_paths:
                 source = 0
-            elif image == self.core:
+            elif image in core_paths:
                 source = 1
-            elif Path(image).name == "launchd" and label in message:
+            elif Path(image).name == "launchd" and (label in message or category in (label, domain) or
+                                                    category.startswith(domain + " [")):
                 source = 2
             elif Path(image).name in ("pfctl", "route", "ifconfig"):
                 source = 3
@@ -357,8 +378,7 @@ class ServiceLog:
             check(data, patterns, "unified-log-message")
             counts[source] += 1
             size += len(data)
-        self.samples.append((when, *counts, size))
-        require(sum(counts[:3]) > 0, "unified-log-service-empty")
+        return counts, size
 
 
 def epoch_file_log_dir(host, instance, epoch):

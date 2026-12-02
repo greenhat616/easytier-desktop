@@ -4,8 +4,8 @@ import subprocess
 import sys
 
 from batch_a_key_baseline import run as installed_control
-from batch_a_keys import run as key_row
-from service import require_runner
+from batch_a_keys import ProofFailure, ServiceLog, run as key_row
+from service import Service, require_runner
 
 if __name__ == "__main__":
     require_runner()
@@ -18,8 +18,17 @@ if __name__ == "__main__":
         if native.returncode:
             raise SystemExit("native loopback qualification failed; key cell skipped")
         print("native loopback mutual Nodes verified", flush=True)
+        baseline_log = ServiceLog(Service())
         installed_control()
         print("installed plain loopback peering and cleanup verified", flush=True)
+        # Qualify the OS log source on the completed plain install first.
+        # The key row constructs a fresh time window after this control.
+        try:
+            baseline_log.scan((), "key-free")
+        except ProofFailure as error:
+            raise SystemExit(f"key-free unified-log qualification failed: {error}") from None
+        _, host, core, launchd, helpers, _ = baseline_log.samples[-1]
+        print(f"key-free unified-log host={host} kernel={core} launchd={launchd} helpers={helpers}", flush=True)
         key_row(row, "service")
     except Exception:
         raise SystemExit("macOS key cell failed; details suppressed") from None

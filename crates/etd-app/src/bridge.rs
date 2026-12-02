@@ -337,9 +337,22 @@ pub enum UserCommand {
         instance: InstanceId,
         text: crate::pro::toml_transfer::TomlInput,
     },
+    /// Correlate a UI read with its own dialog even if the latest-state
+    /// channel coalesces intermediate Loading publications. The tag is local
+    /// metadata, not a mutation request id and never travels to the host.
+    PreviewTomlImportTagged {
+        instance: InstanceId,
+        text: crate::pro::toml_transfer::TomlInput,
+        tag: RequestId,
+    },
     ConfirmTomlImport(u64),
     CancelTomlImport,
     ExportToml(InstanceId),
+    /// The export equivalent of a local, dialog-tagged import read.
+    ExportTomlTagged {
+        instance: InstanceId,
+        tag: RequestId,
+    },
     CancelTomlExport,
     WatchKernelTimeline(Option<InstanceId>),
     RetryKernelTimeline,
@@ -1020,11 +1033,19 @@ impl Actor {
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
             UserCommand::PreviewTomlImport { instance, text } => {
-                self.preview_toml_import(instance, text)
+                self.preview_toml_import(instance, text, None)
             }
+            UserCommand::PreviewTomlImportTagged {
+                instance,
+                text,
+                tag,
+            } => self.preview_toml_import(instance, text, Some(tag)),
             UserCommand::ConfirmTomlImport(id) => self.confirm_toml_import(id),
             UserCommand::CancelTomlImport => self.cancel_toml_import(),
-            UserCommand::ExportToml(instance) => self.export_toml(instance),
+            UserCommand::ExportToml(instance) => self.export_toml(instance, None),
+            UserCommand::ExportTomlTagged { instance, tag } => {
+                self.export_toml(instance, Some(tag))
+            }
             UserCommand::CancelTomlExport => self.cancel_toml_export(),
             UserCommand::WatchKernelTimeline(instance) => self.watch_kernel_timeline(instance),
             UserCommand::RetryKernelTimeline => self.retry_kernel_timeline(),

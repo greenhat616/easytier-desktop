@@ -21,7 +21,7 @@ use etd_app::{
         },
     },
 };
-use etd_contract::{InstanceId, Revision, Role};
+use etd_contract::{InstanceId, RequestId, Revision, Role};
 use gpui_kit::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, InteractiveElement as _,
     IntoElement as _, ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
@@ -81,14 +81,14 @@ fn editor_target<'a>(editor: &'a NetworkEditorState, model: &UiModel) -> Option<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Source,
-    Waiting { previous: Option<u64> },
+    Waiting,
     Confirming,
     Saved,
 }
 
 struct OpenTransfer {
     scope: Scope,
-    token: Rc<()>,
+    tag: RequestId,
     controller: UiController,
     phase: Phase,
     busy: bool,
@@ -135,6 +135,7 @@ pub(crate) fn reconcile(view: &mut MainView, cx: &App) {
     };
     let model = view.controller.model.read(cx);
     if open.phase == Phase::Confirming
+        && model.store.toml_import_tag.as_ref() == Some(&open.tag)
         && editor_target(&view.editor, model) == Some(&open.scope.instance)
         && view.controller.pro_page_visible(Section::Editor, cx)
         && matches!(&model.store.toml_import, Some(ImportState::Submitted { instance, .. }) if instance == &open.scope.instance)
@@ -153,43 +154,30 @@ pub(crate) fn reconcile(view: &mut MainView, cx: &App) {
     }
 }
 
-fn import_id(state: Option<&ImportState>) -> Option<u64> {
-    match state {
-        Some(ImportState::Loading { id, .. }) => Some(*id),
-        Some(ImportState::Ready(preview)) => Some(preview.id),
-        _ => None,
-    }
-}
-
-fn export_id(state: Option<&ExportState>) -> Option<u64> {
-    match state {
-        Some(ExportState::Loading { id, .. }) => Some(*id),
-        Some(ExportState::Ready(preview)) => Some(preview.id),
-        _ => None,
-    }
-}
-
 fn begin(view: &mut MainView, operation: TomlOperation, cx: &mut Context<MainView>) {
     let Some(scope) = Scope::capture(view, operation, cx) else {
         return;
     };
     view.transfer.clear();
+    let tag = etd_client::new_request_id();
     let mut phase = Phase::Source;
     let mut notice = None;
     if operation == TomlOperation::Export {
-        let previous = export_id(view.controller.model.read(cx).store.toml_export.as_ref());
         if view
             .controller
-            .try_send_command(UserCommand::ExportToml(scope.instance.clone()))
+            .try_send_command(UserCommand::ExportTomlTagged {
+                instance: scope.instance.clone(),
+                tag: tag.clone(),
+            })
         {
-            phase = Phase::Waiting { previous };
+            phase = Phase::Waiting;
         } else {
             notice = Some(t!("CE-ui.command_unavailable"));
         }
     }
     view.transfer.open = Some(OpenTransfer {
         scope,
-        token: Rc::new(()),
+        tag,
         controller: view.controller.clone(),
         phase,
         busy: false,
@@ -200,11 +188,11 @@ fn begin(view: &mut MainView, operation: TomlOperation, cx: &mut Context<MainVie
     cx.notify();
 }
 
-fn matches_open(view: &MainView, token: &Rc<()>, cx: &App) -> bool {
+fn matches_open(view: &MainView, tag: &RequestId, cx: &App) -> bool {
     view.transfer
         .open
         .as_ref()
-        .is_some_and(|open| Rc::ptr_eq(&open.token, token) && open.scope.current(view, cx))
+        .is_some_and(|open| &open.tag == tag && open.scope.current(view, cx))
 }
 
 fn source_current(view: &MainView, cx: &App) -> bool {
@@ -223,15 +211,15 @@ fn submit_input(view: &mut MainView, input: TomlInput, cx: &mut Context<MainView
     let Some(open) = &mut view.transfer.open else {
         return;
     };
-    let previous = import_id(view.controller.model.read(cx).store.toml_import.as_ref());
     if view
         .controller
-        .try_send_command(UserCommand::PreviewTomlImport {
+        .try_send_command(UserCommand::PreviewTomlImportTagged {
             instance: open.scope.instance.clone(),
             text: input,
+            tag: open.tag.clone(),
         })
     {
-        open.phase = Phase::Waiting { previous };
+        open.phase = Phase::Waiting;
         open.notice = None;
     } else {
         open.notice = Some(t!("CE-ui.command_unavailable"));
@@ -353,7 +341,7 @@ fn choose_file(view: &mut MainView, cx: &mut Context<MainView>) {
     let Some(open) = &mut view.transfer.open else {
         return;
     };
-    let token = Rc::clone(&open.token);
+    let tag = open.tag.clone();
     let picker = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -368,7 +356,7 @@ fn choose_file(view: &mut MainView, cx: &mut Context<MainView>) {
             Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
                 // No source is read after a stale selection.
                 if !this
-                    .update(cx, |view, cx| matches_open(view, &token, cx))
+                    .update(cx, |view, cx| matches_open(view, &tag, cx))
                     .unwrap_or(false)
                 {
                     return;
@@ -386,7 +374,7 @@ fn choose_file(view: &mut MainView, cx: &mut Context<MainView>) {
             _ => Some(Err(SourceError::Read)),
         };
         let _ = this.update(cx, |view, cx| {
-            if !matches_open(view, &token, cx) {
+            if !matches_open(view, &tag, cx) {
                 return;
             }
             let Some(open) = &mut view.transfer.open else {
@@ -407,13 +395,12 @@ fn choose_file(view: &mut MainView, cx: &mut Context<MainView>) {
 }
 
 fn current_import<'a>(open: &OpenTransfer, model: &'a UiModel) -> Option<&'a ImportPreview> {
-    let Phase::Waiting { previous } = open.phase else {
+    if open.phase != Phase::Waiting || model.store.toml_import_tag.as_ref() != Some(&open.tag) {
         return None;
-    };
+    }
     match &model.store.toml_import {
         Some(ImportState::Ready(preview))
-            if Some(preview.id) != previous
-                && preview.instance == open.scope.instance
+            if preview.instance == open.scope.instance
                 && preview.revision == open.scope.revision =>
         {
             Some(preview)
@@ -423,13 +410,12 @@ fn current_import<'a>(open: &OpenTransfer, model: &'a UiModel) -> Option<&'a Imp
 }
 
 fn current_export<'a>(open: &OpenTransfer, model: &'a UiModel) -> Option<&'a ExportPreview> {
-    let Phase::Waiting { previous } = open.phase else {
+    if open.phase != Phase::Waiting || model.store.toml_export_tag.as_ref() != Some(&open.tag) {
         return None;
-    };
+    }
     match &model.store.toml_export {
         Some(ExportState::Ready(preview))
-            if Some(preview.id) != previous
-                && preview.instance == open.scope.instance
+            if preview.instance == open.scope.instance
                 && preview.revision == open.scope.revision =>
         {
             Some(preview)
@@ -438,7 +424,7 @@ fn current_export<'a>(open: &OpenTransfer, model: &'a UiModel) -> Option<&'a Exp
     }
 }
 
-fn confirm_import(view: &mut MainView, cx: &mut Context<MainView>) {
+fn confirm_import(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView>) {
     let Some(open) = &view.transfer.open else {
         return;
     };
@@ -446,7 +432,9 @@ fn confirm_import(view: &mut MainView, cx: &mut Context<MainView>) {
         return;
     }
     let model = view.controller.model.read(cx);
-    let Some(preview) = current_import(open, model).filter(|p| p.can_commit(&model.store)) else {
+    let Some(preview) =
+        current_import(open, model).filter(|p| p.id == displayed_id && p.can_commit(&model.store))
+    else {
         return;
     };
     let id = preview.id;
@@ -486,18 +474,20 @@ fn write_export(mut file: File, bytes: Vec<u8>) -> bool {
     true
 }
 
-fn save_export(view: &mut MainView, cx: &mut Context<MainView>) {
+fn save_export(view: &mut MainView, displayed_id: u64, cx: &mut Context<MainView>) {
     let Some(open) = &view.transfer.open else {
         return;
     };
     if open.scope.operation != TomlOperation::Export || open.busy || !open.scope.current(view, cx) {
         return;
     }
-    let Some(preview) = current_export(open, view.controller.model.read(cx)) else {
+    let Some(preview) =
+        current_export(open, view.controller.model.read(cx)).filter(|p| p.id == displayed_id)
+    else {
         return;
     };
     let id = preview.id;
-    let token = Rc::clone(&open.token);
+    let tag = open.tag.clone();
     let Some(directory) = directories::UserDirs::new()
         .map(|dirs| dirs.document_dir().unwrap_or(dirs.home_dir()).to_owned())
         .or_else(|| std::env::current_dir().ok())
@@ -517,7 +507,7 @@ fn save_export(view: &mut MainView, cx: &mut Context<MainView>) {
     open.job = Some(cx.spawn(async move |this, cx| {
         let path = picker.await;
         let _ = this.update(cx, |view, cx| {
-            if !matches_open(view, &token, cx) {
+            if !matches_open(view, &tag, cx) {
                 return;
             }
             let Some(open) = &view.transfer.open else {
@@ -565,7 +555,23 @@ fn save_export(view: &mut MainView, cx: &mut Context<MainView>) {
                     cx.spawn(async move |this, cx| {
                         let success = writer.await;
                         let _ = this.update(cx, |view, cx| {
-                            if !matches_open(view, &token, cx) {
+                            if !matches_open(view, &tag, cx) {
+                                return;
+                            }
+                            let still_presented = view
+                                .transfer
+                                .open
+                                .as_ref()
+                                .and_then(|open| {
+                                    current_export(open, view.controller.model.read(cx))
+                                })
+                                .is_some_and(|preview| preview.id == id);
+                            if !still_presented {
+                                if let Some(open) = &mut view.transfer.open {
+                                    open.busy = false;
+                                    open.notice = Some(t!("CE-ui.preview_changed"));
+                                }
+                                cx.notify();
                                 return;
                             }
                             let Some(open) = &mut view.transfer.open else {
@@ -636,16 +642,20 @@ fn field(field: TomlField) -> &'static str {
 }
 
 fn omitted(path: &str) -> &'static str {
+    match path {
+        "acl.declares" => return t!("CE-ui.omitted_auth_groups"),
+        "dns" => return t!("CE-ui.omitted_dns"),
+        "console_log_level" => return t!("CE-ui.omitted_console_level"),
+        "flags" => return t!("CE-ui.omitted_flags"),
+        _ => {}
+    }
     registry_label(match path {
         "network_secret_set" => "network_secret",
-        "acl.declares" => "acl",
-        "dns" => "magic_dns_records",
         "ipv4" => "ipv4_cidr",
         "ipv6" => "ipv6_cidr",
         "peer" => "peers",
         "proxy_network" => "proxy_cidrs",
         "port_forward" => "port_forwards",
-        "proxy_networks" => "proxy_cidrs",
         other => other.strip_prefix("flags.").unwrap_or(other),
     })
 }
@@ -781,7 +791,7 @@ fn import_body(
     view: &MainView,
     open: &OpenTransfer,
     cx: &mut Context<MainView>,
-) -> (AnyElement, bool) {
+) -> (AnyElement, Option<u64>) {
     let model = view.controller.model.read(cx);
     if open.phase == Phase::Source {
         return (
@@ -804,11 +814,13 @@ fn import_body(
                     cx.listener(|view, _, _, cx| choose_file(view, cx)),
                 ))
                 .into_any_element(),
-            false,
+            None,
         );
     }
     if open.phase == Phase::Confirming {
-        if let Some(ImportState::Unavailable(reason)) = model.store.toml_import.as_ref() {
+        if model.store.toml_import_tag.as_ref() == Some(&open.tag)
+            && let Some(ImportState::Unavailable(reason)) = model.store.toml_import.as_ref()
+        {
             return (
                 info(
                     "toml-import-failure",
@@ -816,7 +828,7 @@ fn import_body(
                     InfoSeverity::Warning,
                     cx,
                 ),
-                false,
+                None,
             );
         }
         return (
@@ -826,7 +838,7 @@ fn import_body(
                 InfoSeverity::Informational,
                 cx,
             ),
-            false,
+            None,
         );
     }
     if let Some(preview) = current_import(open, model) {
@@ -865,9 +877,17 @@ fn import_body(
                 cx,
             ));
         }
-        return (body.into_any_element(), availability.is_ok());
+        return (
+            body.into_any_element(),
+            availability.is_ok().then_some(preview.id),
+        );
     }
-    let body = match &model.store.toml_import {
+    let state = model
+        .store
+        .toml_import
+        .as_ref()
+        .filter(|_| model.store.toml_import_tag.as_ref() == Some(&open.tag));
+    let body = match state {
         Some(ImportState::Failed(error)) => info(
             "toml-import-failure",
             failure(error),
@@ -887,7 +907,7 @@ fn import_body(
             cx,
         ),
     };
-    (body, false)
+    (body, None)
 }
 
 const DISPLAY_BYTES: usize = 16 * 1024;
@@ -903,7 +923,11 @@ fn display_text(text: &str) -> (&str, bool) {
 }
 
 #[inline(never)]
-fn export_body(view: &MainView, open: &OpenTransfer, cx: &Context<MainView>) -> (AnyElement, bool) {
+fn export_body(
+    view: &MainView,
+    open: &OpenTransfer,
+    cx: &Context<MainView>,
+) -> (AnyElement, Option<u64>) {
     let model = view.controller.model.read(cx);
     if open.phase == Phase::Saved {
         return (
@@ -913,7 +937,7 @@ fn export_body(view: &MainView, open: &OpenTransfer, cx: &Context<MainView>) -> 
                 InfoSeverity::Success,
                 cx,
             ),
-            false,
+            None,
         );
     }
     if let Some(preview) = current_export(open, model) {
@@ -962,10 +986,15 @@ fn export_body(view: &MainView, open: &OpenTransfer, cx: &Context<MainView>) -> 
         }
         return (
             body.child(t!("CE-ui.export_private")).into_any_element(),
-            !open.busy,
+            (!open.busy).then_some(preview.id),
         );
     }
-    let body = match &model.store.toml_export {
+    let state = model
+        .store
+        .toml_export
+        .as_ref()
+        .filter(|_| model.store.toml_export_tag.as_ref() == Some(&open.tag));
+    let body = match state {
         Some(ExportState::Failed(error)) => info(
             "toml-export-failure",
             failure(error),
@@ -985,7 +1014,7 @@ fn export_body(view: &MainView, open: &OpenTransfer, cx: &Context<MainView>) -> 
             cx,
         ),
     };
-    (body, false)
+    (body, None)
 }
 
 #[inline(never)]
@@ -994,7 +1023,7 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
     if !open.scope.current(view, cx) {
         return None;
     }
-    let token = Rc::clone(&open.token);
+    let tag = open.tag.clone();
     let importing = open.scope.operation == TomlOperation::Import;
     let (body, primary) = if importing {
         import_body(view, open, cx)
@@ -1022,7 +1051,7 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         },
         body,
         DialogButtons {
-            primary: primary.then(|| {
+            primary: primary.map(|_| {
                 if importing {
                     t!("CE-ui.confirm_import")
                 } else {
@@ -1035,14 +1064,17 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
         },
         Rc::new(move |result, _, cx| {
             let _ = weak.update(cx, |view, cx| {
-                if !matches_open(view, &token, cx) {
+                if !matches_open(view, &tag, cx) {
                     return;
                 }
                 if result == DialogResult::Primary {
+                    let Some(displayed_id) = primary else {
+                        return;
+                    };
                     if importing {
-                        confirm_import(view, cx);
+                        confirm_import(view, displayed_id, cx);
                     } else {
-                        save_export(view, cx);
+                        save_export(view, displayed_id, cx);
                     }
                 } else {
                     view.transfer.clear();
@@ -1081,6 +1113,29 @@ mod tests {
         ));
         std::fs::write(&path, vec![b'x'; TOML_MAX_BYTES + 1]).unwrap();
         assert!(matches!(file_source(path), Err(SourceError::TooLarge)));
+    }
+
+    #[test]
+    fn omitted_paths_keep_distinct_product_labels() {
+        let paths = [
+            "proxy_networks",
+            "proxy_cidrs",
+            "dns",
+            "magic_dns_records",
+            "console_log_level",
+            "flags",
+            "acl.declares",
+            "acl",
+        ];
+        let labels = paths.map(omitted);
+        assert_eq!(
+            labels
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            paths.len()
+        );
+        assert_eq!(omitted("proxy_networks"), registry_label("proxy_networks"));
     }
 
     #[test]

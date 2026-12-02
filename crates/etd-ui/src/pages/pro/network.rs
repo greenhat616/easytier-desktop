@@ -102,6 +102,7 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
         .flex_col()
         .gap_4()
         .child(header)
+        .children(super::timeline::catalog_retry(view, cx))
         .child(tabs)
         .child(frame)
         .into_any_element()

@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use etd_contract::{
-    InstanceId, capability,
+    InstanceId, RequestId, capability,
     v1::{ExportTomlRequest, ExportTomlResponse, ImportTomlRequest, ImportTomlResponse},
 };
 use tokio_util::sync::CancellationToken;
@@ -24,18 +24,18 @@ impl Actor {
         if let Some(task) = self.toml_import_task.take() {
             task.cancel.cancel();
         }
-        if self.store.toml_import.take().is_some() {
-            self.dirty = true;
-        }
+        let state = self.store.toml_import.take();
+        let tag = self.store.toml_import_tag.take();
+        self.dirty |= state.is_some() || tag.is_some();
     }
 
     pub(super) fn cancel_toml_export(&mut self) {
         if let Some(task) = self.toml_export_task.take() {
             task.cancel.cancel();
         }
-        if self.store.toml_export.take().is_some() {
-            self.dirty = true;
-        }
+        let state = self.store.toml_export.take();
+        let tag = self.store.toml_export_tag.take();
+        self.dirty |= state.is_some() || tag.is_some();
     }
 
     pub(super) fn stop_toml_reads(&mut self) {
@@ -44,16 +44,20 @@ impl Actor {
         }
         // A submitted request follows the ordinary metadata receipt history,
         // not the read preview; preserve only that handle across reconnect.
-        if !matches!(self.store.toml_import, Some(ImportState::Submitted { .. }))
-            && self.store.toml_import.take().is_some()
-        {
-            self.dirty = true;
+        if !matches!(self.store.toml_import, Some(ImportState::Submitted { .. })) {
+            self.cancel_toml_import();
         }
         self.cancel_toml_export();
     }
 
-    pub(super) fn preview_toml_import(&mut self, instance: InstanceId, text: TomlInput) {
+    pub(super) fn preview_toml_import(
+        &mut self,
+        instance: InstanceId,
+        text: TomlInput,
+        tag: Option<RequestId>,
+    ) {
         self.cancel_toml_import();
+        self.store.toml_import_tag = tag;
         if text.as_str().len() > TOML_MAX_BYTES {
             self.store.toml_import = Some(ImportState::Failed(TomlFailure::TooLarge));
             self.dirty = true;
@@ -143,7 +147,9 @@ impl Actor {
                 .commit_availability(&self.store)
                 .err()
                 .unwrap_or(TomlUnavailable::HostNotReady);
+            let tag = self.store.toml_import_tag.take();
             self.cancel_toml_import();
+            self.store.toml_import_tag = tag;
             self.store.toml_import = Some(ImportState::Unavailable(reason));
             self.dirty = true;
             return;
@@ -163,8 +169,9 @@ impl Actor {
         self.dirty = true;
     }
 
-    pub(super) fn export_toml(&mut self, instance: InstanceId) {
+    pub(super) fn export_toml(&mut self, instance: InstanceId, tag: Option<RequestId>) {
         self.cancel_toml_export();
+        self.store.toml_export_tag = tag;
         let guard = match TomlGuard::capture(&self.store, &instance, TomlOperation::Export) {
             Ok(guard) => guard,
             Err(reason) => {

@@ -93,7 +93,15 @@ fn fixtures() -> Fixtures {
     host.set_export_toml(Ok(ExportTomlResponse {
         revision: 7,
         toml: "hostname = 'public-fixture'\n[flags]\nmtu = 1400\n".into(),
-        omitted_paths: vec!["network_secret".into(), "vpn_portal".into(), "acl".into()],
+        omitted_paths: vec![
+            "network_secret".into(),
+            "vpn_portal".into(),
+            "acl".into(),
+            "proxy_networks".into(),
+            "dns".into(),
+            "console_log_level".into(),
+            "flags".into(),
+        ],
     }));
     let (bridge, mut runtime) = AppRuntime::start(
         AppServices {
@@ -133,25 +141,40 @@ fn fixtures() -> Fixtures {
     let baseline = wait(&bridge, |s| matches!(s.cores, LoadState::Loaded(_)));
     bridge
         .commands
-        .try_send(UserCommand::PreviewTomlImport {
+        .try_send(UserCommand::PreviewTomlImportTagged {
             instance: InstanceId(NETWORK.into()),
             text: TomlInput::new(SOURCE),
+            tag: RequestId("fixture-import".into()),
         })
         .unwrap();
     let import = wait(&bridge, |s| {
         matches!(s.toml_import, Some(ImportState::Ready(_)))
     });
+    assert_eq!(
+        import.toml_import_tag.as_ref(),
+        Some(&RequestId("fixture-import".into()))
+    );
     bridge
         .commands
         .try_send(UserCommand::CancelTomlImport)
         .unwrap();
+    wait(&bridge, |s| {
+        s.toml_import.is_none() && s.toml_import_tag.is_none()
+    });
     bridge
         .commands
-        .try_send(UserCommand::ExportToml(InstanceId(NETWORK.into())))
+        .try_send(UserCommand::ExportTomlTagged {
+            instance: InstanceId(NETWORK.into()),
+            tag: RequestId("fixture-export".into()),
+        })
         .unwrap();
     let export = wait(&bridge, |s| {
         matches!(s.toml_export, Some(ExportState::Ready(_)))
     });
+    assert_eq!(
+        export.toml_export_tag.as_ref(),
+        Some(&RequestId("fixture-export".into()))
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -179,7 +202,6 @@ fn harness(cx: &mut TestAppContext, store: StateStore, editor: bool) -> TestHarn
         w.render_frame(cx);
     })
     .unwrap();
-    let _ = h.drain_commands();
     h
 }
 
@@ -191,6 +213,45 @@ fn paste(h: &TestHarness, cx: &mut TestAppContext) {
         w.render_frame(cx);
     })
     .unwrap();
+}
+
+fn import_tag(commands: &[UserCommand]) -> RequestId {
+    commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::PreviewTomlImportTagged {
+                instance,
+                tag,
+                text,
+            } if instance.0 == NETWORK => {
+                assert_eq!(text, &TomlInput::new(SOURCE));
+                Some(tag.clone())
+            }
+            _ => None,
+        })
+        .expect("import command tag")
+}
+
+fn export_tag(commands: &[UserCommand]) -> RequestId {
+    commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::ExportTomlTagged { instance, tag } if instance.0 == NETWORK => {
+                Some(tag.clone())
+            }
+            _ => None,
+        })
+        .expect("export command tag")
+}
+
+fn bind_import(mut state: StateStore, tag: &RequestId) -> StateStore {
+    state.toml_import_tag = Some(tag.clone());
+    state
+}
+
+fn bind_export(mut state: StateStore, tag: &RequestId) -> StateStore {
+    state.toml_export_tag = Some(tag.clone());
+    state
 }
 
 #[gpui_kit::test]
@@ -212,7 +273,7 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
     h.push_store(f.baseline.clone(), cx);
     paste(&h, cx);
     let commands = h.drain_commands();
-    assert!(commands.iter().any(|cmd| matches!(cmd, UserCommand::PreviewTomlImport { instance, text } if instance.0 == NETWORK && text == &TomlInput::new(SOURCE))));
+    let tag = import_tag(&commands);
     assert!(!format!("{commands:?}").contains(SOURCE));
     assert!(
         !commands
@@ -223,7 +284,8 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
         panic!("fixture")
     };
     let id = preview.id;
-    let mut running = f.import.clone();
+    let mut import = bind_import(f.import.clone(), &tag);
+    let mut running = import.clone();
     let entry = running.instances.values_mut().next().unwrap();
     entry.status.as_mut().unwrap().state = InstanceState::ReadyFull as i32;
     entry.desired.as_mut().unwrap().desired = Desired::Running as i32;
@@ -234,7 +296,7 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
         assert!(w.try_find("toml-transfer-primary").is_none());
     })
     .unwrap();
-    h.push_store(f.import.clone(), cx);
+    h.push_store(import.clone(), cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(w.find("toml-change-0").visible());
         assert!(w.find("toml-change-1").visible());
@@ -242,7 +304,7 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
     })
     .unwrap();
 
-    let mut stale = f.import.clone();
+    let mut stale = import.clone();
     stale.revision += 1;
     h.push_store(stale, cx);
     cx.update_window(h.window, |_, w, _| {
@@ -256,7 +318,10 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
     );
     h.push_store(f.baseline.clone(), cx);
     paste(&h, cx);
-    h.push_store(f.import.clone(), cx);
+    let new_tag = import_tag(&h.drain_commands());
+    assert_ne!(tag, new_tag);
+    import.toml_import_tag = Some(new_tag.clone());
+    h.push_store(import.clone(), cx);
     cx.update_window(h.window, |_, w, cx| {
         w.click("toml-transfer-primary", cx);
         assert!(w.try_find("toml-transfer-primary").is_none());
@@ -270,6 +335,7 @@ fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAp
         1
     );
     let mut submitted = f.baseline;
+    submitted.toml_import_tag = Some(new_tag);
     submitted.toml_import = Some(ImportState::Submitted {
         instance: InstanceId(NETWORK.into()),
         request_id: RequestId("fixture-receipt".into()),
@@ -287,7 +353,8 @@ fn typed_import_failure_and_revocation_cancel_preview(cx: &mut TestAppContext) {
     let f = fixtures();
     let h = harness(cx, f.baseline.clone(), true);
     paste(&h, cx);
-    let mut failed = f.baseline.clone();
+    let tag = import_tag(&h.drain_commands());
+    let mut failed = bind_import(f.baseline.clone(), &tag);
     failed.toml_import = Some(ImportState::Failed(TomlFailure::UnsupportedAddress {
         field: TomlField::Peers,
         row: 2,
@@ -321,16 +388,12 @@ fn export_is_explicit_new_file_and_preserves_preview_on_open_failure(cx: &mut Te
         w.click("editor-toml-export", cx);
     })
     .unwrap();
-    assert!(
-        h.drain_commands()
-            .iter()
-            .any(|cmd| matches!(cmd, UserCommand::ExportToml(id) if id.0 == NETWORK))
-    );
+    let tag = export_tag(&h.drain_commands());
     let Some(ExportState::Ready(preview)) = &f.export.toml_export else {
         panic!("fixture")
     };
     let expected = preview.text().to_owned();
-    h.push_store(f.export, cx);
+    h.push_store(bind_export(f.export, &tag), cx);
     let dir = tempfile::tempdir().unwrap();
     let old = dir.path().join("existing.toml");
     std::fs::write(&old, b"existing").unwrap();
@@ -365,6 +428,134 @@ fn export_is_explicit_new_file_and_preserves_preview_on_open_failure(cx: &mut Te
             .iter()
             .any(|cmd| matches!(cmd, UserCommand::CancelTomlExport))
     );
+}
+
+// Dispatch an actual last-rendered button's press/release without drawing the
+// new model between them. A fresh render is not a fresh user confirmation.
+fn release_after_replacement(h: &TestHarness, replacement: StateStore, cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        let position = w.find("toml-transfer-primary").bounds().center();
+        let button = MouseButton::Left;
+        let modifiers = w.modifiers();
+        w.dispatch_event(
+            MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        h.controller.model.update(cx, |m, cx| {
+            m.store = replacement;
+            cx.notify();
+        });
+        w.dispatch_event(
+            MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        w.render_frame(cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn import_reopen_ignores_late_tag_and_old_rendered_confirm_id(cx: &mut TestAppContext) {
+    let f = fixtures();
+    let h = harness(cx, f.baseline.clone(), true);
+    paste(&h, cx);
+    let old_tag = import_tag(&h.drain_commands());
+    let old = bind_import(f.import.clone(), &old_tag);
+    // Close before the first tagged response arrived.
+    cx.update_window(h.window, |_, w, cx| w.click("toml-transfer-close", cx))
+        .unwrap();
+    assert!(
+        h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::CancelTomlImport))
+    );
+    paste(&h, cx);
+    let tag = import_tag(&h.drain_commands());
+    assert_ne!(tag, old_tag);
+    h.push_store(old, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.find("toml-import-loading").visible());
+        assert!(w.try_find("toml-import-preview").is_none());
+        assert!(w.try_find("toml-transfer-primary").is_none());
+    })
+    .unwrap();
+    let a = bind_import(f.import, &tag);
+    let mut b = a.clone();
+    let Some(ImportState::Ready(preview)) = b.toml_import.as_mut() else {
+        panic!("fixture")
+    };
+    preview.id += 1;
+    let b_id = preview.id;
+    h.push_store(a, cx);
+    release_after_replacement(&h, b, cx);
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::ConfirmTomlImport(_)))
+    );
+    // B now has been drawn, so a separate explicit click can confirm B.
+    cx.update_window(h.window, |_, w, cx| w.click("toml-transfer-primary", cx))
+        .unwrap();
+    assert_eq!(
+        h.drain_commands()
+            .iter()
+            .filter(|cmd| matches!(cmd, UserCommand::ConfirmTomlImport(id) if *id == b_id))
+            .count(),
+        1
+    );
+}
+
+#[gpui_kit::test]
+fn export_requires_same_rendered_id_and_picker_return_id(cx: &mut TestAppContext) {
+    let f = fixtures();
+    let h = harness(cx, f.baseline, true);
+    cx.update_window(h.window, |_, w, cx| w.click("editor-toml-export", cx))
+        .unwrap();
+    let tag = export_tag(&h.drain_commands());
+    let a = bind_export(f.export, &tag);
+    let mut b = a.clone();
+    let Some(ExportState::Ready(preview)) = b.toml_export.as_mut() else {
+        panic!("fixture")
+    };
+    preview.id += 1;
+    h.push_store(a, cx);
+    release_after_replacement(&h, b.clone(), cx);
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update_window(h.window, |_, w, cx| w.click("toml-transfer-primary", cx))
+        .unwrap();
+    assert!(cx.did_prompt_for_new_path());
+    let mut c = b;
+    let Some(ExportState::Ready(preview)) = c.toml_export.as_mut() else {
+        panic!("fixture")
+    };
+    preview.id += 1;
+    h.push_store(c, cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale.toml");
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+    assert!(!path.exists());
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("toml-export-preview").visible());
+        assert!(w.find("toml-transfer-primary").visible());
+    })
+    .unwrap();
 }
 
 fn timeline_store(mut store: StateStore) -> StateStore {
@@ -411,6 +602,39 @@ fn timeline_store(mut store: StateStore) -> StateStore {
         .into(),
     });
     store
+}
+
+#[gpui_kit::test]
+fn initial_catalog_failure_has_visible_retry_before_timeline_tab(cx: &mut TestAppContext) {
+    let f = fixtures();
+    let ready = timeline_store(f.baseline);
+    let mut pending = ready.clone();
+    pending.cores = LoadState::Idle;
+    let h = harness(cx, pending.clone(), false);
+    assert!(
+        h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::LoadCores))
+    );
+    pending.cores = LoadState::Failed(etd_app::Failure::Local(etd_app::LocalFailure::Timeout));
+    h.push_store(pending, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(w.try_find("tab-timeline").is_none());
+        assert!(w.find("timeline-catalog-retry").visible());
+        w.click("timeline-catalog-retry", cx);
+    })
+    .unwrap();
+    assert!(
+        h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::LoadCores))
+    );
+    h.push_store(ready, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("timeline-catalog-retry").is_none());
+        assert!(w.find("tab-timeline").visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -501,7 +725,7 @@ pub(super) fn capture_ce_screenshots() {
                 Arc::new(etd_ui::assets::FluentAssets),
                 current_headless_renderer,
             );
-            let (cmd_tx, _cmd_rx) = async_channel::unbounded();
+            let (cmd_tx, cmd_rx) = async_channel::unbounded();
             let (_state_tx, state_rx) = async_channel::bounded(1);
             let (tray, _, _) = FakeTray::available();
             let (installer, _) = FakeInstaller::ok();
@@ -566,7 +790,9 @@ pub(super) fn capture_ce_screenshots() {
                 cx.write_to_clipboard(ClipboardItem::new_string(SOURCE.into()));
                 w.click("editor-toml-import", cx);
                 w.click("toml-paste", cx);
-                controller.apply_store(f.import.clone(), cx);
+                let commands: Vec<_> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+                let tag = import_tag(&commands);
+                controller.apply_store(bind_import(f.import.clone(), &tag), cx);
                 w.render_frame(cx);
                 assert!(w.find("toml-import-preview").visible());
             })
@@ -581,7 +807,9 @@ pub(super) fn capture_ce_screenshots() {
                 w.render_frame(cx);
                 w.click("editor-toml-import", cx);
                 w.click("toml-paste", cx);
-                let mut failed = f.baseline.clone();
+                let commands: Vec<_> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+                let tag = import_tag(&commands);
+                let mut failed = bind_import(f.baseline.clone(), &tag);
                 failed.toml_import = Some(ImportState::Failed(TomlFailure::UnsupportedAddress {
                     field: TomlField::Peers,
                     row: 2,
@@ -600,7 +828,9 @@ pub(super) fn capture_ce_screenshots() {
                 controller.apply_store(f.baseline.clone(), cx);
                 w.render_frame(cx);
                 w.click("editor-toml-export", cx);
-                controller.apply_store(f.export.clone(), cx);
+                let commands: Vec<_> = std::iter::from_fn(|| cmd_rx.try_recv().ok()).collect();
+                let tag = export_tag(&commands);
+                controller.apply_store(bind_export(f.export.clone(), &tag), cx);
                 w.render_frame(cx);
                 assert!(w.find("toml-export-preview").visible());
                 assert!(w.find("toml-export-omitted").visible());

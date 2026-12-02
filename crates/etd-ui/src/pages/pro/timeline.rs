@@ -74,6 +74,46 @@ pub(crate) fn unavailable(reason: TimelineUnavailable) -> &'static str {
     }
 }
 
+/// A failed initial inventory must be actionable before the timeline tab
+/// is eligible to appear. Retry checks the same selected network and gate.
+#[inline(never)]
+pub(crate) fn catalog_retry(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let model = view.controller.model.read(cx);
+    let id = model.selected_instance.as_ref()?;
+    if model.detail_tab == DetailTab::Timeline
+        || timeline_available(&model.store, id) != Err(TimelineUnavailable::CatalogFailed)
+        || !view.controller.pro_page_visible(Section::Instances, cx)
+    {
+        return None;
+    }
+    let target = id.clone();
+    let retry = action_button(
+        "timeline-catalog-retry",
+        t!("CE-ui.retry"),
+        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+        cx.listener(move |view, _, _, cx| {
+            let model = view.controller.model.read(cx);
+            if view.controller.pro_page_visible(Section::Instances, cx)
+                && model.selected_instance.as_ref() == Some(&target)
+                && timeline_available(&model.store, &target)
+                    == Err(TimelineUnavailable::CatalogFailed)
+            {
+                view.controller.send_command(UserCommand::LoadCores);
+            }
+        }),
+    );
+    Some(
+        FluentInfoBar::new(
+            "timeline-catalog-failed",
+            InfoSeverity::Warning,
+            t!("CE-ui.catalog_failed"),
+        )
+        .actions(vec![retry])
+        .status()
+        .render(cx),
+    )
+}
+
 fn gap_label(gap: GapReason) -> &'static str {
     match gap {
         GapReason::UpstreamRollover => t!("CE-ui.gap_rollover"),

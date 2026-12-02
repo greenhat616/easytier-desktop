@@ -1,5 +1,7 @@
 //! Compile the contract policy to the pinned kernel ACL. The private
 //! kernel file contains declaration material. Validation errors identify fields only.
+//! In the pinned kernel, stateful records connections for inspection. Replies to
+//! locally initiated flows pass an inbound Drop independently of this flag.
 use easytier_proto::acl as kernel;
 use etd_contract::{
     NetworkSpec,
@@ -7,7 +9,10 @@ use etd_contract::{
 };
 use etd_core_api::CoreError;
 use serde::Serialize;
-use std::{collections::BTreeSet, net::IpAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+};
 
 #[derive(Clone, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -15,36 +20,40 @@ pub(super) struct KernelAcl(kernel::Acl);
 // All fields in the pinned Acl are strings, integers, booleans or their containers.
 impl Eq for KernelAcl {}
 
-fn invalid(field: &str) -> CoreError {
-    CoreError::InvalidSpec(format!("acl.{field} is invalid"))
+fn invalid(location: &str, reason: &str) -> CoreError {
+    CoreError::InvalidSpec(format!("{location} {reason}"))
 }
 
-fn verdict(raw: i32) -> Result<i32, CoreError> {
+fn verdict(raw: i32, location: &str) -> Result<i32, CoreError> {
     match AclVerdict::try_from(raw) {
         Ok(AclVerdict::Allow) => Ok(kernel::Action::Allow as i32),
         Ok(AclVerdict::Drop) => Ok(kernel::Action::Drop as i32),
-        _ => Err(invalid("action")),
+        _ => Err(invalid(location, "must be Allow or Drop")),
     }
 }
 
-fn protocol(raw: i32) -> Result<kernel::Protocol, CoreError> {
+fn protocol(raw: i32, location: &str) -> Result<kernel::Protocol, CoreError> {
     let protocol = match AclProtocol::try_from(raw) {
         Ok(AclProtocol::Any) => kernel::Protocol::Any,
         Ok(AclProtocol::Tcp) => kernel::Protocol::Tcp,
         Ok(AclProtocol::Udp) => kernel::Protocol::Udp,
         Ok(AclProtocol::Icmp) => kernel::Protocol::Icmp,
         Ok(AclProtocol::Icmpv6) => kernel::Protocol::IcmPv6,
-        _ => return Err(invalid("protocol")),
+        _ => return Err(invalid(location, "must be Any, TCP, UDP, ICMP or ICMPv6")),
     };
     Ok(protocol)
 }
 
-fn ports(ranges: &[PortRange]) -> Result<Vec<String>, CoreError> {
+fn ports(ranges: &[PortRange], location: &str) -> Result<Vec<String>, CoreError> {
     ranges
         .iter()
-        .map(|rule| {
+        .enumerate()
+        .map(|(i, rule)| {
             if rule.first == 0 || rule.first > rule.last || rule.last > 65535 {
-                return Err(invalid("ports"));
+                return Err(invalid(
+                    &format!("{location}[{i}]"),
+                    "must be within 1–65535 with first <= last",
+                ));
             }
             Ok(if rule.first == rule.last {
                 rule.first.to_string()
@@ -59,38 +68,68 @@ fn valid_name(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
-fn groups(refs: &[String], declared: &BTreeSet<&str>) -> Result<(), CoreError> {
-    if refs.iter().all(|v| declared.contains(v.as_str())) {
-        Ok(())
-    } else {
-        Err(invalid("group reference"))
+fn groups(refs: &[String], declared: &BTreeSet<&str>, location: &str) -> Result<(), CoreError> {
+    if let Some(i) = refs.iter().position(|v| !declared.contains(v.as_str())) {
+        return Err(invalid(
+            &format!("{location}[{i}]"),
+            "references an undeclared group",
+        ));
     }
+    Ok(())
 }
 
 fn compile_rule(
     rule: &etd_contract::v1::AclRule,
     priority: u32,
+    location: &str,
     declared: &BTreeSet<&str>,
 ) -> Result<kernel::Rule, CoreError> {
     if (rule.packets_per_second == 0) != (rule.burst == 0) {
-        return Err(invalid("rules.rate_limit"));
+        return Err(invalid(
+            &format!("{location}.burst"),
+            "must be positive exactly when packets_per_second is positive",
+        ));
     }
-    if rule
-        .source_cidrs
-        .iter()
-        .chain(&rule.destination_cidrs)
-        .any(|v| v.parse::<IpAddr>().is_err() && !super::extended::valid_net(v))
-    {
-        return Err(invalid("rules.cidrs"));
+    let action = verdict(rule.action, &format!("{location}.action"))?;
+    if action == kernel::Action::Drop as i32 && rule.packets_per_second > 0 {
+        return Err(invalid(
+            &format!("{location}.packets_per_second"),
+            "cannot limit a Drop rule",
+        ));
     }
-    groups(&rule.source_groups, declared)?;
-    groups(&rule.destination_groups, declared)?;
-    let transport = protocol(rule.protocol)?;
+    for (field, values) in [
+        ("source_cidrs", &rule.source_cidrs),
+        ("destination_cidrs", &rule.destination_cidrs),
+    ] {
+        if let Some(i) = values
+            .iter()
+            .position(|v| v.parse::<IpAddr>().is_err() && !super::extended::valid_net(v))
+        {
+            return Err(invalid(
+                &format!("{location}.{field}[{i}]"),
+                "must be an IP address or network CIDR",
+            ));
+        }
+    }
+    groups(
+        &rule.source_groups,
+        declared,
+        &format!("{location}.source_groups"),
+    )?;
+    groups(
+        &rule.destination_groups,
+        declared,
+        &format!("{location}.destination_groups"),
+    )?;
+    let transport = protocol(rule.protocol, &format!("{location}.protocol"))?;
     if (!rule.source_ports.is_empty() || !rule.destination_ports.is_empty())
         && !matches!(transport, kernel::Protocol::Tcp | kernel::Protocol::Udp)
     {
         // The kernel skips the port predicate on packets without ports.
-        return Err(invalid("rules.ports require TCP or UDP"));
+        return Err(invalid(
+            &format!("{location}.protocol"),
+            "must be TCP or UDP when matching ports",
+        ));
     }
     Ok(kernel::Rule {
         name: rule.name.clone(),
@@ -98,9 +137,12 @@ fn compile_rule(
         priority,
         enabled: rule.enabled,
         protocol: transport as i32,
-        action: verdict(rule.action)?,
-        ports: ports(&rule.destination_ports)?,
-        source_ports: ports(&rule.source_ports)?,
+        action,
+        ports: ports(
+            &rule.destination_ports,
+            &format!("{location}.destination_ports"),
+        )?,
+        source_ports: ports(&rule.source_ports, &format!("{location}.source_ports"))?,
         source_ips: rule.source_cidrs.clone(),
         destination_ips: rule.destination_cidrs.clone(),
         source_groups: rule.source_groups.clone(),
@@ -117,65 +159,110 @@ pub(super) fn compile(spec: &NetworkSpec) -> Result<Option<KernelAcl>, CoreError
     };
     let mut declared_names = BTreeSet::new();
     let mut declares = Vec::new();
-    for declaration in &policy.declares {
+    for (i, declaration) in policy.declares.iter().enumerate() {
         if !valid_name(&declaration.name)
             || declaration.name.trim() != declaration.name
             || !declared_names.insert(declaration.name.as_str())
         {
-            return Err(invalid("declares.name"));
+            return Err(invalid(
+                &format!("acl.declares[{i}].name"),
+                "must be a nonempty, unique group name without surrounding whitespace",
+            ));
         }
         let secret = declaration
             .secret
             .as_deref()
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-            .ok_or_else(|| invalid("declares.secret"))?;
+            .ok_or_else(|| {
+                invalid(
+                    &format!("acl.declares[{i}].secret"),
+                    "requires a nonempty value without control characters",
+                )
+            })?;
         declares.push(kernel::GroupIdentity {
             group_name: declaration.name.clone(),
             group_secret: secret.to_owned(),
         });
     }
-    groups(&policy.members, &declared_names)?;
-    let mut directions = BTreeSet::new();
-    let mut rule_names = BTreeSet::new();
+    groups(&policy.members, &declared_names, "acl.members")?;
+    let mut directions = BTreeMap::new();
+    let mut rule_names = BTreeMap::new();
     let mut chains = Vec::new();
-    for chain in &policy.chains {
+    for (i, chain) in policy.chains.iter().enumerate() {
+        let location = format!("acl.chains[{i}]");
         let direction = match AclDirection::try_from(chain.direction) {
             Ok(AclDirection::In) => kernel::ChainType::Inbound,
             Ok(AclDirection::Out) => kernel::ChainType::Outbound,
             Ok(AclDirection::Forward) => kernel::ChainType::Forward,
-            _ => return Err(invalid("chains.direction")),
+            _ => {
+                return Err(invalid(
+                    &format!("{location}.direction"),
+                    "must be In, Out or Forward",
+                ));
+            }
         };
-        if !directions.insert(chain.direction) {
-            return Err(invalid("chains.direction"));
+        if let Some(prior) = directions.insert(chain.direction, i) {
+            return Err(invalid(
+                &format!("{location}.direction"),
+                &format!("duplicates acl.chains[{prior}].direction"),
+            ));
         }
         if chain.description.len() > 1024 {
-            return Err(invalid("chains.description"));
+            return Err(invalid(
+                &format!("{location}.description"),
+                "exceeds 1024 bytes",
+            ));
         }
         if !valid_name(&chain.name) {
-            return Err(invalid("chains.name"));
+            return Err(invalid(
+                &format!("{location}.name"),
+                "requires a printable name of 1–256 bytes",
+            ));
         }
         if chain.enabled
             && direction == kernel::ChainType::Inbound
             && (!spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty())
         {
             // The kernel appends another inbound chain for these shortcuts.
-            return Err(invalid("chains.direction conflicts with port whitelist"));
+            return Err(CoreError::InvalidSpec(format!(
+                "{location} is an enabled inbound chain. A port whitelist already creates an inbound chain."
+            )));
         }
-        let default_action = verdict(chain.default_action)?;
-        let mut seen = BTreeSet::new();
+        let default_action = verdict(chain.default_action, &format!("{location}.default_action"))?;
+        let mut priorities = BTreeMap::new();
         let mut rules = Vec::new();
-        for rule in &chain.rules {
-            let priority = rule.priority.ok_or_else(|| invalid("rules.priority"))?;
-            if priority > 65535 || !seen.insert(priority) {
-                return Err(invalid("rules.priority"));
+        for (j, rule) in chain.rules.iter().enumerate() {
+            let location = format!("{location}.rules[{j}]");
+            let path = format!("{location}.priority");
+            let priority = rule.priority.ok_or_else(|| invalid(&path, "is missing"))?;
+            if priority > 65535 {
+                return Err(invalid(&path, "exceeds 65535"));
+            }
+            if let Some(prior) = priorities.insert(priority, j) {
+                return Err(invalid(
+                    &path,
+                    &format!("duplicates rules[{prior}].priority"),
+                ));
             }
             if rule.description.len() > 1024 {
-                return Err(invalid("rules.description"));
+                return Err(invalid(
+                    &format!("{location}.description"),
+                    "exceeds 1024 bytes",
+                ));
             }
-            if !valid_name(&rule.name) || !rule_names.insert(&rule.name) {
-                return Err(invalid("rules.name"));
+            if !valid_name(&rule.name) {
+                return Err(invalid(
+                    &format!("{location}.name"),
+                    "requires a printable name of 1–256 bytes",
+                ));
             }
-            rules.push(compile_rule(rule, priority, &declared_names)?);
+            if let Some((ci, ri)) = rule_names.insert(&rule.name, (i, j)) {
+                return Err(invalid(
+                    &format!("{location}.name"),
+                    &format!("duplicates acl.chains[{ci}].rules[{ri}].name"),
+                ));
+            }
+            rules.push(compile_rule(rule, priority, &location, &declared_names)?);
         }
         if chain.enabled {
             rules.sort_unstable_by_key(|rule| std::cmp::Reverse(rule.priority));
@@ -339,6 +426,38 @@ mod tests {
                 assert!(classify::enforce(&verdicts).is_err());
             }
         }
+    }
+
+    #[test]
+    fn port_whitelists_allow_disabled_inbound_and_enabled_outbound_chains() {
+        for (direction, enabled) in [(AclDirection::In, false), (AclDirection::Out, true)] {
+            let mut chain = chain();
+            chain.direction = direction as i32;
+            chain.enabled = enabled;
+            let mut input = spec(vec![chain]);
+            input.tcp_whitelist.push("443".to_owned());
+            assert!(compile(&input).is_ok());
+        }
+    }
+
+    #[test]
+    fn errors_locate_missing_duplicate_and_invalid_rule_fields() {
+        let mut c = chain();
+        c.rules[1].priority = None;
+        let message = |c: &AclChain| compile(&spec(vec![c.clone()])).err().unwrap().to_string();
+        assert!(message(&c).contains("acl.chains[0].rules[1].priority is missing"));
+        c.rules[1].priority = c.rules[0].priority;
+        assert!(
+            message(&c).contains("acl.chains[0].rules[1].priority duplicates rules[0].priority")
+        );
+        c.rules[1].priority = Some(0);
+        c.rules[1].action = AclVerdict::Drop as i32;
+        c.rules[1].packets_per_second = 3;
+        c.rules[1].burst = 3;
+        assert!(
+            message(&c)
+                .contains("acl.chains[0].rules[1].packets_per_second cannot limit a Drop rule")
+        );
     }
 
     #[test]

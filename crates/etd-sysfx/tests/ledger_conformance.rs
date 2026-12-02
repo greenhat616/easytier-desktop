@@ -113,10 +113,6 @@ async fn sqlite_refuses_reserved_rows_atomically() {
             ..Default::default()
         },
         NetworkSpec {
-            dns: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
             console_log_level: Some(0),
             ..Default::default()
         },
@@ -143,14 +139,7 @@ async fn sqlite_refuses_reserved_rows_atomically() {
 
 #[tokio::test]
 async fn sqlite_acl_survives_reopen_in_desired_and_generation() {
-    use etd_contract::{InstanceId, v1::*};
-    use etd_sysfx::Epoch;
-    use etd_sysfx::{Change, Ledger};
-    use etd_testkit::conformance::ledger::{changes, plan_at};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ledger.sqlite");
-    let boot = BootId("acl-test".into());
-    let db = SqliteLedger::open(&path, boot.clone()).await.unwrap();
+    use etd_contract::v1::*;
     let marker = uuid::Uuid::new_v4().to_string();
     let spec = NetworkSpec {
         acl: Some(AclPolicy {
@@ -193,6 +182,48 @@ async fn sqlite_acl_survives_reopen_in_desired_and_generation() {
         }),
         ..Default::default()
     };
+    assert_spec_survives_reopen(spec).await;
+}
+
+#[tokio::test]
+async fn sqlite_dns_survives_reopen_in_desired_and_generation() {
+    use etd_contract::v1::*;
+    let records = vec![ZoneRecord {
+        owner: "host".into(),
+        r#type: ZoneRecordType::Aaaa as i32,
+        ttl_seconds: None,
+        value: "2001:db8::1".into(),
+    }];
+    let zones = vec![DnsZone {
+        origin: "team.test.".into(),
+        ttl_seconds: Some(0),
+        records,
+    }];
+    for dns in [
+        None,
+        Some(DnsSpec::default()),
+        Some(DnsSpec {
+            domain: Some("team.test".into()),
+            zones,
+        }),
+    ] {
+        assert_spec_survives_reopen(NetworkSpec {
+            dns,
+            ..Default::default()
+        })
+        .await;
+    }
+}
+
+async fn assert_spec_survives_reopen(spec: etd_contract::NetworkSpec) {
+    use etd_contract::{InstanceId, v1::*};
+    use etd_sysfx::Epoch;
+    use etd_sysfx::{Change, Ledger};
+    use etd_testkit::conformance::ledger::{changes, plan_at};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    let boot = BootId("config-test".into());
+    let db = SqliteLedger::open(&path, boot.clone()).await.unwrap();
     let desired = DesiredInstance {
         instance_id: "a".into(),
         spec: Some(spec.clone()),

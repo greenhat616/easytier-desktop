@@ -256,6 +256,7 @@ async fn unproved_rows_with_understood_markers_never_reach_planning() {
         (
             capability::CONFIG_DNS,
             NetworkSpec {
+                magic_dns: true,
                 dns: Some(DnsSpec::default()),
                 ..Default::default()
             },
@@ -370,7 +371,10 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    store.set_config_capabilities("profiled", &[capability::CONFIG_STUN_SERVERS]);
+    store.set_config_capabilities(
+        "profiled",
+        &[capability::CONFIG_STUN_SERVERS, capability::CONFIG_DNS],
+    );
     let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     let welcome = fixture
         .service
@@ -390,6 +394,12 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .capabilities
             .iter()
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
+    );
+    assert!(
+        !welcome
+            .capabilities
+            .iter()
+            .any(|row| row == capability::CONFIG_DNS)
     );
     let cores = fixture
         .service
@@ -428,6 +438,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
     // Reusing an accepted v3 request id with a reserved row must be rejected
     // before receipt lookup can report RequestIdReused. The old body still replays.
     let mut reserved = body.clone();
+    reserved.spec.as_mut().unwrap().magic_dns = true;
     reserved.spec.as_mut().unwrap().dns = Some(DnsSpec::default());
     reserved
         .understood_config_capabilities
@@ -646,6 +657,15 @@ async fn redacted_extended_edit_preserves_write_only_material() {
 
 #[tokio::test]
 async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_request() {
+    assert_v3_marker_replays(capability::CONFIG_ACL).await;
+}
+
+#[tokio::test]
+async fn dns_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_request() {
+    assert_v3_marker_replays(capability::CONFIG_DNS).await;
+}
+
+async fn assert_v3_marker_replays(marker: &str) {
     use etd_ipc::OsUserId;
     use etd_sysfx::{ChangeSet, RequestDigest, RequestRecord};
     use sha2::{Digest, Sha256};
@@ -666,7 +686,7 @@ async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_reque
             peers: vec!["udp://192.0.2.1:1234".into()],
             ..Default::default()
         }),
-        understood_config_capabilities: vec![capability::CONFIG_ACL.into()],
+        understood_config_capabilities: vec![marker.into()],
         ..Default::default()
     };
     // Reproduce the pre-upgrade wire bytes independently. With no secrets or
@@ -711,4 +731,95 @@ async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_reque
         .await
         .unwrap_err();
     assert_eq!(code(err), ErrorCode::RequestIdReused);
+}
+
+#[tokio::test]
+async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
+    use etd_sysfx::Change;
+    use etd_testkit::conformance::ledger::changes;
+    let mut fixture = Fixture::new().await;
+    let saved = DesiredInstance {
+        instance_id: INSTANCE.into(),
+        desired: Desired::Stopped as i32,
+        spec: Some(NetworkSpec {
+            dns: Some(DnsSpec {
+                domain: Some("team.test".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+    };
+    let revision = fixture
+        .ledger
+        .commit(
+            1,
+            changes(
+                "seed-stored-dns",
+                1,
+                vec![Change::PutInstance {
+                    instance: Box::new(saved.clone()),
+                    claims: vec![],
+                }],
+                vec![],
+            ),
+        )
+        .await
+        .unwrap()
+        .revision;
+    let plans = fixture.start_commands();
+    let mut clear = ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: "clear-dns".into(),
+            expected_revision: revision,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec::default()),
+        desired: Desired::Stopped as i32,
+        understood_config_capabilities: vec![],
+    };
+    let error = fixture
+        .service
+        .apply(request(clear.clone(), Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(error.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [capability::CONFIG_DNS]);
+    assert_eq!(plans.load(Ordering::SeqCst), 0);
+    assert!(fixture.ledger.desired().await.unwrap() == (revision, vec![saved]));
+    clear
+        .understood_config_capabilities
+        .push(capability::CONFIG_DNS.into());
+    fixture
+        .service
+        .apply(request(clear, Role::Control))
+        .await
+        .unwrap();
+    let (after, desired) = fixture.ledger.desired().await.unwrap();
+    assert_eq!(after, revision + 1);
+    assert!(desired[0].spec.as_ref().unwrap().dns.is_none());
+    assert_eq!(plans.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn dns_without_magic_dns_reports_invalid_spec() {
+    let fixture = Fixture::new().await;
+    let error = fixture
+        .service
+        .apply(request(
+            ApplyRequest {
+                spec: Some(NetworkSpec {
+                    dns: Some(DnsSpec::default()),
+                    ..Default::default()
+                }),
+                understood_config_capabilities: vec![capability::CONFIG_DNS.into()],
+                ..Default::default()
+            },
+            Role::Control,
+        ))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(error.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+    assert_eq!(detail.message, "dns: Magic DNS must be on");
 }

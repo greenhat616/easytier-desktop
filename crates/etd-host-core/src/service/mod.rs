@@ -480,6 +480,12 @@ impl ContractService {
         if required.is_empty() {
             return Ok(());
         }
+        if required.contains(capability::CONFIG_DNS) {
+            return Err(config_rejection(
+                [capability::CONFIG_DNS],
+                "DNS configuration awaits platform verification",
+            ));
+        }
         let default;
         let version = if let Some(version) = version {
             Some(version)
@@ -829,15 +835,24 @@ digest_messages!(
     SelectCoreRequest,
     PurgeAllDataRequest
 );
+fn uses_batch_b_marker(request: &ApplyRequest) -> bool {
+    request.understood_config_capabilities.iter().any(|row| {
+        matches!(
+            row.as_str(),
+            capability::CONFIG_ACL | capability::CONFIG_DNS
+        )
+    })
+}
+
 impl DigestMessage for ApplyRequest {
     fn digest_domain(&self) -> &'static [u8] {
-        // The ACL marker represents an intentional full-row replacement,
+        // Each implemented batch B marker represents a full-row replacement,
         // including a clear when the value is absent. Both use v4.
-        if self.spec.as_ref().is_some_and(|spec| spec.acl.is_some())
-            || self
-                .understood_config_capabilities
-                .iter()
-                .any(|row| row == capability::CONFIG_ACL)
+        if self
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.acl.is_some() || spec.dns.is_some())
+            || uses_batch_b_marker(self)
         {
             b"etd.v1/request/v4\0"
         } else if self.understood_config_capabilities.is_empty()
@@ -854,12 +869,12 @@ impl DigestMessage for ApplyRequest {
 
     fn prior_domain(&self) -> Option<&'static [u8]> {
         // Earlier hosts accepted unknown understood markers and could have
-        // stored this exact ACL-absent request under v3.
-        (self.spec.as_ref().is_none_or(|spec| spec.acl.is_none())
-            && self
-                .understood_config_capabilities
-                .iter()
-                .any(|row| row == capability::CONFIG_ACL))
+        // stored this exact request with both batch B rows absent under v3.
+        (self
+            .spec
+            .as_ref()
+            .is_none_or(|spec| spec.acl.is_none() && spec.dns.is_none())
+            && uses_batch_b_marker(self))
         .then_some(b"etd.v1/request/v3\0")
     }
 
@@ -1204,6 +1219,7 @@ impl HostService for ContractService {
                 .collect();
             capabilities.extend(configuration);
         }
+        capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1254,7 +1270,15 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
-        // Rows without a private codec and digest stay closed before submission.
+        if request
+            .get_ref()
+            .spec
+            .as_ref()
+            .is_some_and(|s| s.dns.is_some() && !s.magic_dns)
+        {
+            return Err(invalid("dns: Magic DNS must be on"));
+        }
+        // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
                 (
@@ -1511,13 +1535,21 @@ impl HostService for ContractService {
         request: Request<ListCoresRequest>,
     ) -> Result<Response<ListCoresResponse>, Status> {
         self.guard(&request, "ListCores")?;
-        let cores = self
+        let mut cores = self
             .inner
             .store
             .list()
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
+        for entry in &mut cores {
+            entry
+                .config_capabilities
+                .retain(|row| row != capability::CONFIG_DNS);
+            entry
+                .operation_capabilities
+                .retain(|row| row != capability::CONFIG_DNS);
+        }
         let selected =
             match settings.selected_core {
                 Some(version) => Some(version),

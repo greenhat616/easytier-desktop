@@ -95,9 +95,10 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         unreachable!()
     };
     let spec = instance.spec.as_mut().unwrap();
+    spec.no_tun = true;
     spec.hostname = "old".into();
     spec.network_secret = Some("fixture-marker".into());
-    spec.peers = vec!["tcp://sample@host:8".into()];
+    spec.peers = vec!["tcp://sample:exam%70le@host:8".into()];
     spec.proxy_networks = Some(ProxyNetworks::default());
     let original = spec.clone();
     db.commit(
@@ -186,6 +187,7 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
     for value in [
         "fixture-marker",
         "sample",
+        "example",
         "Zml4dHVyZS1tYXJrZXI",
         "666978747572652d6d61726b6572",
     ] {
@@ -375,4 +377,29 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
     );
     auth.replace(vec![]);
     assert!(resumed.next().await.unwrap().is_err());
+}
+
+#[test]
+fn export_and_reapply_preserve_each_listener_and_proxy_state() {
+    use crate::lifecycle::logs::Secrets;
+    let secrets = Secrets::default();
+    for (listeners, disabled) in [
+        (vec![], false),
+        (vec![], true),
+        (vec!["udp://127.0.0.1:9".into()], false),
+    ] {
+        let saved = NetworkSpec {
+            listeners,
+            no_listener: disabled,
+            proxy_networks: Some(ProxyNetworks::default()),
+            ..Default::default()
+        };
+        let (patch, omitted) = projection::project(&saved, &Codec, &secrets);
+        assert_eq!(
+            patch.listeners.is_some(),
+            disabled || !saved.listeners.is_empty()
+        );
+        assert!(patch.proxy_cidrs.is_none() && omitted.iter().any(|p| p == "proxy_networks"));
+        assert_eq!(apply_patch(&saved, &patch).unwrap().0, saved);
+    }
 }

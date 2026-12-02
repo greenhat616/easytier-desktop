@@ -128,11 +128,22 @@ impl ContractService {
         stored: &NetworkSpec,
         p: &TomlPatch,
     ) -> Result<Vec<String>, Status> {
+        if self.inner.start_blocker.is_some() {
+            return Err(rejection(
+                ErrorCode::FeatureRejected,
+                "Host prerequisites unavailable",
+            ));
+        }
+        if p.encoded_len() > 1024 * 1024 {
+            return Err(invalid_portable(PortableProblem::default()));
+        }
         let codec = self.codec()?;
         codec.validate(p).map_err(invalid_portable)?;
         let secrets = self.protected_values(id, stored).await?;
         projection::check_edit(stored, p, codec, &secrets)?;
         let (merged, paths) = apply_patch(stored, p).map_err(portable_error)?;
+        crate::lifecycle::plan::check_prerequisites(self.inner.mode, &merged)
+            .map_err(|_| invalid_portable(PortableProblem::default()))?;
         let selected = self
             .inner
             .ledger
@@ -286,6 +297,7 @@ impl ContractService {
                 .map_err(ledger_error)?
             {
                 RequestStatus::Done(receipt) => {
+                    service.guard(&request, "CommitTomlImport")?;
                     return Ok(ApplyResponse {
                         receipt: Some(receipt),
                     });
@@ -295,6 +307,11 @@ impl ContractService {
                 }
                 RequestStatus::New => {}
                 _ => return Err(host_closed()),
+            }
+            if service.inner.handle.view().snapshot.phase() != HostPhase::Serving
+                || *service.inner.closing.borrow()
+            {
+                return Err(host_closed());
             }
             let target = service.portable_target(&id, expected).await?;
             if target.desired() != Desired::Stopped {

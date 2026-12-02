@@ -481,3 +481,22 @@ async fn user_driver_bundle_removal_is_refused_even_without_guard() {
     );
     assert!(binary.exists());
 }
+
+#[tokio::test]
+async fn portable_target_requires_unchanged_verified_bundle_and_never_identifies() {
+    use etd_host_core::service::PortableProfiles;
+    use std::sync::atomic::Ordering;
+    let (root, binary) = Root::new();
+    let driver = Arc::new(Driver::new(true, "rev"));
+    let store =
+        ManifestCoreStore::new(root.0.clone(), HostMode::Service, driver.clone(), trusted())
+            .unwrap();
+    assert!(store.verified(None).await.is_err());
+    assert_eq!(driver.2.load(Ordering::SeqCst), 0);
+    let known = store.list().await.unwrap().remove(0);
+    assert_eq!(store.verified(None).await.unwrap(), known);
+    assert!(store.verified(Some("other".into())).await.is_err());
+    fs::write(binary, b"changed bundle").unwrap();
+    assert!(store.verified(None).await.is_err());
+    assert_eq!(driver.2.load(Ordering::SeqCst), 1);
+}

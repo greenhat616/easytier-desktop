@@ -9,6 +9,7 @@ use std::{
 };
 
 const HISTORY_LIMIT: usize = 1024;
+const UPSTREAM_LIMIT: usize = 20;
 
 #[derive(Default)]
 pub(super) struct Journal {
@@ -19,6 +20,8 @@ pub(super) struct Journal {
 
 impl Journal {
     pub(super) fn ingest(&mut self, mut newest_first: Vec<String>) {
+        let clipped = newest_first.len() > UPSTREAM_LIMIT;
+        newest_first.truncate(UPSTREAM_LIMIT);
         newest_first.reverse();
         use sha2::{Digest, Sha256};
         let marks: Vec<[u8; 32]> = newest_first
@@ -29,7 +32,7 @@ impl Journal {
             .rev()
             .find(|&len| self.previous[self.previous.len() - len..] == marks[..len])
             .unwrap_or(0);
-        if overlap == 0 && !self.previous.is_empty() && !newest_first.is_empty() {
+        if overlap == 0 && (clipped || !self.previous.is_empty()) && !newest_first.is_empty() {
             self.push(
                 SystemTime::now(),
                 CoreEventKind::Other {

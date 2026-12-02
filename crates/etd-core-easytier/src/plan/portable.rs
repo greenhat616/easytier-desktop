@@ -43,7 +43,7 @@ fn cidr(value: &str, ipv6: Option<bool>) -> bool {
     ipv6.is_none_or(|v6| v6 == addr.is_ipv6()) && prefix <= if addr.is_ipv6() { 128 } else { 32 }
 }
 
-fn safe_uri(value: &str) -> bool {
+fn safe_uri(value: &str, listener: bool) -> bool {
     if value.len() > 2048
         || value
             .bytes()
@@ -91,6 +91,7 @@ fn safe_uri(value: &str) -> bool {
         && uri.password().is_none()
         && uri.query().is_none()
         && uri.fragment().is_none()
+        && super::spec::Endpoint::parse("endpoint", value, listener).is_ok()
 }
 
 fn socket(value: &str) -> bool {
@@ -189,10 +190,10 @@ fn valid_patch(p: &TomlPatch) -> Result<(), PortableProblem> {
         }
     }
     if let Some(x) = &p.peers {
-        list("peers", &x.values, |v| safe_uri(v))?;
+        list("peers", &x.values, |v| safe_uri(v, false))?;
     }
     if let Some(x) = &p.listeners {
-        list("listeners", &x.values, |v| safe_uri(v))?;
+        list("listeners", &x.values, |v| safe_uri(v, true))?;
     }
     if let Some(x) = &p.proxy_cidrs {
         list("proxy_cidrs", &x.values, |v| cidr(v, None))?;

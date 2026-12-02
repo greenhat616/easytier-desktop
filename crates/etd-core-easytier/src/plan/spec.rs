@@ -58,7 +58,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    fn parse(field: &str, uri: &str, listener: bool) -> Result<Self, CoreError> {
+    pub(super) fn parse(field: &str, uri: &str, listener: bool) -> Result<Self, CoreError> {
         let invalid =
             |why: &str| CoreError::InvalidSpec(format!("{field}: {:?} {why}", redact_uri(uri)));
         let (scheme, rest) = uri

@@ -166,8 +166,10 @@ async fn populated_v2_migrates_without_rewriting_existing_rows() {
     };
     let original = {
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TABLE runtime_changes; PRAGMA user_version=2;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE kernel_namespaces; DROP TABLE runtime_changes; PRAGMA user_version=2;",
+        )
+        .unwrap();
         rows(&conn)
     };
     let db = SqliteLedger::open(&path, boot).await.unwrap();
@@ -183,7 +185,7 @@ async fn populated_v2_migrates_without_rewriting_existing_rows() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM runtime_changes", [], |r| r

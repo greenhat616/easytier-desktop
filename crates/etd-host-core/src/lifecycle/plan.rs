@@ -239,7 +239,7 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
 }
 
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
-fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
+pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
     // Manual-route evidence applies only to Service. Enforce this for both
     // fresh planning and replay, including a present-empty list.

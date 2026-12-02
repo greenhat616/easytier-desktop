@@ -100,7 +100,11 @@ pub(super) fn project(
         }
         None => {}
     }
-    row!(ipv6_cidr, "ipv6", s.ipv6_cidr.clone());
+    if s.ipv6_cidr.as_deref() == Some("") {
+        omitted.insert("ipv6");
+    } else {
+        row!(ipv6_cidr, "ipv6", s.ipv6_cidr.clone());
+    }
     row!(
         peers,
         "peers",

@@ -80,6 +80,24 @@ impl Secrets {
     // Portable rows can contain plain URI paths and DNS labels. Cover text
     // credentials hidden in either, including common alternate encodings.
     pub(crate) fn include_portable_encodings(&mut self) {
+        // Userinfo read from a saved URI may itself be percent-encoded.
+        // Its decoded username or password can appear as ordinary text elsewhere.
+        let decoded: Vec<_> = self
+            .current
+            .iter()
+            .filter_map(|value| decode_percent(value))
+            .flat_map(|value| {
+                value
+                    .split(|b| *b == b':')
+                    .filter(|part| !part.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .chain(std::iter::once(value.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.current.extend(decoded);
+        self.current.sort_unstable();
+        self.current.dedup();
         let mut extra = Vec::new();
         for value in &self.current {
             for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
@@ -202,6 +220,23 @@ impl Secrets {
     }
 }
 
+fn decode_percent(value: &[u8]) -> Option<Vec<u8>> {
+    if !value.contains(&b'%') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(value.len());
+    let mut bytes = value.iter().copied();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            b
+        });
+    }
+    Some(out)
+}
 fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
     patterns.push(raw.to_vec());
     patterns.push(String::from_utf8_lossy(&raw).into_owned().into_bytes());

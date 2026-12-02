@@ -163,3 +163,22 @@ per-field platform evidence. The pinned adapter can read the running hostname
 and the host can corroborate a TCP listener against its owner. ACL counters
 omit effective chain defaults and memberships, and a missing portal row gives
 no proof of credential revocation.
+
+### Linux System service operation evidence
+
+The installed x86_64 Linux System service advertises TOML import preview,
+commit, export, the kernel timeline and six diagnostic query branches for
+the verified bundled EasyTier 2.7.1 build at revision `0d9c52b1`. The catalog
+and each running epoch use the same binary digest and descriptor checks.
+
+- [TOML and timeline proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46956923523).
+  A stopped, cleaned instance round-tripped an export with sensitive fields
+  omitted. Its authenticated peer observed the imported hostname after restart.
+  Both epoch and host restart gaps were followed by an event on the same stream.
+- [Diagnostics proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46958416562).
+  The test covered epoch-carrying Nodes, Routes and Traffic plus LocalNode,
+  Connections and ProxySessions. It checked the Viewer projection against a
+  real CONTROL endpoint on a key-bearing configuration and observed shared
+  limits of two concurrent requests per connection and eight across connections.
+  The three legacy queries without an epoch retain their separate compatibility
+  path, confirmed by source inspection only.

@@ -1,4 +1,4 @@
-//! Batch E. The release composition filters all four capabilities until proof.
+//! Typed TOML operations use the selected verified profile. Timeline reads use the running epoch.
 mod projection;
 #[cfg(test)]
 mod tests;
@@ -85,6 +85,41 @@ impl ContractService {
             .then_some(())
             .ok_or_else(|| rejection(ErrorCode::FeatureRejected, "Capability unavailable"))
     }
+    async fn selected_portable_profile(&self, operation: &str) -> Result<CoreEntry, Status> {
+        self.portable_cap(operation)?;
+        let selected = self
+            .inner
+            .ledger
+            .settings()
+            .await
+            .map_err(ledger_error)?
+            .selected_core;
+        let unavailable = || {
+            rejection(
+                ErrorCode::CoreUnavailable,
+                "Verified core profile unavailable",
+            )
+        };
+        let (_, entry) = self
+            .inner
+            .portable_profiles
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .verified(selected)
+            .await
+            .map_err(|_| unavailable())?;
+        if !entry
+            .operation_capabilities
+            .iter()
+            .any(|cap| cap == operation)
+        {
+            return Err(rejection(
+                ErrorCode::FeatureRejected,
+                "Selected core does not support this operation",
+            ));
+        }
+        Ok(entry)
+    }
     fn codec(&self) -> Result<&dyn PortableToml, Status> {
         self.inner
             .portable_codec
@@ -129,6 +164,7 @@ impl ContractService {
         &self,
         id: &InstanceId,
         stored: &NetworkSpec,
+        entry: &CoreEntry,
         p: &TomlPatch,
     ) -> Result<Vec<String>, Status> {
         if self.inner.start_blocker.is_some() {
@@ -147,27 +183,6 @@ impl ContractService {
         let (merged, paths) = apply_patch(stored, p).map_err(portable_error)?;
         crate::lifecycle::plan::check_prerequisites(self.inner.mode, &merged)
             .map_err(|_| invalid_portable(PortableProblem::default()))?;
-        let selected = self
-            .inner
-            .ledger
-            .settings()
-            .await
-            .map_err(ledger_error)?
-            .selected_core;
-        let unavailable = || {
-            rejection(
-                ErrorCode::CoreUnavailable,
-                "Verified core profile unavailable",
-            )
-        };
-        let (_, entry) = self
-            .inner
-            .portable_profiles
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .verified(selected)
-            .await
-            .map_err(|_| unavailable())?;
         for (field, cap) in [
             ("ipv6", capability::CONFIG_IPV6_CIDR),
             (
@@ -189,7 +204,7 @@ impl ContractService {
             }
         }
         codec
-            .validate_target(&entry, &merged, self.inner.mode)
+            .validate_target(entry, &merged, self.inner.mode)
             .map_err(invalid_portable)?;
         Ok(paths)
     }
@@ -199,7 +214,9 @@ impl ContractService {
     ) -> Result<ImportTomlResponse, Status> {
         let source = ImportSource::new(std::mem::take(&mut request.get_mut().toml));
         self.guard(&request, "ImportToml")?;
-        self.portable_cap(capability::TOML_IMPORT)?;
+        let entry = self
+            .selected_portable_profile(capability::TOML_IMPORT)
+            .await?;
         let id = instance_id(&request.get_ref().instance_id)?;
         let revision = request.get_ref().expected_revision;
         let target = self.portable_target(&id, revision).await?;
@@ -216,6 +233,7 @@ impl ContractService {
                     .spec
                     .as_ref()
                     .ok_or_else(|| invalid("Missing saved configuration"))?,
+                &entry,
                 &patch.0,
             )
             .await?;
@@ -232,7 +250,8 @@ impl ContractService {
         request: Request<ExportTomlRequest>,
     ) -> Result<ExportTomlResponse, Status> {
         self.guard(&request, "ExportToml")?;
-        self.portable_cap(capability::TOML_EXPORT)?;
+        self.selected_portable_profile(capability::TOML_EXPORT)
+            .await?;
         let input = request.get_ref();
         let id = instance_id(&input.instance_id)?;
         let target = self.portable_target(&id, input.expected_revision).await?;
@@ -268,6 +287,9 @@ impl ContractService {
         tokio::spawn(async move {
             let _guard = service.inner.mutations.lock().await;
             let (peer, _) = service.guard(&request, "CommitTomlImport")?;
+            let entry = service
+                .selected_portable_profile(capability::TOML_COMMIT)
+                .await?;
             let caller = canonical_caller(&peer)?;
             let body = request.get_ref();
             let header = body
@@ -327,6 +349,7 @@ impl ContractService {
                         .spec
                         .as_ref()
                         .ok_or_else(|| invalid("Missing saved configuration"))?,
+                    &entry,
                     patch,
                 )
                 .await?;

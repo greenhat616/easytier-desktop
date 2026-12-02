@@ -19,6 +19,7 @@ pub trait PortableProfiles: Send + Sync {
     ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), crate::core_store::StoreError>;
 }
 
+use crate::core_store::manifest::operations;
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
     auth::{Authorizer, allow_list::AllowListAuthorizer, role_allows},
@@ -232,6 +233,28 @@ impl ContractService {
             Arc::get_mut(&mut self.inner).expect("configure before cloning the contract service");
         inner.portable_codec = Some(codec);
         inner.portable_profiles = Some(profiles);
+        self
+    }
+    /// Configure the installed service before any supervisors start. A missing
+    /// or unverified bundle leaves its operation rows closed.
+    pub async fn with_verified_operations(mut self) -> Self {
+        if !operations::supported_host(self.inner.mode) || self.inner.portable_codec.is_none() {
+            return self;
+        }
+        if self.inner.store.list().await.is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| operations::eligible(self.inner.mode, e))
+        }) {
+            let inner = Arc::get_mut(&mut self.inner)
+                .expect("configure before cloning the contract service");
+            inner
+                .capabilities
+                .extend(operations::ROWS.iter().map(|s| (*s).to_owned()));
+            inner.capabilities.sort();
+            inner.capabilities.dedup();
+            inner.handle.timeline.enable();
+        }
         self
     }
     /// The composition root may expose diagnostics and maintenance while
@@ -1256,12 +1279,27 @@ impl HostService for ContractService {
             .collect();
         // Advertise only configuration rows supported by verified profiles
         // on this host. A failed kernel-store read grants no new capabilities.
+        portable::hide_unproved(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         if let Ok(entries) = self.inner.store.list().await {
+            if entries
+                .iter()
+                .any(|e| operations::eligible(self.inner.mode, e))
+            {
+                capabilities.extend(
+                    self.inner
+                        .capabilities
+                        .iter()
+                        .filter(|row| operations::ROWS.contains(&row.as_str()))
+                        .cloned(),
+                );
+            }
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
                     portable::hide_unproved(&mut entry.config_capabilities);
+                    diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
                     entry.config_capabilities
                 })
                 .collect();
@@ -1269,7 +1307,8 @@ impl HostService for ContractService {
         }
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
-        diagnostics::hide_unproved_capabilities(&mut capabilities);
+        capabilities.sort();
+        capabilities.dedup();
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1628,11 +1667,21 @@ impl HostService for ContractService {
         for core in &mut cores {
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
             portable::hide_unproved(&mut core.config_capabilities);
-            portable::hide_unproved(&mut core.operation_capabilities);
+            let available =
+                operations::eligible(self.inner.mode, core) && self.inner.portable_codec.is_some();
+            core.operation_capabilities.retain(|r| {
+                !operations::ROWS.contains(&r.as_str())
+                    || (available && self.inner.capabilities.contains(r))
+            });
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
-            diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
+            core.operation_capabilities.retain(|row| {
+                !matches!(
+                    row.as_str(),
+                    capability::QUERY_ACL_HITS | capability::QUERY_PORTAL_DEVICES
+                )
+            });
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;

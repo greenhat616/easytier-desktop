@@ -436,7 +436,6 @@ pub(crate) async fn running_runtime_profile(
         sha256: core.sha256.iter().map(|b| format!("{b:02x}")).collect(),
         support: CoreSupport::Profiled as i32,
         config_capabilities,
-        // Enable each runtime row only after this profile and host form have field evidence.
         operation_capabilities: Vec::new(),
     };
     Ok((
@@ -446,7 +445,7 @@ pub(crate) async fn running_runtime_profile(
             sha256: core.sha256,
             usage: CoreUsage::Profiled(profile),
         },
-        entry,
+        crate::core_store::manifest::operations::for_entry(ctx.deps.mode, entry),
     ))
 }
 

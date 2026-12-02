@@ -1,6 +1,8 @@
 //! Manifest-backed kernel store. The composition root installs the manifest
 //! and binaries in a directory writable only by the host administrator (or
 //! the user, for a user host). No client-supplied path is ever used.
+pub(crate) mod operations;
+
 use super::{CoreSelector, CoreStore, CoreUsage, StoreError, VerifiedCore};
 use etd_contract::{
     HostMode,
@@ -253,14 +255,17 @@ impl ManifestCoreStore {
         } else {
             Vec::new()
         };
-        CoreEntry {
-            version: entry.version,
-            proto_revision: entry.proto_revision,
-            sha256: entry.sha256,
-            support: support as i32,
-            config_capabilities,
-            operation_capabilities: Vec::new(),
-        }
+        operations::for_entry(
+            self.mode,
+            CoreEntry {
+                version: entry.version,
+                proto_revision: entry.proto_revision,
+                sha256: entry.sha256,
+                support: support as i32,
+                config_capabilities,
+                operation_capabilities: Vec::new(),
+            },
+        )
     }
     async fn support(&self, entry: &ManifestEntry) -> CoreSupport {
         // Single-flight cache misses, without holding the operations lock.

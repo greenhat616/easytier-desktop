@@ -17,7 +17,15 @@ impl PortableProfiles for Profile {
         &self,
         _: Option<String>,
     ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), StoreError> {
-        Ok(fixture_profile(false))
+        let (core, mut entry) = fixture_profile(false);
+        entry.operation_capabilities = [
+            capability::TOML_IMPORT,
+            capability::TOML_COMMIT,
+            capability::TOML_EXPORT,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        Ok((core, entry))
     }
 }
 fn fixture_profile(events: bool) -> (crate::core_store::VerifiedCore, CoreEntry) {
@@ -376,8 +384,9 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         .await
         .unwrap()
         .into_inner();
+    // The synthetic core does not advertise bundled-release evidence.
     assert!(
-        welcome
+        !welcome
             .capabilities
             .iter()
             .any(|cap| cap == capability::EVENTS_KERNEL)

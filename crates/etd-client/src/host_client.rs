@@ -151,6 +151,17 @@ pub trait HostClient: Send + Sync {
         ))
     }
 
+    /// Preview a bounded TOML import on the observed connection; no mutation.
+    async fn import_toml(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ImportTomlRequest,
+    ) -> Result<etd_contract::v1::ImportTomlResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::TOML_IMPORT.into(),
+        ))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

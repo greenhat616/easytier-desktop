@@ -1365,13 +1365,20 @@ impl Actor {
                     return self.retry_tickets();
                 }
             }
+            // Instance events already carry their revision. Publish the ticket's
+            // revision for changes without such an event, including an empty purge.
+            self.publisher
+                .committed_revision(self.now_ms(), ticket.receipt.revision);
         }
     }
 
     /// `Ok(true)`: the ticket is done.
     async fn execute(&mut self, ticket: &Ticket) -> Result<bool, LedgerError> {
         let ledger = self.ctx.deps.ledger.clone();
-        let (revision, desired) = ledger.desired().await?;
+        let (_, desired) = ledger.desired().await?;
+        // Reconcile with current desired state, but do not claim the revision
+        // of a later queued ticket before its snapshot fields are published.
+        let revision = ticket.receipt.revision;
         let at = self.now_ms();
         let launch: BTreeMap<InstanceId, etd_sysfx::Epoch> =
             ticket.generations.iter().cloned().collect();
@@ -1407,6 +1414,7 @@ impl Actor {
                 }
                 Change::SelectCore(_) => self.refresh_default_core().await,
                 Change::PurgeAll => {
+                    self.refresh_default_core().await;
                     purge = true;
                     instances_changed = true;
                     for id in self.supervisors.keys() {

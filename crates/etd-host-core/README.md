@@ -50,7 +50,9 @@ Frozen items (see `src/lib.rs`) are marked (F).
   (`Command::Plan`), commits the change and the planned generation in one ledger
   transaction, replies with the receipt and sends `Command::Committed`. The
   orchestrator then executes pending tickets oldest first, always from the committed
-  desired state as it is now.
+  desired state as it is now. When a ticket advances the snapshot revision
+  without an instance event, subscribers receive `ResyncRequired` and can use
+  the refreshed snapshot revision for their next mutation.
   A stopped Apply using contract 1.1 rows also requires a valid plan; failure
   to allocate a management port refuses the save rather than persisting an
   unvalidated configuration.

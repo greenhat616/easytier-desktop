@@ -42,8 +42,6 @@ pub(crate) struct RoomForm {
     pub(in crate::pages::simple) public_nodes_open: bool,
     pub(in crate::pages::simple) public_nodes_returning: bool,
     pub(in crate::pages::simple) public_nodes_from_settings: bool,
-    pub(in crate::pages::simple) public_nodes_queue_error:
-        Option<crate::pages::simple::servers::QueueError>,
     pub(super) selected: Option<InstanceId>,
     pub(super) stop_plan: Option<etd_app::simple::vm::StopOtherNetworks>,
     baseline: SimpleView,
@@ -121,7 +119,6 @@ impl RoomForm {
             public_nodes_open: false,
             public_nodes_returning: false,
             public_nodes_from_settings: false,
-            public_nodes_queue_error: None,
             selected: None,
             stop_plan: None,
             baseline: defaults,

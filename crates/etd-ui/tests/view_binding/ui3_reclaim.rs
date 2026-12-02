@@ -480,7 +480,7 @@ fn closed_command_queue_explains_unsent_cleanup_and_keeps_the_choices(cx: &mut T
         w.click("candidate-keep-cand-1", cx);
         w.click("btn-submit-candidate-decisions", cx);
         w.click("cleanup-confirm-primary", cx);
-        assert!(w.find("cleanup-send-failed").visible());
+        assert!(w.find("background-stopped").visible());
         assert_ne!(
             w.find("btn-submit-candidate-decisions").disabled(),
             Some(true)

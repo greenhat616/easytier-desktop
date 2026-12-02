@@ -7,7 +7,10 @@
 //! (capabilities, role, stream id) are always redone together.
 use crate::{
     CallError, ConnectionState,
-    grpc::{ClientOptions, Failure, Stub, VersionMetadata, bounded, call_error, is_transport},
+    grpc::{
+        ClientOptions, Failure, Stub, VersionMetadata, bounded, call_error, deadline_error,
+        is_transport,
+    },
     negotiate,
     stub::host_service_client::HostServiceClient,
 };
@@ -229,7 +232,7 @@ async fn establish(
     };
     timeout(options.connect_timeout, attempt)
         .await
-        .unwrap_or_else(|_| Err(CallError::Unavailable("connecting timed out".into())))
+        .unwrap_or_else(|_| Err(deadline_error("connecting")))
 }
 
 /// Lets a channel open exactly one verified connection and reports its end.

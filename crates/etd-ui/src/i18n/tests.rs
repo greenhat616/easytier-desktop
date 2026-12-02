@@ -236,7 +236,7 @@ fn admin_refusals_distinguish_list_policy_from_changed_session() {
         message: "service policy rejected the proposed roles".into(),
         ..Default::default()
     };
-    let cause = Failure(CallError::Rejected(detail.clone()));
+    let cause = Failure::Call(CallError::Rejected(detail.clone()));
     let list = host::operation_failure(OperationKind::SetAllowList, &cause);
     assert_eq!(list.summary, label("UI3-admin.access.invalid_list"));
     assert_eq!(list.details, Some(detail.message));
@@ -246,7 +246,7 @@ fn admin_refusals_distinguish_list_policy_from_changed_session() {
     );
     for kind in [OperationKind::SetAllowList, OperationKind::PurgeAllData] {
         assert_eq!(
-            host::operation_failure(kind, &Failure(CallError::SessionChanged)).summary,
+            host::operation_failure(kind, &Failure::Call(CallError::SessionChanged)).summary,
             label("error.session_changed")
         );
     }
@@ -255,7 +255,7 @@ fn admin_refusals_distinguish_list_policy_from_changed_session() {
 #[test]
 fn exclusive_feature_and_unknown_code_are_visible_in_the_summary() {
     let rejected = |code, features| {
-        host::failure(&etd_app::Failure(etd_client::CallError::Rejected(
+        host::failure(&etd_app::Failure::Call(etd_client::CallError::Rejected(
             etd_contract::ErrorDetail {
                 code,
                 features,
@@ -281,12 +281,13 @@ fn exclusive_feature_and_unknown_code_are_visible_in_the_summary() {
 
 #[test]
 fn host_rejections_keep_the_originating_reason_and_feature_labels() {
-    let failure = etd_app::Failure(etd_client::CallError::Rejected(etd_contract::ErrorDetail {
-        code: etd_contract::ErrorCode::FeatureRejected as i32,
-        message: "driver unavailable".into(),
-        features: vec!["magic_dns".into(), "future_feature".into()],
-        ..Default::default()
-    }));
+    let failure =
+        etd_app::Failure::Call(etd_client::CallError::Rejected(etd_contract::ErrorDetail {
+            code: etd_contract::ErrorCode::FeatureRejected as i32,
+            message: "driver unavailable".into(),
+            features: vec!["magic_dns".into(), "future_feature".into()],
+            ..Default::default()
+        }));
     let text = host::failure(&failure);
     assert_eq!(text.summary, label("error.feature_rejected"));
     let text = text.details.unwrap();
@@ -507,45 +508,57 @@ fn powershell_cleanup_distinguishes_failure_modes_and_retains_report_details() {
 }
 
 #[test]
-fn timeout_and_disconnect_have_distinct_summaries() {
+fn local_failures_have_specific_localized_reasons_and_client_prose_is_not_matched() {
+    use etd_app::{Failure, LocalFailure};
     use etd_client::CallError;
-    // These producers still encode their deadlines as text in Unavailable.
-    // If a producer changes, revisit the presentation mapping at the same time.
-    for (source, literal) in [
+
+    for (reason, key) in [
+        (LocalFailure::HostNotReady, "error.host_not_ready"),
+        (LocalFailure::AllowListChanged, "error.allow_list_changed"),
         (
-            include_str!("../../../etd-app/src/bridge/request.rs"),
-            "\"the host did not answer in time\"",
+            LocalFailure::OtherNetworkChanged,
+            "error.other_network_changed",
         ),
         (
-            include_str!("../../../etd-client/src/grpc.rs"),
-            "\"{method} timed out\"",
+            LocalFailure::PreviousRoomChanged,
+            "error.previous_room_changed",
         ),
+        (LocalFailure::NotConnected, "error.not_connected"),
+        (LocalFailure::LogsEnded, "error.logs_ended"),
         (
-            include_str!("../../../etd-client/src/reconnect.rs"),
-            "\"connecting timed out\"",
+            LocalFailure::ReceiptHostChanged,
+            "error.receipt_host_changed",
         ),
+        (LocalFailure::Timeout, "error.timeout"),
     ] {
-        assert!(
-            source.contains(literal),
-            "timeout producer changed: {literal}"
-        );
+        let diagnostic = host::failure(&Failure::Local(reason));
+        assert_eq!(diagnostic.summary, label(key));
+        assert_ne!(diagnostic.summary, label("error.unreachable"));
+        assert_eq!(diagnostic.details, None);
     }
+
     for (error, key) in [
         (
             CallError::Unavailable("socket closed".into()),
             "error.unreachable",
         ),
-        (
-            CallError::Unavailable("the host did not answer in time".into()),
-            "error.timeout",
-        ),
+        // The client owns its deadline encoding and classifier; the UI
+        // retains the distinction from genuine loss of connection.
         (
             CallError::Unavailable("connecting timed out".into()),
             "error.timeout",
         ),
         (
-            CallError::Unavailable("snapshot timed out".into()),
+            CallError::Unavailable("Apply timed out".into()),
             "error.timeout",
+        ),
+        (
+            CallError::Unavailable("another operation timed out".into()),
+            "error.unreachable",
+        ),
+        (
+            CallError::Unavailable("the host did not answer in time".into()),
+            "error.unreachable",
         ),
         (
             CallError::Transport("DeadlineExceeded: expired".into()),
@@ -556,7 +569,7 @@ fn timeout_and_disconnect_have_distinct_summaries() {
             "error.transport",
         ),
     ] {
-        let diagnostic = host::failure(&etd_app::Failure(error.clone()));
+        let diagnostic = host::failure(&Failure::Call(error.clone()));
         assert_eq!(diagnostic.summary, label(key));
         assert_eq!(diagnostic.details, Some(error.to_string()));
     }

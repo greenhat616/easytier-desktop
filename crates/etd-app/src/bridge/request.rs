@@ -1,7 +1,7 @@
 //! The requests the bridge sends and how a lost reply is settled.
 use super::{ApplyDraft, BridgeConfig, clearable_peer};
 use crate::{
-    OperationKind, SecretInput, StateStore,
+    Failure, LocalFailure, OperationKind, SecretInput, StateStore,
     pro::{
         reclaim::ReclaimGuard,
         telemetry::LoadState,
@@ -55,15 +55,15 @@ impl Intent {
         self.admin_failure(store).is_none()
     }
 
-    pub(super) fn admin_failure(&self, store: &StateStore) -> Option<CallError> {
+    pub(super) fn admin_failure(&self, store: &StateStore) -> Option<Failure> {
         match self {
             Self::SelectCore(_, guard) => guard.failure(store, capability::ADMIN_CORES),
             Self::SetAllowList(_, guard) => {
                 guard.failure(store, capability::ADMIN_ALLOW_LIST).or_else(|| {
                     if !store.negotiated.as_ref().is_some_and(|n| n.host_mode == HostMode::Service) {
-                        Some(CallError::Unsupported(capability::ADMIN_ALLOW_LIST.into()))
+                        Some(Failure::Call(CallError::Unsupported(capability::ADMIN_ALLOW_LIST.into())))
                     } else if !matches!(&store.allow_list, LoadState::Loaded(list) if list.revision == guard.revision) {
-                        Some(unavailable("the allow list changed or has not been loaded; reload it before saving"))
+                        Some(Failure::Local(LocalFailure::AllowListChanged))
                     } else { None }
                 })
             }
@@ -193,6 +193,42 @@ mod tests {
     use super::*;
     use crate::simple::SimpleView;
     use etd_contract::{NetworkSpec, v1::StringList};
+
+    #[tokio::test(start_paused = true)]
+    async fn local_deadline_is_typed_without_changing_opaque_client_errors() {
+        let deadline = limited::<()>(Duration::from_secs(1), std::future::pending()).await;
+        assert_eq!(deadline, Err(Failure::Local(LocalFailure::Timeout)));
+        let client = limited::<()>(Duration::from_secs(1), async {
+            Err(CallError::Unavailable("client diagnostic".into()))
+        })
+        .await;
+        assert_eq!(
+            client,
+            Err(Failure::Call(CallError::Unavailable(
+                "client diagnostic".into()
+            )))
+        );
+    }
+
+    #[tokio::test]
+    async fn administrative_confirmation_reports_current_host_not_ready() {
+        use etd_testkit::fakes::host::FakeHostClient;
+        let host = FakeHostClient::new(HostMode::Service);
+        let mut negotiated = host.negotiated().unwrap();
+        negotiated.role = Role::Admin;
+        negotiated.capabilities.push(capability::ADMIN_CORES.into());
+        host.set_connection(ConnectionState::Connected(Box::new(negotiated)));
+        let mut store = StateStore::default();
+        crate::reducer::apply_connection(&mut store, host.connection().borrow().clone());
+        store.connection_generation = Some(1);
+        crate::reducer::apply_snapshot(&mut store, host.snapshot().await.unwrap());
+        let guard = AdminGuard::capture(&store).unwrap();
+        store.sync = crate::SyncState::Stale;
+        assert_eq!(
+            guard.failure(&store, capability::ADMIN_CORES),
+            Some(Failure::Local(LocalFailure::HostNotReady))
+        );
+    }
 
     #[tokio::test]
     async fn resolve_send_retains_the_observed_connection_until_the_rpc() {
@@ -368,29 +404,29 @@ pub(super) struct Job {
 pub(super) enum Outcome {
     ReportChanged,
     Accepted(Receipt),
-    Rejected(CallError),
+    Rejected(Failure),
     /// The reply is missing and the lookups did not settle it.
-    Unconfirmed(CallError),
+    Unconfirmed(Failure),
 }
 
-fn outcome_unknown(error: &CallError) -> bool {
+fn outcome_unknown(error: &Failure) -> bool {
     matches!(
         error,
-        CallError::Unavailable(_) | CallError::Transport(_) | CallError::Cancelled
+        Failure::Local(LocalFailure::Timeout)
+            | Failure::Call(
+                CallError::Unavailable(_) | CallError::Transport(_) | CallError::Cancelled
+            )
     )
-}
-
-pub(super) fn unavailable(reason: &str) -> CallError {
-    CallError::Unavailable(reason.into())
 }
 
 pub(super) async fn limited<T>(
     limit: Duration,
     call: impl Future<Output = Result<T, CallError>>,
-) -> Result<T, CallError> {
+) -> Result<T, Failure> {
     timeout(limit, call)
         .await
-        .unwrap_or_else(|_| Err(unavailable("the host did not answer in time")))
+        .map_err(|_| Failure::Local(LocalFailure::Timeout))?
+        .map_err(Failure::Call)
 }
 
 pub(super) fn doubled(delay: Duration, config: &BridgeConfig) -> Duration {
@@ -413,7 +449,7 @@ pub(super) async fn execute(
         if matches!(request, Request::Resolve(..)) {
             return Outcome::ReportChanged;
         }
-        let failure = CallError::SessionChanged;
+        let failure = Failure::Call(CallError::SessionChanged);
         return if resending {
             Outcome::Unconfirmed(failure)
         } else {
@@ -423,7 +459,9 @@ pub(super) async fn execute(
     let mut last = match limited(config.call_timeout, request.send(client, &connection)).await {
         Ok(receipt) => return Outcome::Accepted(receipt),
         Err(error) if outcome_unknown(&error) => error,
-        Err(error @ CallError::SessionChanged) if resending => return Outcome::Unconfirmed(error),
+        Err(error @ Failure::Call(CallError::SessionChanged)) if resending => {
+            return Outcome::Unconfirmed(error);
+        }
         Err(error) => return Outcome::Rejected(error),
     };
     let mut delay = config.retry_min;
@@ -454,7 +492,7 @@ pub(super) async fn execute(
             {
                 Ok(receipt) => return Outcome::Accepted(receipt),
                 Err(error) if outcome_unknown(&error) => last = error,
-                Err(CallError::SessionChanged) => return Outcome::Unconfirmed(last),
+                Err(Failure::Call(CallError::SessionChanged)) => return Outcome::Unconfirmed(last),
                 // The first send may still commit between the lookup and this
                 // answer; a conflict is then about our own change.
                 Err(error) => {

@@ -188,7 +188,11 @@ while the UI is in the tray. The first sample after connecting starts the baseli
 Stopping other networks requires confirming their names and IDs on the current host.
 The simple tray menu shows room status, copies the current IP and disconnects the
 selected room. Closing the main window hides it when a tray is available. Quitting
-uses the exit gate and the saved disconnect preference.
+uses the exit gate and the saved disconnect preference, stopping only a service
+room with a matching simple-owned preference marker. Selecting a pre-existing
+running professional room does not assume ownership; the lobby explains this
+once. If the app command channel closes, a single persistent shell banner explains
+that new requests cannot be sent and the app must be reopened.
 
 ### Languages and the component gallery
 

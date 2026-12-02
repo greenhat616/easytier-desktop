@@ -18,24 +18,8 @@ use gpui_kit::{
     div,
 };
 
-#[derive(Clone, Copy)]
-pub(super) enum QueueError {
-    Full,
-    Closed,
-}
-
 fn request(view: &mut MainView, cx: &mut Context<MainView>) {
-    view.simple_form.public_nodes_queue_error = view
-        .controller
-        .queue_command(UserCommand::LoadPublicNodes)
-        .err()
-        .map(|error| {
-            if error.is_full() {
-                QueueError::Full
-            } else {
-                QueueError::Closed
-            }
-        });
+    view.controller.queue_command(UserCommand::LoadPublicNodes);
     cx.notify();
 }
 
@@ -63,7 +47,6 @@ pub(super) fn close(view: &mut MainView, cx: &mut Context<MainView>) {
     if view.simple_form.public_nodes_open {
         view.simple_form.public_nodes_open = false;
         view.simple_form.public_nodes_returning = true;
-        view.simple_form.public_nodes_queue_error = None;
         view.controller.send_command(UserCommand::ClosePublicNodes);
         cx.notify();
     }
@@ -199,19 +182,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .disabled(loading),
             cx.listener(|this, _, _, cx| request(this, cx)),
         ));
-    if let Some(error) = view.simple_form.public_nodes_queue_error {
-        body = body.child(
-            FluentInfoBar::new(
-                "public-nodes-queue-error",
-                InfoSeverity::Error,
-                match error {
-                    QueueError::Full => t!("UI2-nodes.queue_full"),
-                    QueueError::Closed => t!("UI2-nodes.queue_closed"),
-                },
-            )
-            .render(cx),
-        );
-    }
     match state {
         PublicNodesState::Idle => {
             body = body.child(

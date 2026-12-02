@@ -28,8 +28,6 @@ pub(super) struct RoomSession {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum JoinFeedback {
     Pending,
-    QueueFull,
-    QueueClosed,
     SelectionChanged,
     SelectionChangedAfterApply,
     PreferencesUnavailable,
@@ -220,11 +218,6 @@ impl UiController {
         use crate::i18n::t;
         Some(match self.rooms.borrow().feedback? {
             JoinFeedback::Pending => ("simple-join-pending", t!("UI3-shell.join.pending")),
-            JoinFeedback::QueueFull => ("simple-join-queue-full", t!("UI3-shell.join.queue_full")),
-            JoinFeedback::QueueClosed => (
-                "simple-join-queue-closed",
-                t!("UI3-shell.join.queue_closed"),
-            ),
             JoinFeedback::SelectionChanged => (
                 "simple-join-selection-changed",
                 t!("UI3-shell.join.selection_changed"),
@@ -272,6 +265,7 @@ impl UiController {
         drop(rooms);
         self.model.update(cx, |m, cx| {
             m.first_connect_tip = false;
+            m.unowned_room_notice = None;
             if let Some(join) = pending.filter(|j| j.switch.is_some()) {
                 m.simple_instance = join.previous;
             }
@@ -409,15 +403,7 @@ impl UiController {
         let track_creation = pending.switch.is_some()
             || !pending.room.on_host(store)
             || store.instance(&instance).is_none();
-        if let Err(error) = self.bridge.commands.try_send(command) {
-            self.refuse_join(
-                if error.is_full() {
-                    JoinFeedback::QueueFull
-                } else {
-                    JoinFeedback::QueueClosed
-                },
-                cx,
-            );
+        if !self.queue_command(command) {
             return;
         }
         if model.simple_instance.as_ref() != Some(&instance) {
@@ -432,6 +418,7 @@ impl UiController {
             m.simple_instance = Some(instance);
             m.pick_on_entry = false;
             m.first_connect_tip = false;
+            m.unowned_room_notice = None;
             cx.notify();
         });
         self.sync_members(cx);
@@ -905,7 +892,7 @@ mod tests {
             });
             let view = SimpleView::new_room("Friday".into(), "Desktop".into());
             ctrl.join_room(view.clone(), None, false, cx);
-            assert_eq!(ctrl.join_feedback().unwrap().0, "simple-join-queue-full");
+            assert!(ctrl.join_feedback().is_none());
             assert_eq!(ctrl.model.read(cx).simple_instance.as_ref(), Some(&old));
             assert!(ctrl.rooms.borrow().pending.is_none());
             assert!(matches!(received.try_recv(), Ok(UserCommand::Refresh)));
@@ -1028,6 +1015,63 @@ mod tests {
                 );
                 assert!(rooms.observe_join(&mut model, cx).is_none());
             }
+        });
+    }
+    #[gpui_kit::test]
+    fn exit_keeps_the_owned_service_room_stop_intent(cx: &mut TestAppContext) {
+        struct NoInstaller;
+        impl crate::composition::ServiceInstaller for NoInstaller {
+            fn install(&self) -> Result<(), crate::i18n::Diagnostic> {
+                panic!("must not install during exit")
+            }
+            fn uninstall(&self) -> Result<(), crate::i18n::Diagnostic> {
+                panic!("must not uninstall during exit")
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = UiPreferencesStore::new(dir.path().join("prefs.json"));
+        let owned = etd_app::new_instance_id();
+        let id = owned.as_str().parse().unwrap();
+        file.save(&UiPreferences {
+            mode: Some(UiMode::Simple),
+            simple_instance: Some(id),
+            simple_owned_instance: Some(id),
+            disconnect_on_exit: true,
+            ..Default::default()
+        })
+        .unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install_palette(cx);
+            theme::load_preferences(Some(file), cx);
+            let (commands, received) = async_channel::unbounded();
+            let (_, states) = async_channel::bounded(1);
+            let ctrl = UiController::new_for_window(
+                etd_app::AppBridge { commands, states },
+                None,
+                Box::new(TestTray),
+                std::sync::Arc::new(NoInstaller),
+                false,
+                std::rc::Rc::new(|_| {}),
+                cx,
+            );
+            ctrl.model.update(cx, |model, _| {
+                model.mode = Some(UiMode::Simple);
+                model.simple_instance = Some(owned.clone());
+                model.disconnect_on_exit = true;
+            });
+            ctrl.prepare_simple_exit(cx);
+            assert!(matches!(received.try_recv(), Ok(UserCommand::DisconnectSimpleOnExit(id)) if id == owned));
+            // An unexpected closure is visible, but closure during the
+            // normal exit path must not show a reopen-app banner.
+            received.close();
+            assert!(ctrl.background_stopped(cx));
+            let _ = ctrl.window_tray.borrow_mut().handle(
+                etd_app::window_tray::WindowInput::ExitRequested(
+                    etd_app::window_tray::ExitReason::AppMenu,
+                ),
+            );
+            assert!(!ctrl.background_stopped(cx));
         });
     }
 }

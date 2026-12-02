@@ -92,7 +92,7 @@ fn live_cards_routes_and_peer_totals_follow_only_the_selected_watch(cx: &mut Tes
     .unwrap();
     store.watched.as_mut().unwrap().errors.push((
         QueryKind::Traffic,
-        Failure(etd_client::CallError::Unavailable(
+        Failure::Call(etd_client::CallError::Unavailable(
             "poll interrupted".into(),
         )),
     ));

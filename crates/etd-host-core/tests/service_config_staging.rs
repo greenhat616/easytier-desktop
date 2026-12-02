@@ -370,7 +370,10 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    store.set_config_capabilities("profiled", &[capability::CONFIG_STUN_SERVERS]);
+    store.set_config_capabilities(
+        "profiled",
+        &[capability::CONFIG_STUN_SERVERS, capability::CONFIG_DNS],
+    );
     let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     let welcome = fixture
         .service
@@ -390,6 +393,12 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .capabilities
             .iter()
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
+    );
+    assert!(
+        !welcome
+            .capabilities
+            .iter()
+            .any(|row| row == capability::CONFIG_DNS)
     );
     let cores = fixture
         .service
@@ -646,6 +655,15 @@ async fn redacted_extended_edit_preserves_write_only_material() {
 
 #[tokio::test]
 async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_request() {
+    assert_v3_marker_replays(capability::CONFIG_ACL).await;
+}
+
+#[tokio::test]
+async fn dns_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_request() {
+    assert_v3_marker_replays(capability::CONFIG_DNS).await;
+}
+
+async fn assert_v3_marker_replays(marker: &str) {
     use etd_ipc::OsUserId;
     use etd_sysfx::{ChangeSet, RequestDigest, RequestRecord};
     use sha2::{Digest, Sha256};
@@ -666,7 +684,7 @@ async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_reque
             peers: vec!["udp://192.0.2.1:1234".into()],
             ..Default::default()
         }),
-        understood_config_capabilities: vec![capability::CONFIG_ACL.into()],
+        understood_config_capabilities: vec![marker.into()],
         ..Default::default()
     };
     // Reproduce the pre-upgrade wire bytes independently. With no secrets or
@@ -711,4 +729,64 @@ async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_reque
         .await
         .unwrap_err();
     assert_eq!(code(err), ErrorCode::RequestIdReused);
+}
+
+#[tokio::test]
+async fn unproved_stored_dns_cannot_be_erased_by_a_full_replacement() {
+    use etd_sysfx::Change;
+    use etd_testkit::conformance::ledger::changes;
+    let mut fixture = Fixture::new().await;
+    let saved = DesiredInstance {
+        instance_id: INSTANCE.into(),
+        desired: Desired::Stopped as i32,
+        spec: Some(NetworkSpec {
+            dns: Some(DnsSpec {
+                domain: Some("team.test".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+    };
+    let revision = fixture
+        .ledger
+        .commit(
+            1,
+            changes(
+                "seed-stored-dns",
+                1,
+                vec![Change::PutInstance {
+                    instance: Box::new(saved.clone()),
+                    claims: vec![],
+                }],
+                vec![],
+            ),
+        )
+        .await
+        .unwrap()
+        .revision;
+    let plans = fixture.start_commands();
+    for marker in [vec![], vec![capability::CONFIG_DNS.into()]] {
+        let result = fixture
+            .service
+            .apply(request(
+                ApplyRequest {
+                    header: Some(MutationHeader {
+                        request_id: "clear-dns".into(),
+                        expected_revision: revision,
+                    }),
+                    instance_id: INSTANCE.into(),
+                    spec: Some(NetworkSpec::default()),
+                    desired: Desired::Stopped as i32,
+                    understood_config_capabilities: marker,
+                },
+                Role::Control,
+            ))
+            .await
+            .unwrap_err();
+        let detail = ErrorDetail::decode(result.details()).unwrap();
+        assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+        assert_eq!(detail.features, [capability::CONFIG_DNS]);
+    }
+    assert_eq!(plans.load(Ordering::SeqCst), 0);
+    assert!(fixture.ledger.desired().await.unwrap() == (revision, vec![saved]));
 }

@@ -157,3 +157,93 @@ async fn reclaim_retries_until_closed_before_restarting() {
         "the old interface was still there when epoch 2 spawned"
     );
 }
+
+#[tokio::test]
+async fn dns_is_journaled_before_spawn_and_revoked_on_restart() {
+    use etd_contract::{
+        capability,
+        v1::{DnsSpec, DnsZone, ZoneRecord, ZoneRecordType},
+    };
+    let world = World::new();
+    world
+        .driver
+        .set_config_capabilities(&[capability::CONFIG_DNS]);
+    let mut host = world.start();
+    host.wait_serving().await;
+    let dns = DnsSpec {
+        domain: None,
+        zones: vec![DnsZone {
+            origin: "team.test".into(),
+            ttl_seconds: Some(30),
+            records: vec![ZoneRecord {
+                owner: "@".into(),
+                r#type: ZoneRecordType::A as i32,
+                value: "192.0.2.1".into(),
+                ttl_seconds: None,
+            }],
+        }],
+    };
+    let original = etd_contract::NetworkSpec {
+        dns: Some(dns),
+        magic_dns: true,
+        ..spec("net")
+    };
+    let id = "a".into();
+    host.hold();
+    host.apply("a", original.clone(), Desired::Running).await;
+    let first = world
+        .ledger
+        .inner
+        .generation(&id, Epoch(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.inputs.spec.dns, original.dns);
+    let intent = first
+        .effects
+        .iter()
+        .find(|e| e.kind == EffectKind::WinNrptRule)
+        .unwrap();
+    assert_eq!(intent.state, etd_sysfx::EffectState::Planned);
+    assert_eq!(first.claims, [etd_testkit::fakes::core::MAGIC_DNS_CLAIM]);
+    assert!(world.spawned().is_empty());
+    assert!(world.sys.find(intent.kind, &intent.key).is_none());
+    host.notify().await;
+    host.wait_state("a", S::ReadyFull).await;
+    assert!(world.sys.find(intent.kind, &intent.key).is_some());
+
+    host.hold();
+    host.apply("a", spec("net"), Desired::Running).await;
+    let first = world
+        .ledger
+        .inner
+        .generation(&id, Epoch(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.inputs.spec.dns, original.dns);
+    assert!(world.sys.find(intent.kind, &intent.key).is_some());
+    assert_eq!(world.spawned().len(), 1);
+    host.notify().await;
+    host.until("new generation without DNS", |h| {
+        h.status("a")
+            .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
+    })
+    .await;
+    let second = world
+        .ledger
+        .inner
+        .generation(&id, Epoch(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(second.inputs.spec.dns.is_none());
+    assert!(!second.inputs.spec.magic_dns);
+    assert!(second.effects.iter().all(|e| e.kind != intent.kind));
+    assert!(world.sys.find(intent.kind, &intent.key).is_none());
+    assert!(
+        world.kernel.objects_at_spawn.lock().unwrap()[1]
+            .iter()
+            .all(|o| o.kind != intent.kind)
+    );
+}

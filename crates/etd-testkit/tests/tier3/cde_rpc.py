@@ -15,6 +15,14 @@ def require(condition, label):
         raise AssertionError(label)
 
 
+def error_bytes(error):
+    yield error.code().name.encode()
+    yield (error.details() or "").encode()
+    for key, value in error.trailing_metadata() or ():
+        yield key.encode()
+        yield value if isinstance(value, bytes) else value.encode()
+
+
 def wait(label, observe, timeout=75):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -39,10 +47,16 @@ class Instance:
         self.id = str(uuid.uuid4())
         welcome = self.call("Handshake", pb.Hello(major=1, minor=2, client_kind=pb.CLIENT_KIND_CLI))
         require(welcome.role == 3 and welcome.host_mode == pb.HOST_MODE_SERVICE, "installed-admin")
+        self.event_cursor = self.snapshot().cursor
         self.caps = sorted({row for row in welcome.capabilities if row.startswith("config.")})
 
     def call(self, method, request):
-        response = getattr(self.client, method)(request, metadata=METADATA, timeout=15)
+        try:
+            response = getattr(self.client, method)(request, metadata=METADATA, timeout=15)
+        except grpc.RpcError as failure:
+            for data in error_bytes(failure):
+                self.scan("rpc-errors", data)
+            raise
         self.scan(method, response.SerializeToString())
         return response
 
@@ -95,7 +109,7 @@ class Instance:
     def query(self, kind, epoch):
         return self.call("Query", pb.QueryRequest(instance_id=self.id, kind=kind, expected_epoch=epoch))
 
-    def timeline(self, epoch, after=None):
+    def timeline(self, epoch, after=None, gap=None):
         request = pb.StreamKernelEventsRequest(instance_id=self.id, expected_epoch=epoch)
         if after is not None:
             request.after.CopyFrom(after)
@@ -104,6 +118,15 @@ class Instance:
             item = next(stream)
             self.scan("kernel-timeline", item.SerializeToString())
             require(item.cursor.instance_id == self.id and item.cursor.epoch == epoch, "timeline-identity")
+            if gap is not None:
+                require(item.HasField("gap") and item.gap.reason == gap, "timeline-gap")
+                event = next(stream)
+                self.scan("kernel-timeline", event.SerializeToString())
+                require(event.HasField("event") and event.event.kind != pb.TIMELINE_KIND_UNSPECIFIED
+                        and event.cursor.instance_id == self.id and event.cursor.epoch == epoch
+                        and event.cursor.stream_id == item.cursor.stream_id and event.cursor.seq > item.cursor.seq,
+                        "timeline-post-gap-continuity")
+                return event
             return item
         finally:
             stream.cancel()

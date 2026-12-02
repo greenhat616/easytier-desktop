@@ -1,12 +1,15 @@
 """Manual CI-only Linux service proof. Only fixed labels and counts leave this process."""
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
+import ast
 import base64
 import os
 from pathlib import Path
 import re
 import sys
 import uuid
+
+import grpc
 
 # Resolve the exact reviewed CA-proof2 topology, scanner and their transitive helpers.
 sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"]) / "proof-fixtures/crates/etd-testkit/tests/tier3"))
@@ -16,7 +19,7 @@ from batch_a_key_netns import local_topology
 from batch_a_keys import (KeyLeak, check, fixture_configuration, local_port, peer, representations,
                           scan_journal, scan_log_files, sentinel_self_test)
 from service import Service, require_runner
-from cde_rpc import Instance, METADATA, connection, pb, require, wait
+from cde_rpc import Instance, METADATA, connection, error_bytes, pb, require, wait
 import cde_rows
 
 
@@ -35,28 +38,36 @@ class Scanner:
     def __init__(self, patterns):
         self.patterns = patterns
         self.records = Counter()
-        self.bytes = 0
+        self.sizes = Counter()
+        self.attempts = Counter()
         self.journal = []
 
     def check(self, name, data):
         check(data, self.patterns, name)
         self.records[name] += 1
-        self.bytes += len(data)
+        self.sizes[name] += len(data)
+        self.attempts[name] += 1
 
     def capture(self, instance, service):
         snapshot = instance.snapshot()
         instance.call("GetReclaimReport", pb.GetReclaimReportRequest())
         for owner in ("", instance.id):
+            name = "host-stream" if not owner else "instance-stream"
+            self.attempts[name] += 1
             for line in instance.client.StreamLogs(pb.StreamLogsRequest(instance_id=owner, tail_lines=256),
                                                     metadata=METADATA, timeout=10):
-                self.check("logs", line.SerializeToString())
-        if snapshot.cursor.seq:
+                self.check(name, line.SerializeToString())
+        cursor = instance.event_cursor
+        if cursor.stream_id != snapshot.cursor.stream_id:
             cursor = pb.EventCursor(stream_id=snapshot.cursor.stream_id, seq=0)
+        if cursor.seq < snapshot.cursor.seq:
             events = instance.client.Subscribe(pb.SubscribeRequest(after=cursor), metadata=METADATA, timeout=10)
             try:
                 for event in events:
                     self.check("events", event.SerializeToString())
-                    if event.cursor.seq >= snapshot.cursor.seq or event.HasField("resync_required"):
+                    require(not event.HasField("resync_required"), "event-scan-gap")
+                    instance.event_cursor = event.cursor
+                    if event.cursor.seq >= snapshot.cursor.seq:
                         break
             finally:
                 events.cancel()
@@ -66,14 +77,22 @@ class Scanner:
                             ("epoch-logs", service.runtime.rglob("*.log*"))):
             files, size = scan_log_files(paths, self.patterns, name)
             self.records[name] += files
-            self.bytes += size
+            self.sizes[name] += size
+            self.attempts[name] += 1
         scan_journal(self.patterns, "sample", self.journal)
         require(self.journal[-1][2] > 0, "empty-journal")
 
     def report(self):
-        print("scan observations=" + str(sum(self.records.values())) + " bytes=" + str(self.bytes)
-              + " journal_samples=" + str(len(self.journal)) + " journal_bytes="
-              + str(sum(row[2] for row in self.journal)) + " hits=0", flush=True)
+        for source in sorted(self.attempts):
+            print(f"scan source={source} samples={self.attempts[source]} records={self.records[source]}"
+                  f" bytes={self.sizes[source]} hits=0", flush=True)
+        print("scan source=journald samples=" + str(len(self.journal)) + " records=" + str(sum(r[1] for r in self.journal))
+              + " bytes=" + str(sum(r[2] for r in self.journal)) + " hits=0", flush=True)
+        require(self.records["events"] > 0 and self.records["host-files"] > 0, "missing-product-source")
+        # Empty sources count only after successful collection. Keyed epochs
+        # disable file logging; the two stream tails can be empty on a quiet host.
+        require(all(self.attempts[s] for s in ("host-stream", "instance-stream", "epoch-logs")), "missing-stream")
+
 
 
 def run(row):
@@ -105,12 +124,16 @@ def run(row):
                           address="198.51.100.2"), connection() as client:
                     stage = "start"
                     instance = Instance(client, scanner.check)
+                    stage = "apply"
                     prior = instance.apply(spec, pb.DESIRED_RUNNING)
                     try:
+                        stage = "ready"
                         status = instance.ready()
                         instance.call("GetReceipt", pb.GetReceiptRequest(request_id=prior.request_id))
+                        stage = "peer-connect"
                         wait("connected-peer", lambda: len(cde_rows.nodes(instance, status.epoch)) > 1)
                         capture = lambda: scanner.capture(instance, service)
+                        stage = "pre-scan"
                         capture()
                         stage = row
                         if row == "diagnostics":
@@ -125,6 +148,8 @@ def run(row):
                         require(not list(service.runtime.rglob("config.toml")), "residual-configuration")
                         scanner.capture(instance, service)
                         stage = stage_before_cleanup
+            scan_journal(scanner.patterns, "post-uninstall", scanner.journal)
+            require(scanner.journal[-1][2] > 0, "empty-post-uninstall-journal")
         scanner.report()
         print("PASS row=" + row + " cleanup=verified", flush=True)
     except KeyLeak as failure:
@@ -133,15 +158,38 @@ def run(row):
     except Exception as failure:
         # Print only labels authored in this harness, never fixture output/RPC text.
         import traceback
-        tail = traceback.extract_tb(failure.__traceback__)[-1]
-        location = Path(tail.filename).name
-        label = failure.args[0] if isinstance(failure, AssertionError) and failure.args else ""
-        known = location in ("cde_rpc.py", "cde_diagnostics.py") and isinstance(label, str) and re.fullmatch("[a-z0-9-]{1,64}", label)
-        print(f"FAIL row={row} stage={stage} source={location}:{tail.lineno} error={type(failure).__name__}"
-              + (" check=" + label if known else ""))
+        while failure is not None:
+            frames = traceback.extract_tb(failure.__traceback__)
+            tail = frames[-1]
+            origin = next((f for f in reversed(frames) if Path(f.filename).name.startswith("cde_")), tail)
+            label = failure.args[0] if isinstance(failure, AssertionError) and failure.args else ""
+            known = Path(tail.filename).name in ("cde_rpc.py", "cde_diagnostics.py") and isinstance(label, str) and re.fullmatch("[a-z0-9-]{1,64}", label)
+            info = f"source={Path(tail.filename).name}:{tail.lineno} caller={Path(origin.filename).name}:{origin.lineno}"
+            if isinstance(failure, grpc.RpcError):
+                for data in error_bytes(failure):
+                    scanner.check("rpc-errors", data)
+                detail = dict(failure.trailing_metadata() or ()).get("grpc-status-details-bin", b"")
+                info += " rpc=" + failure.code().name
+                if detail:
+                    info += " contract_code=" + str(pb.ErrorDetail.FromString(detail).code)
+            if isinstance(label, str) and label.startswith("pre-install to post-uninstall differences: native="):
+                native, files = label.split("native=", 1)[1].split(", installed=", 1)
+                kinds = Counter(k for k, _ in ast.literal_eval(native))
+                for kind in ("process", "service", "firewall", "address", "route", "interface", "listener"):
+                    info += f" {kind}_delta={kinds[kind]}"
+                info += " native_delta=" + str(sum(kinds.values())) + " files_delta=" + str(len(ast.literal_eval(files)))
+            print(f"FAIL row={row} stage={stage} {info} error={type(failure).__name__}"
+                  + (" check=" + label if known else ""), flush=True)
+            failure = failure.__context__
         return 1
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(run(sys.argv[1]))
+    try:
+        result = run(sys.argv[1])
+    except Exception as final_error:
+        # Last resort: keep chained exceptions and captured command output private.
+        print("FAIL proof-infrastructure error=" + type(final_error).__name__, flush=True)
+        result = 1
+    raise SystemExit(result)

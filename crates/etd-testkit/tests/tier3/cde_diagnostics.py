@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
+import ipaddress
 import os
 from pathlib import Path
 import pwd
@@ -11,7 +12,7 @@ import sys
 import threading
 
 import grpc
-from cde_rpc import METADATA, connection, pb, require
+from cde_rpc import METADATA, connection, error_bytes, pb, require
 
 
 def samples(client, instance_id, epoch):
@@ -20,7 +21,7 @@ def samples(client, instance_id, epoch):
                            metadata=METADATA, timeout=10)
 
 
-def quota(instance_id, epoch, connections):
+def quota(instance_id, epoch, connections, errors):
     # Exactly one request above the documented capacity. No unbounded submitter.
     with ExitStack() as stack:
         clients = [stack.enter_context(connection()) for _ in range(connections)]
@@ -32,52 +33,82 @@ def quota(instance_id, epoch, connections):
             client = clients[(index // 2) % connections]
             barrier.wait(timeout=5)
             try:
-                result = client.QueryEndpoints(pb.EndpointQueryRequest(instance_id=instance_id, expected_epoch=epoch,
-                    kind=pb.ENDPOINT_QUERY_KIND_LOCAL_NODE), metadata=METADATA, timeout=12)
-                return result.epoch == epoch
+                if index % 2 == 0:
+                    result = client.Query(pb.QueryRequest(instance_id=instance_id, expected_epoch=epoch,
+                                          kind=pb.QUERY_KIND_NODES), metadata=METADATA, timeout=12)
+                    expected = "nodes"
+                else:
+                    result = client.QueryEndpoints(pb.EndpointQueryRequest(instance_id=instance_id, expected_epoch=epoch,
+                                                   kind=pb.ENDPOINT_QUERY_KIND_LOCAL_NODE), metadata=METADATA, timeout=12)
+                    expected = "local_node"
+                require(result.epoch == epoch and result.WhichOneof("result") == expected, "quota-reply")
+                return "accepted", result.SerializeToString()
             except grpc.RpcError as err:
+                errors.extend(error_bytes(err))
                 if err.code() != grpc.StatusCode.RESOURCE_EXHAUSTED:
                     raise
-                return False
+                detail = dict(err.trailing_metadata() or ()).get("grpc-status-details-bin", b"")
+                require(pb.ErrorDetail.FromString(detail).code == pb.ERROR_CODE_INSTANCE_BUSY, "typed-quota")
+                return "quota-refused", b""
         with ThreadPoolExecutor(max_workers=count) as pool:
             results = list(pool.map(sample, range(count)))
-        require(results.count(False) == 1 and results.count(True) == count - 1, "quota-observation")
+        accepted = [data for state, data in results if state == "accepted"]
+        require(len(accepted) == count - 1 and sum(state == "quota-refused" for state, _ in results) == 1,
+                "quota-observation")
+        return accepted
 
 
 def worker(role, uid, gid, instance_id, epoch):
     os.setgroups([])
     os.setgid(gid)
     os.setuid(uid)
-    records = []
+    records, errors, quota_records = [], [], []
     with connection() as client:
         welcome = client.Handshake(pb.Hello(major=1, minor=2), metadata=METADATA, timeout=10)
         require(welcome.role == role, "transport-role")
         views = list(samples(client, instance_id, epoch))
-        for view in views:
-            require(view.epoch == epoch, "viewer-epoch")
+        for view, branch in zip(views, ("nodes", "routes", "traffic"), strict=True):
+            require(view.epoch == epoch and view.WhichOneof("result") == branch, "viewer-epoch")
             records.append(view.SerializeToString())
         require(any(node.ipv4_cidr.startswith("192.0.2.") for node in views[0].nodes.nodes), "virtual-address")
         peer_id = next(node.peer_id for node in views[0].nodes.nodes if not node.is_self)
-        for kind in (pb.ENDPOINT_QUERY_KIND_LOCAL_NODE, pb.ENDPOINT_QUERY_KIND_CONNECTIONS):
+        for kind in (pb.ENDPOINT_QUERY_KIND_LOCAL_NODE, pb.ENDPOINT_QUERY_KIND_CONNECTIONS,
+                     pb.ENDPOINT_QUERY_KIND_PROXY_SESSIONS):
             req = pb.EndpointQueryRequest(instance_id=instance_id, expected_epoch=epoch, kind=kind)
             if kind == pb.ENDPOINT_QUERY_KIND_CONNECTIONS:
                 req.peer_id = peer_id
             try:
                 reply = client.QueryEndpoints(req, metadata=METADATA, timeout=12)
             except grpc.RpcError as err:
+                errors.extend(error_bytes(err))
                 require(role == 1 and err.code() == grpc.StatusCode.PERMISSION_DENIED, "viewer-denied")
             else:
-                require(role == 2 and reply.epoch == epoch, "control-endpoints")
+                branch = {pb.ENDPOINT_QUERY_KIND_LOCAL_NODE: "local_node", pb.ENDPOINT_QUERY_KIND_CONNECTIONS: "connections",
+                          pb.ENDPOINT_QUERY_KIND_PROXY_SESSIONS: "proxy_sessions"}[kind]
+                require(role == 2 and reply.epoch == epoch and reply.WhichOneof("result") == branch, "control-endpoints")
                 if kind == pb.ENDPOINT_QUERY_KIND_CONNECTIONS:
-                    require(any(x.HasField("remote") for x in reply.connections.items), "control-remote")
+                    require(any(x.HasField("remote") and x.remote.ip == "198.51.100.2" and x.remote.port
+                                for x in reply.connections.items), "control-remote")
                 records.append(reply.SerializeToString())
         if role == 1:
-            require(all(b"198.51.100." not in row and b"tcp://" not in row for row in records), "viewer-endpoint-projection")
+            for view in views:
+                clean = pb.QueryResponse()
+                clean.CopyFrom(view)
+                clean.DiscardUnknownFields()
+                require(view.SerializeToString(deterministic=True) == clean.SerializeToString(deterministic=True),
+                        "viewer-known-projection")
+            for node in views[0].nodes.nodes:
+                if node.ipv4_cidr:
+                    require(ipaddress.ip_interface(node.ipv4_cidr).ip in ipaddress.ip_network("192.0.2.32/28"),
+                            "viewer-overlay-only")
+                require(all(tunnel.lower() == "tcp" for tunnel in node.tunnels), "viewer-transport-only")
+            require(all(b"198.51.100." not in row and b"://" not in row for row in records), "viewer-endpoint-projection")
         else:
-            quota(instance_id, epoch, 1)
-            quota(instance_id, epoch, 5)
+            quota_records.extend(quota(instance_id, epoch, 1, errors))
+            quota_records.extend(quota(instance_id, epoch, 5, errors))
     # Only the parent reads this pipe; it scans and discards the response bytes.
-    print(json.dumps([base64.b64encode(rec).decode("ascii") for rec in records]))
+    print(json.dumps([[base64.b64encode(rec).decode("ascii") for rec in group]
+                      for group in (records, errors, quota_records)]))
 
 
 def diagnostics(instance, spec, status, service, scan):
@@ -86,14 +117,25 @@ def diagnostics(instance, spec, status, service, scan):
     grants = [pb.AllowEntry(principal=pb.OsPrincipal(unix_uid=user.pw_uid), role=role,
                             display_name="CI role") for user, role in subjects]
     instance.call("SetAllowList", pb.SetAllowListRequest(header=instance.header(), entries=[*original, *grants]))
+    by_role = {}
     try:
         for user, role in subjects:
             proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(role), str(user.pw_uid),
                     str(user.pw_gid), instance.id, str(status.epoch)], capture_output=True, timeout=65)
             instance.scan("diagnostic-worker-stderr", proc.stderr)
             require(proc.returncode == 0, "viewer-role-probe" if role == 1 else "control-quota-probe")
-            for encoded in json.loads(proc.stdout):
-                instance.scan("diagnostic-role-rpc", base64.b64decode(encoded, validate=True))
+            groups = [[base64.b64decode(encoded, validate=True) for encoded in group] for group in json.loads(proc.stdout)]
+            by_role[role] = groups[0]
+            for group, source in zip(groups, ("diagnostic-role-rpc", "rpc-errors", "quota-rpc"), strict=True):
+                for data in group:
+                    instance.scan(source, data)
+        control = next(pb.QueryResponse.FromString(row) for row in by_role[2]
+                       if pb.QueryResponse.FromString(row).WhichOneof("result") == "connections")
+        endpoint = next(c.remote for c in control.connections.items if c.remote.ip == "198.51.100.2" and c.remote.port)
+        wire = endpoint.SerializeToString()
+        require(wire in control.SerializeToString(), "control-endpoint-sentinel")
+        markers = (wire, endpoint.ip.encode(), str(endpoint.port).encode(), b"://")
+        require(all(marker not in row for row in by_role[1] for marker in markers), "viewer-compared-to-control")
     finally:
         instance.call("SetAllowList", pb.SetAllowListRequest(header=instance.header(), entries=original))
     scan()

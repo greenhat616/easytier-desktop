@@ -90,6 +90,8 @@ def portable(instance, spec, status, service, scan):
     instance.set_desired(pb.DESIRED_RUNNING)
     epoch = instance.ready(after=status.epoch).epoch
     wait("import-kernel-readback", lambda: hostname(instance, epoch) == "cde-imported")
+    wait("import-authenticated-peer", lambda: any(not n.is_self and n.ipv4_cidr.split("/")[0] == "192.0.2.42"
+                                                 for n in nodes(instance, epoch)))
     scan()
 
 
@@ -100,13 +102,13 @@ def timeline(instance, spec, status, service, scan):
     instance.stop()
     instance.set_desired(pb.DESIRED_RUNNING)
     epoch = instance.ready(after=status.epoch).epoch
-    changed = instance.timeline(epoch, prior.cursor)
-    require(changed.gap.reason == pb.GAP_REASON_NEW_EPOCH, "new-epoch-gap")
+    changed = instance.timeline(epoch, prior.cursor, pb.GAP_REASON_NEW_EPOCH)
+    require(changed.cursor.stream_id == prior.cursor.stream_id, "new-epoch-stream")
     scan()
     service.stop()
     service.start()
     new = instance.ready(after=epoch)
-    restarted = instance.timeline(new.epoch, changed.cursor)
-    require(restarted.gap.reason == pb.GAP_REASON_HOST_RESTART and restarted.cursor.stream_id != changed.cursor.stream_id,
+    restarted = instance.timeline(new.epoch, changed.cursor, pb.GAP_REASON_HOST_RESTART)
+    require(restarted.cursor.stream_id != changed.cursor.stream_id,
             "host-restart-gap")
     scan()

@@ -765,6 +765,8 @@ impl NetworkEditorState {
                         return false;
                     };
                     !available_caps.contains(&cap)
+                        && !(cap == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL
+                            && self.log_level == Some(None))
                         && !(cap == etd_contract::capability::CONFIG_ACL && self.acl.cleared)
                         && !(cap == etd_contract::capability::CONFIG_DNS && self.dns.cleared)
                         && !(cap == etd_contract::capability::CONFIG_VPN_PORTAL
@@ -786,7 +788,15 @@ impl NetworkEditorState {
             .unwrap_or_else(|| self.new_draft_id.clone());
         let mut clean = self.collect_spec(host_spec, cx)?;
         if let Some(level) = self.log_level {
-            if !available_caps.contains(&etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL) {
+            if self.host_backed
+                && self.original.console_log_level
+                    != host_spec.and_then(|spec| spec.console_log_level)
+            {
+                return Err(t!("error.revision_conflict").into());
+            }
+            if level.is_some()
+                && !available_caps.contains(&etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
                 return Err(t!("CA-ui.awaiting_verification").into());
             }
             clean.console_log_level = level;
@@ -910,6 +920,18 @@ pub(super) fn can_edit(view: &MainView, cx: &App) -> bool {
     let model = view.controller.model.read(cx);
     model.can_save_local_profile(view.editor.editing_instance.as_ref())
         || model.can_apply_editor(view.editor.editing_instance.as_ref())
+}
+
+fn can_clear(v: &MainView, cx: &App) -> bool {
+    let model = v.controller.model.read(cx);
+    let id = v.editor.editing_instance.as_ref();
+    model.can_save_local_profile(id)
+        || (model.can_apply_editor(id)
+            && model
+                .store
+                .negotiated
+                .as_ref()
+                .is_some_and(|welcome| welcome.minor >= 2))
 }
 
 pub(super) fn field_label(row: &FieldRow) -> &'static str {
@@ -1366,20 +1388,6 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
         && let Some(element) = extended::ExtendedEditor::render(row, view, cx)
     {
         return element;
-    }
-    if row.id == "console_log_level" && locked.is_none() {
-        let value = view
-            .editor
-            .log_level
-            .unwrap_or(view.editor.original.console_log_level);
-        return select_choice(
-            view,
-            ChoiceTarget::ConsoleLogLevel,
-            label,
-            usize::try_from(value.unwrap_or(0)).ok(),
-            writable,
-            cx,
-        );
     }
     if row.id == "compression" {
         return select_choice(

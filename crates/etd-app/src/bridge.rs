@@ -221,20 +221,14 @@ fn config_rejection(
     only_batch_b: bool,
 ) -> Option<ConfigRejection> {
     use crate::pro::fields::{
-        BATCH_B_CONFIG_CAPABILITIES, available_config_capabilities, understands_config_capability,
+        BATCH_B_CONFIG_CAPABILITIES, available_config_capabilities, supports_config_version,
+        understands_config_capability,
     };
     let applies = |cap: &str| !only_batch_b || BATCH_B_CONFIG_CAPABILITIES.contains(&cap);
-    let supported_version = |cap: &str| {
-        !BATCH_B_CONFIG_CAPABILITIES.contains(&cap)
-            || store
-                .negotiated
-                .as_ref()
-                .is_some_and(|welcome| welcome.minor >= 2)
-    };
     let understood = |cap: &str| {
         understands_config_capability(cap)
             && draft.spec.1.iter().any(|name| name == cap)
-            && supported_version(cap)
+            && supports_config_version(store, cap)
     };
     let active = etd_contract::configured_capabilities(draft.spec.get());
     for cap in current

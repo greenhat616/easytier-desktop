@@ -223,6 +223,59 @@ fn losing_live_capability_removes_confirm(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn unproved_saved_console_level_can_only_be_cleared_explicitly(cx: &mut TestAppContext) {
+    let mut s = store();
+    let negotiated = s.negotiated.as_mut().unwrap();
+    negotiated
+        .capabilities
+        .retain(|cap| cap != capability::CONFIG_CONSOLE_LOG_LEVEL);
+    negotiated.minor = 1;
+    let h = harness(cx, s.clone());
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("editor-console-log-level-clear").is_none());
+    })
+    .unwrap();
+    s.negotiated.as_mut().unwrap().minor = 2;
+    h.push_store(s, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("editor-console-log-level").is_none());
+        assert!(
+            w.find("editor-current-console_log_level")
+                .label()
+                .unwrap()
+                .contains("Debug")
+        );
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, SCROLL, "editor-console-log-level-clear", cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("explicit clear from the editor");
+    let spec = draft.spec.get();
+    assert_eq!(spec.console_log_level, None);
+    assert_eq!(spec.hostname, "design-laptop");
+    let mut expected = etd_app::SecretFreeSpec::new(spec.clone());
+    assert!(expected.declare_understood_capabilities(&[capability::CONFIG_CONSOLE_LOG_LEVEL]));
+    assert_eq!(draft.spec, expected);
+}
+
+#[gpui_kit::test]
 fn local_log_level_change_keeps_ordinary_save(cx: &mut TestAppContext) {
     let mut s = store();
     let h = harness(cx, s.clone());

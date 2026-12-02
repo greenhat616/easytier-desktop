@@ -4,7 +4,7 @@ use etd_app::{
     ConfigRejection, Failure, LaunchFailure, LaunchFailureKind, LocalFailure, OperationKind,
 };
 use etd_client::CallError;
-use etd_contract::{ErrorCode, HostMode, v1::Notice};
+use etd_contract::{ErrorCode, HostMode, capability::CONFIG_CONSOLE_LOG_LEVEL, v1::Notice};
 
 pub(crate) fn error_summary(code: ErrorCode) -> &'static str {
     match code {
@@ -132,11 +132,30 @@ pub(crate) fn start_wait(message: &str, store: &etd_app::StateStore) -> Option<S
     held(resource, holder, store)
 }
 
+fn console_level_rejected(detail: &etd_contract::ErrorDetail) -> bool {
+    detail.code() == ErrorCode::FeatureRejected
+        && matches!(detail.features.as_slice(), [row] if row == CONFIG_CONSOLE_LOG_LEVEL)
+}
+
+// PlanFailure::Prerequisite carries the feature separately in RPC rejections.
+// The supervisor's start.refused notice carries only its "feature: reason" message.
+fn console_level_prerequisite(message: &str) -> bool {
+    message
+        .split_once(": ")
+        .is_some_and(|(row, _)| row == CONFIG_CONSOLE_LOG_LEVEL)
+}
+
 pub(crate) fn operation_failure(
     kind: OperationKind,
     cause: &Failure,
     store: &etd_app::StateStore,
 ) -> Diagnostic {
+    if matches!(kind, OperationKind::Start | OperationKind::RetryStart)
+        && let Failure::Call(CallError::Rejected(detail)) = cause
+        && console_level_rejected(detail)
+    {
+        return Diagnostic::new(t!("error.console_log_level"), "");
+    }
     if kind == OperationKind::ClaimPortalClient
         && let Failure::Call(error) = cause
     {
@@ -223,6 +242,9 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let summary = match error {
         error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
+            if console_level_rejected(detail) && console_level_prerequisite(&detail.message) {
+                return Diagnostic::new(t!("error.console_log_level"), "");
+            }
             if let Some(issue) = super::acl::Issue::parse(detail) {
                 return Diagnostic::new(issue.message(), "");
             }
@@ -280,6 +302,9 @@ pub(crate) fn failed_sweep(notice: &Notice) -> Option<&str> {
 }
 
 pub(crate) fn notice(notice: &Notice) -> Diagnostic {
+    if notice.code == "start.refused" && console_level_prerequisite(&notice.message) {
+        return Diagnostic::new(t!("error.console_log_level"), "");
+    }
     if let Some(note) = failed_sweep(notice) {
         return super::cleanup::sweep_note(note, &notice.message);
     }

@@ -3,7 +3,7 @@ mod actions;
 mod draft;
 pub(super) use self::draft::AclEditor;
 use self::draft::{Chain, Group, Rule, Text, value};
-use super::{SecretMode, can_edit, locked_reason, locked_row, rows};
+use super::{SecretMode, can_clear, can_edit, locked_reason, locked_row, rows};
 use crate::{
     i18n::t,
     kit::{
@@ -128,17 +128,6 @@ fn authorized(action: Action, view: &MainView, writable: bool, cx: &App) -> bool
     }
 }
 
-fn can_clear(v: &MainView, cx: &App) -> bool {
-    let model = v.controller.model.read(cx);
-    let id = v.editor.editing_instance.as_ref();
-    model.can_save_local_profile(id)
-        || (model.can_apply_editor(id)
-            && model
-                .store
-                .negotiated
-                .as_ref()
-                .is_some_and(|welcome| welcome.minor >= 2))
-}
 fn can_keep(v: &MainView, g: &Group, cx: &App) -> bool {
     let current = v
         .editor

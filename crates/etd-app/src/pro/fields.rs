@@ -65,15 +65,18 @@ pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
     available
 }
 
+pub(crate) fn supports_config_version(store: &StateStore, name: &str) -> bool {
+    !(BATCH_B_CONFIG_CAPABILITIES.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+        || store
+            .negotiated
+            .as_ref()
+            .is_some_and(|welcome| welcome.minor >= 2)
+}
+
 fn supports_config_capability(store: &StateStore, core: Option<&CoreEntry>, name: &str) -> bool {
     store.has_capability(capability::INSTANCES)
         && store.has_capability(name)
-        && (!(BATCH_B_CONFIG_CAPABILITIES.contains(&name)
-            || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
-            || store
-                .negotiated
-                .as_ref()
-                .is_some_and(|welcome| welcome.minor >= 2))
+        && supports_config_version(store, name)
         && (name != capability::CONFIG_VPN_PORTAL
             || store.negotiated.as_ref().is_some_and(|welcome| {
                 matches!(

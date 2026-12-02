@@ -85,31 +85,43 @@ async fn confirmed_exit_removes_config_before_a_failed_lower_rank() {
 }
 
 #[tokio::test]
-async fn failed_config_unlink_keeps_the_directory_open_for_the_next_pass() {
+async fn standalone_unlink_failure_still_runs_normal_directory_reclaim() {
     let w = World::new();
     w.running("a").await;
-    let a = InstanceId::from("a");
-    let scratch = tempfile::tempdir().unwrap();
-    let busy = scratch.path().join("busy");
-    std::fs::write(&busy, b"fixture").unwrap();
-    let lock = busy.clone();
-    let engine = w.engine().with_epoch_config_cleanup(move |_| {
-        if lock.exists() {
-            return Err(std::io::Error::other("file busy"));
-        }
-        Ok(())
-    });
-    let first = engine.reclaim_generation(&a, Epoch(1)).await.unwrap();
-    assert!(first.residues.iter().any(|r| r.kind == EffectKind::RuntimeDir &&
-        matches!(&r.reason, ResidueReason::Indeterminate(why) if why.contains("file busy"))));
-    assert!(!w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
-    std::fs::remove_file(busy).unwrap();
-    assert_eq!(
-        engine
-            .reclaim_generation(&a, Epoch(1))
-            .await
-            .unwrap()
-            .outcome,
-        GenerationOutcome::Closed
+    let engine = w
+        .engine()
+        .with_epoch_config_cleanup(|_| Err(std::io::Error::other("file busy")));
+    let report = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
+    assert!(report.notes.iter().any(|note| note.contains("file busy")));
+    assert_eq!(report.generations[0].outcome, GenerationOutcome::Closed);
+    assert!(w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
+    w.assert_clean();
+}
+
+#[tokio::test]
+async fn a_released_process_record_still_requires_verified_exit() {
+    let w = World::new();
+    let records = w.running("a").await;
+    let process = records
+        .iter()
+        .find(|e| e.kind == EffectKind::Process)
+        .unwrap();
+    // An administrator can release a conflicting record while its identity
+    // is still live. A closed row by itself cannot authorize either removal.
+    use etd_sysfx::{EffectState, Ledger};
+    w.memory
+        .transition(&process.id, EffectState::Reclaimed, None)
+        .await
+        .unwrap();
+    let engine = w
+        .engine()
+        .with_epoch_config_cleanup(|_| panic!("live epoch"));
+    let first = engine.reclaim_all(ReclaimScope::Instances).await.unwrap();
+    assert!(
+        first
+            .notes
+            .iter()
+            .any(|note| note.contains("kernel process still present"))
     );
+    assert!(!w.sys.reclaim_order().contains(&EffectKind::RuntimeDir));
 }

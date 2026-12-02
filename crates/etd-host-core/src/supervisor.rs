@@ -1238,8 +1238,8 @@ impl Supervisor {
                 "planned files escape the runtime directory".into(),
             ));
         }
-        // Create this epoch exclusively and record its ownership before a
-        // partial write or crash can leave a generated secret on disk.
+        // Each launch creates its epoch once. A restart reserves a new epoch.
+        // Record exclusive creation before any write can leave a secret.
         let create_dir = dir.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             if let Some(parent) = create_dir.parent() {

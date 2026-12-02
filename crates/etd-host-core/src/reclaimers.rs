@@ -298,6 +298,16 @@ impl RuntimeDirReclaimer {
                 path.display()
             )));
         }
+        if let Some((instance, epoch)) = e.scope.generation() {
+            let id = Path::new(instance.as_str());
+            if id.file_name() != Some(id.as_os_str())
+                || *path != self.run_dir.join(id).join(epoch.0.to_string())
+            {
+                return Err(ReclaimError::PermissionDenied(
+                    "runtime directory differs from its epoch".into(),
+                ));
+            }
+        }
         Ok(path)
     }
 }
@@ -389,6 +399,32 @@ impl Reclaimer for RuntimeDirReclaimer {
         let path = self.target(e)?.to_path_buf();
         let root = self.run_dir.clone();
         blocking(move || {
+            // A lexical key beneath run/ can still traverse a redirected
+            // instance directory. Only the final component may itself be a link.
+            for parent in path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| p.starts_with(&root))
+            {
+                let meta = match std::fs::symlink_metadata(parent) {
+                    Ok(meta) => meta,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Reclaimed::AlreadyAbsent);
+                    }
+                    Err(e) => return Err(e),
+                };
+                #[cfg(windows)]
+                let redirected =
+                    std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
+                #[cfg(not(windows))]
+                let redirected = meta.file_type().is_symlink();
+                if redirected || !meta.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "runtime directory parent is not an ordinary directory",
+                    ));
+                }
+            }
             let meta = match std::fs::symlink_metadata(&path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

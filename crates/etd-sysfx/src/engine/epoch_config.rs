@@ -13,6 +13,7 @@ impl ReclaimEngineImpl {
         &self,
         ctx: &mut Ctx<'_>,
         records: &[Effect],
+        held: &mut Option<String>,
     ) -> Result<BTreeMap<EffectId, String>, LedgerError> {
         let mut holds = BTreeMap::new();
         let Some(cleanup) = &self.epoch_config_cleanup else {
@@ -28,11 +29,31 @@ impl ReclaimEngineImpl {
                 continue;
             }
             let generation = ctx.ledger.generation(instance, epoch).await?;
-            let result = self
-                .clean_epoch_config(ctx, dir, generation, Arc::clone(cleanup))
-                .await;
-            if let Err(why) = result {
+            if let Err(why) = self.config_exit_check(ctx, dir, generation.as_ref()).await {
+                held.get_or_insert_with(|| why.clone());
                 let note = format!("config.toml retained ({why}). Cleanup will retry.");
+                ctx.notes
+                    .push(format!("{} epoch {}: {note}", instance, epoch.0));
+                holds.insert(dir.id.clone(), note);
+                continue;
+            }
+
+            if !matches!((&dir.key, &generation), (ObjectKey::Path { path }, Some(g)) if path == &g.inputs.runtime_dir)
+            {
+                let note = "config.toml cleanup refused because the directory differs from the generation plan";
+                ctx.notes
+                    .push(format!("{} epoch {}: {note}", instance, epoch.0));
+                holds.insert(dir.id.clone(), note.into());
+                continue;
+            }
+            let cleanup = Arc::clone(cleanup);
+            let record = dir.clone();
+            let result = tokio::task::spawn_blocking(move || cleanup(&record))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|result| result);
+            if let Err(why) = result {
+                let note = format!("standalone config.toml cleanup failed ({why})");
                 ctx.notes
                     .push(format!("{} epoch {}: {note}", instance, epoch.0));
                 holds.insert(dir.id.clone(), note);
@@ -44,20 +65,16 @@ impl ReclaimEngineImpl {
     // A closed process record can also mean an administrator released a
     // conflict. A quarantined one may now be gone. Read both without changing
     // their state and accept only a verified absence (or a different boot).
-    async fn clean_epoch_config(
+    async fn config_exit_check(
         &self,
         ctx: &Ctx<'_>,
         dir: &Effect,
-        generation: Option<StoredGeneration>,
-        cleanup: Arc<EpochConfigCleanup>,
+        generation: Option<&StoredGeneration>,
     ) -> Result<(), String> {
         let generation = generation.ok_or("missing generation plan")?;
-        if !matches!(&dir.key, ObjectKey::Path { path } if *path == generation.inputs.runtime_dir) {
-            return Err("directory differs from generation plan".into());
-        }
         let processes: Vec<_> = generation
             .effects
-            .into_iter()
+            .iter()
             .filter(|e| e.scope == dir.scope && e.kind == EffectKind::Process)
             .collect();
         if processes.is_empty() {
@@ -76,16 +93,12 @@ impl ReclaimEngineImpl {
                 .reclaimers
                 .get(&EffectKind::Process)
                 .ok_or("missing process reclaimer")?;
-            match reclaimer.probe(&process).await {
+            match reclaimer.probe(process).await {
                 Probe::Absent => {}
                 Probe::Present(_) => return Err("kernel process still present".into()),
                 Probe::Indeterminate(why) => return Err(why),
             }
         }
-        let dir = dir.clone();
-        tokio::task::spawn_blocking(move || cleanup(&dir))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())
+        Ok(())
     }
 }

@@ -243,7 +243,7 @@ impl ReclaimEngineImpl {
                 }
             }
         }
-        let config_holds = self.clean_epoch_configs(ctx, &records).await?;
+        let config_holds = self.clean_epoch_configs(ctx, &records, &mut held).await?;
         if let Some(why) = held {
             for e in &records {
                 ctx.notes.push(format!(
@@ -267,7 +267,7 @@ impl ReclaimEngineImpl {
             // Higher ranks wait; their records stay open and show up as
             // residues. (Fences need the process records closed, which the
             // process-first pass above already guarantees.)
-            if blocked || (!config_holds.is_empty() && rank >= ctx.rank(EffectKind::RuntimeDir)) {
+            if blocked {
                 break;
             }
             for outcome in step_rank(ctx, &records[i..end]).await? {
@@ -280,7 +280,7 @@ impl ReclaimEngineImpl {
         for e in &record_only {
             ctx.step(e).await?;
         }
-        Ok(config_holds)
+        Ok(BTreeMap::new())
     }
 
     /// Reclaim one generation and report on it.

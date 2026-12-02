@@ -240,6 +240,14 @@ async fn runtime_dir_is_removed_only_inside_the_run_directory() {
     assert!(run.exists());
     assert_eq!(r.reclaim(&e).await.unwrap(), Reclaimed::AlreadyAbsent);
 
+    let other_epoch = run.join("a").join("2");
+    std::fs::create_dir_all(&other_epoch).unwrap();
+    e.key = ObjectKey::Path {
+        path: other_epoch.clone(),
+    };
+    assert!(r.reclaim(&e).await.is_err());
+    assert!(other_epoch.is_dir());
+
     let outside = scratch.0.join("state");
     std::fs::create_dir_all(&outside).unwrap();
     e.key = ObjectKey::Path {

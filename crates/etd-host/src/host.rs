@@ -2671,6 +2671,82 @@ mod reclaim_outcome_tests {
 /// are left in place, their records closed, and a repeated purge or an
 /// uninstall after a purge succeeds too.
 #[cfg(test)]
+mod epoch_config_tests {
+    use super::*;
+    use etd_contract::Desired;
+    use etd_host_core::reclaimers::RuntimeDirReclaimer;
+    use etd_sysfx::{EffectIntent, Epoch, Persistence, Undo};
+    use etd_testkit::{
+        conformance::ledger::{changes, plan, put},
+        fakes::{clock::FakeClock, ledger::MemoryLedger, system::FakeSystem},
+    };
+
+    #[tokio::test]
+    async fn legacy_nonempty_directory_closes_after_standalone_removal_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("run");
+        let dir = root.join("a").join("1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), b"fixture").unwrap();
+        let sys = FakeSystem::new();
+        let ledger = Arc::new(MemoryLedger::new(sys.boot()));
+        let mut generation = plan("a", 1, &[]);
+        generation.inputs.runtime_dir = dir.clone();
+        let process = &mut generation.effects[0];
+        process.key = ObjectKey::Process {
+            exe: generation.inputs.core.binary.clone(),
+            cmdline_marker: dir.clone(),
+        };
+        let scope = process.scope.clone();
+        generation.effects.push(EffectIntent {
+            scope,
+            kind: EffectKind::RuntimeDir,
+            key: ObjectKey::Path { path: dir.clone() },
+            persistence: Persistence::Persistent,
+            undo: Undo::EnsureAbsent,
+        });
+        let change = changes(
+            "create",
+            1,
+            vec![put("a", Desired::Running, &[])],
+            vec![generation],
+        );
+        ledger.commit(0, change).await.unwrap();
+        let engine = ReclaimEngineImpl::new(ReclaimDeps {
+            ledger,
+            reclaimers: vec![
+                sys.reclaimer(EffectKind::Process),
+                Arc::new(RuntimeDirReclaimer::new(
+                    root.clone(),
+                    Arc::new(FakeClock::default()),
+                )),
+            ],
+            sweeper: sys.sweeper(),
+            boot_id: sys.boot_id_source(),
+            repair_index: Arc::new(FileIndex::new(temp.path())),
+        })
+        .with_epoch_config_cleanup(move |record| {
+            etd_sysfx_os::service::remove_epoch_config(&root, record)
+        });
+        let report = engine
+            .reclaim_generation(&"a".into(), Epoch(1))
+            .await
+            .unwrap();
+        assert_eq!(report.outcome, GenerationOutcome::Closed);
+        assert!(
+            engine
+                .report()
+                .await
+                .unwrap()
+                .notes
+                .iter()
+                .any(|note| note.contains("exclusive-container observation"))
+        );
+        assert!(!dir.exists());
+    }
+}
+
+#[cfg(test)]
 mod purge_flow_tests {
     use super::*;
     use etd_contract::InstanceId;

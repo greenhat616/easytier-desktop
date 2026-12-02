@@ -138,8 +138,9 @@ generation, or the ready product / core-binary records):
    `config.toml`. Once the process identity confirms exit (or a reboot proves exit),
    the host attempts to zero the file and unlinks it from the recorded exclusive epoch
    directory. This also runs when quarantine or an earlier rank holds the directory and
-   its diagnostic logs open. An uncertain exit, missing ownership proof, or failed unlink
-   leaves a reason in the reclaim report for the next pass.
+   its diagnostic logs open. Uncertain exit keeps the config and records the reason for
+   the next pass. If standalone removal fails, the report records the failure. After
+   verified exit, ordinary directory reclamation still proceeds when its rank is reached.
 4. **Rank by rank,** lowest first, ties by record id:
 
    | Rank | Kinds |

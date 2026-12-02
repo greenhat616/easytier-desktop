@@ -65,6 +65,28 @@ struct State<D: TunnelDialer> {
 }
 
 impl<D: TunnelDialer> Session<D> {
+    async fn poll(
+        &self,
+        since: Option<CoreEventCursor>,
+        window: Option<&mut Vec<[u8; 32]>>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        timeout(RPC_TIMEOUT, async {
+            let mut state = self.state.lock().await;
+            let snapshot = state.snapshot(self.instance).await?;
+            if !snapshot.running || snapshot.my_node_info.is_none() {
+                return Err(CoreError::Rpc("kernel is not fully ready".into()));
+            }
+            match window {
+                Some(window) => state.events.poll_epoch(snapshot.events, since, window),
+                None => {
+                    state.events.ingest(snapshot.events);
+                    state.events.after(since)
+                }
+            }
+        })
+        .await
+        .map_err(|_| CoreError::Timeout)?
+    }
     async fn connect(dialer: D) -> Result<Self, CoreError> {
         let mut client = StandAloneClient::new(dialer);
         let instance = timeout(RPC_TIMEOUT, async {
@@ -246,16 +268,13 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
         &self,
         since: Option<CoreEventCursor>,
     ) -> Result<Vec<CoreEvent>, CoreError> {
-        timeout(RPC_TIMEOUT, async {
-            let mut state = self.state.lock().await;
-            let snapshot = state.snapshot(self.instance).await?;
-            if !snapshot.running || snapshot.my_node_info.is_none() {
-                return Err(CoreError::Rpc("kernel is not fully ready".into()));
-            }
-            state.events.ingest(snapshot.events);
-            state.events.after(since)
-        })
-        .await
-        .map_err(|_| CoreError::Timeout)?
+        self.poll(since, None).await
+    }
+    async fn poll_epoch_events(
+        &self,
+        since: Option<CoreEventCursor>,
+        window: &mut Vec<[u8; 32]>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        self.poll(since, Some(window)).await
     }
 }

@@ -258,7 +258,7 @@ pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<Str
 }
 
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
-fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
+pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
     // Manual-route and key-row evidence applies only to Service. Enforce this
     // for both fresh planning and replay, including a present-empty list.
@@ -382,7 +382,7 @@ async fn generation_with_core(
 /// Derive the profile from the original launch, without consulting or executing
 /// a binary in the current store. A profile registered under a different id
 /// cannot stand in for the one authenticated at launch.
-pub(super) async fn running_runtime_profile(
+pub(crate) async fn running_runtime_profile(
     ctx: &Ctx,
     id: &InstanceId,
     epoch: Epoch,

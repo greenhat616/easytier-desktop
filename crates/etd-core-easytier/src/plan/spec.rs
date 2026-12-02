@@ -58,7 +58,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    fn parse(field: &str, uri: &str, listener: bool) -> Result<Self, CoreError> {
+    pub(super) fn parse(field: &str, uri: &str, listener: bool) -> Result<Self, CoreError> {
         let invalid =
             |why: &str| CoreError::InvalidSpec(format!("{field}: {:?} {why}", redact_uri(uri)));
         let (scheme, rest) = uri
@@ -118,26 +118,42 @@ impl std::fmt::Display for Ipv4Net {
     }
 }
 
-fn parse_ipv4_inet(field: &str, text: &str) -> Result<(Ipv4Addr, u8), CoreError> {
-    let invalid = || CoreError::InvalidSpec(format!("{field}: {text:?} is not a.b.c.d/len"));
-    let (addr, len) = text.split_once('/').ok_or_else(invalid)?;
-    let addr: Ipv4Addr = addr.parse().map_err(|_| invalid())?;
-    let len: u8 = len.parse().map_err(|_| invalid())?;
+#[derive(Clone, Copy)]
+pub(super) enum Ipv4NetError {
+    Syntax,
+    HostBits,
+}
+impl Ipv4NetError {
+    fn detail(self, field: &str, text: &str) -> CoreError {
+        let reason = match self {
+            Self::Syntax => "is not a.b.c.d/len",
+            Self::HostBits => "has host bits set",
+        };
+        CoreError::InvalidSpec(format!("{field}: {text:?} {reason}"))
+    }
+}
+fn ipv4_inet(text: &str) -> Result<(Ipv4Addr, u8), Ipv4NetError> {
+    let (addr, len) = text.split_once('/').ok_or(Ipv4NetError::Syntax)?;
+    let addr = addr.parse().map_err(|_| Ipv4NetError::Syntax)?;
+    let len: u8 = len.parse().map_err(|_| Ipv4NetError::Syntax)?;
     if len > 32 {
-        return Err(invalid());
+        return Err(Ipv4NetError::Syntax);
     }
     Ok((addr, len))
 }
-
-fn parse_ipv4_net(field: &str, text: &str) -> Result<Ipv4Net, CoreError> {
-    let (addr, len) = parse_ipv4_inet(field, text)?;
+fn parse_ipv4_inet(field: &str, text: &str) -> Result<(Ipv4Addr, u8), CoreError> {
+    ipv4_inet(text).map_err(|e| e.detail(field, text))
+}
+pub(super) fn ipv4_net(text: &str) -> Result<Ipv4Net, Ipv4NetError> {
+    let (addr, len) = ipv4_inet(text)?;
     let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
     if u32::from(addr) & !mask != 0 {
-        return Err(CoreError::InvalidSpec(format!(
-            "{field}: {text:?} has host bits set"
-        )));
+        return Err(Ipv4NetError::HostBits);
     }
     Ok(Ipv4Net { addr, len })
+}
+fn parse_ipv4_net(field: &str, text: &str) -> Result<Ipv4Net, CoreError> {
+    ipv4_net(text).map_err(|e| e.detail(field, text))
 }
 
 /// How the virtual IPv4 address is obtained.

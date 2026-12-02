@@ -144,4 +144,45 @@ pub trait CoreSession: Send + Sync {
         &self,
         since: Option<CoreEventCursor>,
     ) -> Result<Vec<CoreEvent>, CoreError>;
+
+    /// Reconcile a rolling upstream journal with the last successfully delivered
+    /// window of this epoch. Hosts keep the ordered digests across attaches.
+    /// Adapters without rolling windows retain their original polling behavior.
+    async fn poll_epoch_events(
+        &self,
+        since: Option<CoreEventCursor>,
+        _window: &mut Vec<[u8; 32]>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        self.poll_events(since).await
+    }
+}
+
+/// Coordinates are drawn only from the portable registry. Parser text and
+/// source fragments never cross the adapter boundary.
+#[derive(Clone, Copy, Default)]
+pub struct PortableProblem {
+    pub field: Option<&'static str>,
+    pub row: Option<u32>,
+}
+
+/// A composition root may supply a pure portable file adapter. Each operation
+/// defaults to refusal. Export receives only an allowlisted patch.
+pub trait PortableToml: Send + Sync {
+    fn parse(&self, _source: &str) -> Result<etd_contract::v1::TomlPatch, PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn validate(&self, _patch: &etd_contract::v1::TomlPatch) -> Result<(), PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn render(&self, _patch: &etd_contract::v1::TomlPatch) -> Result<String, PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn validate_target(
+        &self,
+        _entry: &etd_contract::v1::CoreEntry,
+        _spec: &etd_contract::NetworkSpec,
+        _mode: etd_contract::HostMode,
+    ) -> Result<(), PortableProblem> {
+        Err(PortableProblem::default())
+    }
 }

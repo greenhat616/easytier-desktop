@@ -37,7 +37,7 @@ impl Secrets {
                 if let Ok(bytes) = engine.decode(key.trim())
                     && let Ok(raw) = <[u8; 32]>::try_from(bytes)
                 {
-                    key_patterns(&mut next, raw);
+                    private_key_patterns(&mut next, raw);
                     // Applying this to a supplied public key as well is conservative:
                     // the private/credential sources are all 32-byte X25519 material.
                     key_patterns(
@@ -70,6 +70,58 @@ impl Secrets {
         }
     }
 
+    pub(crate) fn include_portal_key(&mut self, key: &[u8; 32]) {
+        private_key_patterns(&mut self.current, *key);
+        key_patterns(
+            &mut self.current,
+            PublicKey::from(&StaticSecret::from(*key)).to_bytes(),
+        );
+    }
+    // Portable rows can contain plain URI paths and DNS labels. Cover text
+    // credentials hidden in either, including common alternate encodings.
+    pub(crate) fn include_portable_encodings(&mut self) {
+        // Userinfo read from a saved URI may itself be percent-encoded.
+        // Its decoded username or password can appear as ordinary text elsewhere.
+        let decoded: Vec<_> = self
+            .current
+            .iter()
+            .filter_map(|value| decode_percent(value))
+            .flat_map(|value| {
+                value
+                    .split(|b| *b == b':')
+                    .filter(|part| !part.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .chain(std::iter::once(value.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        self.current.extend(decoded);
+        self.current.sort_unstable();
+        self.current.dedup();
+        let mut extra = Vec::new();
+        for value in &self.current {
+            for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+                extra.push(engine.encode(value).into_bytes());
+            }
+            extra.push(
+                value
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+                    .into_bytes(),
+            );
+            extra.push(
+                value
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+                    .into_bytes(),
+            );
+        }
+        self.current.extend(extra);
+        self.current.sort_unstable();
+        self.current.dedup();
+    }
     pub(crate) fn patterns(&self) -> Vec<&[u8]> {
         let mut all: Vec<_> = self
             .current
@@ -168,6 +220,31 @@ impl Secrets {
     }
 }
 
+fn decode_percent(value: &[u8]) -> Option<Vec<u8>> {
+    if !value.contains(&b'%') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(value.len());
+    let mut bytes = value.iter().copied();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            b
+        });
+    }
+    Some(out)
+}
+fn private_key_patterns(patterns: &mut Vec<Vec<u8>>, mut raw: [u8; 32]) {
+    key_patterns(patterns, raw);
+    // X25519 decodes a scalar by clearing three low bits and setting bit 254.
+    raw[0] &= 248;
+    raw[31] &= 127;
+    raw[31] |= 64;
+    key_patterns(patterns, raw);
+}
 fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
     patterns.push(raw.to_vec());
     patterns.push(String::from_utf8_lossy(&raw).into_owned().into_bytes());

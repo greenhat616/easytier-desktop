@@ -221,6 +221,7 @@ pub struct OrchestratorClosed;
 /// H2's side.
 #[derive(Clone)]
 pub struct OrchestratorHandle {
+    pub(crate) timeline: Arc<crate::events::timeline::KernelTimeline>,
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<HostEvent>,
     view: watch::Receiver<Arc<HostView>>,
@@ -247,6 +248,7 @@ impl OrchestratorHandle {
 
 /// H1's side.
 pub struct OrchestratorPort {
+    pub(crate) timeline: Arc<crate::events::timeline::KernelTimeline>,
     pub commands: mpsc::Receiver<Command>,
     pub events: broadcast::Sender<HostEvent>,
     pub view: watch::Sender<Arc<HostView>>,
@@ -258,16 +260,19 @@ pub fn orchestrator_channel(
     capacity: usize,
     initial: HostView,
 ) -> (OrchestratorHandle, OrchestratorPort) {
+    let timeline = Arc::new(crate::events::timeline::KernelTimeline::default());
     let (command_tx, command_rx) = mpsc::channel(capacity);
     let (event_tx, _) = broadcast::channel(capacity);
     let (view_tx, view_rx) = watch::channel(Arc::new(initial));
     (
         OrchestratorHandle {
+            timeline: timeline.clone(),
             commands: command_tx,
             events: event_tx.clone(),
             view: view_rx,
         },
         OrchestratorPort {
+            timeline,
             commands: command_rx,
             events: event_tx,
             view: view_tx,

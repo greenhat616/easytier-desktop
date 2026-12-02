@@ -486,9 +486,30 @@ pub(crate) async fn serve_with_deps_and(
     mode: HostMode,
     guard: LayoutLock,
     deps: Arc<HostDeps>,
+    managed_stop: Option<watch::Receiver<bool>>,
+    start_blocker: Option<String>,
+    on_serving: Option<Box<dyn FnOnce() + Send>>,
+) -> Result<Stopped> {
+    serve_configured(
+        mode,
+        guard,
+        deps,
+        managed_stop,
+        start_blocker,
+        on_serving,
+        std::convert::identity,
+    )
+    .await
+}
+
+pub(crate) async fn serve_configured(
+    mode: HostMode,
+    guard: LayoutLock,
+    deps: Arc<HostDeps>,
     mut managed_stop: Option<watch::Receiver<bool>>,
     start_blocker: Option<String>,
     on_serving: Option<Box<dyn FnOnce() + Send>>,
+    configure: impl FnOnce(ContractService) -> ContractService + Send,
 ) -> Result<Stopped> {
     // Load the exact durable settings before publishing the endpoint; no
     // mutation task exists until the new listener is bound with that policy.
@@ -545,6 +566,7 @@ pub(crate) async fn serve_with_deps_and(
         sink,
     )
     .with_start_blocker(start_blocker);
+    let svc = configure(svc);
     let tracked = TrackedListener::new(listener, svc.clone(), lease);
     let clients = Served {
         service: svc.clone(),

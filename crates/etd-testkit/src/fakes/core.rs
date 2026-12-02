@@ -328,6 +328,7 @@ impl CoreDriver for FakeCoreDriver {
             return Err(e.clone());
         }
         Ok(Box::new(FakeCoreSession {
+            local_cursor: Default::default(),
             driver: self.clone(),
         }))
     }
@@ -335,6 +336,7 @@ impl CoreDriver for FakeCoreDriver {
 
 /// Session handed out by [`FakeCoreDriver::attach`].
 pub struct FakeCoreSession {
+    local_cursor: std::sync::atomic::AtomicU64,
     driver: FakeCoreDriver,
 }
 
@@ -385,6 +387,40 @@ impl CoreSession for FakeCoreSession {
             .unwrap_or_else(|| Ok(QueryResponse::default()))
     }
 
+    async fn poll_epoch_events(
+        &self,
+        _since: Option<CoreEventCursor>,
+        window: &mut Vec<[u8; 32]>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        let events = self.poll_events(None).await?;
+        let retained = &events[events.len().saturating_sub(20)..];
+        // The fake kernel assigns an immutable identity to each queued occurrence.
+        let marks: Vec<_> = retained
+            .iter()
+            .map(|e| {
+                let mut mark = [0; 32];
+                mark[..8].copy_from_slice(&e.cursor.0.to_be_bytes());
+                mark
+            })
+            .collect();
+        let overlap = (0..=window.len().min(marks.len()))
+            .rev()
+            .find(|&n| window[window.len() - n..] == marks[..n])
+            .unwrap_or(0);
+        *window = marks;
+        Ok(retained[overlap..]
+            .iter()
+            .cloned()
+            .map(|mut e| {
+                e.cursor = CoreEventCursor(
+                    self.local_cursor
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        + 1,
+                );
+                e
+            })
+            .collect())
+    }
     async fn poll_events(
         &self,
         since: Option<CoreEventCursor>,

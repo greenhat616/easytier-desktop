@@ -137,6 +137,7 @@ async fn peer() -> anyhow::Result<()> {
         "proof_self_ipv6" => {
             let result = client
                 .query(request(QueryRequest {
+                    expected_epoch: None,
                     instance_id: instance.clone(),
                     kind: QueryKind::Nodes as i32,
                 }))

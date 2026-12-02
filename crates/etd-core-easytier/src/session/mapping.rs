@@ -181,6 +181,8 @@ pub(super) fn query(
         _ => return Err(CoreError::Unsupported("unspecified query kind".into())),
     };
     Ok(QueryResponse {
+        epoch: 0,
+        truncated: false,
         result: Some(result),
         at_unix_ms: jiff::Timestamp::now().as_millisecond(),
     })

@@ -1998,6 +1998,13 @@ impl Actor {
                     }
                     watched.traffic = Some(stats);
                 }
+                Some(
+                    query_response::Result::LocalNode(_)
+                    | query_response::Result::Connections(_)
+                    | query_response::Result::ProxySessions(_)
+                    | query_response::Result::AclHits(_)
+                    | query_response::Result::PortalDevices(_),
+                ) => {}
                 None if kind == QueryKind::Traffic => watched.throughput.gap(Instant::now()),
                 None => {}
             },
@@ -2011,7 +2018,7 @@ impl Actor {
                         QueryKind::Nodes => watched.nodes = None,
                         QueryKind::Routes => watched.routes = None,
                         QueryKind::Traffic => watched.traffic = None,
-                        QueryKind::Unspecified => {}
+                        QueryKind::Unspecified | QueryKind::AclHits | QueryKind::PortalDevices => {}
                     }
                 }
                 watched.errors.push((kind, failure));

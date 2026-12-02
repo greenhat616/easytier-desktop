@@ -714,6 +714,10 @@ mod tests {
                     tcp_whitelist,
                     udp_whitelist,
                     managed_credentials,
+                    acl: None,
+                    vpn_portal: None,
+                    dns: None,
+                    console_log_level: None,
                 },
             )
     }

@@ -112,6 +112,7 @@ impl Secrets {
 
     pub(crate) fn redact_query(&self, query: &mut etd_contract::v1::QueryResponse) {
         use etd_contract::v1::query_response::Result;
+        // Only the three legacy projections can pass through the VIEWER query path.
         if self.key_material {
             // Numeric fields and validated addresses are the only values
             // that need not carry untrusted arbitrary kernel strings.
@@ -138,6 +139,7 @@ impl Secrets {
                     }
                 }
                 Some(Result::Traffic(_)) | None => {}
+                Some(_) => query.result = None,
             }
             return;
         }
@@ -161,6 +163,7 @@ impl Secrets {
                 }
             }
             Some(Result::Traffic(_)) | None => {}
+            Some(_) => query.result = None,
         }
     }
 }

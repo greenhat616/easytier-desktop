@@ -85,6 +85,49 @@ async fn call(service: &ContractService, method: &str, role: Role) -> Option<ton
             .purge_all_data(request(PurgeAllDataRequest::default(), role))
             .await
             .err(),
+        "ClaimPortalClient" => service
+            .claim_portal_client(request(ClaimPortalClientRequest::default(), role))
+            .await
+            .err(),
+        "RegeneratePortalServerKey" => service
+            .regenerate_portal_server_key(request(
+                RegeneratePortalServerKeyRequest::default(),
+                role,
+            ))
+            .await
+            .err(),
+        "QueryEndpoints" => service
+            .query_endpoints(request(EndpointQueryRequest::default(), role))
+            .await
+            .err(),
+        "ValidateApply" => service
+            .validate_apply(request(ValidateApplyRequest::default(), role))
+            .await
+            .err(),
+        "ApplyRuntime" => service
+            .apply_runtime(request(ApplyRuntimeRequest::default(), role))
+            .await
+            .err(),
+        "ChangeStatus" => service
+            .change_status(request(ChangeStatusRequest::default(), role))
+            .await
+            .err(),
+        "ImportToml" => service
+            .import_toml(request(ImportTomlRequest::default(), role))
+            .await
+            .err(),
+        "CommitTomlImport" => service
+            .commit_toml_import(request(CommitTomlImportRequest::default(), role))
+            .await
+            .err(),
+        "ExportToml" => service
+            .export_toml(request(ExportTomlRequest::default(), role))
+            .await
+            .err(),
+        "StreamKernelEvents" => service
+            .stream_kernel_events(request(StreamKernelEventsRequest::default(), role))
+            .await
+            .err(),
         _ => panic!("New method missing in test: {method}"),
     }
 }

@@ -1184,6 +1184,24 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
+        // Refuse reserved rows before cloning any declaration or computing a receipt digest.
+        if let Some(spec) = &request.get_ref().spec {
+            let mut reserved = [
+                (capability::CONFIG_ACL, spec.acl.is_some()),
+                (
+                    capability::CONFIG_CONSOLE_LOG_LEVEL,
+                    spec.console_log_level.is_some(),
+                ),
+                (capability::CONFIG_DNS, spec.dns.is_some()),
+                (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(name, present)| present.then_some(name))
+            .peekable();
+            if reserved.peek().is_some() {
+                return Err(config_rejection(reserved, "Configuration is unavailable"));
+            }
+        }
         normalize_config_marker(&mut request.get_mut().understood_config_capabilities)?;
         let body = request.get_ref();
         let header = body.header.clone();
@@ -1328,6 +1346,14 @@ impl HostService for ContractService {
         self.guard(&request, "Query")?;
         let body = request.into_inner();
         let instance = instance_id(&body.instance_id)?;
+        if body.expected_epoch.is_some()
+            || matches!(body.kind(), QueryKind::AclHits | QueryKind::PortalDevices)
+        {
+            return Err(rejection(
+                ErrorCode::FeatureRejected,
+                "Capability unavailable",
+            ));
+        }
         if body.kind() == QueryKind::Unspecified {
             return Err(invalid("Unknown query kind"));
         }
@@ -1446,6 +1472,118 @@ impl HostService for ContractService {
             default_version,
         }))
     }
+
+    async fn claim_portal_client(
+        &self,
+        request: Request<ClaimPortalClientRequest>,
+    ) -> Result<Response<ClaimPortalClientResponse>, Status> {
+        self.guard(&request, "ClaimPortalClient")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn regenerate_portal_server_key(
+        &self,
+        request: Request<RegeneratePortalServerKeyRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "RegeneratePortalServerKey")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn query_endpoints(
+        &self,
+        request: Request<EndpointQueryRequest>,
+    ) -> Result<Response<QueryResponse>, Status> {
+        self.guard(&request, "QueryEndpoints")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn validate_apply(
+        &self,
+        request: Request<ValidateApplyRequest>,
+    ) -> Result<Response<ValidateApplyResponse>, Status> {
+        self.guard(&request, "ValidateApply")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn apply_runtime(
+        &self,
+        request: Request<ApplyRuntimeRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "ApplyRuntime")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn change_status(
+        &self,
+        request: Request<ChangeStatusRequest>,
+    ) -> Result<Response<ChangeStatusResponse>, Status> {
+        self.guard(&request, "ChangeStatus")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn import_toml(
+        &self,
+        request: Request<ImportTomlRequest>,
+    ) -> Result<Response<ImportTomlResponse>, Status> {
+        self.guard(&request, "ImportToml")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn commit_toml_import(
+        &self,
+        request: Request<CommitTomlImportRequest>,
+    ) -> Result<Response<ApplyResponse>, Status> {
+        self.guard(&request, "CommitTomlImport")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    async fn export_toml(
+        &self,
+        request: Request<ExportTomlRequest>,
+    ) -> Result<Response<ExportTomlResponse>, Status> {
+        self.guard(&request, "ExportToml")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
+
+    type StreamKernelEventsStream = BoxStream<'static, Result<KernelTimelineItem, Status>>;
+
+    async fn stream_kernel_events(
+        &self,
+        request: Request<StreamKernelEventsRequest>,
+    ) -> Result<Response<Self::StreamKernelEventsStream>, Status> {
+        self.guard(&request, "StreamKernelEvents")?;
+        Err(rejection(
+            ErrorCode::FeatureRejected,
+            "Capability unavailable",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -1563,6 +1701,27 @@ mod digest_tests {
         body.spec.as_mut().unwrap().network_secret = None;
         assert_ne!(clear, request_digest("Apply", "20", 1, &body, &key));
         assert_ne!(clear, original);
+    }
+
+    #[test]
+    fn v3_apply_digest_matches_the_pre_1_2_wire_request() {
+        let body = ApplyRequest {
+            spec: Some(NetworkSpec {
+                stun_servers: Some(StringList::default()),
+                ..Default::default()
+            }),
+            understood_config_capabilities: vec![capability::CONFIG_STUN_SERVERS.into()],
+            ..Default::default()
+        };
+        // From the 736d515 descriptor and the deployed v3 framing.
+        assert_eq!(
+            request_digest("Apply", "20", 1, &body, &InstallKey([7; 32])).0,
+            [
+                0x45, 0x19, 0xc8, 0x01, 0x03, 0x05, 0xd6, 0x9d, 0x0f, 0x4a, 0x5d, 0xa7, 0xf0, 0x78,
+                0xbd, 0xd9, 0x18, 0xb3, 0xda, 0x32, 0x90, 0x7f, 0x93, 0xf5, 0x44, 0x6f, 0x9c, 0x53,
+                0xd9, 0x6d, 0x00, 0xca
+            ]
+        );
     }
 
     #[test]

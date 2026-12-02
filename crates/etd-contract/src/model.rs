@@ -88,6 +88,13 @@ pub fn configured_capabilities(spec: &crate::NetworkSpec) -> Vec<&'static str> {
     let empty_flags = NetworkFlags::default();
     let flags = spec.flags.as_ref().unwrap_or(&empty_flags);
     let rows = [
+        (capability::CONFIG_ACL, spec.acl.is_some()),
+        (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
+        (capability::CONFIG_DNS, spec.dns.is_some()),
+        (
+            capability::CONFIG_CONSOLE_LOG_LEVEL,
+            spec.console_log_level.is_some(),
+        ),
         (capability::CONFIG_SECURE_MODE, spec.secure_mode.is_some()),
         (
             capability::CONFIG_CREDENTIAL,
@@ -192,7 +199,7 @@ pub fn configured_capabilities(spec: &crate::NetworkSpec) -> Vec<&'static str> {
         .collect()
 }
 
-/// Write-only material introduced in contract 1.1. The legacy network secret
+/// Write-only material in extended configuration rows. The legacy network secret
 /// is handled separately to preserve its deployed keep/clear semantics.
 pub fn configuration_secrets(spec: &crate::NetworkSpec) -> Vec<&str> {
     use crate::v1::secure_mode::KeySource;
@@ -214,6 +221,13 @@ pub fn configuration_secrets(spec: &crate::NetworkSpec) -> Vec<&str> {
             list.values
                 .iter()
                 .filter_map(|entry| entry.credential_secret.as_deref()),
+        );
+    }
+    if let Some(acl) = &spec.acl {
+        result.extend(
+            acl.declares
+                .iter()
+                .filter_map(|group| group.secret.as_deref()),
         );
     }
     result
@@ -248,6 +262,13 @@ pub fn redact_config_secrets(spec: &mut crate::NetworkSpec) {
         for entry in &mut list.values {
             if let Some(secret) = entry.credential_secret.take() {
                 entry.secret_set = !secret.is_empty();
+            }
+        }
+    }
+    if let Some(acl) = &mut spec.acl {
+        for group in &mut acl.declares {
+            if let Some(secret) = group.secret.take() {
+                group.secret_set = !secret.is_empty();
             }
         }
     }
@@ -304,6 +325,11 @@ pub fn without_uri_userinfo(uri: &str) -> String {
 /// diagnostics. Consumers must not publish opaque kernel/host text for them.
 pub fn has_sensitive_config(spec: &crate::NetworkSpec) -> bool {
     spec.secure_mode.is_some()
+        || spec.vpn_portal.is_some()
+        || spec
+            .acl
+            .as_ref()
+            .is_some_and(|acl| !acl.declares.is_empty())
         || spec
             .managed_credentials
             .as_ref()
@@ -320,6 +346,11 @@ pub fn has_sensitive_config(spec: &crate::NetworkSpec) -> bool {
 pub fn clear_secret_hints(spec: &mut crate::NetworkSpec) {
     use crate::v1::secure_mode::KeySource;
     spec.network_secret_set = false;
+    if let Some(acl) = &mut spec.acl {
+        for group in &mut acl.declares {
+            group.secret_set = false;
+        }
+    }
     match spec
         .secure_mode
         .as_mut()
@@ -350,7 +381,17 @@ macro_rules! secret_debug {
         }
     )+};
 }
-secret_debug!(NetworkSpec, OwnKeys, CredentialJoin, ManagedCredential);
+secret_debug!(
+    NetworkSpec,
+    OwnKeys,
+    CredentialJoin,
+    ManagedCredential,
+    AclDeclaration,
+    ClaimPortalClientResponse,
+    ImportTomlRequest,
+    ExportTomlResponse,
+    TomlPatch
+);
 
 // prost's skip_debug for NetworkSpec also removes Debug from its oneof.
 impl fmt::Debug for crate::v1::network_spec::Ipv4 {
@@ -411,6 +452,40 @@ mod tests {
         assert_eq!(spec, once);
         clear_secret_hints(&mut spec);
         assert!(!spec.managed_credentials.as_ref().unwrap().values[0].secret_set);
+    }
+
+    #[test]
+    fn acl_and_portal_material_is_private_and_empty_rows_require_capabilities() {
+        let marker = format!("fixture-{}", 42);
+        let declaration = crate::v1::AclDeclaration {
+            secret: Some(marker.clone()),
+            ..Default::default()
+        };
+        let claim = crate::v1::ClaimPortalClientResponse {
+            client_config_utf8: marker.as_bytes().to_vec(),
+            ..Default::default()
+        };
+        assert_eq!(format!("{claim:?}"), "ClaimPortalClientResponse { .. }");
+        assert!(!format!("{declaration:?}").contains(&marker));
+        let mut spec = NetworkSpec {
+            acl: Some(crate::v1::AclPolicy {
+                declares: vec![declaration],
+                ..Default::default()
+            }),
+            vpn_portal: Some(crate::v1::PortalSpec::default()),
+            dns: Some(crate::v1::DnsSpec::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            configured_capabilities(&spec),
+            ["config.acl", "config.vpn_portal", "config.dns"]
+        );
+        assert_eq!(configuration_secrets(&spec), [marker.as_str()]);
+        redact_config_secrets(&mut spec);
+        assert!(configuration_secrets(&spec).is_empty());
+        assert!(spec.acl.as_ref().unwrap().declares[0].secret_set);
+        clear_secret_hints(&mut spec);
+        assert!(!spec.acl.as_ref().unwrap().declares[0].secret_set);
     }
 
     #[test]

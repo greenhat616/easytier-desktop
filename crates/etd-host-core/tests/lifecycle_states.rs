@@ -488,6 +488,8 @@ async fn key_bearing_generation_never_retains_opaque_output() {
                 message: format!("{public} {opaque}"),
             });
         world.driver.set_query_reply(Ok(QueryResponse {
+            epoch: 0,
+            truncated: false,
             result: Some(QueryResult::Nodes(NodeList {
                 nodes: vec![Node {
                     hostname: private.clone(),

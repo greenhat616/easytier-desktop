@@ -49,6 +49,8 @@ pub(crate) fn query_capability(kind: QueryKind) -> Option<&'static str> {
         QueryKind::Nodes => Some(capability::QUERY_NODES),
         QueryKind::Routes => Some(capability::QUERY_ROUTES),
         QueryKind::Traffic => Some(capability::QUERY_TRAFFIC),
+        QueryKind::AclHits => Some(capability::QUERY_ACL_HITS),
+        QueryKind::PortalDevices => Some(capability::QUERY_PORTAL_DEVICES),
         QueryKind::Unspecified => None,
     }
 }

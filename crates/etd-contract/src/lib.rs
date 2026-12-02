@@ -22,7 +22,7 @@ pub use v1::{
 /// Contract major version; must match exactly between client and host.
 pub const VERSION_MAJOR: u32 = 1;
 /// Contract minor version; minor versions only add.
-pub const VERSION_MINOR: u32 = 1;
+pub const VERSION_MINOR: u32 = 2;
 /// gRPC metadata key every call carries, value `"<major>.<minor>"`.
 pub const VERSION_METADATA_KEY: &str = "etd-contract-version";
 /// Fully qualified gRPC service name.
@@ -100,4 +100,30 @@ pub mod capability {
     pub const CONFIG_MANUAL_ROUTES: &str = "config.manual_routes";
     pub const CONFIG_PORT_WHITELIST: &str = "config.port_whitelist";
     pub const CONFIG_MANAGED_CREDENTIALS: &str = "config.managed_credentials";
+    // Structured ACL, portal and DNS configuration.
+    pub const CONFIG_ACL: &str = "config.acl";
+    pub const CONFIG_VPN_PORTAL: &str = "config.vpn_portal";
+    pub const CONFIG_DNS: &str = "config.dns";
+    pub const PORTAL_CLAIM_CLIENT: &str = "portal.claim_client";
+    pub const PORTAL_REGENERATE_KEY: &str = "portal.regenerate_key";
+    // Role-scoped network diagnostics.
+    pub const QUERY_LOCAL_NODE: &str = "query.local_node";
+    pub const QUERY_CONNECTIONS: &str = "query.connections";
+    pub const QUERY_PROXY_SESSIONS: &str = "query.proxy_sessions";
+    pub const QUERY_ACL_HITS: &str = "query.acl_hits";
+    pub const QUERY_PORTAL_DEVICES: &str = "query.portal_devices";
+    // Validation, runtime changes and realization status.
+    pub const RUNTIME_VALIDATE: &str = "runtime.validate";
+    pub const RUNTIME_APPLY: &str = "runtime.apply";
+    pub const RUNTIME_STATUS: &str = "runtime.status";
+    pub const RUNTIME_ACL: &str = "runtime.acl";
+    pub const RUNTIME_PORT_FORWARDS: &str = "runtime.port_forwards";
+    pub const RUNTIME_PORTAL_DEVICES: &str = "runtime.portal_devices";
+    pub const RUNTIME_HOSTNAME: &str = "runtime.hostname";
+    pub const CONFIG_CONSOLE_LOG_LEVEL: &str = "config.console_log_level";
+    // Typed TOML import/export and the kernel timeline.
+    pub const TOML_IMPORT: &str = "toml.import";
+    pub const TOML_COMMIT: &str = "toml.commit";
+    pub const TOML_EXPORT: &str = "toml.export";
+    pub const EVENTS_KERNEL: &str = "events.kernel";
 }

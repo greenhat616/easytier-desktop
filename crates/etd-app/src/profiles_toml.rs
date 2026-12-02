@@ -6,7 +6,7 @@
 //! the next save. Error messages never quote file content for the same
 //! reason.
 //!
-//! Layouts: version 2 adds extended configuration rows; legacy-only libraries
+//! Layouts: version 3 adds Batch B rows; version 2 adds the 1.1 rows. Legacy-only libraries
 //! still use version 1. A file without a `version` key is the
 //! pre-versioning layout (version 0); it is migrated in memory on load and
 //! rewritten by the next save. A file from a newer version, or one that does
@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PROFILE_SCHEMA_VERSION: u32 = 2;
+pub const PROFILE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct TomlProfileStore {
@@ -71,14 +71,7 @@ impl TomlProfileStore {
         self.read()?;
         check_unique(profiles)?;
         let document = Document {
-            version: if profiles
-                .iter()
-                .any(|p| !configured_capabilities(&p.spec).is_empty())
-            {
-                PROFILE_SCHEMA_VERSION
-            } else {
-                1
-            },
+            version: library_version(profiles),
             profile: profiles
                 .iter()
                 .map(StoredProfile::try_from)
@@ -133,6 +126,22 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn library_version(profiles: &[Profile]) -> u32 {
+    if profiles
+        .iter()
+        .any(|p| p.spec.acl.is_some() || p.spec.vpn_portal.is_some() || p.spec.dns.is_some())
+    {
+        PROFILE_SCHEMA_VERSION
+    } else if profiles
+        .iter()
+        .any(|p| !configured_capabilities(&p.spec).is_empty())
+    {
+        2
+    } else {
+        1
+    }
+}
+
 fn check_unique(profiles: &[Profile]) -> Result<(), ProfileError> {
     let mut seen = HashSet::new();
     for profile in profiles {
@@ -184,7 +193,7 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
                 .map(Profile::from)
                 .collect::<Vec<_>>()
         }
-        1 | PROFILE_SCHEMA_VERSION => {
+        1 | 2 | PROFILE_SCHEMA_VERSION => {
             let document: Document = toml::from_str(text).map_err(|error| corrupt(text, &error))?;
             document
                 .profile
@@ -203,13 +212,9 @@ fn parse(text: &str) -> Result<Vec<Profile>, ProfileError> {
         etd_contract::redact_config_secrets(&mut profile.spec);
         etd_contract::clear_secret_hints(&mut profile.spec);
     }
-    if version == 1
-        && profiles
-            .iter()
-            .any(|p| !configured_capabilities(&p.spec).is_empty())
-    {
+    if version != 0 && version < library_version(&profiles) {
         return Err(ProfileError::Corrupt(
-            "extended configuration requires profile version 2".into(),
+            "configuration requires a newer profile version".into(),
         ));
     }
     check_unique(&profiles)?;
@@ -334,6 +339,12 @@ struct StoredNetwork {
     proxy_networks: Option<Vec<StoredProxyNetwork>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     managed_credentials: Option<Vec<StoredManagedCredential>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acl: Option<StoredAclPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vpn_portal: Option<StoredPortalSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dns: Option<StoredDnsSpec>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -455,7 +466,7 @@ impl TryFrom<&Profile> for StoredProfile {
             dns,
             console_log_level,
         } = spec;
-        if acl.is_some() || vpn_portal.is_some() || dns.is_some() || console_log_level.is_some() {
+        if console_log_level.is_some() {
             return Err(ProfileError::Corrupt(
                 "profile format cannot store this configuration row".into(),
             ));
@@ -507,6 +518,9 @@ impl TryFrom<&Profile> for StoredProfile {
                         values.into_iter().map(Into::into).collect()
                     },
                 ),
+                acl: acl.map(Into::into),
+                vpn_portal: vpn_portal.map(Into::into),
+                dns: dns.map(Into::into),
             },
         })
     }
@@ -572,9 +586,9 @@ impl TryFrom<StoredProfile> for Profile {
                 manual_routes: n.manual_routes.map(|values| v1::StringList { values }),
                 tcp_whitelist: n.tcp_whitelist,
                 udp_whitelist: n.udp_whitelist,
-                acl: None,
-                vpn_portal: None,
-                dns: None,
+                acl: n.acl.map(Into::into),
+                vpn_portal: n.vpn_portal.map(Into::into),
+                dns: n.dns.map(Into::into),
                 console_log_level: None,
                 managed_credentials: n.managed_credentials.map(|values| v1::ManagedCredentials {
                     values: values.into_iter().map(Into::into).collect(),
@@ -825,6 +839,371 @@ impl From<StoredManagedCredential> for v1::ManagedCredential {
             reusable,
             credential_secret: None,
             secret_set: false,
+        }
+    }
+}
+
+// Batch B's portable, non-secret layout. Numeric enum values and optional
+// scalar presence are preserved; declaration secrets and portal generation
+// have no stored field. Device configs never enter this type.
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredAclPolicy {
+    members: Vec<String>,
+    declares: Vec<StoredAclDeclaration>,
+    chains: Vec<StoredAclChain>,
+}
+impl From<v1::AclPolicy> for StoredAclPolicy {
+    fn from(value: v1::AclPolicy) -> Self {
+        let v1::AclPolicy {
+            members,
+            declares,
+            chains,
+        } = value;
+        Self {
+            members,
+            declares: declares.into_iter().map(Into::into).collect(),
+            chains: chains.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredAclPolicy> for v1::AclPolicy {
+    fn from(value: StoredAclPolicy) -> Self {
+        Self {
+            members: value.members,
+            declares: value.declares.into_iter().map(Into::into).collect(),
+            chains: value.chains.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredAclDeclaration {
+    name: String,
+}
+impl From<v1::AclDeclaration> for StoredAclDeclaration {
+    fn from(value: v1::AclDeclaration) -> Self {
+        let v1::AclDeclaration {
+            name,
+            secret: _,
+            secret_set: _,
+        } = value;
+        Self { name }
+    }
+}
+impl From<StoredAclDeclaration> for v1::AclDeclaration {
+    fn from(value: StoredAclDeclaration) -> Self {
+        Self {
+            name: value.name,
+            secret: None,
+            secret_set: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredAclChain {
+    name: String,
+    direction: i32,
+    enabled: bool,
+    default_action: i32,
+    description: String,
+    rules: Vec<StoredAclRule>,
+}
+impl From<v1::AclChain> for StoredAclChain {
+    fn from(value: v1::AclChain) -> Self {
+        let v1::AclChain {
+            name,
+            direction,
+            enabled,
+            default_action,
+            description,
+            rules,
+        } = value;
+        Self {
+            name,
+            direction,
+            enabled,
+            default_action,
+            description,
+            rules: rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredAclChain> for v1::AclChain {
+    fn from(value: StoredAclChain) -> Self {
+        Self {
+            name: value.name,
+            direction: value.direction,
+            enabled: value.enabled,
+            default_action: value.default_action,
+            description: value.description,
+            rules: value.rules.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredAclRule {
+    name: String,
+    description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<u32>,
+    enabled: bool,
+    protocol: i32,
+    action: i32,
+    source_cidrs: Vec<String>,
+    destination_cidrs: Vec<String>,
+    source_groups: Vec<String>,
+    destination_groups: Vec<String>,
+    packets_per_second: u32,
+    burst: u32,
+    stateful: bool,
+    source_ports: Vec<StoredPortRange>,
+    destination_ports: Vec<StoredPortRange>,
+}
+impl From<v1::AclRule> for StoredAclRule {
+    fn from(value: v1::AclRule) -> Self {
+        let v1::AclRule {
+            name,
+            description,
+            priority,
+            enabled,
+            protocol,
+            action,
+            source_cidrs,
+            destination_cidrs,
+            source_groups,
+            destination_groups,
+            packets_per_second,
+            burst,
+            stateful,
+            source_ports,
+            destination_ports,
+        } = value;
+        Self {
+            name,
+            description,
+            priority,
+            enabled,
+            protocol,
+            action,
+            source_cidrs,
+            destination_cidrs,
+            source_groups,
+            destination_groups,
+            packets_per_second,
+            burst,
+            stateful,
+            source_ports: source_ports.into_iter().map(Into::into).collect(),
+            destination_ports: destination_ports.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredAclRule> for v1::AclRule {
+    fn from(value: StoredAclRule) -> Self {
+        Self {
+            name: value.name,
+            description: value.description,
+            priority: value.priority,
+            enabled: value.enabled,
+            protocol: value.protocol,
+            action: value.action,
+            source_cidrs: value.source_cidrs,
+            destination_cidrs: value.destination_cidrs,
+            source_groups: value.source_groups,
+            destination_groups: value.destination_groups,
+            packets_per_second: value.packets_per_second,
+            burst: value.burst,
+            stateful: value.stateful,
+            source_ports: value.source_ports.into_iter().map(Into::into).collect(),
+            destination_ports: value
+                .destination_ports
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredPortRange {
+    first: u32,
+    last: u32,
+}
+impl From<v1::PortRange> for StoredPortRange {
+    fn from(value: v1::PortRange) -> Self {
+        let v1::PortRange { first, last } = value;
+        Self { first, last }
+    }
+}
+impl From<StoredPortRange> for v1::PortRange {
+    fn from(value: StoredPortRange) -> Self {
+        Self {
+            first: value.first,
+            last: value.last,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredPortalSpec {
+    enabled: bool,
+    listen_socket: String,
+    devices: Vec<StoredPortalDevice>,
+}
+impl From<v1::PortalSpec> for StoredPortalSpec {
+    fn from(value: v1::PortalSpec) -> Self {
+        let v1::PortalSpec {
+            enabled,
+            listen_socket,
+            devices,
+            key_generation: _,
+        } = value;
+        Self {
+            enabled,
+            listen_socket,
+            devices: devices.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredPortalSpec> for v1::PortalSpec {
+    fn from(value: StoredPortalSpec) -> Self {
+        Self {
+            enabled: value.enabled,
+            listen_socket: value.listen_socket,
+            devices: value.devices.into_iter().map(Into::into).collect(),
+            key_generation: 0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredPortalDevice {
+    name: String,
+    virtual_ipv4_cidr: String,
+    groups: Vec<String>,
+}
+impl From<v1::PortalDevice> for StoredPortalDevice {
+    fn from(value: v1::PortalDevice) -> Self {
+        let v1::PortalDevice {
+            name,
+            virtual_ipv4_cidr,
+            groups,
+        } = value;
+        Self {
+            name,
+            virtual_ipv4_cidr,
+            groups,
+        }
+    }
+}
+impl From<StoredPortalDevice> for v1::PortalDevice {
+    fn from(value: StoredPortalDevice) -> Self {
+        Self {
+            name: value.name,
+            virtual_ipv4_cidr: value.virtual_ipv4_cidr,
+            groups: value.groups,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredDnsSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    zones: Vec<StoredDnsZone>,
+}
+impl From<v1::DnsSpec> for StoredDnsSpec {
+    fn from(value: v1::DnsSpec) -> Self {
+        let v1::DnsSpec { domain, zones } = value;
+        Self {
+            domain,
+            zones: zones.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredDnsSpec> for v1::DnsSpec {
+    fn from(value: StoredDnsSpec) -> Self {
+        Self {
+            domain: value.domain,
+            zones: value.zones.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredDnsZone {
+    origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl_seconds: Option<u32>,
+    records: Vec<StoredZoneRecord>,
+}
+impl From<v1::DnsZone> for StoredDnsZone {
+    fn from(value: v1::DnsZone) -> Self {
+        let v1::DnsZone {
+            origin,
+            ttl_seconds,
+            records,
+        } = value;
+        Self {
+            origin,
+            ttl_seconds,
+            records: records.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+impl From<StoredDnsZone> for v1::DnsZone {
+    fn from(value: StoredDnsZone) -> Self {
+        Self {
+            origin: value.origin,
+            ttl_seconds: value.ttl_seconds,
+            records: value.records.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct StoredZoneRecord {
+    owner: String,
+    r#type: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttl_seconds: Option<u32>,
+    value: String,
+}
+impl From<v1::ZoneRecord> for StoredZoneRecord {
+    fn from(value: v1::ZoneRecord) -> Self {
+        let v1::ZoneRecord {
+            owner,
+            r#type,
+            ttl_seconds,
+            value,
+        } = value;
+        Self {
+            owner,
+            r#type,
+            ttl_seconds,
+            value,
+        }
+    }
+}
+impl From<StoredZoneRecord> for v1::ZoneRecord {
+    fn from(value: StoredZoneRecord) -> Self {
+        Self {
+            owner: value.owner,
+            r#type: value.r#type,
+            ttl_seconds: value.ttl_seconds,
+            value: value.value,
         }
     }
 }

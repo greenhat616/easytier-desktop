@@ -218,7 +218,7 @@ fn accepted(status: &OperationStatus) -> bool {
 }
 
 fn failed(status: &OperationStatus) -> bool {
-    matches!(status, OperationStatus::Failed(_))
+    status.is_failed()
 }
 
 fn unconfirmed(status: &OperationStatus) -> bool {
@@ -2509,5 +2509,839 @@ fn extended_secret_choices_are_wire_only_and_capability_gated() {
             .all(|p| etd_contract::configuration_secrets(&p.spec).is_empty())
     );
     assert!(!format!("{:?}", app.profiles.profiles()).contains(&material));
+    app.exit();
+}
+
+#[test]
+fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
+    use etd_app::{AclSecretInput, pro::telemetry::LoadState};
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            AclDeclaration, AclPolicy, CoreEntry, CoreSupport, DnsSpec, ListCoresResponse,
+            PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_ACL,
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_STUN_SERVERS,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    app.host
+        .update_snapshot(|snapshot| snapshot.default_core_version = "fake-profile".into());
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fake-profile".into(),
+        cores: vec![CoreEntry {
+            version: "fake-profile".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: caps[2..].iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    let synthetic = etd_app::new_instance_id().0;
+    let mut draft = ApplyDraft::create(
+        NetworkSpec {
+            network_name: "mesh".into(),
+            acl: Some(AclPolicy {
+                declares: vec![AclDeclaration {
+                    name: "group".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            vpn_portal: Some(PortalSpec {
+                key_generation: 7,
+                ..Default::default()
+            }),
+            dns: Some(DnsSpec::default()),
+            stun_servers: Some(StringList::default()),
+            ..Default::default()
+        },
+        SecretInput::Clear,
+    );
+    draft.extended_secrets.acl.insert(
+        "group".into(),
+        AclSecretInput::Set(Secret::new(synthetic.clone())),
+    );
+    let understood = [
+        capability::CONFIG_ACL,
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_STUN_SERVERS,
+    ];
+    assert!(draft.spec.declare_understood_capabilities(&understood));
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().key_generation,
+        0
+    );
+    app.send(UserCommand::Apply(Box::new(draft.clone())));
+    app.wait_operation(0, "no exact inventory", |status| {
+        *status == OperationStatus::ConfigRejected(etd_app::ConfigRejection::CatalogUnavailable)
+    });
+    assert!(app.host.mutations().is_empty());
+    app.send(UserCommand::LoadCores);
+    app.wait("core inventory", |_, s| {
+        matches!(s.cores, LoadState::Loaded(_))
+    });
+    assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
+    assert!(!format!("{draft:?}").contains(&synthetic));
+    let mut missing_secret = draft.clone();
+    missing_secret.extended_secrets.acl.clear();
+    app.send(UserCommand::Apply(Box::new(missing_secret)));
+    app.wait_operation(1, "ACL group 1 needs a secret", |status| {
+        *status
+            == OperationStatus::ConfigRejected(etd_app::ConfigRejection::AclSecretRequired {
+                group: 1,
+            })
+    });
+    app.send(UserCommand::Apply(Box::new(draft)));
+    app.wait_operation(2, "accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one Apply");
+    };
+    let wire = request.spec.as_ref().unwrap();
+    assert_eq!(
+        wire.acl.as_ref().unwrap().declares[0].secret.as_deref(),
+        Some(synthetic.as_str())
+    );
+    assert_eq!(wire.vpn_portal.as_ref().unwrap().key_generation, 0);
+    assert!(wire.dns.is_some() && wire.stun_servers.is_some());
+    app.wait("profile saved", |app, _| !app.profiles.saved().is_empty());
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| etd_contract::configuration_secrets(&p.spec).is_empty())
+    );
+    assert!(!format!("{:?}", app.profiles.profiles()).contains(&synthetic));
+    app.exit();
+}
+
+#[test]
+fn simple_join_loads_batch_b_inventory_and_preserves_metadata_without_acl_secret() {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            AclDeclaration, AclPolicy, CoreEntry, CoreSupport, DnsSpec, ListCoresResponse,
+            PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_ACL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_VPN_PORTAL,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Control,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = existing.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    let form = SimpleView::from_spec(spec);
+    spec.acl = Some(AclPolicy {
+        declares: vec![AclDeclaration {
+            name: "group".into(),
+            secret_set: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    spec.vpn_portal = Some(PortalSpec {
+        key_generation: 5,
+        ..Default::default()
+    });
+    spec.dns = Some(DnsSpec::default());
+    let mut snap = snapshot(1, 0, vec![existing]);
+    snap.default_core_version = "fake-profile".into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fake-profile".into(),
+        cores: vec![CoreEntry {
+            version: "fake-profile".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: caps[2..].iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: form.clone(),
+        password: None,
+    });
+    app.wait_operation(0, "batch B preserved", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one Apply");
+    };
+    let wire = request.spec.as_ref().unwrap();
+    assert_eq!(wire.acl.as_ref().unwrap().declares[0].secret, None);
+    assert_eq!(wire.vpn_portal.as_ref().unwrap().key_generation, 0);
+    assert!(wire.dns.is_some());
+    for cap in caps[2..].iter() {
+        assert!(
+            request
+                .understood_config_capabilities
+                .iter()
+                .any(|name| name == cap)
+        );
+    }
+    app.exit();
+}
+
+fn batch_b_acl_app(proven: bool) -> (App, NetworkSpec) {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{AclDeclaration, AclPolicy, CoreEntry, CoreSupport, ListCoresResponse},
+    };
+    let mut app = App::with_config(
+        HostMode::Service,
+        Arc::new(FakeProfileStore::default()),
+        BridgeConfig {
+            call_timeout: Duration::from_secs(10),
+            ..config()
+        },
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: [
+                capability::INSTANCES,
+                capability::ADMIN_CORES,
+                capability::CONFIG_ACL,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut first = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = first.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.acl = Some(AclPolicy {
+        declares: vec![AclDeclaration {
+            name: "group".into(),
+            secret_set: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let spec = spec.clone();
+    let mut snap = snapshot(
+        1,
+        0,
+        vec![first, view(2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    snap.default_core_version = "fixture".into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fixture".into(),
+        cores: vec![CoreEntry {
+            version: "fixture".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: if proven {
+                vec![capability::CONFIG_ACL.into()]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    (app, spec)
+}
+
+#[test]
+fn batch_b_acl_can_be_cleared_without_kernel_proof_but_requires_marker() {
+    use etd_app::{ConfigRejection, pro::telemetry::LoadState};
+    let (mut app, mut spec) = batch_b_acl_app(false);
+    app.send(UserCommand::LoadCores);
+    app.wait("inventory", |_, s| matches!(s.cores, LoadState::Loaded(_)));
+    let mut retained = ApplyDraft::create(spec.clone(), SecretInput::Keep);
+    retained.instance_id = InstanceId(id(1));
+    retained
+        .spec
+        .declare_understood_capabilities(&[capability::CONFIG_ACL]);
+    app.send(UserCommand::Apply(Box::new(retained)));
+    app.wait_operation(0, "unsupported retained ACL", |status| {
+        *status
+            == OperationStatus::ConfigRejected(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ))
+    });
+    spec.acl = None;
+    let mut clear = ApplyDraft::create(spec, SecretInput::Keep);
+    clear.instance_id = InstanceId(id(1));
+    app.send(UserCommand::Apply(Box::new(clear.clone())));
+    app.wait_operation(1, "missing clear marker", |status| {
+        *status
+            == OperationStatus::ConfigRejected(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ))
+    });
+    assert!(app.host.mutations().is_empty());
+    clear
+        .spec
+        .declare_understood_capabilities(&[capability::CONFIG_ACL]);
+    app.send(UserCommand::Apply(Box::new(clear)));
+    app.wait_operation(2, "clear unsupported ACL", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one explicit clear")
+    };
+    assert!(request.spec.as_ref().unwrap().acl.is_none());
+    assert_eq!(
+        request.understood_config_capabilities,
+        [capability::CONFIG_ACL]
+    );
+    app.exit();
+}
+
+#[test]
+fn simple_batch_b_password_change_requires_explicit_acl_secret() {
+    let (mut app, spec) = batch_b_acl_app(true);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: SimpleView::from_spec(&spec),
+        password: Some(Secret::new(etd_app::new_instance_id().0)),
+    });
+    app.wait_operation(0, "new ACL secret required", |status| {
+        *status
+            == OperationStatus::ConfigRejected(etd_app::ConfigRejection::AclSecretRequired {
+                group: 1,
+            })
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn batch_b_catalog_wait_blocks_only_same_instance_jobs() {
+    use etd_app::pro::telemetry::LoadState;
+    let (mut app, spec) = batch_b_acl_app(true);
+    let resume = app.host.pause_cores();
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: SimpleView::from_spec(&spec),
+        password: None,
+    });
+    app.wait("only the simple edit waits", |_, s| {
+        matches!(s.cores, LoadState::Loading)
+            && s.operations
+                .first()
+                .is_some_and(|op| op.status == OperationStatus::Queued)
+    });
+    app.send(UserCommand::SetDesired {
+        instance: InstanceId(id(1)),
+        desired: Desired::Stopped,
+    });
+    app.send(UserCommand::SetDesired {
+        instance: InstanceId(id(2)),
+        desired: Desired::Running,
+    });
+    let state = app.wait_operation(2, "unrelated start dispatched", accepted);
+    assert_eq!(state.operations[0].status, OperationStatus::Queued);
+    assert_eq!(state.operations[1].status, OperationStatus::Queued);
+    let calls = app.host.mutations();
+    assert!(matches!(calls.as_slice(), [HostCall::SetDesired(req)] if req.instance_id == id(2)));
+    resume.send(()).unwrap();
+    app.wait_operation(1, "same-instance stop follows apply", accepted);
+    let calls = app.host.mutations();
+    assert!(
+        matches!(calls.as_slice(), [HostCall::SetDesired(_), HostCall::Apply(req), HostCall::SetDesired(stop)] if req.instance_id == id(1) && stop.instance_id == id(1))
+    );
+    app.exit();
+}
+
+fn portal_fake_app(wanted: Desired, running: bool) -> (App, StateStore) {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            CoreEntry, CoreSupport, ListCoresResponse, ManagementAccess, PortalDevice, PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_VPN_PORTAL,
+        capability::PORTAL_CLAIM_CLIENT,
+        capability::PORTAL_REGENERATE_KEY,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut instance = view(
+        1,
+        wanted,
+        if running {
+            InstanceState::ReadyFull
+        } else {
+            InstanceState::Stopped
+        },
+    );
+    let status = instance.status.as_mut().unwrap();
+    status.epoch = 7;
+    status.core_version = "portal-profile".into();
+    status.management = ManagementAccess::Available as i32;
+    instance
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .vpn_portal = Some(PortalSpec {
+        enabled: true,
+        key_generation: 2,
+        devices: vec![PortalDevice {
+            name: "device".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut snap = snapshot(1, 0, vec![instance]);
+    let default_version = if running {
+        "other-profile"
+    } else {
+        "portal-profile"
+    };
+    snap.default_core_version = default_version.into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: default_version.into(),
+        cores: vec![
+            CoreEntry {
+                version: "portal-profile".into(),
+                support: CoreSupport::Profiled as i32,
+                config_capabilities: vec![capability::CONFIG_VPN_PORTAL.into()],
+                operation_capabilities: vec![
+                    capability::PORTAL_CLAIM_CLIENT.into(),
+                    capability::PORTAL_REGENERATE_KEY.into(),
+                ],
+                ..Default::default()
+            },
+            CoreEntry {
+                version: "other-profile".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+        ],
+    });
+    app.connect(HostMode::Service);
+    app.send(UserCommand::LoadCores);
+    let state = app.wait("portal core inventory", |_, s| {
+        matches!(s.cores, etd_app::pro::telemetry::LoadState::Loaded(_))
+    });
+    (app, state)
+}
+
+#[test]
+fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_closed_delivery() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let instance = InstanceId(id(1));
+    let guard = PortalClaimGuard::capture(&state, &instance, "device")
+        .expect("running core, not default core");
+    let mut wrong = state.clone();
+    wrong
+        .instances
+        .get_mut(&instance)
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .core_version = "other-profile".into();
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().host_mode = HostMode::User;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().minor = 1;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().role = Role::Control;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+
+    let (delivery, receiver) = PortalClaimDelivery::channel();
+    drop(receiver);
+    app.send(UserCommand::ClaimPortalClient {
+        guard: guard.clone(),
+        delivery,
+    });
+    app.wait_operation(0, "closed receiver", failed);
+    assert!(app.host.mutations().is_empty());
+    let old_generation = state.connection_generation;
+    app.host.reconnecting(1);
+    app.wait("reconnecting", |_, s| s.is_reconnecting());
+    app.host.reconnected();
+    app.wait("new connection", |_, s| {
+        s.connection_generation != old_generation
+            && s.link == HostLink::Connected
+            && s.sync == SyncState::Synced
+    });
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    app.wait_operation(1, "stale guard", failed);
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        Err(CallError::SessionChanged)
+    ));
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn device_claim_never_replays_unconfirmed_and_opaque_fake_errors_do_not_escape() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let instance = InstanceId(id(1));
+    let marker = etd_app::new_instance_id().0;
+    let guard = PortalClaimGuard::capture(&state, &instance, "device").unwrap();
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::Reject(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            message: marker.clone(),
+            features: vec![marker.clone()],
+            instance_id: marker.clone(),
+            ..Default::default()
+        })));
+    app.send(UserCommand::ClaimPortalClient {
+        guard: guard.clone(),
+        delivery,
+    });
+    let failed_state = app.wait_operation(0, "rejected", failed);
+    let error = receiver.try_recv().unwrap().unwrap_err();
+    assert!(
+        matches!(&error, CallError::Rejected(detail) if detail.code() == ErrorCode::FeatureRejected && detail.features.is_empty() && detail.instance_id.is_empty())
+    );
+    assert!(!format!("{error:?} {error} {failed_state:?}").contains(&marker));
+
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::Reject(CallError::Unavailable(
+            marker.clone(),
+        )));
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    let unconfirmed = app.wait_operation(1, "unconfirmed", |status| {
+        matches!(status, OperationStatus::Unconfirmed(_))
+    });
+    assert!(!format!("{unconfirmed:?} {:?}", receiver.try_recv().unwrap()).contains(&marker));
+    assert_eq!(app.host.mutations().len(), 2);
+    let before = app
+        .host
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, HostCall::Receipt(_)))
+        .count();
+    app.send(UserCommand::RetryOperation(
+        unconfirmed.operations[1].request_id.clone(),
+    ));
+    app.wait("retry only reads", |app, _| {
+        app.host
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, HostCall::Receipt(_)))
+            .count()
+            > before
+    });
+    assert_eq!(app.host.mutations().len(), 2);
+    assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn key_rotation_requires_stopped_clean_generation_and_recovers_only_metadata() {
+    use etd_app::pro::portal::PortalRotationGuard;
+    let (mut app, state) = portal_fake_app(Desired::Stopped, false);
+    let instance = InstanceId(id(1));
+    let guard = PortalRotationGuard::capture(&state, &instance).unwrap();
+    let mut dirty = state.clone();
+    dirty
+        .instances
+        .get_mut(&instance)
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .open_residues = 1;
+    assert!(PortalRotationGuard::capture(&dirty, &instance).is_none());
+    app.host
+        .script(MutationReply::LoseReply(CallError::Unavailable(
+            "lost".into(),
+        )));
+    app.send(UserCommand::RegeneratePortalServerKey { guard });
+    app.wait_operation(0, "rotation receipt", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::RegeneratePortalServerKey(request)] = calls.as_slice() else {
+        panic!("one rotation");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.expected_key_generation, 2);
+    assert_eq!(
+        request.header.as_ref().unwrap().expected_revision,
+        state.revision
+    );
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_sources() {
+    use etd_app::pro::diagnostics::{
+        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticUnavailable, DiagnosticWatch,
+        diagnostic_available,
+    };
+    use etd_contract::v1::{
+        AclHitList, ConnectionDetail, ConnectionList, CoreEntry, CoreSupport, EndpointQueryKind,
+        ListCoresResponse, LocalNode, ManagementAccess, PortalStatusList, ProxySessionList,
+        ProxySide, ProxySource, ProxyTransport,
+    };
+    use query_response::Result as Wire;
+
+    fn script(host: &FakeHostClient, epoch: u64) {
+        let reply = |result| {
+            Ok(QueryResponse {
+                result: Some(result),
+                epoch,
+                at_unix_ms: 40,
+                ..Default::default()
+            })
+        };
+        host.set_query(
+            QueryKind::AclHits,
+            reply(Wire::AclHits(AclHitList::default())),
+        );
+        host.set_query(
+            QueryKind::PortalDevices,
+            reply(Wire::PortalDevices(PortalStatusList::default())),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::LocalNode,
+            None,
+            reply(Wire::LocalNode(LocalNode {
+                public_ips: vec!["192.0.2.1".into()],
+                ..Default::default()
+            })),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::Connections,
+            Some(7),
+            reply(Wire::Connections(ConnectionList {
+                items: vec![ConnectionDetail {
+                    peer_id: 7,
+                    ..Default::default()
+                }],
+            })),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::ProxySessions,
+            None,
+            reply(Wire::ProxySessions(ProxySessionList {
+                items: vec![],
+                unavailable: vec![ProxySource {
+                    transport: ProxyTransport::Quic as i32,
+                    side: ProxySide::Server as i32,
+                }],
+            })),
+        );
+    }
+
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    let mut status = status.clone();
+    app.host.set_snapshot(snapshot(1, 0, vec![room]));
+    let mut watch = DiagnosticWatch::new(instance.clone());
+    watch.local_node = true;
+    watch.connections = Some(7);
+    watch.proxy_sessions = true;
+    watch.acl_hits = true;
+    watch.portal_devices = true;
+    let caps: Vec<String> = watch
+        .kinds()
+        .map(|kind| kind.capability().to_owned())
+        .collect();
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    negotiated.capabilities.extend(caps.clone());
+    negotiated.capabilities.push(capability::ADMIN_CORES.into());
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    let catalog = ListCoresResponse {
+        // An unrelated default core must never authorize the running room.
+        default_version: "not-running".into(),
+        cores: vec![
+            CoreEntry {
+                version: "not-running".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+            CoreEntry {
+                version: status.core_version.clone(),
+                support: CoreSupport::Profiled as i32,
+                operation_capabilities: caps,
+                ..Default::default()
+            },
+        ],
+    };
+    app.host
+        .fail_cores(CallError::Transport("fixture inventory unavailable".into()));
+    script(&app.host, 9);
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::WatchDiagnostics(Some(watch.clone())));
+    wait_state(&mut app, |s| {
+        diagnostic_available(s, &instance, DiagnosticKind::AclHits)
+            == Err(DiagnosticUnavailable::CatalogFailed)
+    })
+    .await;
+    assert!(!app.host.calls().iter().any(|call| matches!(
+        call,
+        HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
+    )));
+    app.host.set_cores(catalog);
+    app.send(UserCommand::LoadCores);
+    let ready_viewer = |s: &StateStore| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.len() == 2
+                && d.states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    };
+    let viewer = wait_state(&mut app, ready_viewer).await;
+    let viewer_data = viewer.diagnostics.unwrap();
+    assert_eq!(
+        viewer_data.states.keys().copied().collect::<Vec<_>>(),
+        [DiagnosticKind::AclHits, DiagnosticKind::PortalDevices]
+    );
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::QueryEndpoints(_)))
+    );
+    assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryAtEpoch(request) if request.expected_epoch == Some(9) && request.kind() == QueryKind::AclHits)));
+
+    negotiated.role = Role::Control;
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    app.send(UserCommand::Refresh);
+    let control = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.len() == 5
+                && d.states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+    let data = control.diagnostics.as_ref().unwrap();
+    assert!(matches!(&data.states[&DiagnosticKind::ProxySessions],
+        DiagnosticState::Ready(sample) if matches!(&sample.payload, DiagnosticPayload::ProxySessions(value) if value.items.is_empty() && value.unavailable.len() == 1)));
+    assert!(!format!("{data:?}").contains("192.0.2.1"));
+    assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryEndpoints(request) if request.kind() == EndpointQueryKind::Connections && request.peer_id == Some(7) && request.expected_epoch == 9)));
+
+    // New epoch, old replies deliberately still scripted: they cannot
+    // republish the old endpoint or partial-source data.
+    status.epoch = 10;
+    app.host
+        .update_snapshot(|snapshot| snapshot.instances[0].status = Some(status.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(status));
+    let fresh = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|data| data.epoch == 10)
+    })
+    .await;
+    assert!(
+        fresh
+            .diagnostics
+            .unwrap()
+            .states
+            .values()
+            .all(|state| !matches!(state, DiagnosticState::Ready(_)))
+    );
+    script(&app.host, 10);
+    wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|data| {
+            data.epoch == 10
+                && data
+                    .states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+
+    negotiated.role = Role::Viewer;
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.send(UserCommand::Refresh);
+    let viewer = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.role == Role::Viewer)
+            && ready_viewer(s)
+    })
+    .await;
+    assert!(
+        viewer
+            .diagnostics
+            .unwrap()
+            .states
+            .keys()
+            .all(|kind| !kind.exposes_endpoints())
+    );
+    app.send(UserCommand::WatchDiagnostics(None));
+    wait_state(&mut app, |s| s.diagnostics.is_none()).await;
     app.exit();
 }

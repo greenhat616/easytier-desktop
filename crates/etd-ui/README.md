@@ -150,6 +150,14 @@ otherwise first run. Removal is explicitly confirmed and executed through the pr
 installed host with platform authorization. Failures retain service state in the UI
 and show a diagnostic with Details.
 
+The Magic DNS editor exposes custom domains, zones and A/AAAA/CNAME records only
+when both the background service and exact selected kernel prove `config.dns`.
+Empty zone cache time means no caching; an empty record cache time inherits the zone.
+The form offers 300 seconds, warns about suffix-wide routing and restart, and reports
+located validation failures without echoing opaque host diagnostics. Removing an
+existing DNS configuration is explicit and keeps its understood marker even when
+support is withdrawn; offline saves preserve other stored DNS data.
+
 Professional mode lists networks by instance ID in the navigation pane. Selecting
 one opens its overview. The pane also shows saved profiles, the Simple-mode room,
 network status and peer counts when available. At narrow widths, Back returns
@@ -170,6 +178,16 @@ with the current tray. Viewers can change the local theme and language. Changes 
 the same host session. The access review protects seeded administrators, requires
 at least one administrator and limits all-users groups to view-only access.
 
+The professional editor opens access rules when the service and selected kernel
+both advertise support. Each direction has one chain. Rules run from highest to
+lowest priority, and moving a rule swaps the priorities of adjacent rules.
+New rules start disabled.
+Group declarations have write-only secrets. Imported groups and a changed
+network identity require fresh values. A Simple room with these declarations
+can carry its edited name and password into the Professional editor.
+Hosts using protocol 1.2 or later accept an explicit policy removal even when
+the kernel lacks the row. Undo restores the original policy before saving.
+
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network
 is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and
@@ -177,9 +195,13 @@ the separate nodes window show name, virtual IPv4, latency, connection and traff
 by default. The Columns picker adds IPv6, loss, tunnels, NAT, version and peer ID.
 The nodes window uses the network’s display name, follows the selected network
 and keeps a nodes-only watch when the main detail page is hidden. The Traffic tab
-shows received and sent bytes and packets, with a per-peer breakdown. The host
-contract supplies node-level metrics and tunnel names. Per-connection and FEC
-statistics are unavailable.
+shows received and sent bytes and packets, with a per-peer breakdown. When the background service and the running kernel support connection diagnostics,
+the Overview also shows local addresses, access-rule counters, proxy sessions and
+connected devices. A source that cannot report its sessions has its own row.
+The Nodes tab loads connection details for the selected peer. Viewers can read
+aggregate rule counters, virtual device addresses and health. A transient refresh
+failure labels the retained values with the reason. Changing the run, connection
+or role resets the diagnostic subscription.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.

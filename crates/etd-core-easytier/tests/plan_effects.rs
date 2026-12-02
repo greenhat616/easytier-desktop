@@ -151,6 +151,36 @@ fn windows_registry_values() {
 }
 
 #[test]
+fn windows_manual_routes_keep_same_owned_route_record_through_clear() {
+    use etd_contract::v1::StringList;
+    let mut launch = ctx(basic());
+    launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+    launch.inputs.core.proto_revision = "0d9c52b1".into();
+    let baseline = plan_for(&launch, Platform::Windows).unwrap();
+    for routes in [
+        Some(vec!["203.0.113.0/24".into()]),
+        None,
+        Some(vec![]),
+        None,
+    ] {
+        launch.inputs.spec.manual_routes = routes.map(|values| StringList { values });
+        let plan = plan_for(&launch, Platform::Windows).unwrap();
+        assert_eq!(plan.effects, baseline.effects);
+        let records = of(&plan, EffectKind::Route);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].scope, instance_scope());
+        assert_eq!(
+            records[0].key,
+            ObjectKey::RoutesVia {
+                interface: Some(interface_name())
+            }
+        );
+        assert_eq!(records[0].undo, Undo::EnsureAbsent);
+        assert_eq!(records[0].persistence, Persistence::WithProcess);
+    }
+}
+
+#[test]
 fn windows_full_set() {
     let name = interface_name();
     let plan = plan_for(&ctx(basic()), Platform::Windows).unwrap();

@@ -228,6 +228,26 @@ fn catalogs_cover_exactly_the_keys_used_and_preserve_parameters() {
 }
 
 #[test]
+fn local_config_refusals_have_distinct_actionable_copy() {
+    use etd_app::ConfigRejection;
+    let reasons = [
+        ConfigRejection::UnsupportedRow(etd_contract::capability::CONFIG_ACL.into()),
+        ConfigRejection::AclSecretRequired { group: 2 },
+        ConfigRejection::AclDeclarationsInvalid,
+        ConfigRejection::CatalogUnavailable,
+    ];
+    let diagnostics = reasons.map(|reason| host::config_rejection(&reason));
+    let summaries: BTreeSet<_> = diagnostics
+        .iter()
+        .map(|diag| diag.summary.as_str())
+        .collect();
+    assert_eq!(summaries.len(), 4);
+    assert!(!summaries.contains(label("error.revision_conflict")));
+    assert!(diagnostics[1].summary.contains('2'));
+    assert!(diagnostics.iter().all(|diag| diag.details.is_none()));
+}
+
+#[test]
 fn admin_refusals_distinguish_list_policy_from_changed_session() {
     use etd_app::{Failure, OperationKind};
     use etd_client::CallError;

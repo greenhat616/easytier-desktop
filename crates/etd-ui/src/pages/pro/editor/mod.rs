@@ -39,11 +39,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{
-        ActiveTheme as _, Size, StyledExt as _,
-        button::ButtonVariant,
-        input::{InputState, TextareaState},
-    },
+    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState},
     div, px,
 };
 use std::{collections::BTreeMap, net::SocketAddr, rc::Rc};
@@ -263,6 +259,7 @@ pub struct NetworkEditorState {
     pub(super) host_backed: bool,
     original: NetworkSpec,
     extended: extended::ExtendedEditor,
+    dns: dns::DnsEditor,
     secret_scope: Option<SecretScope>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
@@ -273,7 +270,7 @@ pub struct NetworkEditorState {
     pub(super) exit_nodes: Entity<TokenInput>,
     pub(super) peer_composer: Entity<UrlInput>,
     pub(super) show_peer_composer: bool,
-    pub(super) acl_example: Entity<TextareaState>,
+    acl: acl::AclEditor,
     pub(super) peer_motion: ListMotion,
     pub(super) listener_motion: ListMotion,
     pub(super) forward_motion: ListMotion,
@@ -361,6 +358,7 @@ impl NetworkEditorState {
             validation_error: None,
             original: NetworkSpec::default(),
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
+            dns: dns::DnsEditor::load(None, window, cx),
             secret_scope: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
@@ -371,11 +369,7 @@ impl NetworkEditorState {
             exit_nodes: tokens("editor-exit-nodes", &[], window, cx),
             peer_composer: peer_composer(window, cx),
             show_peer_composer: false,
-            acl_example: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .rows(4)
-                    .default_value(t!("UI3-editor.acl_placeholder"))
-            }),
+            acl: acl::AclEditor::load(None, false, window, cx),
             peer_motion: ListMotion::new(),
             listener_motion: ListMotion::new(),
             forward_motion: ListMotion::new(),
@@ -426,7 +420,9 @@ impl NetworkEditorState {
         self.validation_error = None;
         self.original = spec.clone();
         etd_app::scrub_secret(&mut self.original);
+        self.acl = acl::AclEditor::load(self.original.acl.as_ref(), host_backed, window, cx);
         self.extended = extended::ExtendedEditor::load(&self.original, window, cx);
+        self.dns = dns::DnsEditor::load(self.original.dns.as_ref(), window, cx);
         self.expanded = [true; 11];
         self.toc_open = false;
         self.scroll = ScrollHandle::new();
@@ -530,6 +526,7 @@ impl NetworkEditorState {
         let scope = SecretScope::current(store);
         if scope.is_none() || scope != self.secret_scope {
             self.extended.clear_secrets();
+            self.acl.clear_secrets();
             self.secret_scope = scope;
         }
         if self.secret_scope.is_none() {
@@ -552,11 +549,21 @@ impl NetworkEditorState {
             etd_app::pro::fields::available_config_capabilities(store)
         };
         self.extended.clear_unavailable(&caps);
+        if !caps.contains(&etd_contract::capability::CONFIG_ACL) {
+            self.acl.clear_secrets();
+        }
+    }
+
+    pub(crate) fn show_access_section(&self) {
+        if let Some(index) = groups().iter().position(|(id, _, _)| *id == "editor-acl") {
+            self.scroll.scroll_to_top_of_item(index);
+        }
     }
 
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {
         self.secret = SecretField::default();
         self.extended.clear_secrets();
+        self.acl.clear_secrets();
         if !self.host_backed {
             self.secret.select(SecretMode::Set, window, cx);
         }
@@ -576,7 +583,13 @@ impl NetworkEditorState {
         existing: Option<&NetworkSpec>,
         cx: &App,
     ) -> Result<(InstanceId, SecretFreeSpec), String> {
-        let spec = self.collect_spec(existing, cx)?;
+        let mut spec = self.collect_spec(existing, cx)?;
+        if self.acl.cleared {
+            spec.acl = None;
+        }
+        if self.dns.cleared {
+            spec.dns = None;
+        }
         Ok((
             self.editing_instance
                 .clone()
@@ -690,7 +703,17 @@ impl NetworkEditorState {
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
         if let Some(rows) = extended_apply_locked_rows(&self.original, host_spec) {
-            let rows = rows.into_iter().filter(|row| matches!(row.availability, Availability::Core(cap) if !available_caps.contains(&cap))).collect::<Vec<_>>();
+            let rows = rows
+                .into_iter()
+                .filter(|row| {
+                    let Availability::Core(cap) = row.availability else {
+                        return false;
+                    };
+                    !available_caps.contains(&cap)
+                        && !(cap == etd_contract::capability::CONFIG_ACL && self.acl.cleared)
+                        && !(cap == etd_contract::capability::CONFIG_DNS && self.dns.cleared)
+                })
+                .collect::<Vec<_>>();
             if !rows.is_empty() {
                 let settings = rows
                     .into_iter()
@@ -711,13 +734,31 @@ impl NetworkEditorState {
         let same_identity = self.host_backed
             && host_spec.is_some_and(|current| current.network_name == clean.network_name)
             && self.secret.mode() == SecretMode::Keep;
-        let extended_secrets =
+        self.dns.collect(&mut clean, available_caps, cx)?;
+        let mut extended_secrets =
             self.extended
                 .collect(&mut clean, available_caps, same_identity, cx)?;
+        if self.host_backed && host_spec.and_then(|s| s.acl.as_ref()) != self.original.acl.as_ref()
+        {
+            return Err(t!("CB-acl.changed").into());
+        }
+        if self.acl.cleared {
+            clean.acl = None;
+        } else if self.acl.present {
+            if !available_caps.contains(&etd_contract::capability::CONFIG_ACL) {
+                return Err(t!("CA-ui.awaiting_verification").into());
+            }
+            let (policy, secrets) = self.acl.collect(same_identity, cx)?;
+            clean.acl = policy;
+            extended_secrets.acl = secrets;
+        }
         if clean.proxy_networks.is_none() {
             clean.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
         }
         let mut needed = etd_contract::configured_capabilities(&clean);
+        if self.acl.cleared {
+            needed.push(etd_contract::capability::CONFIG_ACL);
+        }
         needed.extend(etd_contract::configured_capabilities(&self.original));
         if let Some(current) = host_spec {
             needed.extend(etd_contract::configured_capabilities(current));
@@ -1041,6 +1082,17 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
         }};
     }
     Some(match id {
+        "acl" => (
+            spec.acl.as_ref().map_or_else(none, |a| {
+                t!(
+                    "CB-acl.counts",
+                    chains = a.chains.len(),
+                    rules = a.chains.iter().map(|c| c.rules.len()).sum::<usize>(),
+                    groups = a.declares.len()
+                )
+            }),
+            spec.acl.is_some(),
+        ),
         "secure_mode" => toggle(spec.secure_mode.is_some()),
         "private_key" => presence(keys.is_some_and(|keys| keys.private_key_set)),
         "public_key" => presence(keys.is_some_and(|keys| keys.public_key_set)),
@@ -1073,6 +1125,19 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
                 .unwrap_or_default();
             list(&value, active)
         }
+        "magic_dns_domain" => (
+            spec.dns
+                .as_ref()
+                .and_then(|dns| dns.domain.clone())
+                .unwrap_or_else(none),
+            spec.dns.is_some(),
+        ),
+        "magic_dns_records" => (
+            spec.dns.as_ref().map_or_else(none, |dns| {
+                t!("UI3-editor.value_count", count = dns.zones.len())
+            }),
+            spec.dns.is_some(),
+        ),
         "manual_routes" => wrapped!(manual_routes),
         "tcp_whitelist" => list(&spec.tcp_whitelist, !spec.tcp_whitelist.is_empty()),
         "udp_whitelist" => list(&spec.udp_whitelist, !spec.udp_whitelist.is_empty()),
@@ -1161,7 +1226,14 @@ pub(super) fn rows(
                 row.state(&model.store, None, &rejection.fields) == FieldState::RejectedByHost
             })
             .map(|rejection| {
-                let reason = i18n::host::error_summary(rejection.code);
+                let reason = rejection
+                    .acl
+                    .as_ref()
+                    .filter(|_| row.id == "acl")
+                    .map_or_else(
+                        || i18n::host::error_summary(rejection.code).to_owned(),
+                        |issue| issue.message(),
+                    );
                 let message = t!("UI3-editor.rejected_by_host", reason = reason);
                 div()
                     .id(SharedString::from(format!("editor-rejected-{}", row.id)))
@@ -1186,15 +1258,16 @@ pub(super) fn rows(
             result.extend(rejection.map(|element| element.into_any_element()));
             continue;
         }
-        result.push(
-            div()
-                .id(SharedString::from(format!("editor-row-{}", row.id)))
-                .test_support()
-                .aria_label(editor_label(row, view, cx))
-                .child(control)
-                .children(rejection)
-                .into_any_element(),
-        );
+        let wrapper = div()
+            .id(SharedString::from(format!("editor-row-{}", row.id)))
+            .test_support()
+            .aria_label(editor_label(row, view, cx));
+        let wrapper = if row.id == "acl" {
+            wrapper.children(rejection).child(control)
+        } else {
+            wrapper.child(control).children(rejection)
+        };
+        result.push(wrapper.into_any_element());
     }
     result
 }
@@ -1659,6 +1732,7 @@ mod tests {
             };
         }
         let cases = [
+            spec!(CONFIG_ACL, acl: Some(Default::default())),
             spec!(CONFIG_SECURE_MODE, secure_mode: Some(SecureMode::default())),
             spec!(CONFIG_CREDENTIAL, secure_mode: Some(SecureMode {
                 key_source: Some(KeySource::Credential(Default::default())),
@@ -1685,6 +1759,7 @@ mod tests {
             spec!(CONFIG_MANUAL_ROUTES, manual_routes: Some(Default::default())),
             spec!(CONFIG_PORT_WHITELIST, tcp_whitelist: vec!["80".into()]),
             spec!(CONFIG_MANAGED_CREDENTIALS, managed_credentials: Some(Default::default())),
+            spec!(CONFIG_DNS, dns: Some(Default::default())),
         ];
         let covered = cases.iter().map(|(cap, _)| *cap).collect::<BTreeSet<_>>();
         let registered = FIELDS

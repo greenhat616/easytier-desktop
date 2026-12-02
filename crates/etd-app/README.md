@@ -29,6 +29,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision; the bridge forwards its observed connection to the client for transport-pinned administrative sends. |
 | `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
 | `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
+| `pro::diagnostics::{DiagnosticWatch, DiagnosticKind, diagnostic_available}` | Explicit Batch C query subscriptions tied to the verified connection, role, exact running core and epoch. Typed availability reasons explain why a view cannot query; retry a failed inventory with LoadCores. Per-kind results retain partial-source metadata and mark the last good sample stale after a transient failure; refusals pause that kind and clear the sample. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 
 `lib.rs`, `Cargo.toml` and the three frozen modules belong to the `freeze-v1` interface
@@ -167,7 +168,8 @@ returns `LaunchError::Unsupported` (planned).
 ### Profiles and secrets
 
 `TomlProfileStore` keeps `profiles.toml` in the user's configuration directory
-(`TomlProfileStore::default_path`). Schema version 1 is current; an unversioned file is
+(`TomlProfileStore::default_path`). Schema version 1 is used for legacy-only
+profiles; an unversioned file is
 migrated on load and rewritten on the next save; a newer or unparsable file is never
 overwritten. Saves write a temporary file in the same directory and rename it into
 place. Network secrets are not persisted by the UI: the stored layout has no secret
@@ -178,6 +180,26 @@ The professional editor separates 1.1 key and credential choices into
 `ExtendedSecretInputs`; the actor checks explicit understood capabilities against
 the synchronized Welcome and current exact core inventory before injecting them
 into the wire request. Neither the clean spec nor the saved profile carries them.
+Batch B ACL declaration secrets are write-only choices keyed by exact group name;
+retaining one requires the current matching declaration identity and source.
+Batch B writes require contract 1.2 and explicit understood markers. Rows still
+present in the next configuration require proof from both Welcome and the matching
+profiled core. A cleared row needs only the marker, even if support was withdrawn.
+Simple-mode edits preserve those rows and refuse replacement if that proof cannot
+be established. A pending inventory read defers that edit and its same-network
+jobs, not independent mutations.
+
+The WireGuard device-configuration action captures the current verified administrator,
+running instance epoch, active profiled core and device declaration. The result is
+returned through a disposable one-shot receiver, never through the state store or
+operation history. Its configuration wrapper masks Debug output, is not Clone
+or serializable, and best-effort clears owned initialized bytes on drop, including
+a canceled one-shot delivery. Explicit export transfers ownership and clearing
+responsibility to the caller; transport and allocator copies are not guaranteed wiped.
+Stale sessions or lost replies yield at most the metadata receipt;
+manual retry is receipt lookup only. Server-key replacement confirms a stopped
+instance, its current key generation and revision. The host remains responsible for
+proving that reclaim is complete.
 
 `UiPreferencesStore` owns the separate, versioned `ui-preferences.json` file,
 including the existing theme preference. It atomically replaces the file and
@@ -247,6 +269,10 @@ credential metadata survive a round trip; public/private keys and credential
 secrets and URI userinfo never enter the profile library or the state store.
 A simple-mode edit declares the rows it carries through from the latest complete
 snapshot.
+Contract 1.2 Batch B rows (ACL, WireGuard device metadata and DNS) use profile
+version 3, including explicitly present empty messages. Versions 1 and 2 remain
+readable and are used when no Batch B row is present. ACL declaration secrets,
+portal key-generation hints and one-time device configuration are never stored.
 The concrete TOML export returns a notice that URI credentials are omitted,
 even when its input was already redacted. Imports never recreate userinfo;
 an unchanged endpoint on an existing instance retains its host-stored

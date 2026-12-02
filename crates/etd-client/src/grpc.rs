@@ -164,6 +164,81 @@ pub fn is_deadline(error: &CallError) -> bool {
     }
 }
 
+fn invalid_diagnostic_request() -> CallError {
+    CallError::Rejected(ErrorDetail {
+        code: ErrorCode::InvalidSpec as i32,
+        message: "invalid diagnostic query".into(),
+        ..Default::default()
+    })
+}
+
+fn check_diagnostic_capability(
+    negotiated: &Negotiated,
+    capability: &str,
+    endpoints: bool,
+) -> Result<(), CallError> {
+    if !(matches!(negotiated.role, Role::Control | Role::Admin)
+        || (!endpoints && negotiated.role == Role::Viewer))
+    {
+        return Err(CallError::PermissionDenied {
+            required: if endpoints {
+                Role::Control
+            } else {
+                Role::Viewer
+            },
+        });
+    }
+    if negotiated.minor < 2 {
+        return Err(CallError::Unsupported(capability.to_owned()));
+    }
+    negotiate::require(negotiated, capability)
+}
+
+fn validate_epoch_query(
+    kind: QueryKind,
+    epoch: u64,
+    response: QueryResponse,
+) -> Result<QueryResponse, CallError> {
+    use query_response::Result as Wire;
+    let matches_kind = matches!(
+        (kind, &response.result),
+        (QueryKind::Nodes, Some(Wire::Nodes(_)))
+            | (QueryKind::Routes, Some(Wire::Routes(_)))
+            | (QueryKind::Traffic, Some(Wire::Traffic(_)))
+            | (QueryKind::AclHits, Some(Wire::AclHits(_)))
+            | (QueryKind::PortalDevices, Some(Wire::PortalDevices(_)))
+    );
+    if response.epoch != epoch || !matches_kind {
+        return Err(CallError::Transport(
+            "invalid diagnostic query response".into(),
+        ));
+    }
+    Ok(response)
+}
+
+fn validate_endpoint_query(
+    kind: EndpointQueryKind,
+    peer_id: Option<u32>,
+    epoch: u64,
+    response: QueryResponse,
+) -> Result<QueryResponse, CallError> {
+    use query_response::Result as Wire;
+    let matches_kind = match (kind, &response.result) {
+        (EndpointQueryKind::LocalNode, Some(Wire::LocalNode(_)))
+        | (EndpointQueryKind::ProxySessions, Some(Wire::ProxySessions(_))) => true,
+        (EndpointQueryKind::Connections, Some(Wire::Connections(list))) => {
+            list.items.iter().all(|item| Some(item.peer_id) == peer_id)
+        }
+        _ => false,
+    };
+    if response.epoch != epoch || !matches_kind {
+        return Err(CallError::Transport(
+            "invalid diagnostic query response".into(),
+        ));
+    }
+    Ok(response)
+}
+
 /// Runs one call on `session` under the request timeout and the client's
 /// lifetime. A transport failure retires the session.
 pub(crate) async fn bounded<T>(
@@ -191,6 +266,68 @@ pub(crate) async fn bounded<T>(
                 Failure::Definite(error)
             })
         }
+    }
+}
+
+// Guard the decoded response until its receipt and confirmed session have
+// been checked. This clears our initialized bytes on rejection; transport
+// buffers and allocator copies are outside this guard's ownership.
+struct PendingDeviceConfig<'a>(&'a mut Vec<u8>);
+
+impl PendingDeviceConfig<'_> {
+    fn release(self) -> Vec<u8> {
+        std::mem::take(self.0)
+    }
+}
+
+impl Drop for PendingDeviceConfig<'_> {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&*self.0);
+    }
+}
+
+fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<(), CallError> {
+    if negotiated.role != Role::Admin {
+        return Err(CallError::PermissionDenied {
+            required: Role::Admin,
+        });
+    }
+    if negotiated.minor < 2
+        || !matches!(
+            negotiated.host_mode,
+            etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+        )
+    {
+        return Err(CallError::Unsupported(operation.into()));
+    }
+    negotiate::require(negotiated, capability::CONFIG_VPN_PORTAL)?;
+    negotiate::require(negotiated, operation)
+}
+
+// Opaque device-related diagnostics must not contain returned configuration,
+// including malicious or accidental values in structured detail strings.
+fn portal_error(error: CallError, operation: &'static str) -> CallError {
+    match error {
+        CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
+            code: detail.code,
+            current_revision: detail.current_revision,
+            host_major: detail.host_major,
+            host_minor: detail.host_minor,
+            message: "device operation rejected".into(),
+            ..Default::default()
+        }),
+        CallError::Unavailable(_) => {
+            CallError::Unavailable("device operation result unavailable".into())
+        }
+        CallError::Transport(_) => {
+            CallError::Transport("device operation result unavailable".into())
+        }
+        CallError::HostNotVerified(_) => {
+            CallError::HostNotVerified("background service verification failed".into())
+        }
+        CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
+        other => other,
     }
 }
 
@@ -342,26 +479,47 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        // A host must understand every active row to guard a full replacement.
-        // For rows it understands, 1.1+ checks the exact profile at commit time;
-        // its earlier Welcome may be stale after core installation or recovery.
-        if let Some(spec) = &req.spec {
-            for name in etd_contract::configured_capabilities(spec) {
-                // Older writers/readers cannot preserve these rows in a full replacement.
-                if session.negotiated.minor < 2
-                    && matches!(
-                        name,
-                        capability::CONFIG_ACL
-                            | capability::CONFIG_VPN_PORTAL
-                            | capability::CONFIG_DNS
-                            | capability::CONFIG_CONSOLE_LOG_LEVEL
-                    )
+        // A host must understand every active row, including an explicit
+        // understood marker for clearing a previously active 1.2 row.
+        let active = req
+            .spec
+            .as_ref()
+            .map(etd_contract::configured_capabilities)
+            .unwrap_or_default();
+        let batch_b = [
+            capability::CONFIG_ACL,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ];
+        for name in active.iter().copied().chain(
+            req.understood_config_capabilities
+                .iter()
+                .map(String::as_str),
+        ) {
+            if session.negotiated.minor < 2
+                && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
+                return Err(CallError::Unsupported(name.to_owned()));
+            }
+            if batch_b.contains(&name) && active.contains(&name) {
+                // Retaining or writing a row needs proof; a marker used only
+                // to clear it requires 1.2 but no advertised capability.
+                negotiate::require(&session.negotiated, name)?;
+                if !req
+                    .understood_config_capabilities
+                    .iter()
+                    .any(|cap| cap == name)
+                    || (name == capability::CONFIG_VPN_PORTAL
+                        && !matches!(
+                            session.negotiated.host_mode,
+                            etd_contract::HostMode::Service
+                                | etd_contract::HostMode::ElevatedSession
+                        ))
                 {
                     return Err(CallError::Unsupported(name.to_owned()));
                 }
-                if session.negotiated.minor < 1 {
-                    negotiate::require(&session.negotiated, name)?;
-                }
+            } else if session.negotiated.minor < 1 {
+                negotiate::require(&session.negotiated, name)?;
             }
         }
         let request_id = req
@@ -428,6 +586,74 @@ impl HostClient for GrpcHostClient {
             request
         );
         Ok(reply?)
+    }
+
+    async fn query_at_epoch(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        id: InstanceId,
+        kind: QueryKind,
+        expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        let capability =
+            negotiate::query_capability(kind).ok_or_else(invalid_diagnostic_request)?;
+        if id.0.is_empty() || expected_epoch == 0 {
+            return Err(invalid_diagnostic_request());
+        }
+        let session = self.confirmed_session(&expected)?;
+        check_diagnostic_capability(&session.negotiated, capability, false)?;
+        let mut client = session.client.clone();
+        let result = bounded(
+            &self.shared,
+            &session,
+            "Query",
+            client.query(QueryRequest {
+                instance_id: id.0,
+                kind: kind as i32,
+                expected_epoch: Some(expected_epoch),
+            }),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        validate_epoch_query(kind, expected_epoch, result?)
+    }
+
+    async fn query_endpoints(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        let kind = request.kind();
+        let capability = match kind {
+            EndpointQueryKind::LocalNode => capability::QUERY_LOCAL_NODE,
+            EndpointQueryKind::Connections => capability::QUERY_CONNECTIONS,
+            EndpointQueryKind::ProxySessions => capability::QUERY_PROXY_SESSIONS,
+            EndpointQueryKind::Unspecified => return Err(invalid_diagnostic_request()),
+        };
+        let peer_id = request.peer_id;
+        let epoch = request.expected_epoch;
+        if request.instance_id.is_empty()
+            || epoch == 0
+            || peer_id.is_some() != (kind == EndpointQueryKind::Connections)
+        {
+            return Err(invalid_diagnostic_request());
+        }
+        let session = self.confirmed_session(&expected)?;
+        check_diagnostic_capability(&session.negotiated, capability, true)?;
+        let mut client = session.client.clone();
+        let result = bounded(
+            &self.shared,
+            &session,
+            "QueryEndpoints",
+            client.query_endpoints(request),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        validate_endpoint_query(kind, peer_id, epoch, result?)
     }
 
     // Log lines have no cursor, so a broken stream is reported instead of
@@ -572,6 +798,97 @@ impl HostClient for GrpcHostClient {
                 negotiate::require(&session.negotiated, capability::RECLAIM_CANDIDATES)?;
                 pinned_mutation!(self, session, "ResolveCandidates", resolve_candidates, req)
             }
+            ConfirmedMutation::RegeneratePortalServerKey(req) => {
+                require_portal(&session.negotiated, capability::PORTAL_REGENERATE_KEY)?;
+                let id = req
+                    .header
+                    .as_ref()
+                    .map(|header| header.request_id.clone())
+                    .unwrap_or_default();
+                if id.is_empty() {
+                    return Err(CallError::Transport(
+                        "device operation requires a request id".into(),
+                    ));
+                }
+                let receipt = pinned_mutation!(
+                    self,
+                    session,
+                    "RegeneratePortalServerKey",
+                    regenerate_portal_server_key,
+                    req
+                )
+                .map_err(|err| portal_error(err, capability::PORTAL_REGENERATE_KEY))?;
+                if receipt.request_id != id {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                Ok(receipt)
+            }
+        }
+    }
+
+    async fn confirmed_claim_portal_client(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        req: ClaimPortalClientRequest,
+    ) -> Result<ClaimPortalClientResponse, CallError> {
+        let session = self.confirmed_session(&expected)?;
+        require_portal(&session.negotiated, capability::PORTAL_CLAIM_CLIENT)?;
+        let id = RequestId(
+            req.header
+                .as_ref()
+                .map(|header| header.request_id.clone())
+                .unwrap_or_default(),
+        );
+        if id.0.is_empty() {
+            return Err(CallError::Transport(
+                "device operation requires a request id".into(),
+            ));
+        }
+        let mut client = session.client.clone();
+        match bounded(
+            &self.shared,
+            &session,
+            "ClaimPortalClient",
+            client.claim_portal_client(req),
+        )
+        .await
+        {
+            Ok(mut response) => {
+                let configuration = PendingDeviceConfig(&mut response.client_config_utf8);
+                if !response
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.request_id == id.0)
+                {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                if session.lost.is_cancelled() || expected.has_changed().unwrap_or(true) {
+                    drop(configuration);
+                    response.client_config_utf8.clear();
+                } else {
+                    // Only a valid response transfers ownership to the caller.
+                    response.client_config_utf8 = configuration.release();
+                }
+                Ok(response)
+            }
+            Err(Failure::Definite(error)) => {
+                Err(portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+            }
+            Err(Failure::Ambiguous(error)) => {
+                // A receipt is metadata only. Never reissue the claim, even
+                // when the background service reports no receipt.
+                reconnect::recover_receipt(&self.shared, &id)
+                    .await
+                    .map(|receipt| ClaimPortalClientResponse {
+                        receipt: Some(receipt),
+                        client_config_utf8: Vec::new(),
+                    })
+                    .ok_or_else(|| portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+            }
         }
     }
 }
@@ -626,6 +943,105 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[test]
+    fn undispatched_device_configuration_is_cleared_on_guard_drop() {
+        let mut bytes = vec![1, 2, 3, 4];
+        drop(PendingDeviceConfig(&mut bytes));
+        assert_eq!(bytes, [0; 4]);
+
+        let mut bytes = vec![1, 2, 3, 4];
+        let exported = PendingDeviceConfig(&mut bytes).release();
+        assert!(bytes.is_empty());
+        assert_eq!(exported, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn diagnostic_query_role_minor_capability_and_response_shape_fail_closed() {
+        use query_response::Result as Wire;
+        let mut negotiated = Negotiated {
+            major: etd_contract::VERSION_MAJOR,
+            minor: 2,
+            capabilities: vec![
+                capability::QUERY_ACL_HITS.into(),
+                capability::QUERY_LOCAL_NODE.into(),
+            ],
+            role: Role::Viewer,
+            host_mode: etd_contract::HostMode::Service,
+            host_phase: etd_contract::HostPhase::Serving,
+            host_build: String::new(),
+            stream_id: "fixture".into(),
+        };
+        assert!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_ACL_HITS, false).is_ok()
+        );
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            Err(CallError::PermissionDenied {
+                required: Role::Control
+            })
+        ));
+        negotiated.role = Role::Control;
+        assert!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true).is_ok()
+        );
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_CONNECTIONS, true),
+            Err(CallError::Unsupported(_))
+        ));
+        negotiated.minor = 1;
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            Err(CallError::Unsupported(_))
+        ));
+
+        let payload = |epoch, result| QueryResponse {
+            epoch,
+            result: Some(result),
+            ..Default::default()
+        };
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(4, Wire::AclHits(AclHitList::default()))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(4, Wire::LocalNode(LocalNode::default()))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(3, Wire::AclHits(AclHitList::default()))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_endpoint_query(
+                EndpointQueryKind::Connections,
+                Some(7),
+                4,
+                payload(
+                    4,
+                    Wire::Connections(ConnectionList {
+                        items: vec![ConnectionDetail {
+                            peer_id: 8,
+                            ..Default::default()
+                        }],
+                    })
+                )
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn deadline_classifier_recognizes_the_client_producers_and_not_opaque_disconnects() {

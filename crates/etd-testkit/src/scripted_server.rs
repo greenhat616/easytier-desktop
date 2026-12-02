@@ -126,6 +126,8 @@ struct Script {
     subscriptions: Vec<Option<EventCursor>>,
     revision: u64,
     receipts: HashMap<String, Accepted>,
+    portal_configs: HashMap<(String, String), Vec<u8>>,
+    cores: ListCoresResponse,
     executed: Vec<String>,
     logs: Vec<LogLine>,
     calls: Vec<Call>,
@@ -190,6 +192,8 @@ impl ScriptedHost {
                     subscriptions: Vec::new(),
                     revision: 0,
                     receipts: HashMap::new(),
+                    portal_configs: HashMap::new(),
+                    cores: ListCoresResponse::default(),
                     executed: Vec::new(),
                     logs: Vec::new(),
                     calls: Vec::new(),
@@ -244,6 +248,18 @@ impl ScriptedHost {
     /// Sets the snapshot; its cursor and revision are filled in per request.
     pub fn set_snapshot(&self, snapshot: HostSnapshot) {
         self.shared.script().snapshot = snapshot;
+    }
+
+    pub fn set_cores(&self, cores: ListCoresResponse) {
+        self.shared.script().cores = cores;
+    }
+
+    /// Provide a one-time synthetic response for the scripted device claim.
+    pub fn set_portal_config(&self, instance: &str, device: &str, bytes: Vec<u8>) {
+        self.shared
+            .script()
+            .portal_configs
+            .insert((instance.into(), device.into()), bytes);
     }
 
     pub fn set_logs(&self, lines: Vec<LogLine>) {
@@ -1015,12 +1031,8 @@ impl HostService for ScriptedService {
         &self,
         request: Request<ListCoresRequest>,
     ) -> Result<Response<ListCoresResponse>, Status> {
-        self.answer(
-            "ListCores",
-            request,
-            |_, _| Ok(ListCoresResponse::default()),
-        )
-        .await
+        self.answer("ListCores", request, |script, _| Ok(script.cores.clone()))
+            .await
     }
 
     async fn select_core(
@@ -1053,16 +1065,44 @@ impl HostService for ScriptedService {
         &self,
         request: Request<ClaimPortalClientRequest>,
     ) -> Result<Response<ClaimPortalClientResponse>, Status> {
-        self.enter("ClaimPortalClient", &request).await?;
-        Err(Status::unimplemented("Capability unavailable"))
+        self.answer("ClaimPortalClient", request, |script, body| {
+            let header = body
+                .header
+                .clone()
+                .ok_or_else(|| rejected(Code::InvalidArgument, ErrorCode::InvalidSpec))?;
+            let duplicate = script.receipts.contains_key(&header.request_id);
+            let key = (body.instance_id.clone(), body.device_name.clone());
+            if !duplicate && !script.portal_configs.contains_key(&key) {
+                return Err(rejected(
+                    Code::FailedPrecondition,
+                    ErrorCode::PortalConfigConsumed,
+                ));
+            }
+            let receipt = commit(script, "ClaimPortalClient", header, body.encode_to_vec())?;
+            let config = if duplicate {
+                Vec::new()
+            } else {
+                script.portal_configs.remove(&key).unwrap_or_default()
+            };
+            Ok(ClaimPortalClientResponse {
+                receipt: Some(receipt),
+                client_config_utf8: config,
+            })
+        })
+        .await
     }
 
     async fn regenerate_portal_server_key(
         &self,
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.enter("RegeneratePortalServerKey", &request).await?;
-        Err(Status::unimplemented("Capability unavailable"))
+        self.mutate(
+            "RegeneratePortalServerKey",
+            request,
+            |body| body.header.clone(),
+            |receipt| ApplyResponse { receipt },
+        )
+        .await
     }
 
     async fn query_endpoints(

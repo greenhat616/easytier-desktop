@@ -11,7 +11,7 @@ resumption and lost-reply recovery. It is on the UI side and never depends on Ea
 
 | Item | Purpose |
 | --- | --- |
-| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `negotiated()` and `connection()` |
+| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `query_at_epoch`, `query_endpoints`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `confirmed_claim_portal_client`, `negotiated()` and `connection()` |
 | `CallError` (frozen) | `VersionMismatch`, `Unsupported`, `SessionChanged`, `Unavailable`, `HostNotVerified`, `PermissionDenied`, `ElevationRequired`, `Conflict`, `RequestIdReused`, `Rejected(ErrorDetail)`, `Cancelled`, `Transport` |
 | `ConnectionState` (frozen) | `Connecting`, `Connected(Negotiated)`, `Reconnecting { attempt }`, `UpgradeRequired { .. }`, `Closed` |
 | `new_request_id()` (frozen) | Fresh UUID v4 `RequestId` for a `MutationHeader` |
@@ -36,16 +36,26 @@ the revision it last saw. See
 - **No waiting calls.** Without a live session a call fails at once with the reason of
   the last attempt. Watch `connection()` to wait instead.
 - **Version.** Every call carries `etd-contract-version: 1.0`. A host with another
-  major version leads to `UpgradeRequired`; the minor version is never compared.
+  major version leads to `UpgradeRequired`; minor versions gate newer configuration
+  fields and operations, not connection establishment.
 - **Capabilities.** A call whose capability is missing from the `Welcome` fails
   locally with `Unsupported` and is never sent. `Query` checks the capability of the
   query kind it is asked for.
 - **Confirmed administration.** `confirmed_mutation` accepts the connection watch
-  receiver captured with the confirmation and an envelope for one of four administrative
+  receiver captured with the confirmation and an envelope for an administrative
   mutations. The gRPC client pins the session before validating the watch; a different
   publication (including reconnect to the same host run) is a definite `SessionChanged`
   refusal. A subsequent transport failure cannot redirect the mutation to a new session.
   The compatibility default checks the watch but does not pin a transport.
+  WireGuard server-key replacement and one-time device configuration delivery
+  require protocol 1.2, a verified privileged administrator and the corresponding
+  Welcome capabilities; their compatibility defaults refuse the call. Both pin the
+  confirmed session. A lost device-configuration reply is recovered only as a
+  receipt with no configuration bytes; the claim is never re-sent. The client
+  best-effort clears the initialized decoded configuration bytes on rejection or
+  session suppression. A valid response transfers ownership to the caller, which
+  must use a disposable buffer and must not cache, log, or persist the result.
+  This does not guarantee that transport or allocator copies are wiped.
 - **Events.** `subscribe(after)` survives reconnects. It resumes from the last
   delivered cursor and drops duplicates, so each event arrives once. Subscribing "from
   now" takes a snapshot first so that it has a cursor. The stream ends after yielding
@@ -71,6 +81,8 @@ the revision it last saw. See
 | --- | --- |
 | `instances` | `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `retry_start` |
 | `query.nodes` / `query.routes` / `query.traffic` | `query` by kind |
+| `query.acl_hits` / `query.portal_devices` | `query_at_epoch` (Viewer or above; 1.2 and exact observed connection/epoch) |
+| `query.local_node` / `query.connections` / `query.proxy_sessions` | `query_endpoints` (Control/Admin only; same 1.2 and connection/epoch guards; no fallback to Query) |
 | `logs` | `logs` |
 | `reclaim` | `reclaim_report`, `retry_reclaim` |
 | `reclaim.candidates` | `resolve_candidates` |
@@ -78,6 +90,9 @@ the revision it last saw. See
 | `admin.allow_list` | `allow_list`, `set_allow_list` |
 | `admin.cores` | `cores`, `select_core` |
 | `admin.purge` | `purge_all_data` |
+| `config.acl`, `config.vpn_portal`, `config.dns` | Batch B `apply` fields need advertised proof; clear markers need only 1.2 |
+| `config.vpn_portal` + `portal.claim_client` | `confirmed_claim_portal_client`; 1.2 privileged admin |
+| `config.vpn_portal` + `portal.regenerate_key` | Confirmed server-key replacement; 1.2 privileged admin |
 
 ## Dependencies and boundaries
 
@@ -112,4 +127,5 @@ privileged and no real process or socket is involved.
 | `negotiate.rs` | Upgrade flow, capability gating and renegotiation, metadata on every call, typed rejections, impostor never spoken to |
 | `reconnect.rs` | Resume from cursor, duplicates, resync, backoff growth and reset, hung handshake, close and drop, broken log stream; property test for exactly-once in-order delivery |
 | `receipt_retry.rs` | Lost replies recovered by `GetReceipt` and never re-sent; outcome left open when the host stays away |
+| `portal.rs` | Pinned 1.2 administration, one-time result, receipt-only lost-reply recovery, stale-session refusal and redacted failures |
 | `contract_service.rs` | Against the real `etd-host-core` contract service (`ContractHost`): handshake per host form, mutation and receipt semantics, event resume and resync |

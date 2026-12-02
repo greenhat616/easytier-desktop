@@ -1,6 +1,8 @@
 //! Translate stable contract and application states at the presentation boundary.
 use super::{Diagnostic, t};
-use etd_app::{Failure, LaunchFailure, LaunchFailureKind, LocalFailure, OperationKind};
+use etd_app::{
+    ConfigRejection, Failure, LaunchFailure, LaunchFailureKind, LocalFailure, OperationKind,
+};
 use etd_client::CallError;
 use etd_contract::{ErrorCode, HostMode, v1::Notice};
 
@@ -67,6 +69,8 @@ pub(crate) fn operation(kind: OperationKind) -> &'static str {
         OperationKind::SelectCore => t!("operation.select_core"),
         OperationKind::SetAllowList => t!("operation.set_allow_list"),
         OperationKind::PurgeAllData => t!("operation.purge_all_data"),
+        OperationKind::ClaimPortalClient => t!("CB-app.device_config"),
+        OperationKind::RegeneratePortalServerKey => t!("CB-app.replace_wireguard_key"),
     }
 }
 pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
@@ -113,6 +117,26 @@ pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnos
     message
 }
 
+pub(crate) fn config_rejection(reason: &ConfigRejection) -> Diagnostic {
+    let summary = match reason {
+        ConfigRejection::UnsupportedRow(cap) => {
+            let row = match cap.as_str() {
+                etd_contract::capability::CONFIG_ACL => t!("CB-app.access_rules"),
+                etd_contract::capability::CONFIG_VPN_PORTAL => t!("CB-app.wireguard_devices"),
+                etd_contract::capability::CONFIG_DNS => t!("CB-app.dns_records"),
+                _ => t!("CB-app.advanced_setting"),
+            };
+            t!("CB-app.unsupported_row", row = row)
+        }
+        ConfigRejection::AclSecretRequired { group } => {
+            t!("CB-app.acl_secret_required", group = group)
+        }
+        ConfigRejection::AclDeclarationsInvalid => t!("CB-app.acl_choices_invalid").to_owned(),
+        ConfigRejection::CatalogUnavailable => t!("CB-app.catalog_unavailable").to_owned(),
+    };
+    Diagnostic::new(summary, "")
+}
+
 pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let error = match failure {
         Failure::Call(error) => error,
@@ -133,6 +157,12 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let summary = match error {
         error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
+            if let Some(issue) = super::acl::Issue::parse(detail) {
+                return Diagnostic::new(issue.message(), "");
+            }
+            if let Some(problem) = crate::pages::pro::editor::dns::host_problem(detail) {
+                return Diagnostic::new(problem.summary(), "");
+            }
             let details = if detail.features.is_empty() {
                 detail.message.clone()
             } else {

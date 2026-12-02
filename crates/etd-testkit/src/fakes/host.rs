@@ -6,7 +6,7 @@
 //! from a cursor. Tests script lost replies and rejections, and may inject
 //! events the real host would never send (duplicates, gaps).
 use async_trait::async_trait;
-use etd_client::{CallError, ConnectionState, HostClient};
+use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{event, *};
 use etd_contract::{
     Event, EventCursor, HostMode, HostPhase, HostSnapshot, InstanceId, LogLine, Negotiated,
@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Mutex, MutexGuard},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// A call the fake received. Contains whatever the caller sent, secrets
 /// included, so that tests can assert on them.
@@ -34,6 +34,8 @@ pub enum HostCall {
     ResolveCandidates(ResolveCandidatesRequest),
     Receipt(RequestId),
     Query(InstanceId, QueryKind),
+    QueryAtEpoch(QueryRequest),
+    QueryEndpoints(EndpointQueryRequest),
     ReleaseLease(LeaseRelease),
     Logs(StreamLogsRequest),
     Cores,
@@ -41,6 +43,8 @@ pub enum HostCall {
     SelectCore(SelectCoreRequest),
     SetAllowList(SetAllowListRequest),
     PurgeAllData(PurgeAllDataRequest),
+    ClaimPortalClient(ClaimPortalClientRequest),
+    RegeneratePortalServerKey(RegeneratePortalServerKeyRequest),
 }
 
 impl HostCall {
@@ -56,6 +60,8 @@ impl HostCall {
                 | Self::SelectCore(_)
                 | Self::SetAllowList(_)
                 | Self::PurgeAllData(_)
+                | Self::ClaimPortalClient(_)
+                | Self::RegeneratePortalServerKey(_)
         )
     }
 }
@@ -90,12 +96,17 @@ struct Inner {
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
+    endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
     release: Result<bool, CallError>,
     release_hangs: bool,
     calls: Vec<HostCall>,
     log_subscribers: Vec<LogSubscriber>,
     cores: ListCoresResponse,
+    cores_pause: Option<oneshot::Receiver<()>>,
+    cores_error: Option<CallError>,
     allow_list: Vec<AllowEntry>,
+    // Explicitly scripted synthetic bytes, removed at the first committed claim.
+    portal_configs: BTreeMap<(String, String), Vec<u8>>,
 }
 
 pub struct FakeHostClient {
@@ -152,12 +163,16 @@ impl FakeHostClient {
                 receipt_errors: VecDeque::new(),
                 committed: BTreeMap::new(),
                 queries: BTreeMap::new(),
+                endpoint_queries: BTreeMap::new(),
                 release: Ok(true),
                 release_hangs: false,
                 calls: Vec::new(),
                 log_subscribers: Vec::new(),
                 cores: ListCoresResponse::default(),
+                cores_pause: None,
+                cores_error: None,
                 allow_list: Vec::new(),
+                portal_configs: BTreeMap::new(),
             }),
             connection,
         }
@@ -283,9 +298,41 @@ impl FakeHostClient {
         self.lock().queries.insert(kind as i32, reply);
     }
 
+    pub fn set_endpoint_query(
+        &self,
+        kind: EndpointQueryKind,
+        peer: Option<u32>,
+        reply: Result<QueryResponse, CallError>,
+    ) {
+        self.lock()
+            .endpoint_queries
+            .insert((kind as i32, peer), reply);
+    }
+
     /// Sets the core inventory returned by the next read.
+    /// Hold the next inventory reply until the returned sender is signalled.
+    pub fn pause_cores(&self) -> oneshot::Sender<()> {
+        let (send, receive) = oneshot::channel();
+        self.lock().cores_pause = Some(receive);
+        send
+    }
+
     pub fn set_cores(&self, cores: ListCoresResponse) {
-        self.lock().cores = cores;
+        let mut inner = self.lock();
+        inner.cores = cores;
+        inner.cores_error = None;
+    }
+
+    /// Scripts a failed core inventory read until the next set_cores.
+    pub fn fail_cores(&self, error: CallError) {
+        self.lock().cores_error = Some(error);
+    }
+
+    /// Script one consumable, synthetic device result for fake-only tests.
+    pub fn set_portal_config(&self, instance: &str, device: &str, bytes: Vec<u8>) {
+        self.lock()
+            .portal_configs
+            .insert((instance.into(), device.into()), bytes);
     }
 
     /// Sets the allow list returned by the next read.
@@ -354,6 +401,16 @@ impl FakeHostClient {
         call: HostCall,
         header: Option<MutationHeader>,
     ) -> Result<Receipt, CallError> {
+        self.mutate_with_output(call, header)
+            .await
+            .map(|(receipt, _)| receipt)
+    }
+
+    async fn mutate_with_output(
+        &self,
+        call: HostCall,
+        header: Option<MutationHeader>,
+    ) -> Result<(Receipt, Option<Vec<u8>>), CallError> {
         let content = format!("{call:?}");
         self.connected(call.clone())?;
         let header = header.ok_or_else(|| CallError::Transport("missing header".into()))?;
@@ -361,7 +418,7 @@ impl FakeHostClient {
             let mut inner = self.lock();
             if let Some((known, receipt)) = inner.committed.get(&header.request_id) {
                 return if *known == content {
-                    Ok(receipt.clone())
+                    Ok((receipt.clone(), None))
                 } else {
                     Err(CallError::RequestIdReused)
                 };
@@ -374,12 +431,37 @@ impl FakeHostClient {
             MutationReply::Reject(error) => return Err(error),
             MutationReply::Hang => return std::future::pending().await,
         };
-        let receipt = {
+        let (receipt, output) = {
             let mut inner = self.lock();
+            // Same-ID concurrent requests may only obtain the first receipt.
+            if let Some((known, receipt)) = inner.committed.get(&header.request_id) {
+                return if *known == content {
+                    Ok((receipt.clone(), None))
+                } else {
+                    Err(CallError::RequestIdReused)
+                };
+            }
             let current = inner.snapshot.revision;
             if header.expected_revision != current {
                 return Err(CallError::Conflict { current });
             }
+            let output = if let HostCall::ClaimPortalClient(request) = &call {
+                Some(
+                    inner
+                        .portal_configs
+                        .remove(&(request.instance_id.clone(), request.device_name.clone()))
+                        .ok_or_else(|| {
+                            CallError::Rejected(ErrorDetail {
+                                code: ErrorCode::PortalConfigConsumed as i32,
+                                message: "device configuration already consumed or unavailable"
+                                    .into(),
+                                ..Default::default()
+                            })
+                        })?,
+                )
+            } else {
+                None
+            };
             inner.snapshot.revision += 1;
             match call {
                 HostCall::SelectCore(request) => {
@@ -388,6 +470,11 @@ impl FakeHostClient {
                 }
                 HostCall::SetAllowList(request) => inner.allow_list = request.entries,
                 HostCall::PurgeAllData(_) => inner.snapshot.instances.clear(),
+                HostCall::RegeneratePortalServerKey(request) => {
+                    inner
+                        .portal_configs
+                        .retain(|(instance, _), _| instance != &request.instance_id);
+                }
                 _ => {}
             }
             let receipt = Receipt {
@@ -399,12 +486,49 @@ impl FakeHostClient {
             inner
                 .committed
                 .insert(header.request_id, (content, receipt.clone()));
-            receipt
+            (receipt, output)
         };
         match lost {
             Some(error) => Err(error),
-            None => Ok(receipt),
+            None => Ok((receipt, output)),
         }
+    }
+
+    fn confirm_session(
+        &self,
+        expected: &watch::Receiver<ConnectionState>,
+    ) -> Result<Negotiated, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.negotiated().ok_or(CallError::SessionChanged)
+    }
+
+    fn portal_session(
+        &self,
+        expected: &watch::Receiver<ConnectionState>,
+        capability_name: &str,
+    ) -> Result<(), CallError> {
+        let negotiated = self.confirm_session(expected)?;
+        if negotiated.role != Role::Admin {
+            return Err(CallError::PermissionDenied {
+                required: Role::Admin,
+            });
+        }
+        if negotiated.minor < 2
+            || !matches!(
+                negotiated.host_mode,
+                HostMode::Service | HostMode::ElevatedSession
+            )
+            || !negotiated.has_capability(capability_name)
+            || !negotiated.has_capability(capability::CONFIG_VPN_PORTAL)
+        {
+            return Err(CallError::Unsupported(capability_name.into()));
+        }
+        Ok(())
     }
 }
 
@@ -497,6 +621,53 @@ impl HostClient for FakeHostClient {
             .unwrap_or_else(|| Ok(QueryResponse::default()))
     }
 
+    async fn query_at_epoch(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        id: InstanceId,
+        kind: QueryKind,
+        expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.connected(HostCall::QueryAtEpoch(QueryRequest {
+            instance_id: id.0,
+            kind: kind as i32,
+            expected_epoch: Some(expected_epoch),
+        }))?;
+        self.lock()
+            .queries
+            .get(&(kind as i32))
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
+    async fn query_endpoints(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let key = (request.kind, request.peer_id);
+        // Record actual requested kinds even if the fixture would not grant the
+        // capability: app tests must establish admission independently of it.
+        self.connected(HostCall::QueryEndpoints(request))?;
+        self.lock()
+            .endpoint_queries
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
         let target = req.instance_id.clone();
         if let Err(error) = self.connected(HostCall::Logs(req)) {
@@ -565,7 +736,15 @@ impl HostClient for FakeHostClient {
 
     async fn cores(&self) -> Result<ListCoresResponse, CallError> {
         self.connected(HostCall::Cores)?;
-        Ok(self.lock().cores.clone())
+        let pause = self.lock().cores_pause.take();
+        if let Some(pause) = pause {
+            pause.await.map_err(|_| CallError::Cancelled)?;
+        }
+        let inner = self.lock();
+        match &inner.cores_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(inner.cores.clone()),
+        }
     }
 
     async fn select_core(&self, req: SelectCoreRequest) -> Result<Receipt, CallError> {
@@ -576,5 +755,41 @@ impl HostClient for FakeHostClient {
     async fn purge_all_data(&self, req: PurgeAllDataRequest) -> Result<Receipt, CallError> {
         let header = req.header.clone();
         self.mutate(HostCall::PurgeAllData(req), header).await
+    }
+    async fn confirmed_mutation(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ConfirmedMutation,
+    ) -> Result<Receipt, CallError> {
+        self.confirm_session(&expected)?;
+        match request {
+            ConfirmedMutation::PurgeAllData(request) => self.purge_all_data(request).await,
+            ConfirmedMutation::SetAllowList(request) => self.set_allow_list(request).await,
+            ConfirmedMutation::SelectCore(request) => self.select_core(request).await,
+            ConfirmedMutation::ResolveCandidates(request) => self.resolve_candidates(request).await,
+            ConfirmedMutation::RegeneratePortalServerKey(request) => {
+                self.portal_session(&expected, capability::PORTAL_REGENERATE_KEY)?;
+                let header = request.header.clone();
+                self.mutate(HostCall::RegeneratePortalServerKey(request), header)
+                    .await
+            }
+            _ => Err(CallError::Unsupported("confirmed mutation".into())),
+        }
+    }
+
+    async fn confirmed_claim_portal_client(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ClaimPortalClientRequest,
+    ) -> Result<ClaimPortalClientResponse, CallError> {
+        self.portal_session(&expected, capability::PORTAL_CLAIM_CLIENT)?;
+        let header = request.header.clone();
+        let (receipt, output) = self
+            .mutate_with_output(HostCall::ClaimPortalClient(request), header)
+            .await?;
+        Ok(ClaimPortalClientResponse {
+            receipt: Some(receipt),
+            client_config_utf8: output.unwrap_or_default(),
+        })
     }
 }

@@ -342,6 +342,8 @@ pub enum OperationKind {
     SelectCore,
     SetAllowList,
     PurgeAllData,
+    ClaimPortalClient,
+    RegeneratePortalServerKey,
 }
 
 /// A host rejection, client call failure, or typed local refusal/deadline, kept for display.
@@ -403,6 +405,16 @@ impl PartialEq for Failure {
     }
 }
 
+/// A local configuration refusal, not a host revision conflict. Group indexes
+/// are one-based and never contain a declaration name or secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigRejection {
+    UnsupportedRow(String),
+    AclSecretRequired { group: usize },
+    AclDeclarationsInvalid,
+    CatalogUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OperationStatus {
     Queued,
@@ -410,6 +422,7 @@ pub enum OperationStatus {
     /// The host durably accepted it; progress arrives as events.
     Accepted(Receipt),
     Failed(Failure),
+    ConfigRejected(ConfigRejection),
     /// The cleanup confirmation expired before the host accepted the decisions.
     ReportChanged,
     /// The reply was lost and the outcome is still unknown. Retrying resends
@@ -419,10 +432,11 @@ pub enum OperationStatus {
 
 impl OperationStatus {
     pub fn is_finished(&self) -> bool {
-        matches!(
-            self,
-            Self::Accepted(_) | Self::Failed(_) | Self::ReportChanged
-        )
+        matches!(self, Self::Accepted(_) | Self::ReportChanged) || self.is_failed()
+    }
+
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed(_) | Self::ConfigRejected(_))
     }
 }
 
@@ -500,6 +514,8 @@ pub struct StateStore {
     /// Loading or saving the profile library failed.
     pub profile_error: Option<String>,
     pub watched: Option<WatchedInstance>,
+    /// Only currently authorized batch C query results.
+    pub diagnostics: Option<crate::pro::diagnostics::DiagnosticSnapshot>,
     /// Only the currently visible log target; never persisted.
     pub logs: Option<LogBuffer>,
     /// Most recent inventory read on the current host connection.

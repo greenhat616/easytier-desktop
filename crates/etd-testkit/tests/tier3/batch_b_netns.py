@@ -305,7 +305,8 @@ class Proof:
                       "understood_extra": self.understood_extra, "patterns": wire(self.markers())},
                      self.markers())
         require("error_code" not in body,
-                f"apply-refused-{body.get('error_code')}-{'+'.join(body.get('features', []))}")
+                f"apply-refused-{body.get('error_code')}-{'+'.join(body.get('features', []))}"
+                f" ({str(body.get('message', ''))[:200]})")
         return body
 
     def claim(self, request):

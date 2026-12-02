@@ -255,6 +255,8 @@ fn refusal(
     check_key_bytes(sinks.1, status.details(), patterns);
     let detail = ErrorDetail::decode(status.details()).ok();
     json!({
+        // Checked above: no marker form. The proof re-scans the reply.
+        "message": status.message(),
         "error_code": detail.as_ref().map_or("UNDECODED", |d| d.code().as_str_name()),
         "features": detail.map(|d| d.features).unwrap_or_default(),
         "grpc": format!("{:?}", status.code()),

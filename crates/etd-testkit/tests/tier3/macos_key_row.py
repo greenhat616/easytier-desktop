@@ -2,10 +2,22 @@
 import os
 import subprocess
 import sys
+import time
 
 from batch_a_key_baseline import run as installed_control
 from batch_a_keys import ProofFailure, ServiceLog, run as key_row
 from service import Service, require_runner
+
+def wait_for_next_log_second():
+    # log show --start uses whole seconds. Exclude the entire second in
+    # which the key-free scan ended, even if sleep returns early.
+    second_ns = 1_000_000_000
+    cutoff = (time.time_ns() // second_ns + 1) * second_ns
+    remaining = cutoff - time.time_ns()
+    while remaining > 0:
+        time.sleep(remaining / second_ns)
+        remaining = cutoff - time.time_ns()
+
 
 if __name__ == "__main__":
     require_runner()
@@ -29,6 +41,7 @@ if __name__ == "__main__":
             raise SystemExit(f"key-free unified-log qualification failed: {error}") from None
         _, host, core, launchd, helpers, _ = baseline_log.samples[-1]
         print(f"key-free unified-log host={host} kernel={core} launchd={launchd} helpers={helpers}", flush=True)
+        wait_for_next_log_second()
         key_row(row, "service")
     except Exception:
         raise SystemExit("macOS key cell failed; details suppressed") from None

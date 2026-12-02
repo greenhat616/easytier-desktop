@@ -435,6 +435,7 @@ jobs:
           set -euo pipefail
           "$(mise which python)" -m venv "$RUNNER_TEMP/key-venv"
           "$RUNNER_TEMP/key-venv/bin/python" -m pip install psutil==7.0.0
+          "$RUNNER_TEMP/key-venv/bin/python" crates/etd-testkit/tests/tier3/test_macos_log_window.py
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           cargo build --locked -p etd-host -p etd-ctl
           for fixture in peer_fixture key_fixture; do

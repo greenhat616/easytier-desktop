@@ -797,6 +797,11 @@ impl Actor {
             } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::Diagnostic {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::Query {
                 instance, reply, ..
             } => {
@@ -863,6 +868,27 @@ impl Actor {
                     }
                 } else {
                     let _ = reply.send(Err(unknown(&instance)));
+                }
+            }
+            Command::Diagnostic {
+                instance,
+                epoch,
+                selection,
+                reply,
+            } => {
+                let Some(s) = self.supervisors.get(&instance) else {
+                    let _ = reply.send(Err(unknown(&instance)));
+                    return;
+                };
+                if let Err(mpsc::error::SendError(SupCmd::Diagnostic { reply, .. })) =
+                    s.tx.send(SupCmd::Diagnostic {
+                        epoch,
+                        selection,
+                        reply,
+                        completed: s.tx.clone(),
+                    })
+                {
+                    let _ = reply.send(Err(not_serving(instance.as_str())));
                 }
             }
             Command::Query {

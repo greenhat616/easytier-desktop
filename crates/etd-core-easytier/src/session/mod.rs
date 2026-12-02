@@ -1,6 +1,7 @@
 //! Management session over the kernel's loopback RPC (`StandAloneClient`
 //! over a `TcpStream` tunnel); maps queries and events to contract types.
 //! Owned by E2.
+mod diagnostics;
 mod events;
 mod mapping;
 mod portal;
@@ -172,7 +173,28 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
         .map_err(|_| CoreError::Timeout)?
     }
 
+    async fn query_endpoints(
+        &self,
+        kind: etd_contract::v1::EndpointQueryKind,
+        peer_id: Option<u32>,
+    ) -> Result<QueryResponse, CoreError> {
+        timeout(
+            RPC_TIMEOUT,
+            diagnostics::endpoints(&self.state, self.instance, kind, peer_id),
+        )
+        .await
+        .map_err(|_| CoreError::Timeout)?
+    }
+
     async fn query(&self, kind: QueryKind) -> Result<QueryResponse, CoreError> {
+        if matches!(kind, QueryKind::AclHits | QueryKind::PortalDevices) {
+            return timeout(
+                RPC_TIMEOUT,
+                diagnostics::viewer(&self.state, self.instance, kind),
+            )
+            .await
+            .map_err(|_| CoreError::Timeout)?;
+        }
         if kind == QueryKind::Unspecified {
             return Err(CoreError::Unsupported("unspecified query kind".into()));
         }

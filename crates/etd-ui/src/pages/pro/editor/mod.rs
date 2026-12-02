@@ -271,6 +271,7 @@ pub struct NetworkEditorState {
     original: NetworkSpec,
     extended: extended::ExtendedEditor,
     dns: dns::DnsEditor,
+    wireguard: wireguard::WireGuardEditor,
     secret_scope: Option<SecretScope>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
@@ -375,6 +376,7 @@ impl NetworkEditorState {
             original: NetworkSpec::default(),
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
             dns: dns::DnsEditor::load(None, window, cx),
+            wireguard: wireguard::WireGuardEditor::load(None, window, cx),
             secret_scope: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
@@ -444,6 +446,8 @@ impl NetworkEditorState {
         self.acl = acl::AclEditor::load(self.original.acl.as_ref(), host_backed, window, cx);
         self.extended = extended::ExtendedEditor::load(&self.original, window, cx);
         self.dns = dns::DnsEditor::load(self.original.dns.as_ref(), window, cx);
+        self.wireguard =
+            wireguard::WireGuardEditor::load(self.original.vpn_portal.as_ref(), window, cx);
         self.expanded = [true; 11];
         self.toc_open = false;
         self.scroll = ScrollHandle::new();
@@ -617,6 +621,9 @@ impl NetworkEditorState {
         if let Some(level) = self.log_level {
             spec.console_log_level = level;
         }
+        if self.wireguard.cleared {
+            spec.vpn_portal = None;
+        }
         Ok((
             self.editing_instance
                 .clone()
@@ -753,6 +760,8 @@ impl NetworkEditorState {
                     !available_caps.contains(&cap)
                         && !(cap == etd_contract::capability::CONFIG_ACL && self.acl.cleared)
                         && !(cap == etd_contract::capability::CONFIG_DNS && self.dns.cleared)
+                        && !(cap == etd_contract::capability::CONFIG_VPN_PORTAL
+                            && self.wireguard.cleared)
                 })
                 .collect::<Vec<_>>();
             if !rows.is_empty() {
@@ -782,6 +791,7 @@ impl NetworkEditorState {
             && host_spec.is_some_and(|current| current.network_name == clean.network_name)
             && self.secret.mode() == SecretMode::Keep;
         self.dns.collect(&mut clean, available_caps, cx)?;
+        self.wireguard.collect(&mut clean, available_caps, cx)?;
         let mut extended_secrets =
             self.extended
                 .collect(&mut clean, available_caps, same_identity, cx)?;
@@ -1187,6 +1197,24 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
                 t!("UI3-editor.value_count", count = dns.zones.len())
             }),
             spec.dns.is_some(),
+        ),
+        "vpn_portal" => (
+            spec.vpn_portal
+                .as_ref()
+                .map_or_else(none, |portal| toggle(portal.enabled).0),
+            spec.vpn_portal.is_some(),
+        ),
+        "vpn_portal_listen" => (
+            spec.vpn_portal
+                .as_ref()
+                .map_or_else(none, |portal| portal.listen_socket.clone()),
+            spec.vpn_portal.is_some(),
+        ),
+        "vpn_portal_clients" => (
+            spec.vpn_portal.as_ref().map_or_else(none, |portal| {
+                t!("UI3-editor.value_count", count = portal.devices.len())
+            }),
+            spec.vpn_portal.is_some(),
         ),
         "manual_routes" => wrapped!(manual_routes),
         "tcp_whitelist" => list(&spec.tcp_whitelist, !spec.tcp_whitelist.is_empty()),
@@ -1828,6 +1856,7 @@ mod tests {
             spec!(CONFIG_PORT_WHITELIST, tcp_whitelist: vec!["80".into()]),
             spec!(CONFIG_MANAGED_CREDENTIALS, managed_credentials: Some(Default::default())),
             spec!(CONFIG_DNS, dns: Some(Default::default())),
+            spec!(CONFIG_VPN_PORTAL, vpn_portal: Some(Default::default())),
         ];
         let covered = cases.iter().map(|(cap, _)| *cap).collect::<BTreeSet<_>>();
         let registered = FIELDS

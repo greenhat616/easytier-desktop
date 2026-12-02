@@ -12,6 +12,7 @@ pub(crate) mod routes;
 pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod traffic;
+pub(crate) mod wireguard;
 
 const _: &[crate::pages::PageRenderer] = &[
     access::render,

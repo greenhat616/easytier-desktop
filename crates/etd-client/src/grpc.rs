@@ -615,6 +615,10 @@ impl HostClient for GrpcHostClient {
         expected: watch::Receiver<ConnectionState>,
         request: ApplyRuntimeRequest,
     ) -> Result<Receipt, CallError> {
+        // The app's live_field gate checks the full draft, unchanged config
+        // markers and exact running-core proof. The host reclassifies the
+        // proposed configuration at commit; this transport cannot infer its
+        // effective diff and never falls back to ordinary Apply.
         let proposed = request
             .proposed
             .as_ref()

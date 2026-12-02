@@ -12,7 +12,37 @@ use etd_contract::{
         ValidateApplyResponse,
     },
 };
-use std::fmt;
+use std::{collections::BTreeMap, fmt, net::SocketAddr};
+
+/// Why a preview cannot be made on the current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimePreviewUnavailable {
+    HostNotReady,
+    OlderHost,
+    Role,
+    HostUnsupported,
+    InstanceNotFound,
+    NotRunning,
+    DraftChangesState,
+    CatalogPending,
+    CatalogFailed,
+    CatalogUnavailable,
+    CoreUnsupported,
+}
+
+/// The actor and view share the same admission test for a read-only preview.
+pub fn runtime_preview_available(
+    store: &StateStore,
+    draft: &ApplyDraft,
+) -> Result<(), RuntimePreviewUnavailable> {
+    let guard = RuntimeGuard::capture(store, &draft.instance_id)?;
+    guard.plan(store, draft).map(|_| ())
+}
+
+pub(crate) enum PreviewPlan {
+    Local(ChangeMode),
+    HostValidation,
+}
 
 /// Validation and confirmation are tied to the revision and observed session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,30 +58,46 @@ pub(crate) struct RuntimeGuard {
 }
 
 impl RuntimeGuard {
-    pub(crate) fn capture(store: &StateStore, instance: &InstanceId) -> Option<Self> {
-        let n = store.negotiated.as_ref()?;
+    pub(crate) fn capture(
+        store: &StateStore,
+        instance: &InstanceId,
+    ) -> Result<Self, RuntimePreviewUnavailable> {
+        use RuntimePreviewUnavailable as Why;
+        if matches!(store.link, HostLink::UpgradeRequired { .. }) {
+            return Err(Why::OlderHost);
+        }
+        let n = store.negotiated.as_ref().ok_or(Why::HostNotReady)?;
         if store.link != HostLink::Connected
             || store.sync != SyncState::Synced
             || store.unverified_host.is_some()
             || store.session_host_exited
             || store.phase != HostPhase::Serving
-            || n.major != VERSION_MAJOR
-            || n.minor < 2
-            || !matches!(n.role, Role::Control | Role::Admin)
-            || !n.has_capability(capability::RUNTIME_VALIDATE)
             || n.stream_id.is_empty()
-            || store.cursor.as_ref()?.stream_id != n.stream_id
+            || store.cursor.as_ref().ok_or(Why::HostNotReady)?.stream_id != n.stream_id
         {
-            return None;
+            return Err(Why::HostNotReady);
         }
-        let entry = store.instance(instance)?;
-        entry.desired.as_ref()?.spec.as_ref()?;
+        if n.major != VERSION_MAJOR || n.minor < 2 {
+            return Err(Why::OlderHost);
+        }
+        if !matches!(n.role, Role::Control | Role::Admin) {
+            return Err(Why::Role);
+        }
+        if !n.has_capability(capability::RUNTIME_VALIDATE) {
+            return Err(Why::HostUnsupported);
+        }
+        let entry = store.instance(instance).ok_or(Why::InstanceNotFound)?;
+        entry
+            .desired
+            .as_ref()
+            .and_then(|desired| desired.spec.as_ref())
+            .ok_or(Why::InstanceNotFound)?;
         let status = entry.status.as_ref();
-        Some(Self {
+        Ok(Self {
             instance: instance.clone(),
             revision: store.revision,
             epoch: status.map_or(0, |status| status.epoch),
-            generation: store.connection_generation?,
+            generation: store.connection_generation.ok_or(Why::HostNotReady)?,
             stream_id: n.stream_id.clone(),
             role: n.role,
             core_version: status.map_or_else(String::new, |status| status.core_version.clone()),
@@ -66,32 +112,102 @@ impl RuntimeGuard {
     }
 
     pub(crate) fn current(&self, store: &StateStore) -> bool {
-        Self::capture(store, &self.instance).as_ref() == Some(self)
+        Self::capture(store, &self.instance).as_ref().ok() == Some(self)
     }
 
-    fn supports(&self, store: &StateStore, cap: &str) -> bool {
-        if !self.current(store)
-            || !self.running
-            || self.core_version.is_empty()
-            || !store.has_capability(capability::RUNTIME_APPLY)
+    fn live_proof(&self, store: &StateStore, cap: &str) -> Result<(), RuntimePreviewUnavailable> {
+        use RuntimePreviewUnavailable as Why;
+        if !self.current(store) {
+            return Err(Why::HostNotReady);
+        }
+        if !self.running || self.core_version.is_empty() {
+            return Err(Why::NotRunning);
+        }
+        if !store.has_capability(capability::RUNTIME_APPLY)
             || !store.has_capability(cap)
             || !store.has_capability(capability::RUNTIME_STATUS)
         {
-            return false;
+            return Err(Why::HostUnsupported);
         }
-        let LoadState::Loaded(catalog) = &store.cores else {
-            return false;
+        if !store.has_capability(capability::ADMIN_CORES) {
+            return Err(Why::CatalogUnavailable);
+        }
+        let catalog = match &store.cores {
+            LoadState::Idle | LoadState::Loading => return Err(Why::CatalogPending),
+            LoadState::Failed(_) => return Err(Why::CatalogFailed),
+            LoadState::Loaded(catalog) => catalog,
         };
         let mut cores = catalog
             .cores
             .iter()
             .filter(|core| core.version == self.core_version);
-        let Some(core) = cores.next() else {
-            return false;
+        let core = cores.next().ok_or(Why::CoreUnsupported)?;
+        if cores.next().is_some()
+            || core.support() != CoreSupport::Profiled
+            || !core.operation_capabilities.iter().any(|value| value == cap)
+        {
+            return Err(Why::CoreUnsupported);
+        }
+        Ok(())
+    }
+
+    fn supports(&self, store: &StateStore, cap: &str) -> bool {
+        self.live_proof(store, cap).is_ok()
+    }
+
+    pub(crate) fn plan(
+        &self,
+        store: &StateStore,
+        draft: &ApplyDraft,
+    ) -> Result<PreviewPlan, RuntimePreviewUnavailable> {
+        use RuntimePreviewUnavailable as Why;
+        if draft.desired != etd_contract::Desired::Unspecified {
+            return Err(Why::DraftChangesState);
+        }
+        let entry = store
+            .instance(&self.instance)
+            .ok_or(Why::InstanceNotFound)?;
+        let current = entry
+            .desired
+            .as_ref()
+            .and_then(|desired| desired.spec.as_ref())
+            .ok_or(Why::InstanceNotFound)?;
+        let old = SecretFreeSpec::new(current.clone());
+        let no_writes = draft.secret == SecretInput::Keep
+            && draft.extended_secrets == Default::default()
+            && !draft.spec.has_peer_credential_clears();
+        if no_writes && old.get() == draft.spec.get() {
+            return Ok(PreviewPlan::Local(ChangeMode::NoChange));
+        }
+        if entry.desired_state() == etd_contract::Desired::Stopped
+            && entry.condition() == crate::InstanceCondition::Stopped
+        {
+            return Ok(PreviewPlan::Local(ChangeMode::Stopped));
+        }
+        if !matches!(
+            entry.condition(),
+            crate::InstanceCondition::RunningBasic | crate::InstanceCondition::Running
+        ) {
+            return Err(Why::NotRunning);
+        }
+        let mut log_only = old.get().clone();
+        log_only.console_log_level = draft.spec.get().console_log_level;
+        log_only.display_name = draft.spec.get().display_name.clone();
+        if no_writes
+            && old.get().console_log_level != log_only.console_log_level
+            && &log_only == draft.spec.get()
+        {
+            return Ok(PreviewPlan::Local(ChangeMode::DeferredNextEpoch));
+        }
+        let Some(field) = live_field(store, draft) else {
+            return Ok(PreviewPlan::Local(ChangeMode::Restart));
         };
-        cores.next().is_none()
-            && core.support() == CoreSupport::Profiled
-            && core.operation_capabilities.iter().any(|value| value == cap)
+        match self.live_proof(store, field.capability()) {
+            Ok(()) => Ok(PreviewPlan::HostValidation),
+            // A catalog failure can be retried and is not lack of proof.
+            Err(reason @ (Why::CatalogPending | Why::CatalogFailed)) => Err(reason),
+            Err(_) => Ok(PreviewPlan::Local(ChangeMode::Restart)),
+        }
     }
 }
 
@@ -123,6 +239,52 @@ impl RuntimeField {
             _ => None,
         }
     }
+}
+
+/// A single add/remove is safe to offer only when identities in both lists
+/// are unique and every retained item is unchanged. Order is not identity.
+fn single_list_change<T: PartialEq, K: Ord>(
+    before: &[T],
+    after: &[T],
+    key: impl Fn(&T) -> Option<K>,
+) -> bool {
+    if before.len().abs_diff(after.len()) != 1 {
+        return false;
+    }
+    let (small, large) = if before.len() < after.len() {
+        (before, after)
+    } else {
+        (after, before)
+    };
+    let index = |items: &[T]| {
+        let mut result = BTreeMap::new();
+        for (position, item) in items.iter().enumerate() {
+            if result.insert(key(item)?, position).is_some() {
+                return None;
+            }
+        }
+        Some(result)
+    };
+    let (Some(small_index), Some(large_index)) = (index(small), index(large)) else {
+        return false;
+    };
+    small_index.iter().all(|(identity, &position)| {
+        large_index
+            .get(identity)
+            .is_some_and(|&other| small[position] == large[other])
+    })
+}
+
+fn forward_identity(rule: &etd_contract::v1::PortForward) -> Option<(i32, SocketAddr)> {
+    use etd_contract::v1::TransportProtocol;
+    if !matches!(
+        rule.protocol(),
+        TransportProtocol::Tcp | TransportProtocol::Udp
+    ) {
+        return None;
+    }
+    let bind: SocketAddr = rule.bind.parse().ok()?;
+    (bind.port() != 0).then_some((rule.protocol, bind))
 }
 
 /// Local full-spec comparison is deliberately conservative: the host still
@@ -164,13 +326,27 @@ fn live_field(store: &StateStore, draft: &ApplyDraft) -> Option<RuntimeField> {
                 before.chains = after.chains.clone();
                 before.members = after.members.clone();
             }
-            RuntimeField::PortForwards => candidate.port_forwards = new.port_forwards.clone(),
+            RuntimeField::PortForwards => {
+                if !single_list_change(
+                    &candidate.port_forwards,
+                    &new.port_forwards,
+                    forward_identity,
+                ) {
+                    return false;
+                }
+                candidate.port_forwards = new.port_forwards.clone();
+            }
             RuntimeField::PortalDevices => {
                 let (Some(before), Some(after)) = (&mut candidate.vpn_portal, &new.vpn_portal)
                 else {
                     return false;
                 };
-                if !before.enabled || !after.enabled {
+                if !before.enabled
+                    || !after.enabled
+                    || !single_list_change(&before.devices, &after.devices, |device| {
+                        (!device.name.is_empty()).then(|| device.name.clone())
+                    })
+                {
                     return false;
                 }
                 before.devices = after.devices.clone();
@@ -192,9 +368,22 @@ pub struct RuntimePreview {
     pub epoch: u64,
     pub mode: ChangeMode,
     pub live_field: Option<RuntimeField>,
+    pub validated_by_host: bool,
 }
 
 impl RuntimePreview {
+    pub(crate) fn local(id: u64, guard: &RuntimeGuard, mode: ChangeMode) -> Self {
+        Self {
+            id,
+            instance: guard.instance.clone(),
+            revision: guard.revision,
+            epoch: guard.epoch,
+            mode,
+            live_field: None,
+            validated_by_host: false,
+        }
+    }
+
     pub(crate) fn classify(
         id: u64,
         guard: &RuntimeGuard,
@@ -235,6 +424,7 @@ impl RuntimePreview {
             epoch: guard.epoch,
             mode: response.mode(),
             live_field,
+            validated_by_host: true,
         })
     }
 
@@ -247,6 +437,7 @@ impl RuntimePreview {
         self.instance == guard.instance
             && self.revision == guard.revision
             && self.epoch == guard.epoch
+            && self.validated_by_host
             && self.mode == ChangeMode::Live
             && self.live_field.is_some_and(|field| {
                 live_field(store, draft) == Some(field) && guard.supports(store, field.capability())
@@ -261,6 +452,11 @@ pub enum RuntimePreviewState {
         instance: InstanceId,
     },
     Ready(RuntimePreview),
+    Unavailable {
+        id: u64,
+        instance: InstanceId,
+        reason: RuntimePreviewUnavailable,
+    },
     Failed {
         id: u64,
         instance: InstanceId,
@@ -558,7 +754,274 @@ mod tests {
         store.connection_generation = Some(4);
         assert!(!guard.current(&store));
         store.negotiated.as_mut().unwrap().role = Role::Viewer;
-        assert!(RuntimeGuard::capture(&store, &draft.instance_id).is_none());
+        assert!(RuntimeGuard::capture(&store, &draft.instance_id).is_err());
+    }
+
+    fn check_list_previews(
+        field: RuntimeField,
+        path: &str,
+        current: NetworkSpec,
+        cases: impl IntoIterator<Item = (NetworkSpec, bool)>,
+    ) {
+        let (mut store, mut draft) = fixture();
+        store
+            .instances
+            .get_mut(&draft.instance_id)
+            .unwrap()
+            .desired
+            .as_mut()
+            .unwrap()
+            .spec = Some(current);
+        store
+            .negotiated
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .push(field.capability().into());
+        let LoadState::Loaded(catalog) = &mut store.cores else {
+            unreachable!()
+        };
+        catalog.cores[1]
+            .operation_capabilities
+            .push(field.capability().into());
+        let guard = RuntimeGuard::capture(&store, &draft.instance_id).unwrap();
+        for (spec, live) in cases {
+            draft.spec = SecretFreeSpec::from_preserved_spec(spec);
+            let preview = RuntimePreview::classify(
+                1,
+                &guard,
+                &store,
+                &draft,
+                response(ChangeMode::Live, path),
+            )
+            .unwrap();
+            assert_eq!(preview.live_field, live.then_some(field));
+            assert_eq!(preview.permits(&guard, &store, &draft), live);
+            if live {
+                assert!(matches!(
+                    guard.plan(&store, &draft),
+                    Ok(PreviewPlan::HostValidation)
+                ));
+            } else {
+                assert!(matches!(
+                    guard.plan(&store, &draft),
+                    Ok(PreviewPlan::Local(ChangeMode::Restart))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_port_forward_live_checks_one_stable_binding_change() {
+        use etd_contract::v1::{PortForward, TransportProtocol};
+        let rule = |port: u16| PortForward {
+            protocol: TransportProtocol::Tcp as i32,
+            bind: format!("127.0.0.1:{port}"),
+            destination: format!("192.0.2.1:{port}"),
+        };
+        let a = rule(1000);
+        let b = rule(1001);
+        let c = rule(1002);
+        let d = rule(1003);
+        let changed_a = PortForward {
+            destination: "192.0.2.2:1000".into(),
+            ..a.clone()
+        };
+        let current = NetworkSpec {
+            port_forwards: vec![a.clone(), b.clone()],
+            ..Default::default()
+        };
+        let cases = [
+            (vec![b.clone(), a.clone(), c.clone()], true),
+            (vec![a.clone()], true),
+            (vec![a.clone(), b.clone(), c.clone(), d], false),
+            (vec![changed_a.clone(), b.clone()], false),
+            (vec![changed_a.clone(), b.clone(), c.clone()], false),
+            (vec![a.clone(), c.clone()], false),
+            (vec![a.clone(), b, changed_a], false),
+            (vec![a, c.clone(), c], false),
+        ]
+        .map(|(port_forwards, live)| {
+            (
+                NetworkSpec {
+                    port_forwards,
+                    ..current.clone()
+                },
+                live,
+            )
+        });
+        check_list_previews(RuntimeField::PortForwards, "port_forwards", current, cases);
+    }
+
+    #[test]
+    fn runtime_portal_live_checks_one_stable_device_change() {
+        use etd_contract::v1::{PortalDevice, PortalSpec};
+        let device = |name: &str, address: &str| PortalDevice {
+            name: name.into(),
+            virtual_ipv4_cidr: address.into(),
+            ..Default::default()
+        };
+        let a = device("a", "192.0.2.1/32");
+        let b = device("b", "192.0.2.2/32");
+        let c = device("c", "192.0.2.3/32");
+        let d = device("d", "192.0.2.4/32");
+        let changed_a = PortalDevice {
+            groups: vec!["different".into()],
+            ..a.clone()
+        };
+        let portal = PortalSpec {
+            enabled: true,
+            devices: vec![a.clone(), b.clone()],
+            ..Default::default()
+        };
+        let current = NetworkSpec {
+            vpn_portal: Some(portal.clone()),
+            ..Default::default()
+        };
+        let cases = [
+            (vec![b.clone(), c.clone(), a.clone()], true),
+            (vec![b.clone()], true),
+            (vec![a.clone(), b.clone(), c.clone(), d], false),
+            (vec![changed_a.clone(), b.clone()], false),
+            (vec![changed_a.clone(), b.clone(), c.clone()], false),
+            (vec![a.clone(), c.clone()], false),
+            (vec![a.clone(), b, changed_a], false),
+            (vec![a, c.clone(), c], false),
+        ]
+        .map(|(devices, live)| {
+            (
+                NetworkSpec {
+                    vpn_portal: Some(PortalSpec {
+                        devices,
+                        ..portal.clone()
+                    }),
+                    ..current.clone()
+                },
+                live,
+            )
+        });
+        check_list_previews(
+            RuntimeField::PortalDevices,
+            "vpn_portal.devices",
+            current,
+            cases,
+        );
+    }
+
+    #[test]
+    fn runtime_preview_availability_has_typed_refusals_and_catalog_retry() {
+        use RuntimePreviewUnavailable as Why;
+        let (mut store, mut draft) = fixture();
+        assert_eq!(runtime_preview_available(&store, &draft), Ok(()));
+        store.negotiated.as_mut().unwrap().role = Role::Viewer;
+        assert_eq!(runtime_preview_available(&store, &draft), Err(Why::Role));
+        store.negotiated.as_mut().unwrap().role = Role::Admin;
+        store.negotiated.as_mut().unwrap().minor = 1;
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::OlderHost)
+        );
+        store.negotiated.as_mut().unwrap().minor = VERSION_MINOR;
+        store
+            .negotiated
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .retain(|cap| cap != capability::RUNTIME_VALIDATE);
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::HostUnsupported)
+        );
+        store
+            .negotiated
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .push(capability::RUNTIME_VALIDATE.into());
+        draft.desired = etd_contract::Desired::Stopped;
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::DraftChangesState)
+        );
+        draft.desired = etd_contract::Desired::Unspecified;
+        store.cores = LoadState::Idle;
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::CatalogPending)
+        );
+        store.cores = LoadState::Failed(Failure::Local(crate::LocalFailure::Timeout));
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::CatalogFailed)
+        );
+        store
+            .instances
+            .get_mut(&draft.instance_id)
+            .unwrap()
+            .status
+            .as_mut()
+            .unwrap()
+            .state = InstanceState::Starting as i32;
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::NotRunning)
+        );
+        store.instances.clear();
+        assert_eq!(
+            runtime_preview_available(&store, &draft),
+            Err(Why::InstanceNotFound)
+        );
+    }
+
+    #[test]
+    fn runtime_non_live_classifications_are_local_and_never_confirmable() {
+        let (mut store, mut draft) = fixture();
+        let current = store
+            .instance(&draft.instance_id)
+            .unwrap()
+            .desired
+            .as_ref()
+            .unwrap()
+            .spec
+            .clone()
+            .unwrap();
+        let guard = RuntimeGuard::capture(&store, &draft.instance_id).unwrap();
+        draft.spec = SecretFreeSpec::new(current.clone());
+        assert!(matches!(
+            guard.plan(&store, &draft),
+            Ok(PreviewPlan::Local(ChangeMode::NoChange))
+        ));
+        draft.secret = SecretInput::Clear;
+        assert!(matches!(
+            guard.plan(&store, &draft),
+            Ok(PreviewPlan::Local(ChangeMode::Restart))
+        ));
+        draft.secret = SecretInput::Keep;
+        let mut changed = current.clone();
+        changed.dns = Some(DnsSpec::default());
+        draft.spec = SecretFreeSpec::from_preserved_spec(changed);
+        assert!(matches!(
+            guard.plan(&store, &draft),
+            Ok(PreviewPlan::Local(ChangeMode::Restart))
+        ));
+        let mut changed = current;
+        changed.console_log_level = Some(KernelLogLevel::Debug as i32);
+        draft.spec = SecretFreeSpec::from_preserved_spec(changed);
+        assert!(matches!(
+            guard.plan(&store, &draft),
+            Ok(PreviewPlan::Local(ChangeMode::DeferredNextEpoch))
+        ));
+        let local = RuntimePreview::local(1, &guard, ChangeMode::DeferredNextEpoch);
+        assert!(!local.validated_by_host);
+        assert!(!local.permits(&guard, &store, &draft));
+        let entry = store.instances.get_mut(&draft.instance_id).unwrap();
+        entry.status.as_mut().unwrap().state = InstanceState::Stopped as i32;
+        entry.desired.as_mut().unwrap().desired = etd_contract::Desired::Stopped as i32;
+        let stopped = RuntimeGuard::capture(&store, &draft.instance_id).unwrap();
+        assert!(matches!(
+            stopped.plan(&store, &draft),
+            Ok(PreviewPlan::Local(ChangeMode::Stopped))
+        ));
     }
 
     #[test]

@@ -2810,6 +2810,27 @@ async fn batch_d_preview_confirmation_and_lost_receipt_readback_are_distinct() {
             .spec
             .declare_understood_capabilities(&[capability::CONFIG_CONSOLE_LOG_LEVEL])
     );
+    let mut non_live = draft.clone();
+    non_live.secret = SecretInput::Clear;
+    app.send(UserCommand::PreviewRuntime(Box::new(non_live.clone())));
+    let local = wait_state(&mut app, |s| matches!(&s.runtime_preview, Some(RuntimePreviewState::Ready(preview)) if !preview.validated_by_host)).await;
+    let Some(RuntimePreviewState::Ready(local)) = local.runtime_preview else {
+        unreachable!()
+    };
+    assert_eq!(local.mode, ChangeMode::Restart);
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::ValidateApply(_)))
+    );
+    app.send(UserCommand::ConfirmRuntime {
+        preview: local.id,
+        draft: Box::new(non_live),
+    });
+    app.send(UserCommand::CancelRuntimePreview);
+    wait_state(&mut app, |s| s.runtime_preview.is_none()).await;
+    assert!(app.host.mutations().is_empty());
     let validate = |revision| ValidateApplyResponse {
         revision,
         epoch: 9,
@@ -2942,5 +2963,117 @@ async fn batch_d_preview_confirmation_and_lost_receipt_readback_are_distinct() {
     .await;
     assert_eq!(settled.runtime_changes.values().next().unwrap().epoch, 9);
     assert_eq!(app.host.mutations().len(), 1);
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_d_invalid_port_forward_list_cannot_be_confirmed_with_live_fixture() {
+    use etd_app::pro::{runtime::RuntimePreviewState, telemetry::LoadState};
+    use etd_contract::v1::{
+        ChangeMode, CoreEntry, CoreSupport, ListCoresResponse, ManagementAccess, PortForward,
+        TransportProtocol, ValidateApplyResponse,
+    };
+    let rule = |port: u16| PortForward {
+        protocol: TransportProtocol::Tcp as i32,
+        bind: format!("127.0.0.1:{port}"),
+        destination: format!("192.0.2.1:{port}"),
+    };
+    let a = rule(1000);
+    let b = rule(1001);
+    let c = rule(1002);
+    let d = rule(1003);
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let current = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    current.port_forwards = vec![a.clone(), b.clone()];
+    let current = current.clone();
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Control;
+    negotiated.capabilities.extend(
+        [
+            capability::RUNTIME_VALIDATE,
+            capability::RUNTIME_APPLY,
+            capability::RUNTIME_STATUS,
+            capability::RUNTIME_PORT_FORWARDS,
+            capability::ADMIN_CORES,
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "running-proof".into(),
+        cores: vec![CoreEntry {
+            version: "running-proof".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: vec![capability::RUNTIME_PORT_FORWARDS.into()],
+            ..Default::default()
+        }],
+    });
+    app.host.set_validation(Ok(ValidateApplyResponse {
+        revision: 3,
+        epoch: 9,
+        mode: ChangeMode::Live as i32,
+        changed_paths: vec!["port_forwards".into()],
+    }));
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    let edited = PortForward {
+        destination: "192.0.2.2:1000".into(),
+        ..a.clone()
+    };
+    for rules in [
+        vec![a.clone(), b.clone(), c.clone(), d],
+        vec![edited, b],
+        vec![a, c],
+    ] {
+        let spec = NetworkSpec {
+            port_forwards: rules,
+            ..current.clone()
+        };
+        let draft = ApplyDraft {
+            instance_id: instance.clone(),
+            spec: SecretFreeSpec::new(spec),
+            secret: SecretInput::Keep,
+            extended_secrets: Default::default(),
+            desired: Desired::Unspecified,
+        };
+        app.send(UserCommand::PreviewRuntime(Box::new(draft.clone())));
+        let result = wait_state(&mut app, |s| {
+            matches!(s.runtime_preview, Some(RuntimePreviewState::Ready(_)))
+        })
+        .await;
+        let Some(RuntimePreviewState::Ready(preview)) = result.runtime_preview else {
+            unreachable!()
+        };
+        assert_eq!(preview.mode, ChangeMode::Restart);
+        assert!(!preview.validated_by_host);
+        assert!(preview.live_field.is_none());
+        app.send(UserCommand::ConfirmRuntime {
+            preview: preview.id,
+            draft: Box::new(draft),
+        });
+        app.send(UserCommand::CancelRuntimePreview);
+        wait_state(&mut app, |s| s.runtime_preview.is_none()).await;
+    }
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::ValidateApply(_)))
+    );
+    assert!(app.host.mutations().is_empty());
     app.exit();
 }

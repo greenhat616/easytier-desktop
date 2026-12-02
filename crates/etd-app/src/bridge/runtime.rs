@@ -1,15 +1,15 @@
 //! Batch D read-only validation, one-shot confirmation, and ticket readback.
 use super::{Actor, ApplyDraft, Intent, Msg, Request, limited, spawn_cancellable};
 use crate::{
-    Failure, LocalFailure, OperationStatus,
+    Failure, OperationStatus,
     pro::runtime::{
-        RuntimeChange, RuntimeChangeState, RuntimeFailure, RuntimeGuard, RuntimePreview,
-        RuntimePreviewState,
+        PreviewPlan, RuntimeChange, RuntimeChangeState, RuntimeFailure, RuntimeGuard,
+        RuntimePreview, RuntimePreviewState, RuntimePreviewUnavailable,
     },
 };
 use etd_client::{CallError, ConnectionState};
 use etd_contract::{
-    Desired, RequestId, Role, capability,
+    RequestId, Role, capability,
     v1::{ChangeStatusRequest, ChangeStatusResponse, ValidateApplyRequest, ValidateApplyResponse},
 };
 use tokio_util::sync::CancellationToken;
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct PreviewTask {
     id: u64,
     guard: RuntimeGuard,
-    draft: Box<ApplyDraft>,
+    draft: Option<Box<ApplyDraft>>,
     cancel: CancellationToken,
 }
 
@@ -42,22 +42,44 @@ impl Actor {
         self.stop_runtime_preview();
         let id = self.fresh_id();
         let instance = draft.instance_id.clone();
-        let Some(guard) = RuntimeGuard::capture(&self.store, &instance) else {
-            self.runtime_preview_failed(id, instance, Failure::Local(LocalFailure::HostNotReady));
+        let guard = match RuntimeGuard::capture(&self.store, &instance) {
+            Ok(guard) => guard,
+            Err(reason) => {
+                self.runtime_preview_unavailable(id, instance, reason);
+                return;
+            }
+        };
+        let plan = match guard.plan(&self.store, &draft) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                self.runtime_preview_unavailable(id, instance, reason);
+                return;
+            }
+        };
+        let (Some(connection), Some(session)) = (self.current_connection(), &self.session) else {
+            self.runtime_preview_unavailable(id, instance, RuntimePreviewUnavailable::HostNotReady);
             return;
         };
-        if draft.desired != Desired::Unspecified {
-            self.runtime_preview_failed(id, instance, Failure::Local(LocalFailure::HostNotReady));
+        if let PreviewPlan::Local(mode) = plan {
+            self.store.runtime_preview = Some(RuntimePreviewState::Ready(RuntimePreview::local(
+                id, &guard, mode,
+            )));
+            // Keep the guard to invalidate this local classification, but no
+            // draft, especially not a draft containing write-only values.
+            self.runtime_preview = Some(PreviewTask {
+                id,
+                guard,
+                draft: None,
+                cancel: session.cancel.child_token(),
+            });
+            self.dirty = true;
             return;
         }
-        let (Some(connection), Some(session)) = (self.current_connection(), &self.session) else {
-            self.runtime_preview_failed(id, instance, Failure::Call(CallError::SessionChanged));
-            return;
-        };
         let client = session.client.clone();
         let cancel = session.cancel.child_token();
-        // Use the exact wire encoding of Apply, including explicit write-only inputs.
-        // The validation RPC receives no mutation header or desired-state change.
+        // The plan admits only a single proven live row with no write-only
+        // edits; non-live drafts never cross this read-only RPC. Use exactly
+        // the same secret-free wire representation as the confirmed submission.
         let Request::Apply(proposed) =
             Intent::Apply(draft.clone()).into_request(&RequestId(String::new()), guard.revision)
         else {
@@ -73,7 +95,7 @@ impl Actor {
         self.runtime_preview = Some(PreviewTask {
             id,
             guard,
-            draft,
+            draft: Some(draft),
             cancel: cancel.clone(),
         });
         let inbox = self.inbox.clone();
@@ -89,6 +111,20 @@ impl Actor {
                     })
                     .await;
             }));
+        self.dirty = true;
+    }
+
+    fn runtime_preview_unavailable(
+        &mut self,
+        id: u64,
+        instance: etd_contract::InstanceId,
+        reason: RuntimePreviewUnavailable,
+    ) {
+        self.store.runtime_preview = Some(RuntimePreviewState::Unavailable {
+            id,
+            instance,
+            reason,
+        });
         self.dirty = true;
     }
 
@@ -121,8 +157,11 @@ impl Actor {
             self.stop_runtime_preview();
             return;
         }
+        let Some(draft) = task.draft.as_deref() else {
+            return;
+        };
         match result.and_then(|response| {
-            RuntimePreview::classify(id, &task.guard, &self.store, &task.draft, response)
+            RuntimePreview::classify(id, &task.guard, &self.store, draft, response)
         }) {
             Ok(preview) => {
                 self.store.runtime_preview = Some(RuntimePreviewState::Ready(preview));
@@ -146,12 +185,14 @@ impl Actor {
         if preview.id != id || task.id != id {
             return;
         }
-        if *task.draft != *current_draft {
+        let Some(draft) = task.draft.as_deref() else {
+            return;
+        };
+        if draft != current_draft {
             self.stop_runtime_preview();
             return;
         }
-        if self.current_connection().is_none()
-            || !preview.permits(&task.guard, &self.store, &task.draft)
+        if self.current_connection().is_none() || !preview.permits(&task.guard, &self.store, draft)
         {
             let instance = task.guard.instance.clone();
             self.stop_runtime_preview();
@@ -164,7 +205,7 @@ impl Actor {
         self.store.runtime_preview = None;
         let guard = task.guard;
         let request_id = self.enqueue(Intent::RuntimeApply {
-            draft: task.draft,
+            draft: task.draft.expect("host-validated draft"),
             guard: guard.clone(),
             preview,
         });

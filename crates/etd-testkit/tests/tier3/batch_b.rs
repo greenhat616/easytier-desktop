@@ -440,10 +440,16 @@ pub(super) async fn operate(
         "proof_cb_allow" => {
             // Grant (uid) or withdraw (null) the proof's CONTROL entry; every
             // other entry stays as it was.
-            let current = client
-                .get_allow_list(request(GetAllowListRequest {}))
-                .await?
-                .into_inner();
+            let current = match client.get_allow_list(request(GetAllowListRequest {})).await {
+                Ok(response) => response.into_inner(),
+                Err(status) => {
+                    return Ok(refusal(
+                        &status,
+                        &patterns,
+                        ("allow-error-message", "allow-error-details"),
+                    ));
+                }
+            };
             let mut entries: Vec<AllowEntry> = current
                 .entries
                 .into_iter()
@@ -461,17 +467,24 @@ pub(super) async fn operate(
                 });
             }
             let count = entries.len();
-            let response = client
-                .set_allow_list(request(SetAllowListRequest {
-                    header: Some(MutationHeader {
-                        request_id: tag,
-                        expected_revision: current.revision,
-                    }),
-                    entries,
-                }))
-                .await?
-                .into_inner();
-            Ok(json!({"entries": count, "receipt": response.receipt.is_some()}))
+            let set = SetAllowListRequest {
+                header: Some(MutationHeader {
+                    request_id: tag,
+                    expected_revision: current.revision,
+                }),
+                entries,
+            };
+            match client.set_allow_list(request(set)).await {
+                Ok(response) => Ok(json!({
+                    "entries": count,
+                    "receipt": response.into_inner().receipt.is_some(),
+                })),
+                Err(status) => Ok(refusal(
+                    &status,
+                    &patterns,
+                    ("allow-error-message", "allow-error-details"),
+                )),
+            }
         }
         _ => bail!("unknown batch B operation"),
     }

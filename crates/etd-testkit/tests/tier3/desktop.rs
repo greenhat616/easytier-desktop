@@ -429,7 +429,7 @@ async fn peer() -> anyhow::Result<()> {
             )?;
             return Ok(());
         }
-        "proof_cb_apply" | "proof_cb_claim" | "proof_cb_rotate" => {
+        "proof_cb_apply" | "proof_cb_claim" | "proof_cb_rotate" | "proof_cb_allow" => {
             // Specs and markers are stdin-only, never command-line or environment values.
             let input = std::io::read_to_string(std::io::stdin().lock())?;
             let input: serde_json::Value =

@@ -56,7 +56,8 @@ DEVICE_IP = "192.0.2.45"
 CB_SINKS = CONTRACT_SINKS + (
     "apply-receipt", "apply-error-message", "apply-error-details", "claim-receipt",
     "claim-file", "claim-error-message", "claim-error-details", "rotate-receipt",
-    "rotate-error-message", "rotate-error-details",
+    "rotate-error-message", "rotate-error-details", "allow-error-message",
+    "allow-error-details",
 )
 TCP_TIMEOUT = "3"
 
@@ -534,14 +535,14 @@ class Proof:
         require(user.pw_uid != 0, "control-user-is-root")
         granted = probe("proof_cb_allow", self.instance, str(uuid.uuid4()),
                         {"uid": user.pw_uid, "patterns": wire(self.markers())}, self.markers())
-        require(granted.get("receipt") is True, "control-grant")
+        require(granted.get("receipt") is True, refusal_label("control-grant", granted))
         try:
             body = self.claim(str(uuid.uuid4()), user=user)
         finally:
             self.diagnostic[:] = ["control-withdraw"]
             withdrawn = probe("proof_cb_allow", self.instance, str(uuid.uuid4()),
                               {"uid": None, "patterns": wire(self.markers())}, self.markers())
-        require(withdrawn.get("receipt") is True, "control-withdraw")
+        require(withdrawn.get("receipt") is True, refusal_label("control-withdraw", withdrawn))
         require(not body.get("config"), "control-claim-released")
         code = code_label(body)
         require(code in ("ERROR_CODE_PERMISSION_DENIED", "ERROR_CODE_ELEVATION_REQUIRED"),

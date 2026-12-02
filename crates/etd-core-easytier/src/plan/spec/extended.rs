@@ -366,37 +366,6 @@ fn parse_ipv6(value: &str) -> Option<(Ipv6Addr, u8)> {
     ((16..=128).contains(&len) && (global_unicast || unique_local)).then_some((addr, len))
 }
 
-#[cfg(test)]
-mod ipv6_tests {
-    use super::parse_ipv6;
-
-    #[test]
-    fn static_ipv6_allows_global_unicast_and_ula_with_bounded_prefix() {
-        for value in [
-            "2001:db8::41/64",
-            "2001:db8::41/16",
-            "fd00::1/128",
-            "fc00::1/64",
-        ] {
-            assert!(parse_ipv6(value).is_some(), "{value}");
-        }
-        for value in [
-            "2001:db8::1/0",
-            "2001:db8::1/15",
-            "2001:db8::1/129",
-            "::/64",
-            "::1/128",
-            "fe80::1/64",
-            "ff02::1/64",
-            "::ffff:192.0.2.1/128",
-            "192.0.2.1/32",
-            "bad/64",
-        ] {
-            assert!(parse_ipv6(value).is_none(), "{value}");
-        }
-    }
-}
-
 fn overlaps(a: Ipv4Net, b: Ipv4Net) -> bool {
     let prefix = a.len.min(b.len);
     let mask = if prefix == 0 {
@@ -407,7 +376,7 @@ fn overlaps(a: Ipv4Net, b: Ipv4Net) -> bool {
     u32::from(a.addr) & mask == u32::from(b.addr) & mask
 }
 
-fn valid_net(value: &str) -> bool {
+pub(super) fn valid_net(value: &str) -> bool {
     let Some((address, prefix)) = value.split_once('/') else {
         return false;
     };
@@ -639,5 +608,36 @@ impl ExtraFlags {
             enable_udp_fec_quic: flags.enable_udp_fec_quic,
             relay_network_whitelist,
         })
+    }
+}
+
+#[cfg(test)]
+mod ipv6_tests {
+    use super::parse_ipv6;
+
+    #[test]
+    fn static_ipv6_allows_global_unicast_and_ula_with_bounded_prefix() {
+        for value in [
+            "2001:db8::41/64",
+            "2001:db8::41/16",
+            "fd00::1/128",
+            "fc00::1/64",
+        ] {
+            assert!(parse_ipv6(value).is_some(), "{value}");
+        }
+        for value in [
+            "2001:db8::1/0",
+            "2001:db8::1/15",
+            "2001:db8::1/129",
+            "::/64",
+            "::1/128",
+            "fe80::1/64",
+            "ff02::1/64",
+            "::ffff:192.0.2.1/128",
+            "192.0.2.1/32",
+            "bad/64",
+        ] {
+            assert!(parse_ipv6(value).is_none(), "{value}");
+        }
     }
 }

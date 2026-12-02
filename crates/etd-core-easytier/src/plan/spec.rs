@@ -14,6 +14,7 @@ use etd_core_api::CoreError;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
+mod acl;
 mod extended;
 use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
 
@@ -174,6 +175,7 @@ pub struct Settings {
     /// Upstream `CompressionAlgoPb` name.
     pub compression: Option<&'static str>,
     extra: ExtraSettings,
+    acl: Option<acl::KernelAcl>,
 }
 
 impl Settings {
@@ -265,6 +267,7 @@ impl Settings {
             public_ipv6_provider: spec.public_ipv6_provider,
             flags,
             compression,
+            acl: acl::compile(spec)?,
             extra,
         })
     }
@@ -371,6 +374,8 @@ struct Toml<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     port_forward: Vec<PortForwardToml>,
     flags: Flags<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acl: Option<&'a acl::KernelAcl>,
     #[serde(flatten)]
     extra: &'a ExtraSettings,
 }
@@ -507,6 +512,7 @@ pub fn render_toml(
             data_compress_algo: settings.compression,
             extra: &settings.extra.flags,
         },
+        acl: settings.acl.as_ref(),
         extra: &settings.extra,
     };
     toml::to_string(&doc)

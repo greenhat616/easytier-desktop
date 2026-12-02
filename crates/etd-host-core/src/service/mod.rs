@@ -1,5 +1,6 @@
 //! Contract RPC service. All methods, including streaming methods, share
 //! the same version and role guard; identities come from IPC connect info.
+mod acl;
 mod allow_list;
 
 use crate::{
@@ -805,7 +806,9 @@ digest_messages!(
 );
 impl DigestMessage for ApplyRequest {
     fn digest_domain(&self) -> &'static [u8] {
-        if self.understood_config_capabilities.is_empty()
+        if self.spec.as_ref().is_some_and(|spec| spec.acl.is_some()) {
+            b"etd.v1/request/v4\0"
+        } else if self.understood_config_capabilities.is_empty()
             && self
                 .spec
                 .as_ref()
@@ -869,6 +872,7 @@ impl DigestMessage for ApplyRequest {
                         None => {}
                     }
                 }
+                acl::protect_digest_fields(spec, key);
                 if let Some(list) = spec.managed_credentials.as_mut() {
                     for entry in &mut list.values {
                         if let Some(secret) = entry.credential_secret.as_mut() {
@@ -902,12 +906,15 @@ fn mac_secret(secret: &mut String, key: &InstallKey, domain: Option<&str>, id: O
     } else {
         mac.update(secret.as_bytes());
     }
-    *secret = mac
-        .finalize()
+    *secret = finish_secret_mac(mac);
+}
+
+fn finish_secret_mac(mac: Hmac<Sha256>) -> String {
+    mac.finalize()
         .into_bytes()
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .collect()
 }
 /// Hash the canonical decoded protobuf, not its received wire spelling. The
 /// contract has no maps, so prost's field-order encoding is deterministic and
@@ -1184,10 +1191,9 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
-        // Refuse reserved rows before cloning any declaration or computing a receipt digest.
+        // Rows without a private codec and digest stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
-                (capability::CONFIG_ACL, spec.acl.is_some()),
                 (
                     capability::CONFIG_CONSOLE_LOG_LEVEL,
                     spec.console_log_level.is_some(),

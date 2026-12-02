@@ -221,9 +221,10 @@ async fn assert_rejected(
 }
 
 #[tokio::test]
-async fn reserved_rows_with_understood_markers_never_reach_submission() {
+async fn unproved_rows_with_understood_markers_never_reach_planning() {
     let marker = uuid::Uuid::new_v4().to_string();
     let declaration = AclDeclaration {
+        name: "group".into(),
         secret: Some(marker.clone()),
         ..Default::default()
     };
@@ -530,15 +531,24 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         }],
     ));
     let rows = [
+        capability::CONFIG_ACL,
         capability::CONFIG_SECURE_MODE,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
     store.set_config_capabilities("profiled", &rows);
-    let mut fixture = Fixture::with_core_store(None, store).await;
+    let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     fixture.start_commands();
     let spec = NetworkSpec {
         network_name: "room".into(),
         network_secret: Some(uuid::Uuid::new_v4().to_string()),
+        acl: Some(AclPolicy {
+            declares: vec![AclDeclaration {
+                name: "members".into(),
+                secret: Some(uuid::Uuid::new_v4().to_string()),
+                secret_set: false,
+            }],
+            ..Default::default()
+        }),
         secure_mode: Some(SecureMode {
             key_source: Some(secure_mode::KeySource::OwnKeys(OwnKeys {
                 private_key: Some(
@@ -574,6 +584,15 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .await
         .unwrap()
         .into_inner();
+    store.set_config_capabilities("profiled", &[]);
+    let replay = fixture
+        .service
+        .apply(request(apply("create", 1, spec.clone()), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(response, replay);
+    store.set_config_capabilities("profiled", &rows);
     let mut edit = spec.clone();
     edit.network_secret = None;
     edit.network_secret_set = true;
@@ -587,7 +606,20 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         ))
         .await
         .unwrap();
-    let (_, desired) = fixture.ledger.desired().await.unwrap();
+    let (revision, desired) = fixture.ledger.desired().await.unwrap();
+    let mut unaware = apply("old-editor", revision, NetworkSpec::default());
+    unaware
+        .understood_config_capabilities
+        .retain(|row| row != capability::CONFIG_ACL);
+    let refused = fixture
+        .service
+        .apply(request(unaware, Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::FeatureRejected);
+    assert_eq!(detail.features, [capability::CONFIG_ACL]);
+    assert!(fixture.ledger.desired().await.unwrap().1 == desired);
     let mut expected = spec;
     expected.hostname = "new-computer".into();
     assert!(desired[0].spec.as_ref() == Some(&expected));

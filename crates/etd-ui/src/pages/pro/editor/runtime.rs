@@ -102,6 +102,13 @@ fn draft(view: &mut MainView, cx: &App) -> Result<ApplyDraft, String> {
 }
 
 impl MainView {
+    pub(crate) fn resume_editor_input(&mut self, cx: &mut Context<Self>) {
+        if self.editor.live_review.is_some() {
+            self.cancel_live_review();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn cancel_live_review(&mut self) {
         if self.editor.live_review.take().is_some() {
             self.controller

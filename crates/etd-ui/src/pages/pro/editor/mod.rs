@@ -290,6 +290,7 @@ pub struct NetworkEditorState {
     log_level: Option<Option<i32>>,
     live_review: Option<runtime::Review>,
     pub(crate) form_focus: gpui_kit::FocusHandle,
+    pub(crate) composer_focus: gpui_kit::FocusHandle,
     review_focus: gpui_kit::FocusHandle,
     choice_open: Option<ChoiceTarget>,
     expanded: [bool; 11],
@@ -393,6 +394,7 @@ impl NetworkEditorState {
             log_level: None,
             live_review: None,
             form_focus: cx.focus_handle(),
+            composer_focus: cx.focus_handle(),
             review_focus: cx.focus_handle(),
             choice_open: None,
             expanded: [true; 11],
@@ -1612,6 +1614,8 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .min_w_0()
         .overflow_y_scroll()
         .track_scroll(&view.editor.scroll)
+        .track_focus(&view.editor.form_focus)
+        .capture_any_mouse_down(cx.listener(|v, _, _, cx| v.resume_editor_input(cx)))
         .flex()
         .flex_col()
         .gap_3()
@@ -1632,22 +1636,6 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     } else {
         form.into_any_element()
     };
-    let editing = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .track_focus(&view.editor.form_focus)
-        .capture_any_mouse_down(cx.listener(|v, _, _, cx| {
-            if v.editor.live_review.is_some() {
-                v.cancel_live_review();
-                cx.notify();
-            }
-        }))
-        .children(composer)
-        .children(top_toc)
-        .child(form);
     div()
         .id("network-editor-view")
         .test_support()
@@ -1664,7 +1652,9 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .as_ref()
                 .map(|error| render_validation_error(error, cx)),
         )
-        .child(editing)
+        .children(composer)
+        .children(top_toc)
+        .child(form)
         .into_any_element()
 }
 

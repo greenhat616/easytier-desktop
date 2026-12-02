@@ -351,6 +351,57 @@ fn exclusive_feature_and_unknown_code_are_visible_in_the_summary() {
 }
 
 #[test]
+fn console_level_prerequisite_explains_how_to_recover_on_both_start_paths() {
+    use etd_contract::{ErrorCode, ErrorDetail, capability::CONFIG_CONSOLE_LOG_LEVEL, v1::Notice};
+    let reason =
+        format!("{CONFIG_CONSOLE_LOG_LEVEL}: requires the verified system service release");
+    let failure = etd_app::Failure::Call(etd_client::CallError::Rejected(ErrorDetail {
+        code: ErrorCode::FeatureRejected as i32,
+        features: vec![CONFIG_CONSOLE_LOG_LEVEL.into()],
+        message: reason.clone(),
+        ..Default::default()
+    }));
+    // A manual Start can reject the saved row during its capability check,
+    // before the planner attaches a feature-prefixed message.
+    let preflight = etd_app::Failure::Call(etd_client::CallError::Rejected(ErrorDetail {
+        code: ErrorCode::FeatureRejected as i32,
+        features: vec![CONFIG_CONSOLE_LOG_LEVEL.into()],
+        ..Default::default()
+    }));
+    for kind in [
+        etd_app::OperationKind::Start,
+        etd_app::OperationKind::RetryStart,
+    ] {
+        assert_eq!(
+            host::operation_failure(kind, &preflight, &Default::default()).summary,
+            label("error.console_log_level")
+        );
+    }
+    assert_eq!(
+        host::failure(&preflight).summary,
+        label("error.feature_rejected")
+    );
+    let notice = Notice {
+        code: "start.refused".into(),
+        message: reason,
+        ..Default::default()
+    };
+    assert_eq!(
+        host::failure(&failure).summary,
+        label("error.console_log_level")
+    );
+    assert_eq!(host::notice(&notice), host::failure(&failure));
+    assert_eq!(
+        host::notice(&Notice {
+            message: "config.console_log_level_other: unsupported".into(),
+            ..notice
+        })
+        .summary,
+        label("notice.start_refused")
+    );
+}
+
+#[test]
 fn host_rejections_keep_the_originating_reason_and_feature_labels() {
     let failure =
         etd_app::Failure::Call(etd_client::CallError::Rejected(etd_contract::ErrorDetail {

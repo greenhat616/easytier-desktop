@@ -758,26 +758,46 @@ async fn assert_v3_marker_replays(marker: &str) {
 
 #[tokio::test]
 async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
+    assert_unproved_row_can_be_cleared(
+        capability::CONFIG_DNS,
+        NetworkSpec {
+            dns: Some(DnsSpec {
+                domain: Some("team.test".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn clearing_stored_console_level_requires_the_marker_but_no_kernel_capability() {
+    assert_unproved_row_can_be_cleared(
+        capability::CONFIG_CONSOLE_LOG_LEVEL,
+        NetworkSpec {
+            console_log_level: Some(KernelLogLevel::Debug as i32),
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
+async fn assert_unproved_row_can_be_cleared(row: &str, spec: NetworkSpec) {
     use etd_sysfx::Change;
     use etd_testkit::conformance::ledger::changes;
     let mut fixture = Fixture::new().await;
     let saved = DesiredInstance {
         instance_id: INSTANCE.into(),
         desired: Desired::Stopped as i32,
-        spec: Some(NetworkSpec {
-            dns: Some(DnsSpec {
-                domain: Some("team.test".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
+        spec: Some(spec),
     };
     let revision = fixture
         .ledger
         .commit(
             1,
             changes(
-                "seed-stored-dns",
+                "seed-stored-row",
                 1,
                 vec![Change::PutInstance {
                     instance: Box::new(saved.clone()),
@@ -792,7 +812,7 @@ async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
     let plans = fixture.start_commands();
     let mut clear = ApplyRequest {
         header: Some(MutationHeader {
-            request_id: "clear-dns".into(),
+            request_id: "clear-row".into(),
             expected_revision: revision,
         }),
         instance_id: INSTANCE.into(),
@@ -807,12 +827,10 @@ async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
         .unwrap_err();
     let detail = ErrorDetail::decode(error.details()).unwrap();
     assert_eq!(detail.code(), ErrorCode::FeatureRejected);
-    assert_eq!(detail.features, [capability::CONFIG_DNS]);
+    assert_eq!(detail.features, [row]);
     assert_eq!(plans.load(Ordering::SeqCst), 0);
     assert!(fixture.ledger.desired().await.unwrap() == (revision, vec![saved]));
-    clear
-        .understood_config_capabilities
-        .push(capability::CONFIG_DNS.into());
+    clear.understood_config_capabilities.push(row.into());
     fixture
         .service
         .apply(request(clear, Role::Control))
@@ -820,7 +838,7 @@ async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
         .unwrap();
     let (after, desired) = fixture.ledger.desired().await.unwrap();
     assert_eq!(after, revision + 1);
-    assert!(desired[0].spec.as_ref().unwrap().dns.is_none());
+    assert!(etd_contract::configured_capabilities(desired[0].spec.as_ref().unwrap()).is_empty());
     assert_eq!(plans.load(Ordering::SeqCst), 1);
 }
 

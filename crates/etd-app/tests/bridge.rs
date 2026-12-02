@@ -2829,6 +2829,51 @@ fn batch_b_acl_can_be_cleared_without_kernel_proof_but_requires_marker() {
 }
 
 #[test]
+fn explicit_console_level_clear_requires_1_2_and_a_marker_but_no_current_proof() {
+    let row = capability::CONFIG_CONSOLE_LOG_LEVEL;
+    for minor in [1, 2] {
+        let mut app = App::start(HostMode::Service);
+        let mut welcome = app.host.negotiated().unwrap();
+        welcome.minor = minor;
+        welcome.capabilities.retain(|cap| cap != row);
+        app.host
+            .set_connection(ConnectionState::Connected(Box::new(welcome)));
+        let mut room = view(1, Desired::Stopped, InstanceState::Stopped);
+        let saved = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+        saved.console_log_level = Some(etd_contract::v1::KernelLogLevel::Debug as i32);
+        let mut spec = saved.clone();
+        app.host.set_snapshot(snapshot(1, 0, vec![room]));
+        app.connect(HostMode::Service);
+        spec.console_log_level = None;
+        let mut clear = ApplyDraft::create(spec, SecretInput::Keep);
+        clear.instance_id = InstanceId(id(1));
+        let rejected = |status: &OperationStatus| {
+            *status
+                == OperationStatus::ConfigRejected(etd_app::ConfigRejection::UnsupportedRow(
+                    row.into(),
+                ))
+        };
+        app.send(UserCommand::Apply(Box::new(clear.clone())));
+        app.wait_operation(0, "unmarked console level clear", rejected);
+        assert!(clear.spec.declare_understood_capabilities(&[row]));
+        app.send(UserCommand::Apply(Box::new(clear)));
+        if minor == 2 {
+            app.wait_operation(1, "explicit console level clear", accepted);
+            let calls = app.host.mutations();
+            let [HostCall::Apply(request)] = calls.as_slice() else {
+                panic!("one clear")
+            };
+            assert_eq!(request.understood_config_capabilities, [row]);
+            assert!(request.spec.as_ref().unwrap().console_log_level.is_none());
+        } else {
+            app.wait_operation(1, "legacy host cannot interpret clear", rejected);
+            assert!(app.host.mutations().is_empty());
+        }
+        app.exit();
+    }
+}
+
+#[test]
 fn simple_batch_b_password_change_requires_explicit_acl_secret() {
     let (mut app, spec) = batch_b_acl_app(true);
     app.send(UserCommand::ConnectSimple {

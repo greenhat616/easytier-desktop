@@ -289,6 +289,8 @@ pub struct NetworkEditorState {
     compression: Option<usize>,
     log_level: Option<Option<i32>>,
     live_review: Option<runtime::Review>,
+    pub(crate) form_focus: gpui_kit::FocusHandle,
+    review_focus: gpui_kit::FocusHandle,
     choice_open: Option<ChoiceTarget>,
     expanded: [bool; 11],
     toc_open: bool,
@@ -390,6 +392,8 @@ impl NetworkEditorState {
             compression: Some(0),
             log_level: None,
             live_review: None,
+            form_focus: cx.focus_handle(),
+            review_focus: cx.focus_handle(),
             choice_open: None,
             expanded: [true; 11],
             toc_open: false,
@@ -1628,6 +1632,22 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     } else {
         form.into_any_element()
     };
+    let editing = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .track_focus(&view.editor.form_focus)
+        .capture_any_mouse_down(cx.listener(|v, _, _, cx| {
+            if v.editor.live_review.is_some() {
+                v.cancel_live_review();
+                cx.notify();
+            }
+        }))
+        .children(composer)
+        .children(top_toc)
+        .child(form);
     div()
         .id("network-editor-view")
         .test_support()
@@ -1644,9 +1664,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .as_ref()
                 .map(|error| render_validation_error(error, cx)),
         )
-        .children(composer)
-        .children(top_toc)
-        .child(form)
+        .child(editing)
         .into_any_element()
 }
 

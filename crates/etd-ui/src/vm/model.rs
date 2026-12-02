@@ -85,6 +85,7 @@ pub enum CleanupStatus {
 #[derive(Debug, Clone)]
 pub struct UiModel {
     pub store: StateStore,
+    pub(crate) store_generation: u64,
     pub mode: Option<etd_app::ui_prefs::UiMode>,
     pub onboarding_mode: etd_app::ui_prefs::UiMode,
     pub choosing_privilege: bool,
@@ -143,6 +144,7 @@ impl UiModel {
     pub fn new(is_elevated: bool) -> Self {
         Self {
             store: StateStore::default(),
+            store_generation: 0,
             // Standalone windows retain the professional workspace. The desktop
             // controller replaces this with the saved mode (None on first run).
             mode: Some(etd_app::ui_prefs::UiMode::Pro),
@@ -193,6 +195,7 @@ impl UiModel {
     /// Replaces the store snapshot and reconciles view-only pointers (selected
     /// instance, capability-gated tab, stale candidate decisions).
     pub fn apply_store(&mut self, store: StateStore) {
+        self.store_generation = self.store_generation.wrapping_add(1);
         self.reconcile_candidate_decisions(&store);
         for operation in store
             .operations

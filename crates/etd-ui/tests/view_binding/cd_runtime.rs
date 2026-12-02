@@ -86,7 +86,14 @@ fn open(w: &mut Window, cx: &mut App) {
 }
 fn check_name(w: &mut Window, cx: &mut App) {
     click_scrolled(w, SCROLL, "editor-hostname", cx);
-    w.press("ctrl-a", cx);
+    w.press(
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+        cx,
+    );
     w.input("studio-laptop", cx);
     w.click("runtime-check", cx);
     w.render_frame(cx)
@@ -288,6 +295,75 @@ fn accepted_is_distinct_from_verification_and_all_other_outcomes(cx: &mut TestAp
     }
 }
 #[gpui_kit::test]
+fn local_classifications_expire_when_editing_resumes_including_passwords(cx: &mut TestAppContext) {
+    let mut s = store();
+    let h = harness(cx, s.clone());
+    cx.update_window(h.window, |_, w, cx| w.click("runtime-check", cx))
+        .unwrap();
+    result(&mut s, ChangeMode::NoChange, 1);
+    h.push_store(s.clone(), cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(
+            w.find("runtime-preview")
+                .label()
+                .unwrap()
+                .contains("already match")
+        );
+        click_scrolled(w, SCROLL, "editor-hostname", cx);
+        w.input("-edited", cx);
+        assert!(w.try_find("runtime-preview").is_none());
+    })
+    .unwrap();
+    // Keep the replacement input present during validation, then return to it.
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, SCROLL, "secret-mode-1", cx);
+        click_scrolled(w, SCROLL, "secret-mode-replacement", cx);
+        w.input(&etd_app::new_instance_id().0, cx);
+        w.click("runtime-check", cx);
+    })
+    .unwrap();
+    result(&mut s, ChangeMode::Restart, 2);
+    h.push_store(s, cx);
+    cx.update_window(h.window, |_, w, cx| {
+        assert!(
+            w.find("runtime-preview")
+                .label()
+                .unwrap()
+                .contains("restart")
+        );
+        click_scrolled(w, SCROLL, "secret-mode-replacement", cx);
+        w.input("x", cx);
+        assert!(w.try_find("runtime-preview").is_none());
+    })
+    .unwrap();
+}
+#[gpui_kit::test]
+fn verified_reconnect_shows_earlier_receipt_and_target_switch_drops_it(cx: &mut TestAppContext) {
+    let mut s = store();
+    change(&mut s, "pending");
+    let h = harness(cx, s.clone());
+    s.connection_generation = Some(3);
+    s.negotiated.as_mut().unwrap().stream_id = "reconnected".into();
+    s.cursor.as_mut().unwrap().stream_id = "reconnected".into();
+    change(&mut s, "superseded");
+    h.push_store(s, cx);
+    cx.update_window(h.window, |_, w, _| {
+        let bar = w.find("runtime-status-change");
+        let text = bar.label().unwrap();
+        assert!(text.contains("Earlier network run") && text.contains("replaced"));
+    })
+    .unwrap();
+    // Target switches reset the actor's target-owned StateStore; a new target
+    // with the same instance ID cannot inherit the old target's receipt.
+    h.push_store(StateStore::default(), cx);
+    h.push_store(store(), cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("runtime-status-change").is_none())
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn shows_saved_and_effective_levels_independently(cx: &mut TestAppContext) {
     let mut s = store();
     let h = harness(cx, s.clone());
@@ -378,6 +454,12 @@ pub(super) fn capture(
         s.runtime_preview = None;
         for stage in STAGES {
             change(&mut s, stage);
+            if stage == "superseded" {
+                s.runtime_changes
+                    .get_mut(&RequestId("change".into()))
+                    .unwrap()
+                    .stream_id = "earlier-run".into();
+            }
             app.update(|cx| ctrl.apply_store(s.clone(), cx));
             app.update_window(handle, |_, w, cx| {
                 w.render_frame(cx);
@@ -389,6 +471,17 @@ pub(super) fn capture(
                 .save(out.join(format!("cd-{stage}-{locale}-{theme}.png")))
                 .unwrap();
         }
+        s.runtime_changes.clear();
+        app.update(|cx| ctrl.apply_store(s.clone(), cx));
+        app.update_window(handle, |_, w, cx| {
+            click_scrolled(w, SCROLL, "editor-console-log-level", cx);
+            assert!(w.find("editor-console-log-level-item-4").visible());
+        })
+        .unwrap();
+        app.capture_screenshot(handle)
+            .unwrap()
+            .save(out.join(format!("cd-level-{locale}-{theme}.png")))
+            .unwrap();
         app.update(|cx| {
             ctrl.select_instance(Some(id()), cx);
             ctrl.select_detail_tab(etd_ui::DetailTab::Logs, cx)

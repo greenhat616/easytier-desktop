@@ -102,6 +102,11 @@ impl MainView {
         })
         .detach();
         let editor = NetworkEditorState::new(window, cx);
+        cx.on_focus_in(&editor.form_focus, window, |v, _, cx| {
+            v.cancel_live_review();
+            cx.notify();
+        })
+        .detach();
         Self {
             controller,
             editor,

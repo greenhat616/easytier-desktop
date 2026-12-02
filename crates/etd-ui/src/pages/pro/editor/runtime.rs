@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use etd_app::{
-    ApplyDraft, SecretFreeSpec, StateStore, UserCommand,
+    ApplyDraft, SecretInput, StateStore, UserCommand,
     pro::{
         fields::available_config_capabilities,
         runtime::{
@@ -20,7 +20,8 @@ use etd_app::{
 };
 use etd_contract::{Desired, InstanceId, capability, v1::ChangeMode};
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement as _, ParentElement as _, Styled as _, Window,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window,
     component::{Size, button::ButtonVariant},
     div,
 };
@@ -32,7 +33,9 @@ pub(super) struct Review {
     revision: u64,
     epoch: Option<u64>,
     previous: Option<u64>,
-    settings: SecretFreeSpec,
+    // Only a candidate with no write-only replacements may be retained.
+    candidate: Option<Box<ApplyDraft>>,
+    eligibility: std::cell::Cell<Option<(u64, u64, bool)>>,
 }
 
 fn epoch(store: &StateStore, id: &InstanceId) -> Option<u64> {
@@ -49,6 +52,25 @@ fn preview_key(state: &RuntimePreviewState) -> (u64, &InstanceId) {
 }
 
 impl Review {
+    fn eligible(
+        &self,
+        preview: &etd_app::pro::runtime::RuntimePreview,
+        model: &crate::UiModel,
+    ) -> bool {
+        if let Some((generation, key, available)) = self.eligibility.get()
+            && generation == model.store_generation
+            && key == preview.id
+        {
+            return available;
+        }
+        let available = self
+            .candidate
+            .as_ref()
+            .is_some_and(|d| preview.can_confirm(&model.store, d));
+        self.eligibility
+            .set(Some((model.store_generation, preview.id, available)));
+        available
+    }
     fn current(&self, store: &StateStore, id: &InstanceId) -> bool {
         self.scope == SecretScope::current(store)
             && self.revision == store.revision
@@ -113,7 +135,10 @@ fn check(view: &mut MainView, w: &mut Window, cx: &mut Context<MainView>) {
         revision: store.revision,
         epoch: epoch(store, &proposed.instance_id),
         previous: store.runtime_preview.as_ref().map(|s| preview_key(s).0),
-        settings: proposed.spec.clone(),
+        candidate: (proposed.secret == SecretInput::Keep
+            && proposed.extended_secrets == Default::default())
+        .then(|| Box::new(proposed.clone())),
+        eligibility: Default::default(),
     };
     if let Err(why) = runtime_preview_available(store, &proposed) {
         if matches!(
@@ -129,6 +154,7 @@ fn check(view: &mut MainView, w: &mut Window, cx: &mut Context<MainView>) {
         .controller
         .try_send_command(UserCommand::PreviewRuntime(Box::new(proposed)))
     {
+        w.focus(&view.editor.review_focus, cx);
         view.editor.live_review = Some(review);
         view.editor.validation_error = None;
     }
@@ -153,7 +179,7 @@ fn confirm(view: &mut MainView, key: u64, w: &mut Window, cx: &mut Context<MainV
         };
         preview.id == key
             && review.current(store, &d.instance_id)
-            && review.settings == d.spec
+            && review.candidate.as_deref() == Some(d)
             && preview.can_confirm(store, d)
     });
     if let Some(draft) = current {
@@ -212,9 +238,7 @@ fn message(view: &MainView, review: &Review, id: &InstanceId, cx: &App) -> (Stri
                 && p.validated_by_host
                 && let Some(field) = p.live_field
             {
-                if !draft(view, cx)
-                    .is_ok_and(|d| review.settings == d.spec && p.can_confirm(store, &d))
-                {
+                if !review.eligible(p, view.controller.model.read(cx)) {
                     return (t!("CD-ui.stale").into(), None);
                 }
                 let field = match field {
@@ -280,7 +304,19 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
     let writable = model.can_apply_editor(Some(id));
     let store = &model.store;
     let session = store.negotiated.as_ref()?;
-    let mut bar = div().flex().flex_col().px_3().gap_1();
+    if store.link != etd_app::HostLink::Connected
+        || store.sync != etd_app::SyncState::Synced
+        || store.unverified_host.is_some()
+        || store.session_host_exited
+    {
+        return None;
+    }
+    let mut bar = div()
+        .track_focus(&view.editor.review_focus)
+        .flex()
+        .flex_col()
+        .px_3()
+        .gap_1();
     let mut actions = div().flex().flex_row().flex_wrap().gap_2();
     let draft_id = view.editor.new_draft_id.clone();
     if writable {
@@ -327,23 +363,25 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
             ));
         }
     }
-    // Show the most recent configuration revision for this network and service.
-    // Multiple requests at the same revision keep their individual outcomes.
-    let changes = || {
-        store
-            .runtime_changes
-            .values()
-            .filter(|c| c.instance == *id && c.stream_id == session.stream_id)
-    };
-    if let Some(revision) = changes().map(|c| c.expected_revision).max() {
-        for c in changes().filter(|c| c.expected_revision == revision) {
-            let (severity, text) = status(&c.state);
-            bar = bar.child(
-                FluentInfoBar::new(format!("runtime-status-{}", c.request_id.0), severity, text)
-                    .status()
-                    .render(cx),
-            );
+    let mut outcomes = div()
+        .id("runtime-outcomes")
+        .max_h(gpui_kit::px(150.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_1();
+    // The actor clears these requests on HostTarget changes, but reconciles
+    // earlier receipts across verified reconnects to that same target.
+    for c in store.runtime_changes.values().filter(|c| c.instance == *id) {
+        let (severity, mut text) = status(&c.state);
+        if c.stream_id != session.stream_id || Some(c.epoch) != epoch(store, id) {
+            text = t!("CD-ui.previous", outcome = text);
         }
+        outcomes = outcomes.child(
+            FluentInfoBar::new(format!("runtime-status-{}", c.request_id.0), severity, text)
+                .status()
+                .render(cx),
+        );
     }
-    Some(bar.child(actions).into_any_element())
+    Some(bar.child(outcomes).child(actions).into_any_element())
 }

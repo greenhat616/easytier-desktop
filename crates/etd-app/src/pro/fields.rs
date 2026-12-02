@@ -66,7 +66,8 @@ pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
 fn supports_config_capability(store: &StateStore, core: Option<&CoreEntry>, name: &str) -> bool {
     store.has_capability(capability::INSTANCES)
         && store.has_capability(name)
-        && (!(BATCH_B_CONFIG_CAPABILITIES.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+        && (!(BATCH_B_CONFIG_CAPABILITIES.contains(&name)
+            || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
             || store
                 .negotiated
                 .as_ref()

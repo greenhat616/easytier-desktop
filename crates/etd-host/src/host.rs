@@ -305,13 +305,19 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         clock.clone(),
         layout.run.clone(),
     ));
-    let reclaim = Arc::new(ReclaimEngineImpl::new(ReclaimDeps {
-        ledger: ledger.clone(),
-        reclaimers,
-        sweeper: os.sweeper,
-        boot_id: os.boot_id.clone(),
-        repair_index: index.clone(),
-    }));
+    let run_dir = layout.run.clone();
+    let reclaim = Arc::new(
+        ReclaimEngineImpl::new(ReclaimDeps {
+            ledger: ledger.clone(),
+            reclaimers,
+            sweeper: os.sweeper,
+            boot_id: os.boot_id.clone(),
+            repair_index: index.clone(),
+        })
+        .with_epoch_config_cleanup(move |dir| {
+            etd_sysfx_os::service::remove_epoch_config(&run_dir, dir)
+        }),
+    );
     let (owner, session) = host_owner(mode)?;
     let authorizer = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
     authorizer.load(ledger.as_ref()).await?;

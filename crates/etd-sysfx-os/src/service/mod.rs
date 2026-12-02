@@ -10,6 +10,8 @@ use std::{
 
 #[cfg(all(windows, feature = "ci-test-fixtures"))]
 pub mod ci_fixture;
+mod epoch_config;
+pub use epoch_config::remove_epoch_config;
 mod image;
 mod running;
 pub use running::running_image_matches;

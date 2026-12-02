@@ -76,8 +76,11 @@ impl ProcessReclaimer {
     /// and the engine offers no call proving a cgroup empty. A failed sweep
     /// or any survivor is indeterminate (quarantine).
     async fn tree_gone(&self, e: &Effect) -> Result<(), String> {
-        if recorded_containment(e) == Some(Containment::JobObject) {
-            // The job object kills the tree when its last handle closes.
+        if recorded_containment(e) == Some(Containment::JobObject)
+            && e.state != etd_sysfx::EffectState::Quarantined
+        {
+            // The job object kills its tree when the last handle closes. A
+            // quarantined epoch can also have a separately discovered orphan.
             return Ok(());
         }
         let marker = marker(&e.key).ok_or("not a process key")?;

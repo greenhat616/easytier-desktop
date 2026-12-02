@@ -134,6 +134,12 @@ generation, or the ready product / core-binary records):
    Until every one of them is closed (killed and verified gone, or absent), no other
    record of the group is touched: a live kernel would fight or recreate its objects.
    A process probe that cannot tell quarantines the record at once.
+   On each reclaim pass the host also checks whether the epoch still needs its generated
+   `config.toml`. Once the process identity confirms exit (or a reboot proves exit),
+   the host attempts to zero the file and unlinks it from the recorded exclusive epoch
+   directory. This also runs when quarantine or an earlier rank holds the directory and
+   its diagnostic logs open. An uncertain exit, missing ownership proof, or failed unlink
+   leaves a reason in the reclaim report for the next pass.
 4. **Rank by rank,** lowest first, ties by record id:
 
    | Rank | Kinds |

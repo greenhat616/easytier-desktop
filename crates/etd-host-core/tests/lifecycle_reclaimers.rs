@@ -122,6 +122,24 @@ async fn job_object_root_gone_closes_without_a_sweep() {
 }
 
 #[tokio::test]
+async fn a_quarantined_job_checks_for_another_kernel_using_the_epoch() {
+    let (engine, r) = setup();
+    let dir = Path::new("run/a/1");
+    let root = spawn(&engine, dir, Containment::JobObject).await;
+    let orphan = spawn(&engine, dir, Containment::JobObject).await;
+    let mut e = record(
+        Path::new("store/kernel"),
+        dir,
+        Some((&root, Containment::JobObject)),
+    );
+    e.state = EffectState::Quarantined;
+    engine.exit(&root, crash());
+    assert!(matches!(r.probe(&e).await, Probe::Indeterminate(_)));
+    engine.exit(&orphan, crash());
+    assert_eq!(r.probe(&e).await, Probe::Absent);
+}
+
+#[tokio::test]
 async fn process_group_root_gone_needs_an_empty_sweep() {
     let (engine, r) = setup();
     let dir = Path::new("run/a/1");

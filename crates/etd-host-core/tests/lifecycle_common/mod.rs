@@ -98,8 +98,11 @@ pub struct TestCoreStore {
 
 #[async_trait]
 impl CoreStore for TestCoreStore {
-    async fn resolve(&self, _want: &CoreSelector) -> Result<VerifiedCore, StoreError> {
-        let descriptor = self.driver.descriptor();
+    async fn resolve(&self, want: &CoreSelector) -> Result<VerifiedCore, StoreError> {
+        let mut descriptor = self.driver.descriptor();
+        if want.version.as_deref() == Some("test-alternate") {
+            descriptor.version = "test-alternate".into();
+        }
         let usage = match (self.driver.profile_of(), self.mode) {
             (Some(p), _) => CoreUsage::Profiled(p),
             (None, HostMode::User) => CoreUsage::LifecycleOnly,
@@ -454,6 +457,13 @@ impl ProcessEngine for KernelSim {
     }
 }
 
+struct DesiredReadPause {
+    after_ticket: String,
+    ready: bool,
+    entered: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
 /// The in-memory ledger with switchable faults and a write counter.
 pub struct TestLedger {
     pub inner: Arc<MemoryLedger>,
@@ -462,6 +472,8 @@ pub struct TestLedger {
     pub on_generation_read: Mutex<Option<(InstanceId, Change)>>,
     /// `desired()` fails with this error.
     pub desired_error: Mutex<Option<LedgerError>>,
+    desired_pause: Mutex<Option<DesiredReadPause>>,
+    pub fail_settings_once: AtomicBool,
     /// Every write fails as unavailable.
     pub writes_fail: AtomicBool,
     /// The next N `begin_epoch` calls fail (storage unavailable).
@@ -473,6 +485,21 @@ pub struct TestLedger {
 }
 
 impl TestLedger {
+    pub fn pause_desired_after_ticket(
+        &self,
+        ticket: String,
+    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.desired_pause.lock().unwrap() = Some(DesiredReadPause {
+            after_ticket: ticket,
+            ready: false,
+            entered,
+            resume,
+        });
+        (wait, release)
+    }
+
     fn write(&self) -> Result<(), LedgerError> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.writes_fail.load(Ordering::SeqCst) {
@@ -538,9 +565,20 @@ impl Ledger for TestLedger {
     }
     async fn complete_ticket(&self, t: &str) -> Result<(), LedgerError> {
         self.write()?;
-        self.inner.complete_ticket(t).await
+        self.inner.complete_ticket(t).await?;
+        if let Some(pause) = self.desired_pause.lock().unwrap().as_mut()
+            && pause.after_ticket == t
+        {
+            pause.ready = true;
+        }
+        Ok(())
     }
     async fn desired(&self) -> Result<(etd_contract::Revision, Vec<DesiredInstance>), LedgerError> {
+        let pause = self.desired_pause.lock().unwrap().take_if(|p| p.ready);
+        if let Some(pause) = pause {
+            let _ = pause.entered.send(());
+            let _ = pause.resume.await;
+        }
         if let Some(e) = self.desired_error.lock().unwrap().clone() {
             return Err(e);
         }
@@ -550,6 +588,9 @@ impl Ledger for TestLedger {
         self.inner.spec_revision(i).await
     }
     async fn settings(&self) -> Result<HostSettings, LedgerError> {
+        if self.fail_settings_once.swap(false, Ordering::SeqCst) {
+            return Err(LedgerError::Unavailable(StorageFault::Locked));
+        }
         self.inner.settings().await
     }
     async fn claims(&self) -> Result<Vec<ClaimHold>, LedgerError> {
@@ -712,6 +753,8 @@ impl World {
             inner: Arc::new(MemoryLedger::new(sys.boot())),
             on_generation_read: Mutex::new(None),
             desired_error: Mutex::new(None),
+            desired_pause: Mutex::new(None),
+            fail_settings_once: AtomicBool::new(false),
             fail_begin: AtomicUsize::new(0),
             fail_generation: Mutex::new(None),
             writes_fail: AtomicBool::new(false),

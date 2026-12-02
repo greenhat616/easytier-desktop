@@ -51,8 +51,9 @@ Frozen items (see `src/lib.rs`) are marked (F).
   transaction, replies with the receipt and sends `Command::Committed`. The
   orchestrator then executes pending tickets oldest first, always from the committed
   desired state as it is now. When a ticket advances the snapshot revision
-  without an instance event, subscribers receive `ResyncRequired` and can use
-  the refreshed snapshot revision for their next mutation.
+  without an instance event, each subscriber receives `ResyncRequired`, reads
+  a fresh snapshot and reopens its event stream at that cursor. The refreshed
+  revision is usable for the next mutation.
   A stopped Apply using contract 1.1 rows also requires a valid plan; failure
   to allocate a management port refuses the save rather than persisting an
   unvalidated configuration.

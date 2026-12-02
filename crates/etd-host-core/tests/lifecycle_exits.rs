@@ -163,7 +163,7 @@ async fn exit_before_identity_counts_as_abnormal() {
 async fn removal_stops_reclaims_and_drops_the_instance() {
     let world = World::new();
     let mut h = ready(&world).await;
-    h.remove("a").await;
+    let removal = h.remove("a").await;
     h.until("removed", |h| {
         h.log
             .iter()
@@ -173,8 +173,13 @@ async fn removal_stops_reclaims_and_drops_the_instance() {
     assert_eq!(exits(&mut h), BTreeSet::from([("a".into(), 1, false)]));
     assert!(world.open_records("a").await.is_empty());
     assert!(h.snapshot().instances.is_empty());
-    let (_, desired) = world.ledger.inner.desired().await.unwrap();
+    let (closed_revision, desired) = world.ledger.inner.desired().await.unwrap();
     assert!(desired.is_empty());
+    assert!(closed_revision > removal.revision);
+    h.until("revision after the last generation closed", |h| {
+        h.snapshot().revision == closed_revision
+    })
+    .await;
 }
 
 /// Open generations of the ledger, as (instance, epoch).

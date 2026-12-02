@@ -106,11 +106,16 @@ async fn allow_list_select_core_and_empty_purge_publish_a_usable_revision() {
         .into_inner()
         .receipt;
     let allowed = refreshed(&service, &start, receipt.clone()).await;
+    assert_ne!(start.default_core_version, "test-alternate");
+    world
+        .ledger
+        .fail_settings_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let select = service
         .select_core(request(
             SelectCoreRequest {
                 header: header("select", &allowed),
-                version: allowed.default_core_version.clone(),
+                version: "test-alternate".into(),
             },
             Role::Admin,
         ))
@@ -118,7 +123,21 @@ async fn allow_list_select_core_and_empty_purge_publish_a_usable_revision() {
         .unwrap()
         .into_inner()
         .receipt;
+    // The commit notification precedes this actor command. The failed settings
+    // read must leave the ticket pending and the projection at its old revision.
+    drop(host.logs("").await.unwrap());
+    assert_eq!(snapshot(&service).await.revision, allowed.revision);
+    assert_eq!(
+        snapshot(&service).await.default_core_version,
+        start.default_core_version
+    );
+    assert_eq!(world.ledger.pending_tickets().await.unwrap().len(), 1);
+    host.until("selected core after settings retry", |h| {
+        h.snapshot().default_core_version == "test-alternate"
+    })
+    .await;
     let selected = refreshed(&service, &allowed, select).await;
+    assert_eq!(selected.default_core_version, "test-alternate");
     let replay = service
         .set_allow_list(request(allow, Role::Admin))
         .await
@@ -142,6 +161,7 @@ async fn allow_list_select_core_and_empty_purge_publish_a_usable_revision() {
         .receipt;
     let purged = refreshed(&service, &selected, purge).await;
     assert!(purged.instances.is_empty());
+    assert_eq!(purged.default_core_version, start.default_core_version);
     let next = service
         .set_allow_list(request(
             SetAllowListRequest {
@@ -203,5 +223,67 @@ async fn an_older_instance_event_does_not_consume_a_queued_settings_revision() {
     .await
     .unwrap();
     assert_eq!(host.snapshot().revision, settings.revision);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn gone_does_not_publish_the_revision_of_an_unapplied_core_selection() {
+    let world = World::new();
+    let mut host = world.start();
+    host.wait_serving().await;
+    host.apply("a", lifecycle_common::spec("net"), Desired::Stopped)
+        .await;
+    host.wait_state("a", InstanceState::Stopped).await;
+    let mut events = host.handle.subscribe();
+    host.hold();
+    let removal = host.remove("a").await;
+    // The actor has applied removal when the supervisor reports Gone. Pause the
+    // actor's desired-state read so the later commit is durable and enqueued
+    // when it reads the ledger revision for this earlier report.
+    let (entered, resume) = world.ledger.pause_desired_after_ticket(removal.ticket);
+    host.notify().await;
+    tokio::time::timeout(Duration::from_secs(5), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    let select = world
+        .ledger
+        .commit(
+            removal.revision,
+            changes(
+                "select",
+                3,
+                vec![Change::SelectCore(Some("test-alternate".into()))],
+                vec![],
+            ),
+        )
+        .await
+        .unwrap();
+    host.handle
+        .send(etd_host_core::api::Command::Committed {
+            receipt: select.clone(),
+        })
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut removed = false;
+        loop {
+            match events.recv().await.unwrap().payload {
+                event::Payload::InstanceRemoved(event) => {
+                    assert_eq!(event.revision, removal.revision);
+                    removed = true;
+                }
+                event::Payload::ResyncRequired(_) if removed => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let view = host.snapshot();
+    assert_eq!(view.revision, select.revision);
+    assert_eq!(view.default_core_version, "test-alternate");
+    assert!(view.instances.is_empty());
     host.shutdown().await;
 }

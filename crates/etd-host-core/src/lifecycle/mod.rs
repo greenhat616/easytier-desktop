@@ -305,6 +305,7 @@ impl Orchestrator {
             host_logs: Arc::new(LogBook::new(self.ctx.config.log_lines)),
             phase: HostPhase::SelfCheck,
             tickets_due: None,
+            removal_revision: None,
             resweep_due: None,
             lease_deadline: None,
             purge_due: None,
@@ -348,6 +349,9 @@ struct Actor {
     phase: HostPhase,
     /// Pending tickets are executed again at this time (ledger outage).
     tickets_due: Option<Instant>,
+    /// Closing a generation can itself advance the ledger. Its observed
+    /// revision is safe to publish after draining any tickets it includes.
+    removal_revision: Option<u64>,
     /// The self-check's kernel sweep is retried at this time.
     resweep_due: Option<Instant>,
     /// Session-form host: no lease since; the host winds down at this time.
@@ -519,7 +523,9 @@ impl Actor {
         }
         self.publisher
             .seed_desired(outcome.revision, outcome.desired.clone());
-        self.refresh_default_core().await;
+        if let Err(error) = self.refresh_default_core().await {
+            self.host_log(format!("default core settings not readable: {error}"));
+        }
         self.store_repair_index(&outcome.desired);
         if let Some(why) = outcome.hold_starts {
             self.ctx.set_hold(Some(why));
@@ -630,11 +636,8 @@ impl Actor {
         }
     }
 
-    async fn refresh_default_core(&mut self) {
-        let selected = match self.ctx.deps.ledger.settings().await {
-            Ok(s) => s.selected_core,
-            Err(_) => return,
-        };
+    async fn refresh_default_core(&mut self) -> Result<(), LedgerError> {
+        let selected = self.ctx.deps.ledger.settings().await?.selected_core;
         let version = match self
             .ctx
             .deps
@@ -646,6 +649,7 @@ impl Actor {
             Err(_) => String::new(),
         };
         self.publisher.default_core(version);
+        Ok(())
     }
 
     /// `first` is handled before the supervisor drives toward its desired
@@ -759,8 +763,13 @@ impl Actor {
             Ok((revision, desired)) => {
                 if desired.iter().all(|d| d.instance_id != id.0) {
                     let at = self.now_ms();
-                    self.publisher.removed(at, id.to_string(), revision);
+                    let applied = self.publisher.snapshot().revision;
+                    self.publisher.removed(at, id.to_string(), applied);
                     self.store_repair_index(&desired);
+                    if revision > applied {
+                        self.removal_revision = Some(revision);
+                        self.tickets_due = Some(self.ctx.deps.clock.now());
+                    }
                 } else if let Some(d) = desired.into_iter().find(|d| d.instance_id == id.0) {
                     // Still configured (removal pending behind a
                     // quarantine, or the task ended early): supervise again.
@@ -1370,6 +1379,9 @@ impl Actor {
             self.publisher
                 .committed_revision(self.now_ms(), ticket.receipt.revision);
         }
+        if let Some(revision) = self.removal_revision.take() {
+            self.publisher.committed_revision(self.now_ms(), revision);
+        }
     }
 
     /// `Ok(true)`: the ticket is done.
@@ -1412,9 +1424,9 @@ impl Actor {
                         let _ = s.tx.send(SupCmd::Recheck);
                     }
                 }
-                Change::SelectCore(_) => self.refresh_default_core().await,
+                Change::SelectCore(_) => self.refresh_default_core().await?,
                 Change::PurgeAll => {
-                    self.refresh_default_core().await;
+                    self.refresh_default_core().await?;
                     purge = true;
                     instances_changed = true;
                     for id in self.supervisors.keys() {

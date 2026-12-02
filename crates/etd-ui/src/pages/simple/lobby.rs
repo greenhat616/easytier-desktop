@@ -178,6 +178,9 @@ pub(crate) fn render(
             .render(cx),
         );
     }
+    if let Some(prompt) = acl_prompt(view, cx) {
+        body = body.child(prompt);
+    }
     if let Some(error) = &view.simple_form.error {
         body = body.child(
             FluentInfoBar::new(
@@ -430,6 +433,16 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
                     return;
                 }
                 if let Some((fields, password)) = view.simple_form.submit(cx) {
+                    if !fresh
+                        && !view.simple_form.creating
+                        && let Some((scope, spec)) = acl_room(view, cx)
+                        && (spec.network_name != fields.room_name || password.is_some())
+                    {
+                        view.simple_form.acl_prompt = Some(scope);
+                        cx.notify();
+                        return;
+                    }
+                    view.simple_form.acl_prompt = None;
                     view.controller.join_room(fields, password, fresh, cx);
                     // The first join allocates its instance here. This is the same
                     // room, even if UAC is declined before any Apply took place.
@@ -457,6 +470,120 @@ fn primary(vm: &SimpleVm, view: &MainView, cx: &mut Context<MainView>) -> AnyEle
             };
             view.controller.send_command(command);
         }),
+    )
+}
+
+type RoomScope = (etd_contract::InstanceId, Option<u64>, String);
+fn acl_room<'a>(
+    v: &MainView,
+    cx: &'a gpui_kit::App,
+) -> Option<(RoomScope, &'a etd_contract::NetworkSpec)> {
+    let m = v.controller.model.read(cx);
+    let id = m.simple_instance.as_ref()?;
+    let spec = m.store.instance(id)?.desired.as_ref()?.spec.as_ref()?;
+    let welcome = m.store.negotiated.as_ref()?;
+    if m.store.link != etd_app::HostLink::Connected
+        || m.store.sync != etd_app::SyncState::Synced
+        || m.store.unverified_host.is_some()
+        || m.store.session_host_exited
+        || spec.acl.as_ref().is_none_or(|a| a.declares.is_empty())
+    {
+        return None;
+    }
+    Some((
+        (
+            id.clone(),
+            m.store.connection_generation,
+            welcome.stream_id.clone(),
+        ),
+        spec,
+    ))
+}
+
+#[inline(never)]
+fn acl_prompt(v: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let (scope, _) = acl_room(v, cx)?;
+    if v.simple_form.acl_prompt.as_ref() != Some(&scope) || v.simple_form.creating {
+        return None;
+    }
+    let open = action_button(
+        "simple-acl-open",
+        t!("CB-acl.open_editor"),
+        BtnStyle::new(ButtonVariant::Default, Size::Small),
+        cx.listener(move |v, _, w, cx| {
+            let m = v.controller.model.read(cx);
+            if m.mode != Some(etd_app::ui_prefs::UiMode::Simple)
+                || m.simple_settings
+                || m.choosing_privilege
+                || m.simple_vm().action != SimpleAction::Connect
+                || etd_app::pro::vm::read_only_reason(&m.store).is_some()
+            {
+                return;
+            }
+            let Some((now, spec)) = acl_room(v, cx) else {
+                return;
+            };
+            if now != scope
+                || v.simple_form.acl_prompt.as_ref() != Some(&scope)
+                || v.simple_form.creating
+            {
+                return;
+            }
+            let spec = spec.clone();
+            let Some((fields, pass)) = v.simple_form.submit(cx) else {
+                cx.notify();
+                return;
+            };
+            if fields.room_name == spec.network_name && pass.is_none() {
+                v.simple_form.acl_prompt = None;
+                cx.notify();
+                return;
+            }
+            let password = pass
+                .is_some()
+                .then(|| v.simple_form.password.read(cx).value().to_string());
+            let (merged, _) = fields.merge(&spec, None);
+            v.controller
+                .select_mode(etd_app::ui_prefs::UiMode::Pro, w, cx);
+            v.controller.select_instance(Some(scope.0.clone()), cx);
+            if !v.controller.model.read(cx).can_apply_editor(Some(&scope.0)) {
+                return;
+            }
+            v.open_edit_editor(scope.0.clone(), &merged, w, cx);
+            if let Some(raw) = password {
+                v.editor.secret.select(
+                    if raw.is_empty() {
+                        crate::SecretMode::Clear
+                    } else {
+                        crate::SecretMode::Set
+                    },
+                    w,
+                    cx,
+                );
+                if let Some(input) = v.editor.secret.replacement() {
+                    input.update(cx, |s, cx| s.set_value(raw, w, cx));
+                }
+            }
+            v.editor.show_access_section();
+            v.simple_form.clear_password(w, cx);
+            cx.notify();
+        }),
+    );
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                FluentInfoBar::new(
+                    "simple-acl-prompt",
+                    InfoSeverity::Warning,
+                    t!("CB-acl.room_prompt"),
+                )
+                .render(cx),
+            )
+            .child(open)
+            .into_any_element(),
     )
 }
 

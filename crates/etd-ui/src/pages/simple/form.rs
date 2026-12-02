@@ -43,6 +43,7 @@ pub(crate) struct RoomForm {
     pub(in crate::pages::simple) public_nodes_returning: bool,
     pub(in crate::pages::simple) public_nodes_from_settings: bool,
     pub(super) selected: Option<InstanceId>,
+    pub(super) acl_prompt: Option<(InstanceId, Option<u64>, String)>,
     pub(super) stop_plan: Option<etd_app::simple::vm::StopOtherNetworks>,
     baseline: SimpleView,
     pub(crate) creating: bool,
@@ -120,6 +121,7 @@ impl RoomForm {
             public_nodes_returning: false,
             public_nodes_from_settings: false,
             selected: None,
+            acl_prompt: None,
             stop_plan: None,
             baseline: defaults,
             creating: false,
@@ -138,6 +140,7 @@ impl RoomForm {
     }
 
     pub(crate) fn clear_password(&mut self, window: &mut Window, cx: &mut App) {
+        self.acl_prompt = None;
         self.invite = Default::default();
         self.error = None;
         self.blank_password = BlankPassword::Keep;
@@ -306,6 +309,7 @@ impl RoomForm {
     }
 
     fn load_fields(&mut self, fields: &SimpleView, window: &mut Window, cx: &mut App) {
+        self.acl_prompt = None;
         self.last_join = None;
         for (field, value) in [
             (&self.room, fields.room_name.clone()),

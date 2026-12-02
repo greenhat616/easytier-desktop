@@ -14,6 +14,7 @@ use etd_contract::{ErrorCode, InstanceId, v1::CandidateAction};
 /// Free-form feature strings and host diagnostic text are not copied.
 #[derive(Debug, Clone)]
 pub(crate) struct ApplyFieldRejection {
+    pub acl: Option<crate::i18n::acl::Issue>,
     pub fields: Vec<String>,
     pub code: ErrorCode,
 }
@@ -215,17 +216,20 @@ impl UiModel {
             }
             let rejection = match &operation.status {
                 OperationStatus::Failed(etd_app::Failure::Call(CallError::Rejected(detail))) => {
+                    let acl = crate::i18n::acl::Issue::parse(detail);
                     let fields = etd_app::pro::fields::FIELDS
                         .iter()
                         .filter(|row| {
-                            detail
-                                .features
-                                .iter()
-                                .any(|feature| row.matches_rejection(feature))
+                            (row.id == "acl" && acl.is_some())
+                                || detail
+                                    .features
+                                    .iter()
+                                    .any(|feature| row.matches_rejection(feature))
                         })
                         .map(|row| row.id.to_owned())
                         .collect::<Vec<_>>();
                     (!fields.is_empty()).then_some(ApplyFieldRejection {
+                        acl,
                         fields,
                         code: detail.code(),
                     })

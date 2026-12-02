@@ -1,5 +1,7 @@
-//! A profile alone cannot prove management isolation. Keep every portal row
-//! hidden until the host has a verified Fence and the device proof is accepted.
+//! The WireGuard portal rows have a Linux native proof on the system service
+//! host only (topic#118, run 46987578148). The configuration row comes from the
+//! verified profile; claim and key rotation are offered on the service host
+//! only. Device inventory and runtime device edits stay hidden until proven.
 use super::{config_rejection, invalid};
 use etd_contract::{HostMode, capability, v1::PortalSpec};
 use tonic::Status;
@@ -14,11 +16,10 @@ pub(super) fn require_privileged_host(
     capability: &'static str,
 ) -> Result<(), Status> {
     match mode {
-        HostMode::Service | HostMode::ElevatedSession => Ok(()),
-        HostMode::User | HostMode::Unspecified => Err(config_rejection(
-            [capability],
-            "WireGuard requires a fenced service or elevated session",
-        )),
+        HostMode::Service => Ok(()),
+        HostMode::ElevatedSession | HostMode::User | HostMode::Unspecified => Err(
+            config_rejection([capability], "WireGuard requires the system service host"),
+        ),
     }
 }
 
@@ -30,16 +31,13 @@ pub(super) fn check_apply_input(mode: HostMode, portal: &PortalSpec) -> Result<(
     Ok(())
 }
 
-pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>) {
-    rows.retain(|row| {
-        !matches!(
-            row.as_str(),
-            capability::CONFIG_VPN_PORTAL
-                | capability::PORTAL_CLAIM_CLIENT
-                | capability::PORTAL_REGENERATE_KEY
-                | capability::QUERY_PORTAL_DEVICES
-                | capability::RUNTIME_PORTAL_DEVICES
-        )
+pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>, mode: HostMode) {
+    rows.retain(|row| match row.as_str() {
+        capability::CONFIG_VPN_PORTAL
+        | capability::PORTAL_CLAIM_CLIENT
+        | capability::PORTAL_REGENERATE_KEY => mode == HostMode::Service,
+        capability::QUERY_PORTAL_DEVICES | capability::RUNTIME_PORTAL_DEVICES => false,
+        _ => true,
     });
 }
 

@@ -389,7 +389,8 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    // Even a profile which lists the portal cannot grant its host a verified Fence.
+    // The verified profile grants the batch B rows on the service host
+    // (topic#118); launch still requires the host's Fence.
     store.set_config_capabilities(
         "profiled",
         &[
@@ -418,12 +419,9 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .iter()
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
     );
-    assert!(
-        !welcome
-            .capabilities
-            .iter()
-            .any(|row| row == capability::CONFIG_VPN_PORTAL || row == capability::CONFIG_DNS)
-    );
+    for row in [capability::CONFIG_VPN_PORTAL, capability::CONFIG_DNS] {
+        assert!(welcome.capabilities.iter().any(|c| c == row), "{row}");
+    }
     let cores = fixture
         .service
         .list_cores(request(ListCoresRequest {}, Role::Admin))
@@ -432,7 +430,11 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .into_inner();
     assert_eq!(
         cores.cores[0].config_capabilities,
-        [capability::CONFIG_STUN_SERVERS]
+        [
+            capability::CONFIG_STUN_SERVERS,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ]
     );
     let plans = fixture.start_commands();
     let mut body = ApplyRequest {
@@ -458,22 +460,41 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
     body.understood_config_capabilities
         .push(capability::CONFIG_STUN_SERVERS.into());
     store.set_config_capabilities("profiled", &[]);
-    // Reusing an accepted v3 request id with a reserved row must be rejected
-    // before receipt lookup can report RequestIdReused. The old body still replays.
+    // No row is reserved before submission any more: DNS is an ordinary
+    // profile row (topic#118), so reusing an accepted request id with it is
+    // RequestIdReused like any other changed body. The old body still replays.
     let mut reserved = body.clone();
     reserved.spec.as_mut().unwrap().magic_dns = true;
     reserved.spec.as_mut().unwrap().dns = Some(DnsSpec::default());
     reserved
         .understood_config_capabilities
         .push(capability::CONFIG_DNS.into());
+    let reserved_body = reserved.clone();
     let refused = fixture
         .service
         .apply(request(reserved, Role::Control))
         .await
         .unwrap_err();
     let detail = ErrorDetail::decode(refused.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::RequestIdReused);
+    // A fresh request with DNS is refused by name: the profile now lists no
+    // rows at all, so STUN is named as well.
+    let mut fresh = reserved_body;
+    fresh.header = Some(MutationHeader {
+        request_id: "dns-unlisted".into(),
+        expected_revision: 2,
+    });
+    let refused = fixture
+        .service
+        .apply(request(fresh, Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
     assert_eq!(detail.code(), ErrorCode::FeatureRejected);
-    assert_eq!(detail.features, [capability::CONFIG_DNS]);
+    assert_eq!(
+        detail.features,
+        [capability::CONFIG_DNS, capability::CONFIG_STUN_SERVERS]
+    );
     let replay = fixture
         .service
         .apply(request(body, Role::Control))

@@ -42,22 +42,27 @@ impl PortableProfiles for SelectedProfile {
     }
 }
 fn fixture_profile(version: &str) -> (VerifiedCore, CoreEntry) {
+    let (revision, profile_id) = if version == "2.7.1" {
+        ("0d9c52b1", "2.7.1-0d9c52b")
+    } else {
+        ("test", "test")
+    };
     (
         VerifiedCore {
-            binary: "inert".into(),
+            binary: "core".into(),
             descriptor: etd_core_api::CoreDescriptor {
                 version: version.into(),
-                proto_revision: "test".into(),
+                proto_revision: revision.into(),
             },
             sha256: [0; 32],
             usage: CoreUsage::Profiled(etd_core_api::AdapterProfile {
-                id: "test".into(),
+                id: profile_id.into(),
                 deny_all_verified: false,
             }),
         },
         CoreEntry {
             version: version.into(),
-            proto_revision: "test".into(),
+            proto_revision: revision.into(),
             support: CoreSupport::Profiled as i32,
             operation_capabilities: vec![capability::RUNTIME_HOSTNAME.into()],
             ..Default::default()
@@ -79,8 +84,33 @@ fn request<T>(body: T, role: Role) -> Request<T> {
     });
     req
 }
-#[tokio::test]
-async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
+async fn runtime_service(
+    version: &str,
+    spec: NetworkSpec,
+) -> (
+    ContractService,
+    Arc<MemoryLedger>,
+    crate::api::OrchestratorPort,
+) {
+    let mut plan = plan_at(ID, 1, &[], 1);
+    let (core, _) = fixture_profile(version);
+    let CoreUsage::Profiled(profile) = core.usage else {
+        unreachable!()
+    };
+    plan.inputs.core.version = core.descriptor.version;
+    plan.inputs.core.proto_revision = core.descriptor.proto_revision;
+    plan.inputs.core.profile = Some(profile.id);
+    plan.inputs.spec = spec.clone();
+    plan.inputs.guard = etd_sysfx::ManagementGuard::Fence;
+    plan.inputs.privilege = etd_sysfx::Privilege::System;
+    let running = Change::PutInstance {
+        instance: Box::new(DesiredInstance {
+            instance_id: ID.into(),
+            desired: Desired::Running as i32,
+            spec: Some(spec),
+        }),
+        claims: vec![],
+    };
     let db = Arc::new(MemoryLedger::default());
     db.commit(
         0,
@@ -88,11 +118,11 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
             "start",
             1,
             vec![
-                put(ID, Desired::Running, &[]),
+                running,
                 put(STOPPED, Desired::Stopped, &[]),
                 Change::SelectCore(Some("selected".into())),
             ],
-            vec![plan_at(ID, 1, &[], 1)],
+            vec![plan],
         ),
     )
     .await
@@ -130,7 +160,7 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
             })
             .collect(),
     );
-    let (handle, mut port) = orchestrator_channel(
+    let (handle, port) = orchestrator_channel(
         16,
         HostView {
             seq: 1,
@@ -142,7 +172,7 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
                         epoch: 1,
                         state: InstanceState::ReadyFull as i32,
                         management: ManagementAccess::Available as i32,
-                        core_version: "fixture".into(),
+                        core_version: version.into(),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -151,7 +181,7 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
             },
         },
     );
-    let mut svc = ContractService::new(
+    let svc = ContractService::new(
         HostMode::Service,
         db.clone(),
         InstallKey([3; 32]),
@@ -161,6 +191,20 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
         vec![],
         16,
     );
+    (svc, db, port)
+}
+
+#[tokio::test]
+async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
+    let (svc, db, mut port) = runtime_service(
+        "fixture",
+        NetworkSpec {
+            network_name: ID.into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut svc = svc.with_memory_only_patch_profiles(&["test"]);
     let proposed = ApplyRequest {
         instance_id: ID.into(),
         header: Some(MutationHeader {
@@ -407,6 +451,136 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
     .unwrap();
     assert_eq!(writes.load(Ordering::SeqCst), 1);
     assert_eq!(db.desired().await.unwrap().0, 2);
+    drop(svc);
+    worker.await.unwrap();
+}
+
+#[tokio::test]
+async fn bundled_release_rejects_persisting_patches_before_commit() {
+    let base = NetworkSpec {
+        network_name: ID.into(),
+        acl: Some(AclPolicy::default()),
+        vpn_portal: Some(PortalSpec {
+            enabled: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (svc, db, mut port) = runtime_service("2.7.1", base.clone()).await;
+    let config_rows = [
+        capability::CONFIG_ACL,
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_CONSOLE_LOG_LEVEL,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let capabilities = config_rows.clone();
+    // A different profile can patch in memory; the running release cannot.
+    let mut svc = svc.with_memory_only_patch_profiles(&["test"]);
+    Arc::get_mut(&mut svc.inner)
+        .unwrap()
+        .capabilities
+        .extend(ROWS.iter().map(|r| r.to_string()));
+    let worker = tokio::spawn(async move {
+        while let Some(cmd) = port.commands.recv().await {
+            match cmd {
+                Command::RunningRuntimeProfile { reply, .. } => {
+                    let (core, mut entry) = fixture_profile("2.7.1");
+                    entry.config_capabilities.clone_from(&capabilities);
+                    entry.operation_capabilities = ROWS.iter().map(|r| r.to_string()).collect();
+                    let _ = reply.send(Ok((core, entry)));
+                }
+                Command::PreviewRuntime { probe, reply, .. } => {
+                    assert!(probe.is_none());
+                    let _ = reply.send(Ok(()));
+                }
+                _ => panic!("unexpected dispatch on the bundled release"),
+            }
+        }
+    });
+    let mut acl = base.clone();
+    acl.acl.as_mut().unwrap().members.push("office".into());
+    let mut portal = base.clone();
+    portal
+        .vpn_portal
+        .as_mut()
+        .unwrap()
+        .devices
+        .push(PortalDevice {
+            name: "device".into(),
+            virtual_ipv4_cidr: "192.0.2.5/32".into(),
+            groups: vec![],
+        });
+    let hostname = NetworkSpec {
+        hostname: "new-host".into(),
+        ..base.clone()
+    };
+    let tcp = NetworkSpec {
+        port_forwards: vec![PortForward {
+            protocol: TransportProtocol::Tcp as i32,
+            bind: "127.0.0.1:22001".into(),
+            destination: "192.0.2.10:80".into(),
+        }],
+        ..base.clone()
+    };
+    let rename = NetworkSpec {
+        display_name: "label".into(),
+        ..base.clone()
+    };
+    let log = NetworkSpec {
+        console_log_level: Some(KernelLogLevel::Info as i32),
+        ..base.clone()
+    };
+    for (name, spec, mode) in [
+        ("hostname", hostname, ChangeMode::Restart),
+        ("tcp", tcp, ChangeMode::Restart),
+        ("acl", acl, ChangeMode::Restart),
+        ("portal", portal, ChangeMode::Restart),
+        ("display", rename, ChangeMode::Live),
+        ("log", log, ChangeMode::DeferredNextEpoch),
+        ("noop", base, ChangeMode::NoChange),
+    ] {
+        let preview = ValidateApplyRequest {
+            expected_revision: 1,
+            instance_id: ID.into(),
+            spec: Some(spec.clone()),
+            understood_config_capabilities: config_rows.clone(),
+        };
+        assert_eq!(
+            svc.validate_apply(request(preview, Role::Control))
+                .await
+                .unwrap()
+                .into_inner()
+                .mode(),
+            mode,
+            "{name}"
+        );
+        if mode == ChangeMode::Restart {
+            let strict = ApplyRuntimeRequest {
+                expected_epoch: 1,
+                proposed: Some(ApplyRequest {
+                    header: Some(MutationHeader {
+                        request_id: name.into(),
+                        expected_revision: 1,
+                    }),
+                    spec: Some(spec),
+                    instance_id: ID.into(),
+                    understood_config_capabilities: config_rows.clone(),
+                    ..Default::default()
+                }),
+            };
+            let err = svc
+                .apply_runtime(request(strict, Role::Control))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                ErrorDetail::decode(err.details()).unwrap().code(),
+                ErrorCode::FeatureRejected
+            );
+            assert!(db.receipt(&RequestId(name.into())).await.unwrap().is_none());
+        }
+    }
+    assert_eq!(db.desired().await.unwrap().0, 1);
     drop(svc);
     worker.await.unwrap();
 }

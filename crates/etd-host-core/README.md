@@ -149,6 +149,14 @@ For a stopped instance, preview uses the selected or default core's cached profi
 while the bundle still matches its verified identity. An unavailable profile yields
 a restart classification. Preview returns field names, revision and epoch.
 
+The bundled EasyTier 2.7.1 kernel persists the entire TOML before applying a
+`PatchConfig` request. Its epoch file is read-only, so hostname, port-forward,
+ACL and portal-device changes require a restart. Strict online submission
+rejects these changes before creating a ticket. Display-name edits, unchanged
+specifications and next-epoch log levels retain their own classifications.
+An upstream in-memory patch operation and per-field verification are required
+before a future launch profile can enable these live edits.
+
 A runtime receipt reserves the proposed configuration and any TCP listener in
 the same transaction as its ticket. Only the caller that commits may dispatch
 a patch. The supervisor checks the original process identity and reads the

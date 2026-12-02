@@ -163,12 +163,21 @@ impl ContractService {
         } else {
             None
         };
+        // Field evidence alone cannot authorize a write to the read-only epoch config.
         let supported = |row: &str| {
+            let Some((core, entry)) = &profile else {
+                return false;
+            };
+            let crate::core_store::CoreUsage::Profiled(adapter) = &core.usage else {
+                return false;
+            };
             running
+                && self
+                    .inner
+                    .memory_only_patch_profiles
+                    .contains(&adapter.id.as_str())
                 && self.inner.capabilities.iter().any(|c| c == row)
-                && profile
-                    .as_ref()
-                    .is_some_and(|(_, entry)| entry.operation_capabilities.iter().any(|c| c == row))
+                && entry.operation_capabilities.iter().any(|c| c == row)
         };
         let mut difference = classify::compare(stored, &spec, running, supported);
         if let Some((core, entry)) = profile {

@@ -617,6 +617,9 @@ async fn serve_locked(
                 Arc::new(etd_core_easytier::plan::portable::PortableCodec),
                 portable_profiles,
             )
+            .with_memory_only_patch_profiles(
+                etd_core_easytier::profiles::MEMORY_ONLY_PATCH_PROFILES,
+            )
         },
     )
     .await?;

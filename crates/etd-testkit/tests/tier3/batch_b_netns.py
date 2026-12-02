@@ -16,6 +16,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -199,10 +200,32 @@ def rendered(host, instance, view):
         return tomllib.load(stream)
 
 
+LOG_LEVELS = ("default", "off", "error", "warn", "info", "debug", "trace")
+
+
+def scan_epoch_logs(directory, epoch_dir, skip, markers):
+    """(files, bytes) under the kernel's log directory, which must resolve to
+    the epoch directory itself. Enumeration errors propagate; every file but
+    `skip` is scanned whole. Counts only."""
+    require(Path(directory).resolve(strict=True) == Path(epoch_dir).resolve(strict=True),
+            "file-log-dir-not-epoch")
+    def fail(error):
+        raise error
+    files = size = 0
+    for root, _, names in os.walk(directory, onerror=fail, followlinks=False):
+        for name in sorted(names):
+            path = Path(root) / name
+            if path.resolve() == Path(skip).resolve():
+                continue
+            data = path.read_bytes()
+            files, size = files + 1, size + len(data)
+            check(data, markers, "kernel-file-log")
+    return files, size
+
+
 def kernel_file_logs(host, instance, view, markers):
-    """The live kernel's own file log directory, read from its command line
-    while it runs. Every file there except the protected launch file is
-    scanned whole; a confirmed empty directory is allowed. Counts only."""
+    """The live kernel's own file log directory and level, read from its
+    command line while it runs; the directory must be the epoch's."""
     epoch_dir = host.runtime / instance / str(view["epoch"])
     launch = str(epoch_dir / "config.toml")
     kernels = []
@@ -216,15 +239,28 @@ def kernel_file_logs(host, instance, view, markers):
     def value(flag):
         return args[args.index(flag) + 1] if flag in args[:-1] else None
     directory, level = value("--file-log-dir"), value("--file-log-level") or "default"
-    require(directory is not None and Path(directory).is_dir(), "file-log-dir")
-    files = size = 0
-    for path in sorted(Path(directory).rglob("*")):
-        if path.is_file() and str(path) != launch:
-            data = path.read_bytes()
-            files, size = files + 1, size + len(data)
-            check(data, markers, "kernel-file-log")
-    return {"dir": "epoch" if Path(directory) == epoch_dir else "other", "level": level,
-            "files": files, "bytes": size}
+    require(directory is not None, "file-log-dir-missing")
+    require(level in LOG_LEVELS, "file-log-level-unrecognised")
+    files, size = scan_epoch_logs(directory, epoch_dir, launch, markers)
+    return {"level": level, "files": files, "bytes": size}
+
+
+ERROR_CODE = re.compile(r"ERROR_CODE_[A-Z0-9_]{1,48}")
+
+
+def code_label(body):
+    """A refusal code for printing: a validated enum name only."""
+    code = body.get("error_code") if isinstance(body, dict) else None
+    if code is None:
+        return "NONE"
+    return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else "UNRECOGNISED"
+
+
+def refusal_label(action, body):
+    """A fixed label for a refused operation: the validated code and the
+    number of features the host named, never their text."""
+    features = body.get("features", []) if isinstance(body, dict) else []
+    return f"{action}-refused-{code_label(body)}-features={len(features)}"
 
 
 def resolve(name):
@@ -311,6 +347,56 @@ def batch_b_self_test():
                          "PersistentKeepalive = 25\n")
     require(parsed["private"] == bytes(range(32)) and parsed["endpoint"] == "10.254.73.1:51820"
             and parsed["allowed"] == ["192.0.2.32/28", "192.0.2.48/28"], "self-test-device-file")
+    # Refusal labels carry a validated code and a count, never host text.
+    raw = {"error_code": "ERROR_CODE_CORE_UNAVAILABLE", "features": ["inert text", "more"]}
+    require(refusal_label("apply", raw) == "apply-refused-ERROR_CODE_CORE_UNAVAILABLE-features=2",
+            "self-test-refusal-label")
+    for odd in ({"error_code": "ERROR_CODE_X inert text"}, {"error_code": 7}, {"error_code": ""}):
+        require(code_label(odd) == "UNRECOGNISED", "self-test-code-unvalidated")
+    require(code_label({}) == "NONE", "self-test-code-none")
+    # The log directory must be the epoch's; enumeration errors propagate.
+    with tempfile.TemporaryDirectory() as directory:
+        epoch = Path(directory) / "7"
+        (epoch / "sub").mkdir(parents=True)
+        (epoch / "config.toml").write_bytes(b"inert launch")
+        (epoch / "sub" / "easytier.log").write_bytes(b"inert log line")
+        other = Path(directory) / "other"
+        other.mkdir()
+        require(scan_epoch_logs(epoch, epoch, epoch / "config.toml", [b"absent"]) == (1, 14),
+                "self-test-log-scan")
+        require(scan_epoch_logs(Path(directory) / "7" / "sub" / "..", epoch,
+                                epoch / "config.toml", [b"absent"]) == (1, 14),
+                "self-test-log-resolved")
+        try:
+            scan_epoch_logs(other, epoch, epoch / "config.toml", [])
+        except ProofFailure:
+            pass
+        else:
+            raise ProofFailure("self-test-log-other-accepted")
+        try:
+            scan_epoch_logs(epoch, epoch, epoch / "config.toml", [b"log line"])
+        except KeyLeak:
+            pass
+        else:
+            raise ProofFailure("self-test-log-marker-missed")
+        try:
+            scan_epoch_logs(epoch / "missing", epoch, epoch / "config.toml", [])
+        except (OSError, ProofFailure):
+            pass
+        else:
+            raise ProofFailure("self-test-log-missing-accepted")
+        # A walk error (not a path check) must propagate, not be skipped.
+        def unreadable(*_args, **_kwargs):
+            raise PermissionError("inert")
+        listing, os.scandir = os.scandir, unreadable
+        try:
+            scan_epoch_logs(epoch, epoch, epoch / "config.toml", [])
+        except PermissionError:
+            pass
+        else:
+            raise ProofFailure("self-test-log-walk-error-skipped")
+        finally:
+            os.scandir = listing
 
 
 class Proof:
@@ -347,8 +433,7 @@ class Proof:
                      {"spec": configuration, "desired": "running", "revision": int(revision),
                       "understood_extra": self.understood_extra, "patterns": wire(self.markers())},
                      self.markers())
-        require("error_code" not in body,
-                f"apply-refused-{body.get('error_code')}-{'+'.join(body.get('features', []))}")
+        require("error_code" not in body, refusal_label("apply", body))
         return body
 
     def claim(self, request):
@@ -700,7 +785,7 @@ class Proof:
 
         def claim_new(view, stage):
             body = self.claim(state["claim"])
-            require("config" in body and body["config"], f"claim-{body.get('error_code')}")
+            require("config" in body and body["config"], refusal_label("claim", body))
             device = device_file(body["config"])
             body["config"] = None
             self.add_secret(device["private"])
@@ -710,7 +795,7 @@ class Proof:
             require(replay.get("receipt") is True and replay.get("config") == "", "claim-replay")
             again = self.claim(str(uuid.uuid4()))
             require("error_code" in again, "claim-not-one-time")
-            return device, derived, again["error_code"]
+            return device, derived, code_label(again)
 
         def verify(stage):
             def run(host, instance, view, snapshot):
@@ -728,7 +813,7 @@ class Proof:
                     require(master == state["master"], "portal-master-changed")
                     again = self.claim(str(uuid.uuid4()))
                     require("error_code" in again, "claim-after-restart")
-                    self.observe(view, stage, claim=again["error_code"])
+                    self.observe(view, stage, claim=code_label(again))
                 if stage == "A":
                     replies = accepted(state["device"], view, stage)
                     self.observe(view, stage, handshake=1, ping=f"{replies}/3")
@@ -744,7 +829,7 @@ class Proof:
             self.diagnostic[:] = ["portal-rotate"]
             rotated = probe("proof_cb_rotate", instance, str(uuid.uuid4()),
                             {"patterns": wire(self.markers())}, self.markers())
-            require(rotated.get("rotated") is True, f"rotate-{rotated.get('error_code')}")
+            require(rotated.get("rotated") is True, refusal_label("rotate", rotated))
             self.check_output(rotated)
             before = int(service.view(instance).get("epoch", 0))
             revision = str(service.ctl("status")["revision"])
@@ -891,7 +976,7 @@ def run(case):
               f"ctl status/reclaim-report hits=0, host.log* files={int(files)} "
               f"bytes={int(size)} hits=0", flush=True)
     for epoch, logs in proof.file_logs:
-        print(f"kernel file log epoch {int(epoch)}: dir={logs['dir']} level={logs['level']} "
+        print(f"kernel file log epoch {int(epoch)}: dir=epoch level={logs['level']} "
               f"files={int(logs['files'])} bytes={int(logs['bytes'])} hits=0", flush=True)
     for when, lines, size, found in proof.journal:
         print(f"journald {SERVICE_UNIT} {when}: lines={int(lines)} bytes={int(size)} hits={int(found)}",

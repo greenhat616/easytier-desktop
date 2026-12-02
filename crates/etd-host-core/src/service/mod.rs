@@ -1276,10 +1276,7 @@ impl HostService for ContractService {
             .as_ref()
             .is_some_and(|s| s.dns.is_some() && !s.magic_dns)
         {
-            return Err(config_rejection(
-                [capability::CONFIG_DNS],
-                "Magic DNS must be on",
-            ));
+            return Err(invalid("dns: Magic DNS must be on"));
         }
         // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {

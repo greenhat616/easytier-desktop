@@ -256,6 +256,7 @@ async fn unproved_rows_with_understood_markers_never_reach_planning() {
         (
             capability::CONFIG_DNS,
             NetworkSpec {
+                magic_dns: true,
                 dns: Some(DnsSpec::default()),
                 ..Default::default()
             },
@@ -437,6 +438,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
     // Reusing an accepted v3 request id with a reserved row must be rejected
     // before receipt lookup can report RequestIdReused. The old body still replays.
     let mut reserved = body.clone();
+    reserved.spec.as_mut().unwrap().magic_dns = true;
     reserved.spec.as_mut().unwrap().dns = Some(DnsSpec::default());
     reserved
         .understood_config_capabilities
@@ -797,4 +799,27 @@ async fn clearing_stored_dns_requires_the_marker_but_no_kernel_capability() {
     assert_eq!(after, revision + 1);
     assert!(desired[0].spec.as_ref().unwrap().dns.is_none());
     assert_eq!(plans.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn dns_without_magic_dns_reports_invalid_spec() {
+    let fixture = Fixture::new().await;
+    let error = fixture
+        .service
+        .apply(request(
+            ApplyRequest {
+                spec: Some(NetworkSpec {
+                    dns: Some(DnsSpec::default()),
+                    ..Default::default()
+                }),
+                understood_config_capabilities: vec![capability::CONFIG_DNS.into()],
+                ..Default::default()
+            },
+            Role::Control,
+        ))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(error.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+    assert_eq!(detail.message, "dns: Magic DNS must be on");
 }

@@ -795,3 +795,73 @@ async fn a_stored_secret_with_a_line_break_is_refused() {
     // A new secret replaces it.
     assert!(h.plan("a", Some(spec("net")), true).await.is_ok());
 }
+
+#[tokio::test]
+async fn scoped_diagnostic_requires_proof_for_the_running_hash_and_returns_its_epoch() {
+    use etd_contract::{
+        capability,
+        v1::{
+            AclHit, AclHitList, CoreEntry, CoreSupport, QueryKind, QueryResponse,
+            query_response::Result as Data,
+        },
+    };
+    use etd_host_core::api::{Command, DiagnosticSelection};
+    let world = World::new();
+    let mut h = world.start();
+    h.wait_serving().await;
+    h.apply("a", spec("net"), Desired::Running).await;
+    h.wait_state("a", S::ReadyFull).await;
+    world.driver.set_query_reply(Ok(QueryResponse {
+        result: Some(Data::AclHits(AclHitList {
+            items: vec![AclHit {
+                rule_name: "unconfigured".into(),
+                ..Default::default()
+            }],
+        })),
+        ..Default::default()
+    }));
+    let epoch = h.status("a").unwrap().epoch;
+    let query = |epoch| {
+        let handle = h.handle.clone();
+        async move {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            handle
+                .send(Command::Diagnostic {
+                    instance: "a".into(),
+                    epoch: etd_sysfx::Epoch(epoch),
+                    selection: DiagnosticSelection::Viewer(QueryKind::AclHits),
+                    reply,
+                })
+                .await
+                .unwrap();
+            rx.await.unwrap()
+        }
+    };
+    let descriptor = world.driver.descriptor();
+    let mut entry = CoreEntry {
+        version: descriptor.version,
+        proto_revision: descriptor.proto_revision,
+        sha256: "different".into(),
+        support: CoreSupport::Profiled as i32,
+        operation_capabilities: vec![capability::QUERY_ACL_HITS.into()],
+        ..Default::default()
+    };
+    *world.store.listed.lock().unwrap() = vec![entry.clone()];
+    assert_eq!(
+        query(epoch).await.unwrap_err().code(),
+        ErrorCode::FeatureRejected
+    );
+    entry.sha256 = sha_hex();
+    *world.store.listed.lock().unwrap() = vec![entry];
+    assert_eq!(
+        query(epoch + 1).await.unwrap_err().code(),
+        ErrorCode::InstanceBusy
+    );
+    let response = query(epoch).await.unwrap();
+    assert_eq!(response.epoch, epoch);
+    assert!(response.at_unix_ms > 0);
+    let Some(Data::AclHits(hits)) = response.result else {
+        panic!("expected ACL diagnostics")
+    };
+    assert!(hits.items.is_empty());
+}

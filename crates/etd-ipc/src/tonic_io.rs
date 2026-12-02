@@ -13,19 +13,19 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tonic::{transport::Uri, transport::server::Connected};
 use tower::Service;
 
-pub struct ServerIo {
+pub struct ServerIo<I = PeerIdentity> {
     stream: BoxConn,
-    peer: PeerIdentity,
+    info: I,
 }
 
-impl Connected for ServerIo {
-    type ConnectInfo = PeerIdentity;
-    fn connect_info(&self) -> PeerIdentity {
-        self.peer.clone()
+impl<I: Clone + Send + Sync + 'static> Connected for ServerIo<I> {
+    type ConnectInfo = I;
+    fn connect_info(&self) -> I {
+        self.info.clone()
     }
 }
 
-impl AsyncRead for ServerIo {
+impl<I: Unpin> AsyncRead for ServerIo<I> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -35,7 +35,7 @@ impl AsyncRead for ServerIo {
     }
 }
 
-impl AsyncWrite for ServerIo {
+impl<I: Unpin> AsyncWrite for ServerIo<I> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -53,13 +53,25 @@ impl AsyncWrite for ServerIo {
 
 /// Feed directly to tonic's `serve_with_incoming[_shutdown]`.
 pub fn incoming<L: Listener>(listener: L) -> impl Stream<Item = io::Result<ServerIo>> {
-    stream::unfold(listener, |mut listener| async move {
-        let item = listener
-            .accept()
-            .await
-            .map(|(stream, peer)| ServerIo { stream, peer });
-        Some((item, listener))
-    })
+    incoming_with_info(listener, |peer| peer)
+}
+
+/// Create the request context once per accepted, OS-authenticated connection.
+/// Tonic clones the same context into each request on that HTTP/2 connection.
+pub fn incoming_with_info<L: Listener, I, F: Fn(PeerIdentity) -> I>(
+    listener: L,
+    make_info: F,
+) -> impl Stream<Item = io::Result<ServerIo<I>>> {
+    stream::unfold(
+        (listener, make_info),
+        |(mut listener, make_info)| async move {
+            let item = listener.accept().await.map(|(stream, peer)| ServerIo {
+                stream,
+                info: make_info(peer),
+            });
+            Some((item, (listener, make_info)))
+        },
+    )
 }
 
 /// A tower connector for tonic's `connect_with_connector`. Reconnects pass

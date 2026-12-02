@@ -138,3 +138,57 @@ async fn migrate_scrubs_legacy_completed_ticket() {
     assert_eq!(stored["generations"], serde_json::json!([]));
     assert!(!String::from_utf8(data).unwrap().contains("legacy-fixture"));
 }
+
+#[tokio::test]
+async fn populated_v2_migrates_without_rewriting_existing_rows() {
+    use etd_contract::{Desired, InstanceId, v1::PortalSpec};
+    use etd_testkit::conformance::ledger::{changes, put};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v2.sqlite");
+    let id = InstanceId::from("network");
+    let boot = BootId("fixture".into());
+    let db = SqliteLedger::open(&path, boot.clone()).await.unwrap();
+    let mut change = put("network", Desired::Stopped, &[]);
+    let Change::PutInstance { instance, .. } = &mut change else {
+        unreachable!()
+    };
+    instance.spec.as_mut().unwrap().vpn_portal = Some(PortalSpec::default());
+    let receipt = db
+        .commit(0, changes("save", 1, vec![change], vec![]))
+        .await
+        .unwrap();
+    db.complete_ticket(&receipt.ticket).await.unwrap();
+    let desired = db.desired().await.unwrap();
+    let key = db.portal_key(&id).await.unwrap().unwrap();
+    db.close().await.unwrap();
+    let rows = |conn: &rusqlite::Connection| -> (Vec<u8>, Vec<u8>, String, Vec<u8>) {
+        conn.query_row("SELECT i.payload,r.payload,p.generation,p.metadata FROM instances i JOIN portal_generations p ON p.id=i.id JOIN requests r ON r.id='save' WHERE i.id='network'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+    };
+    let original = {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE runtime_changes; PRAGMA user_version=2;")
+            .unwrap();
+        rows(&conn)
+    };
+    let db = SqliteLedger::open(&path, boot).await.unwrap();
+    assert!(db.desired().await.unwrap() == desired);
+    assert_eq!(db.receipt(&"save".into()).await.unwrap(), Some(receipt));
+    assert!(db.pending_tickets().await.unwrap().is_empty());
+    let reopened_key = db.portal_key(&id).await.unwrap().unwrap();
+    assert_eq!(key.generation, reopened_key.generation);
+    assert!(key.expose() == reopened_key.expose());
+    db.close().await.unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    assert!(rows(&conn) == original);
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM runtime_changes", [], |r| r
+            .get::<_, i32>(0))
+            .unwrap(),
+        0
+    );
+}

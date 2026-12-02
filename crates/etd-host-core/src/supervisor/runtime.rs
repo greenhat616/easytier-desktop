@@ -13,6 +13,28 @@ pub(super) fn same_running_spec(a: &NetworkSpec, b: &NetworkSpec) -> bool {
 }
 
 impl Supervisor {
+    /// Readback and durable settlement may be separated by an ordinary save.
+    /// Only the settlement decides whether this generation can keep running.
+    pub(super) async fn runtime_settlement_requires_restart(&mut self, live: &mut Live) -> bool {
+        let Some(ticket) = &live.awaiting_runtime_settlement else {
+            return false;
+        };
+        let Ok(Some(record)) = self.ctx.deps.ledger.runtime_status(ticket, None).await else {
+            return false;
+        };
+        if record.instance_id != self.id.as_str() || record.epoch != live.epoch.0 {
+            return false;
+        }
+        match record.state() {
+            Realization::NeedsReconcile => true,
+            Realization::Verified | Realization::Superseded => {
+                live.awaiting_runtime_settlement = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
     pub(super) async fn desired_requires_restart(&mut self, live: &mut Live) -> bool {
         live.recheck_desired = false;
         let Some(spec) = self.desired.as_ref().and_then(|d| d.spec.as_ref()) else {

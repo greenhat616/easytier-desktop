@@ -152,7 +152,8 @@ A runtime receipt reserves the proposed configuration and any TCP listener in
 the same transaction as its ticket. Only the caller that commits may dispatch
 a patch. The supervisor checks the original process identity and reads the
 target back, even after a partial RPC failure. An unresolved change blocks
-further live submissions until the original generation is reclaimed. Reopening
+further live submissions. After a failed settlement the supervisor restarts
+from the saved configuration and reclaims the original generation. Reopening
 the ledger marks an interrupted ticket for reconciliation.
 
 DNS changes require a restart. The saved console level takes effect when the

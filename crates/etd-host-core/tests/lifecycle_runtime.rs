@@ -10,7 +10,7 @@ use etd_testkit::conformance::ledger::request;
 use lifecycle_common::*;
 
 #[tokio::test]
-async fn partial_patch_is_decided_by_readback_and_never_restarts_the_epoch() {
+async fn partial_patch_restarts_only_after_failed_settlement() {
     for (matched, timeout) in [(true, false), (false, false), (true, true), (false, true)] {
         let world = World::new();
         let mut h = world.start();
@@ -117,6 +117,33 @@ async fn partial_patch_is_decided_by_readback_and_never_restarts_the_epoch() {
         );
         assert_eq!(h.status("a").unwrap().epoch, epoch.0);
         assert_eq!(world.last_kernel(), original);
+        if !matched {
+            h.until("failed runtime ticket restarts to saved target", |h| {
+                h.status("a")
+                    .is_some_and(|s| s.epoch > epoch.0 && s.state() == S::ReadyFull)
+            })
+            .await;
+            let replacement = world
+                .ledger
+                .generation(&"a".into(), Epoch(h.status("a").unwrap().epoch))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(replacement.inputs.spec.hostname, "new-node");
+            let settled = world
+                .ledger
+                .runtime_status(&receipt.ticket, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(settled.epoch, epoch.0);
+            assert_eq!(settled.state(), Realization::Superseded);
+        } else {
+            world.clock.advance(std::time::Duration::from_secs(10));
+            h.settle().await;
+            assert_eq!(h.status("a").unwrap().epoch, epoch.0);
+        }
+        assert_eq!(world.driver.runtime_patches(), 1);
         h.shutdown().await;
     }
 }
@@ -212,4 +239,114 @@ async fn ordinary_apply_retries_after_a_transient_ledger_lookup_failure() {
         .unwrap();
     assert_eq!(launched.inputs.spec.hostname, target.hostname);
     h.shutdown().await;
+}
+
+#[tokio::test]
+async fn metadata_save_while_pending_restarts_even_after_successful_readback() {
+    for read_first in [false, true] {
+        let world = World::new();
+        let mut h = world.start();
+        h.wait_serving().await;
+        let mut target = spec("net");
+        h.apply("a", target.clone(), Desired::Running).await;
+        h.wait_state("a", S::ReadyFull).await;
+        let epoch = Epoch(h.status("a").unwrap().epoch);
+        target.hostname = "saved-node".into();
+        let revision = world.ledger.desired().await.unwrap().0;
+        let RuntimeReceipt::Committed(receipt) = world
+            .ledger
+            .commit_runtime(
+                revision,
+                request("hostname", 12),
+                RuntimeCommit {
+                    instance: "a".into(),
+                    epoch,
+                    spec: target.clone(),
+                    target: RuntimeTarget::Hostname,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        h.handle
+            .send(Command::Committed {
+                receipt: receipt.clone(),
+            })
+            .await
+            .unwrap();
+        world.driver.runtime_reads([Ok(false), Ok(true)]);
+        let realize = || {
+            let handle = h.handle.clone();
+            let ticket = receipt.ticket.clone();
+            async move {
+                let (reply, answer) = tokio::sync::oneshot::channel();
+                handle
+                    .send(Command::RealizeRuntime {
+                        instance: "a".into(),
+                        epoch,
+                        ticket,
+                        edit: std::sync::Arc::new(etd_core_api::RuntimeEdit::Hostname(
+                            "saved-node".into(),
+                        )),
+                        reply,
+                    })
+                    .await
+                    .unwrap();
+                answer.await.unwrap().is_ok()
+            }
+        };
+        let action = realize();
+        let evidence = if read_first {
+            let matched = action.await;
+            target.display_name = "new label".into();
+            h.apply("a", target.clone(), Desired::Running).await;
+            matched
+        } else {
+            target.display_name = "new label".into();
+            h.apply("a", target.clone(), Desired::Running).await;
+            action.await
+        };
+        assert_eq!(evidence, read_first);
+        world
+            .ledger
+            .settle_runtime(&receipt.ticket, epoch, evidence)
+            .await
+            .unwrap();
+        assert_eq!(
+            world
+                .ledger
+                .runtime_status(&receipt.ticket, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            Realization::NeedsReconcile
+        );
+        h.until("metadata race resolves to saved target", |h| {
+            h.status("a")
+                .is_some_and(|s| s.epoch > epoch.0 && s.state() == S::ReadyFull)
+        })
+        .await;
+        let replacement = world
+            .ledger
+            .generation(&"a".into(), Epoch(h.status("a").unwrap().epoch))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(replacement.inputs.spec == target);
+        assert_eq!(world.driver.runtime_patches(), u32::from(read_first));
+        assert_eq!(
+            world
+                .ledger
+                .runtime_status(&receipt.ticket, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            Realization::Superseded
+        );
+        h.shutdown().await;
+    }
 }

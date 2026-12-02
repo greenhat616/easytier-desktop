@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 mod acl;
+mod dns;
 mod extended;
 pub(super) mod portal;
 use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
@@ -177,6 +178,7 @@ pub struct Settings {
     pub compression: Option<&'static str>,
     extra: ExtraSettings,
     acl: Option<acl::KernelAcl>,
+    dns: Option<dns::KernelDns>,
 }
 
 impl Settings {
@@ -288,6 +290,11 @@ impl Settings {
             flags,
             compression,
             acl: acl::compile(spec)?,
+            dns: spec
+                .dns
+                .as_ref()
+                .map(|dns| dns::compile(dns, spec.magic_dns))
+                .transpose()?,
             extra,
         })
     }
@@ -396,6 +403,8 @@ struct Toml<'a> {
     flags: Flags<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     acl: Option<&'a acl::KernelAcl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dns: Option<&'a dns::KernelDns>,
     #[serde(flatten)]
     extra: &'a ExtraSettings,
 }
@@ -533,6 +542,7 @@ pub fn render_toml(
             extra: &settings.extra.flags,
         },
         acl: settings.acl.as_ref(),
+        dns: settings.dns.as_ref(),
         extra: &settings.extra,
     };
     toml::to_string(&doc)

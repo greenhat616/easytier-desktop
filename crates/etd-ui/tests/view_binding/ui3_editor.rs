@@ -699,6 +699,12 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
             w.find("editor-current-ipv6_cidr").label(),
             Some("fd00::2/64")
         );
+        for id in [
+            "editor-current-dhcpv6",
+            "editor-current-ipv6_public_addr_auto",
+        ] {
+            assert_eq!(w.find(id).label(), Some("Default"), "{id}");
+        }
         for row in etd_app::pro::fields::FIELDS {
             assert_eq!(
                 w.find_all(gpui_kit::SharedString::from(format!(

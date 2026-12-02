@@ -2,27 +2,6 @@
 use etd_contract::v1;
 use serde::{Deserialize, Serialize};
 
-// The two representations have the same field names. Converting nested lists
-// is the only difference. Destructure exhaustively in both directions so
-// adding a wire field cannot silently drop it from the private ledger.
-macro_rules! convert_fields {
-    ($from:path => $to:path, [$($field:ident),*], [$($list:ident),*]) => {
-        impl From<$from> for $to {
-            fn from(value: $from) -> Self {
-                let $from { $($field,)* $($list,)* } = value;
-                Self { $($field,)* $($list: $list.into_iter().map(Into::into).collect(),)* }
-            }
-        }
-    };
-}
-
-macro_rules! convert_record {
-    ($wire:ident, $stored:ident, $fields:tt, $lists:tt) => {
-        convert_fields!(v1::$wire => $stored, $fields, $lists);
-        convert_fields!($stored => v1::$wire, $fields, $lists);
-    };
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredAcl {

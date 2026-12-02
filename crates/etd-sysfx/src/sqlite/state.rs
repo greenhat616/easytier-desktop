@@ -239,7 +239,7 @@ impl LedgerState {
                 if instance
                     .spec
                     .as_ref()
-                    .is_some_and(|spec| spec.dns.is_some() || spec.console_log_level.is_some())
+                    .is_some_and(|spec| spec.console_log_level.is_some())
                 {
                     return Err(LedgerError::InvalidPlan {
                         instance: InstanceId(instance.instance_id.clone()),

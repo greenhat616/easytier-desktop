@@ -792,6 +792,11 @@ impl Actor {
             Command::Cut { instance, reply } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::PortalClient {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::Query {
                 instance, reply, ..
             } => {
@@ -833,6 +838,26 @@ impl Actor {
                 if let Some(s) = self.supervisors.get(&instance) {
                     if let Err(mpsc::error::SendError(SupCmd::Cut { reply })) =
                         s.tx.send(SupCmd::Cut { reply })
+                    {
+                        let _ = reply.send(Err(not_serving(instance.as_str())));
+                    }
+                } else {
+                    let _ = reply.send(Err(unknown(&instance)));
+                }
+            }
+            Command::PortalClient {
+                instance,
+                epoch,
+                device,
+                reply,
+            } => {
+                if let Some(supervisor) = self.supervisors.get(&instance) {
+                    if let Err(mpsc::error::SendError(SupCmd::PortalClient { reply, .. })) =
+                        supervisor.tx.send(SupCmd::PortalClient {
+                            epoch,
+                            device,
+                            reply,
+                        })
                     {
                         let _ = reply.send(Err(not_serving(instance.as_str())));
                     }

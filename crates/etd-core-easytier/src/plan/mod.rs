@@ -53,10 +53,48 @@ pub fn plan_launch(ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
 
 /// [`plan_launch`] for an explicit platform.
 pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, CoreError> {
+    plan_with_key(ctx, platform, None)
+}
+
+/// A zero generation is a preflight only: no launch files are returned. Durable
+/// replay always supplies a nonzero generation matching the committed row.
+pub fn plan_launch_with_portal(
+    ctx: &LaunchContext,
+    key: &etd_sysfx::PortalServerKey,
+) -> Result<LaunchPlan, CoreError> {
+    plan_with_key(ctx, Platform::current(), Some(key))
+}
+
+fn plan_with_key(
+    ctx: &LaunchContext,
+    platform: Platform,
+    key: Option<&etd_sysfx::PortalServerKey>,
+) -> Result<LaunchPlan, CoreError> {
     let inputs = &ctx.inputs;
     let profile = resolve_profile(ctx)?;
     let mut features =
         classify::configuration_for_privilege(&inputs.spec, profile, inputs.privilege);
+    if let Some(key) = key {
+        if inputs.privilege != Privilege::System
+            || inputs.guard != ManagementGuard::Fence
+            || profile.is_none()
+        {
+            return Err(CoreError::GuardUnavailable(inputs.guard));
+        }
+        let portal = inputs
+            .spec
+            .vpn_portal
+            .as_ref()
+            .ok_or_else(|| CoreError::InvalidSpec("missing portal row".into()))?;
+        if key.generation != 0 && portal.key_generation != key.generation {
+            return Err(CoreError::InvalidSpec("portal generation changed".into()));
+        }
+        for feature in &mut features {
+            if feature.feature == etd_contract::capability::CONFIG_VPN_PORTAL {
+                feature.class = etd_core_api::FeatureClass::Supported;
+            }
+        }
+    }
     classify::enforce(&features)?;
     check_guard(
         inputs.privilege,
@@ -72,7 +110,7 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
         ));
     }
 
-    let settings = spec::Settings::from_spec(&inputs.spec)?;
+    let settings = spec::Settings::from_spec_for_plan(&inputs.spec, key.is_some())?;
     features.extend(classify::classify(&settings, platform, inputs.privilege));
     classify::enforce(&features)?;
     if !settings.no_tun && settings.ipv4 == spec::Ipv4Mode::None {
@@ -84,7 +122,6 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
         ));
     }
 
-    let toml = spec::render_toml(&settings, &ctx.instance, platform, &inputs.interface_name)?;
     let command = command::command(
         &inputs.core.binary,
         &inputs.runtime_dir,
@@ -92,9 +129,20 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
         inputs.guard,
         etd_contract::has_sensitive_config(&inputs.spec),
     );
-    let config = PlannedFile {
-        path: inputs.runtime_dir.join(command::CONFIG_FILE),
-        contents: toml.into_bytes(),
+    let files = if key.is_some_and(|key| key.generation == 0) {
+        Vec::new()
+    } else {
+        let mut toml =
+            spec::render_toml(&settings, &ctx.instance, platform, &inputs.interface_name)?;
+        if let (Some(portal), Some(key)) = (&inputs.spec.vpn_portal, key)
+            && portal.enabled
+        {
+            spec::portal::append_config(&mut toml, portal, key)?;
+        }
+        vec![PlannedFile {
+            path: inputs.runtime_dir.join(command::CONFIG_FILE),
+            contents: toml.into_bytes(),
+        }]
     };
     let effects = match inputs.privilege {
         Privilege::System => effects::predict(ctx, &settings, platform),
@@ -106,7 +154,7 @@ pub fn plan_for(ctx: &LaunchContext, platform: Platform) -> Result<LaunchPlan, C
 
     Ok(LaunchPlan {
         command,
-        files: vec![config],
+        files,
         readiness: readiness(
             &settings,
             platform,

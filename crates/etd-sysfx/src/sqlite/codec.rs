@@ -23,6 +23,7 @@ macro_rules! convert_record {
 
 mod acl;
 mod dns;
+mod portal;
 use self::acl::StoredAcl;
 use super::state::GenerationEntry;
 use crate::*;
@@ -30,6 +31,7 @@ use etd_contract::{
     AllowEntry, CandidateDecision, Desired, DesiredInstance, InstanceId, NetworkSpec, OsPrincipal,
     Receipt, RequestId, v1,
 };
+use portal::StoredPortal;
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -84,6 +86,8 @@ pub(super) struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acl: Option<StoredAcl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    vpn_portal: Option<StoredPortal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dns: Option<dns::StoredDns>,
 }
 impl From<NetworkSpec> for Spec {
@@ -122,7 +126,7 @@ impl From<NetworkSpec> for Spec {
             udp_whitelist,
             managed_credentials,
             acl,
-            vpn_portal: _,
+            vpn_portal,
             dns,
             console_log_level: _,
         } = value;
@@ -148,6 +152,7 @@ impl From<NetworkSpec> for Spec {
             ipv4: ipv4.map(Into::into),
             secure_mode: secure_mode.map(Into::into),
             acl: acl.map(Into::into),
+            vpn_portal: vpn_portal.map(Into::into),
             dns: dns.map(Into::into),
             dhcp_ipv4_cidr,
             ipv6_cidr,
@@ -204,6 +209,7 @@ impl From<Spec> for NetworkSpec {
             udp_whitelist,
             managed_credentials,
             acl,
+            vpn_portal,
             dns,
         } = value;
         Self {
@@ -242,7 +248,7 @@ impl From<Spec> for NetworkSpec {
             tcp_whitelist,
             udp_whitelist,
             acl: acl.map(Into::into),
-            vpn_portal: None,
+            vpn_portal: vpn_portal.map(Into::into),
             dns: dns.map(Into::into),
             console_log_level: None,
             managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {

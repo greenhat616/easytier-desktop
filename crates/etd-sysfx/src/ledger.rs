@@ -75,6 +75,64 @@ use etd_contract::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestDigest(pub [u8; 32]);
 
+/// Private WireGuard launch input; never part of a public spec, ticket or digest.
+#[derive(Clone)]
+pub struct PortalServerKey {
+    pub generation: u64,
+    bytes: zeroize::Zeroizing<[u8; 32]>,
+}
+
+impl PortalServerKey {
+    pub fn from_bytes(generation: u64, bytes: [u8; 32]) -> Self {
+        Self {
+            generation,
+            bytes: zeroize::Zeroizing::new(bytes),
+        }
+    }
+
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+}
+
+impl std::fmt::Debug for PortalServerKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PortalServerKey(..)")
+    }
+}
+
+/// The ledger must recheck these preconditions in the receipt transaction.
+#[derive(Debug)]
+pub enum PortalMutation {
+    Claim {
+        epoch: Epoch,
+        key_generation: u64,
+        device: String,
+    },
+    Rotate {
+        expected_key_generation: u64,
+    },
+}
+
+/// Only a fresh claim may release the already-validated client response.
+#[derive(Debug)]
+pub enum PortalCommit {
+    Applied(Receipt),
+    Replay(Receipt),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PortalError {
+    #[error("private portal operations unavailable")]
+    Unsupported,
+    #[error("device configuration already consumed")]
+    Consumed,
+    #[error("portal generation or device no longer available")]
+    Stale,
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+}
+
 /// The client request that caused a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestRecord {
@@ -280,6 +338,26 @@ pub enum LedgerError {
 
 #[async_trait]
 pub trait Ledger: Send + Sync {
+    /// Read the active private generation for launch or verified replay only.
+    async fn portal_key(
+        &self,
+        _instance: &InstanceId,
+    ) -> Result<Option<PortalServerKey>, PortalError> {
+        Err(PortalError::Unsupported)
+    }
+
+    /// Atomically consume a device or rotate a stopped and reclaimed generation.
+    /// A replay returns its original receipt without a second release.
+    async fn commit_portal(
+        &self,
+        _instance: &InstanceId,
+        _expected: Revision,
+        _request: RequestRecord,
+        _change: PortalMutation,
+    ) -> Result<PortalCommit, PortalError> {
+        Err(PortalError::Unsupported)
+    }
+
     /// One transaction: request record + changes + new revision + ticket +
     /// every generation in `change.generations` (epoch reservation and
     /// planned effects). Returns only once durable. `expected` != current

@@ -649,15 +649,43 @@ async fn sole_owner<T>(mut shared: Arc<T>) -> T {
     }
 }
 
+// EasyTier traces complete RPC frames before the adapter can select a device.
+// Upstream also owns temporary in-process packet copies which it does not wipe.
+fn host_log_targets(
+    requested: tracing::level_filters::LevelFilter,
+) -> tracing_subscriber::filter::Targets {
+    use tracing::level_filters::LevelFilter;
+    let rpc_level = requested.min(LevelFilter::INFO);
+    tracing_subscriber::filter::Targets::new()
+        .with_default(requested)
+        .with_target("easytier_core::rpc", rpc_level)
+        .with_target("easytier_proto::rpc_types", rpc_level)
+}
+
+#[cfg(test)]
+#[test]
+fn verbose_host_logs_cannot_enable_kernel_rpc_packet_tracing() {
+    use tracing_subscriber::prelude::*;
+    let subscriber = tracing_subscriber::registry()
+        .with(host_log_targets(tracing::level_filters::LevelFilter::TRACE));
+    tracing::subscriber::with_default(subscriber, || {
+        assert!(tracing::enabled!(target: "etd_host", tracing::Level::TRACE));
+        assert!(!tracing::enabled!(target: "easytier_core::rpc::client", tracing::Level::TRACE));
+        assert!(!tracing::enabled!(target: "easytier_core::rpc::packet", tracing::Level::TRACE));
+        assert!(!tracing::enabled!(target: "easytier_core::rpc::bidirect", tracing::Level::TRACE));
+    });
+}
+
 fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::WorkerGuard> {
-    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::prelude::*;
     let appender = tracing_appender::rolling::daily(&layout.state, "host.log");
     let (writer, guard) = tracing_appender::non_blocking(appender);
     tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(writer)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(tracing::Level::TRACE)
         .finish()
+        .with(host_log_targets(tracing::level_filters::LevelFilter::INFO))
         .try_init()
         .context("host logging initialization")?;
     Ok(guard)

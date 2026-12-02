@@ -228,7 +228,7 @@ pub const FIELDS: &[FieldRow] = &[
     row!(WireGuard, "vpn_portal_listen", Core(CONFIG_VPN_PORTAL)),
     row!(WireGuard, "vpn_portal_private_key", Locked),
     row!(WireGuard, "vpn_portal_clients", Core(CONFIG_VPN_PORTAL)),
-    row!(Access, "acl", Locked),
+    row!(Access, "acl", Core(CONFIG_ACL)),
     row!(Access, "tcp_whitelist", Core(CONFIG_PORT_WHITELIST)),
     row!(Access, "udp_whitelist", Core(CONFIG_PORT_WHITELIST)),
     row!(

@@ -192,7 +192,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn editor_is_current(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+    pub(crate) fn editor_is_current(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         let m = self.controller.model.read(cx);
         m.mode == Some(UiMode::Pro)
             && !m.choosing_privilege
@@ -210,6 +210,7 @@ impl MainView {
         if !model.can_apply_editor(self.editor.editing_instance.as_ref()) {
             return;
         }
+        self.editor.reconcile_secret_capabilities(&model.store);
         let host_spec = self
             .editor
             .editing_instance

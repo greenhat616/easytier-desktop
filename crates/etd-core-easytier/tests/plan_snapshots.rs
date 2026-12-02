@@ -147,6 +147,41 @@ fn dhcp_with_listeners() {
 }
 
 #[test]
+fn windows_manual_routes_render_explicit_empty_automatic_and_clear() {
+    use etd_contract::v1::StringList;
+    let mut launch = ctx(basic());
+    launch.inputs.spec.network_secret = None;
+    launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+    launch.inputs.core.proto_revision = "0d9c52b1".into();
+    // Automatic initially; explicit nonempty; cleared; present empty; cleared.
+    for expected in [
+        None,
+        Some(vec!["203.0.113.0/24".to_owned()]),
+        None,
+        Some(vec![]),
+        None,
+    ] {
+        launch.inputs.spec.manual_routes = expected.clone().map(|values| StringList { values });
+        let rendered = plan(&launch, Platform::Windows);
+        check_invariants(&launch, &rendered);
+        let text = toml_of(&rendered);
+        let raw: toml::Table = toml::from_str(&text).unwrap();
+        let expected_toml = expected.as_ref().map(|values| {
+            toml::Value::Array(values.iter().cloned().map(toml::Value::String).collect())
+        });
+        assert_eq!(raw.get("routes"), expected_toml.as_ref());
+        let loaded = TomlConfigLoader::new_from_str(&text).unwrap();
+        assert_eq!(
+            loaded.get_routes().map(|routes| routes
+                .into_iter()
+                .map(|r| r.to_string())
+                .collect::<Vec<_>>()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn extended_rows_parse_back_with_exact_presence_and_u64_limits() {
     use etd_contract::v1::StringList;
     let mut spec = dhcp();

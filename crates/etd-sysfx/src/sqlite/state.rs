@@ -12,6 +12,7 @@ pub struct LedgerState {
     pub(super) spec_revisions: BTreeMap<InstanceId, Revision>,
     pub(super) removal_pending: BTreeSet<InstanceId>,
     pub(super) settings: HostSettings,
+    pub(super) portals: BTreeMap<InstanceId, super::portal::PrivateGeneration>,
     pub(super) requests: BTreeMap<RequestId, (RequestRecord, Ticket)>,
     pub(super) high_water: BTreeMap<InstanceId, Epoch>,
     pub(super) generations: BTreeMap<(InstanceId, Epoch), GenerationEntry>,
@@ -67,6 +68,9 @@ impl LedgerState {
             return Err(LedgerError::RemovalPending {
                 instance: instance.clone(),
             });
+        }
+        if self.is_purge_ticket(ticket) {
+            self.portals.clear();
         }
         let (_, t) = self
             .requests
@@ -131,7 +135,7 @@ impl LedgerState {
         self.settings.clone()
     }
 
-    fn open_generation(&self, instance: &InstanceId, epoch: Epoch) -> bool {
+    pub(super) fn open_generation(&self, instance: &InstanceId, epoch: Epoch) -> bool {
         self.effects
             .values()
             .any(|e| e.scope.generation() == Some((instance, epoch)) && !e.state.is_closed())
@@ -169,7 +173,7 @@ impl LedgerState {
         ))
     }
 
-    fn ensure_closed(&self, instance: &InstanceId) -> Result<(), LedgerError> {
+    pub(super) fn ensure_closed(&self, instance: &InstanceId) -> Result<(), LedgerError> {
         if let Some((_, open)) = self
             .generations
             .keys()
@@ -183,7 +187,7 @@ impl LedgerState {
         Ok(())
     }
 
-    fn reject_pending_removal(&self, instance: &InstanceId) -> Result<(), LedgerError> {
+    pub(super) fn reject_pending_removal(&self, instance: &InstanceId) -> Result<(), LedgerError> {
         if self.removal_pending.contains(instance) {
             return Err(LedgerError::RemovalPending {
                 instance: instance.clone(),
@@ -199,6 +203,7 @@ impl LedgerState {
             .ok_or_else(|| LedgerError::UnknownInstance(instance.clone()))?;
         stored.desired = Desired::Stopped as i32;
         if self.ensure_closed(instance).is_ok() {
+            self.retire_portal(instance);
             self.instances.remove(instance);
             self.spec_revisions.remove(instance);
             self.removal_pending.remove(instance);
@@ -231,9 +236,11 @@ impl LedgerState {
     fn apply_change(&mut self, change: &Change) -> Result<(), LedgerError> {
         match change {
             Change::PutInstance { instance, claims } => {
-                if instance.spec.as_ref().is_some_and(|spec| {
-                    spec.vpn_portal.is_some() || spec.console_log_level.is_some()
-                }) {
+                if instance
+                    .spec
+                    .as_ref()
+                    .is_some_and(|spec| spec.console_log_level.is_some())
+                {
                     return Err(LedgerError::InvalidPlan {
                         instance: InstanceId(instance.instance_id.clone()),
                         reason: "ledger cannot persist this configuration row".into(),
@@ -291,7 +298,7 @@ impl LedgerState {
     pub fn commit(
         &mut self,
         expected: Revision,
-        change: ChangeSet,
+        mut change: ChangeSet,
         boot: &BootId,
         now: jiff::Timestamp,
     ) -> Result<Receipt, LedgerError> {
@@ -312,7 +319,14 @@ impl LedgerState {
             .revision
             .checked_add(1)
             .ok_or(LedgerError::CounterExhausted("revision"))?;
-        for item in &change.changes {
+        for item in &mut change.changes {
+            if let Change::PutInstance { instance, .. } = item {
+                let id = InstanceId(instance.instance_id.clone());
+                staged.configure_portal(
+                    &id,
+                    instance.spec.as_mut().and_then(|s| s.vpn_portal.as_mut()),
+                )?;
+            }
             staged.apply_change(item)?;
         }
         for (id, (instance, resources)) in &staged.instances {
@@ -325,7 +339,13 @@ impl LedgerState {
             .iter()
             .map(|g| (g.instance.clone(), g.epoch))
             .collect();
-        for plan in change.generations {
+        for mut plan in change.generations {
+            if let Some(p) = &mut plan.inputs.spec.vpn_portal
+                && p.key_generation == 0
+                && let Some(entry) = staged.portals.get(&plan.instance)
+            {
+                p.key_generation = entry.generation;
+            }
             staged.reserve(plan, boot, now)?;
         }
         let receipt = Receipt {
@@ -386,6 +406,15 @@ impl LedgerState {
             return Err(LedgerError::InvalidPlan {
                 instance: plan.instance,
                 reason: "instance is not desired RUNNING".into(),
+            });
+        }
+        if plan.inputs.spec.vpn_portal.is_some()
+            && (plan.inputs.guard != ManagementGuard::Fence
+                || plan.inputs.privilege != Privilege::System)
+        {
+            return Err(LedgerError::InvalidPlan {
+                instance: plan.instance,
+                reason: "portal requires a fenced privileged host".into(),
             });
         }
         let config_revision = self.spec_revision(&plan.instance)?;
@@ -573,6 +602,7 @@ impl LedgerState {
                     .revision
                     .checked_add(1)
                     .ok_or(LedgerError::CounterExhausted("revision"))?;
+                self.retire_portal(&instance);
                 self.instances.remove(&instance);
                 self.spec_revisions.remove(&instance);
                 self.removal_pending.remove(&instance);
@@ -639,7 +669,12 @@ impl LedgerState {
             .collect();
         done.sort_by_key(|(_, rev, _)| std::cmp::Reverse(*rev));
         for (id, _, at) in done.into_iter().skip(KEEP_COUNT) {
-            if at < cutoff {
+            if at < cutoff
+                && !self
+                    .portals
+                    .values()
+                    .any(|p| p.metadata.requests.contains(&id.0))
+            {
                 self.requests.remove(&id);
             }
         }

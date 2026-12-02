@@ -5,6 +5,28 @@ use async_trait::async_trait;
 use etd_contract::{QueryKind, QueryResponse};
 use std::{path::Path, time::Instant};
 
+/// One validated device's client configuration. Only the first, durably
+/// accepted claim transfers these bytes to the authenticated response.
+pub struct PortalClientFile(zeroize::Zeroizing<Vec<u8>>);
+
+impl PortalClientFile {
+    /// Adopt the bounded, already allocated response without copying its bytes.
+    pub fn new(contents: Vec<u8>) -> Self {
+        Self(zeroize::Zeroizing::new(contents))
+    }
+
+    /// Transfer ownership only after durable consumption to the original IPC reply.
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut *self.0)
+    }
+}
+
+impl std::fmt::Debug for PortalClientFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PortalClientFile(..)")
+    }
+}
+
 #[async_trait]
 pub trait CoreDriver: Send + Sync {
     /// Ask a binary what it is (version, proto revision).
@@ -30,6 +52,15 @@ pub trait CoreDriver: Send + Sync {
     /// replays a committed generation by calling it again with the persisted
     /// inputs and requires the same effects.
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError>;
+    /// The protected launch path receives the ledger's private key separately
+    /// from the public generation inputs. Drivers must never synthesize one.
+    fn plan_launch_with_portal(
+        &self,
+        _ctx: &LaunchContext,
+        _key: &etd_sysfx::PortalServerKey,
+    ) -> Result<LaunchPlan, CoreError> {
+        Err(CoreError::Unsupported("private portal launch".into()))
+    }
     /// Open a management session; RPC method numbers come from the profile
     /// of `core`, never guessed.
     async fn attach(
@@ -41,6 +72,19 @@ pub trait CoreDriver: Send + Sync {
 
 #[async_trait]
 pub trait CoreSession: Send + Sync {
+    /// Return only the named client's validated template from this instance's
+    /// fenced session. No public QueryResponse ever carries this material.
+    async fn portal_client_file(
+        &self,
+        _instance: &etd_contract::InstanceId,
+        _device: &etd_contract::v1::PortalDevice,
+        _key: &etd_sysfx::PortalServerKey,
+    ) -> Result<PortalClientFile, CoreError> {
+        Err(CoreError::Unsupported(
+            "private portal client configuration".into(),
+        ))
+    }
+
     /// Full readiness (management RPC answers, node info read back). Basic
     /// readiness is judged by the host from `LaunchPlan::readiness` with
     /// system observation and never goes through here.

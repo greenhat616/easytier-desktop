@@ -109,6 +109,13 @@ pub enum Command {
         instance: InstanceId,
         reply: Reply<()>,
     },
+    /// Fetch only from the active instance and verified Fence at this epoch.
+    PortalClient {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        device: String,
+        reply: Reply<(u64, etd_core_api::PortalClientFile)>,
+    },
     Query {
         instance: InstanceId,
         kind: QueryKind,

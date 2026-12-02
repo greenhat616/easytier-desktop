@@ -764,6 +764,7 @@ fn capture_product_layout_screenshots() {
             .save(output.join(format!("pro-viewer-{theme}.png")))
             .unwrap();
         super::cc_diagnostics::capture(&mut cx, handle, &controller, &output, theme);
+        super::cb_acl::capture(&mut cx, handle, &controller, &output, theme);
     }
     // Keep all offscreen captures in this test because the locale is process-wide.
     super::ui3_editor::capture_editor_screenshots();

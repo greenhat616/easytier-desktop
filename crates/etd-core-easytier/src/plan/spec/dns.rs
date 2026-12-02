@@ -75,15 +75,52 @@ pub(super) fn compile(spec: &DnsSpec) -> Result<KernelDns, CoreError> {
             }
             _ => "invalid DNS configuration",
         };
-        let field = field.replace("dns.zone[", "dns.zones[");
-        let field = if let Some(record) = field.strip_suffix(".name") {
-            format!("{record}.owner")
-        } else if let Some(record) = field.strip_suffix(".ttl") {
-            format!("{record}.ttl_seconds")
-        } else {
-            field
-        };
+        let field = contract_field(field).unwrap_or_else(|| "dns".into());
         CoreError::InvalidSpec(format!("{field}: {reason}"))
     })?;
     Ok(KernelDns(raw))
+}
+
+// Only indices and known schema labels can reach an RPC rejection.
+fn contract_field(path: &str) -> Option<String> {
+    fn index(path: &str) -> Option<(u32, &str)> {
+        let (digits, rest) = path.split_once("].")?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some((digits.parse().ok()?, rest))
+    }
+
+    if path == "dns.domain" {
+        return Some("dns.domain".into());
+    }
+    let (zone, field) = index(path.strip_prefix("dns.zone[")?)?;
+    if field == "origin" {
+        return Some(format!("dns.zones[{zone}].origin"));
+    }
+    let (record, field) = index(field.strip_prefix("records[")?)?;
+    let field = match field {
+        "name" => "owner",
+        "type" => "type",
+        "value" => "value",
+        "ttl" => "ttl_seconds",
+        _ => return None,
+    };
+    Some(format!("dns.zones[{zone}].records[{record}].{field}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unknown_diagnostic_paths_are_discarded() {
+        for path in [
+            "user-input",
+            "dns.zone[name].origin",
+            "dns.zone[0].records[1].value.extra",
+            "dns.zone[0].records[+1].value",
+            "dns.zone[0].records[1].unknown",
+        ] {
+            assert!(super::contract_field(path).is_none());
+        }
+    }
 }

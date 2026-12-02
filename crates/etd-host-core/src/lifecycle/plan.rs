@@ -238,14 +238,37 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
     Ok(core)
 }
 
+/// Configuration rows whose acceptance evidence covers only the system
+/// service host: manual routes, and the key rows (Linux proof, topic#69).
+pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
+    etd_contract::capability::CONFIG_MANUAL_ROUTES,
+    etd_contract::capability::CONFIG_SECURE_MODE,
+    etd_contract::capability::CONFIG_CREDENTIAL,
+    etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+];
+
+/// The driver's rows this host form may advertise: [`SERVICE_ONLY_ROWS`]
+/// only on the system service host. The core store and the running profile
+/// both use this, so the two lists agree.
+pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| !SERVICE_ONLY_ROWS.contains(row) || mode == HostMode::Service)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
-fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
+pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
-    // Manual-route evidence applies only to Service. Enforce this for both
-    // fresh planning and replay, including a present-empty list.
-    if spec.manual_routes.is_some() && mode != HostMode::Service {
+    // Manual-route and key-row evidence applies only to Service. Enforce this
+    // for both fresh planning and replay, including a present-empty list.
+    if mode != HostMode::Service
+        && let Some(feature) = etd_contract::configured_capabilities(spec)
+            .into_iter()
+            .find(|row| SERVICE_ONLY_ROWS.contains(row))
+    {
         return Err(PlanFailure::Prerequisite {
-            feature: etd_contract::capability::CONFIG_MANUAL_ROUTES.into(),
+            feature: feature.into(),
             reason: "requires the system service host".into(),
         });
     }
@@ -359,7 +382,7 @@ async fn generation_with_core(
 /// Derive the profile from the original launch, without consulting or executing
 /// a binary in the current store. A profile registered under a different id
 /// cannot stand in for the one authenticated at launch.
-pub(super) async fn running_runtime_profile(
+pub(crate) async fn running_runtime_profile(
     ctx: &Ctx,
     id: &InstanceId,
     epoch: Epoch,
@@ -401,17 +424,12 @@ pub(super) async fn running_runtime_profile(
         .profile(&descriptor)
         .filter(|p| Some(&p.id) == core.profile.as_ref())
         .ok_or_else(unavailable)?;
-    let config_capabilities = ctx
-        .deps
-        .core
-        .config_capabilities(&descriptor, generation.inputs.privilege)
-        .into_iter()
-        .filter(|cap| {
-            *cap != etd_contract::capability::CONFIG_MANUAL_ROUTES
-                || ctx.deps.mode == HostMode::Service
-        })
-        .map(str::to_owned)
-        .collect();
+    let config_capabilities = host_form_rows(
+        ctx.deps.mode,
+        ctx.deps
+            .core
+            .config_capabilities(&descriptor, generation.inputs.privilege),
+    );
     let entry = CoreEntry {
         version: descriptor.version.clone(),
         proto_revision: descriptor.proto_revision.clone(),
@@ -834,6 +852,86 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_service_host_keeps_service_only_rows() {
+        use etd_contract::capability;
+        let rows = vec![
+            capability::CONFIG_IPV6_CIDR,
+            capability::CONFIG_MANUAL_ROUTES,
+            capability::CONFIG_SECURE_MODE,
+            capability::CONFIG_CREDENTIAL,
+            capability::CONFIG_MANAGED_CREDENTIALS,
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            let kept = host_form_rows(mode, rows.clone());
+            if mode == HostMode::Service {
+                assert_eq!(kept, rows);
+            } else {
+                assert_eq!(kept, [capability::CONFIG_IPV6_CIDR]);
+            }
+        }
+    }
+
+    #[test]
+    fn key_rows_require_service_host_on_plan_and_replay() {
+        use etd_contract::{
+            capability,
+            v1::{
+                CredentialJoin, ManagedCredential, ManagedCredentials, OwnKeys, SecureMode,
+                secure_mode::KeySource,
+            },
+        };
+        // Inert placeholders: the prerequisite looks at presence only.
+        let own = SecureMode {
+            key_source: Some(KeySource::OwnKeys(OwnKeys::default())),
+        };
+        let credential = SecureMode {
+            key_source: Some(KeySource::Credential(CredentialJoin::default())),
+        };
+        let managed = ManagedCredentials {
+            values: vec![ManagedCredential::default()],
+        };
+        let cases = [
+            (Some(own), None, capability::CONFIG_SECURE_MODE),
+            (Some(credential), None, capability::CONFIG_SECURE_MODE),
+            (None, Some(managed), capability::CONFIG_MANAGED_CREDENTIALS),
+            (
+                None,
+                Some(ManagedCredentials::default()),
+                capability::CONFIG_MANAGED_CREDENTIALS,
+            ),
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            for (secure_mode, managed_credentials, row) in cases.clone() {
+                let spec = NetworkSpec {
+                    no_tun: true,
+                    secure_mode,
+                    managed_credentials,
+                    ..Default::default()
+                };
+                let result = check_prerequisites(mode, &spec);
+                if mode == HostMode::Service {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(PlanFailure::Prerequisite { feature, .. }) if feature == row
+                    ));
+                }
+            }
+        }
+    }
 
     #[test]
     fn manual_routes_require_service_host_on_plan_and_replay() {

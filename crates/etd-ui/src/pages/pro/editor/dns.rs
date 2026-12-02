@@ -110,6 +110,24 @@ impl RecordDraft {
     }
 }
 impl DnsEditor {
+    pub(super) fn scan_draft(&self, scan: &mut super::dirty::DraftScan, cx: &App) {
+        scan.scalar(self.present);
+        scan.scalar(self.cleared);
+        scan.input(&self.domain, cx);
+        scan.scalar(self.zones.len());
+        for zone in &self.zones {
+            scan.input(&zone.origin, cx);
+            scan.input(&zone.ttl, cx);
+            scan.scalar(zone.records.len());
+            for record in &zone.records {
+                scan.input(&record.owner, cx);
+                scan.scalar(record.kind);
+                scan.input(&record.value, cx);
+                scan.input(&record.ttl, cx);
+            }
+        }
+    }
+
     pub(super) fn load(spec: Option<&DnsSpec>, window: &mut Window, cx: &mut App) -> Self {
         Self {
             cleared: false,

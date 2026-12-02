@@ -516,6 +516,14 @@ pub struct StateStore {
     pub watched: Option<WatchedInstance>,
     /// Only currently authorized batch C query results.
     pub diagnostics: Option<crate::pro::diagnostics::DiagnosticSnapshot>,
+    pub toml_import: Option<crate::pro::toml_transfer::ImportState>,
+    /// Opaque UI read correlation, published atomically with the import state.
+    pub toml_import_tag: Option<RequestId>,
+    pub toml_export: Option<crate::pro::toml_transfer::ExportState>,
+    /// Opaque UI read correlation, published atomically with the export state.
+    pub toml_export_tag: Option<RequestId>,
+    pub kernel_timeline: Option<crate::pro::timeline::KernelTimeline>,
+    pub timeline_unavailable: Option<crate::pro::timeline::TimelineUnavailable>,
     pub runtime_preview: Option<crate::pro::runtime::RuntimePreviewState>,
     pub runtime_changes: BTreeMap<RequestId, crate::pro::runtime::RuntimeChange>,
     /// Only the currently visible log target; never persisted.

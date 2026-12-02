@@ -38,6 +38,7 @@ impl From<NetworkTab> for DetailTab {
             NetworkTab::Logs => Self::Logs,
             NetworkTab::Configuration => Self::Configuration,
             NetworkTab::WireGuard => Self::WireGuard,
+            NetworkTab::Timeline => Self::Timeline,
         }
     }
 }
@@ -51,12 +52,17 @@ impl DetailTab {
             Self::Traffic => Some(capability::QUERY_TRAFFIC),
             Self::Logs => Some(capability::LOGS),
             Self::WireGuard => Some(capability::CONFIG_VPN_PORTAL),
+            Self::Timeline => Some(capability::EVENTS_KERNEL),
         }
     }
 
     pub fn query_kind(self) -> Option<QueryKind> {
         match self {
-            Self::Overview | Self::Configuration | Self::Logs | Self::WireGuard => None,
+            Self::Overview
+            | Self::Configuration
+            | Self::Logs
+            | Self::WireGuard
+            | Self::Timeline => None,
             Self::Nodes => Some(QueryKind::Nodes),
             Self::Routes => Some(QueryKind::Routes),
             Self::Traffic => Some(QueryKind::Traffic),
@@ -123,6 +129,13 @@ impl UiModel {
                     && etd_app::pro::portal::page_retained(&self.store, id))
         }) {
             vm.tabs.push(NetworkTab::WireGuard);
+        }
+        if self
+            .selected_instance
+            .as_ref()
+            .is_some_and(|id| crate::pages::pro::timeline::tab_available(self, id))
+        {
+            vm.tabs.push(NetworkTab::Timeline);
         }
         vm
     }

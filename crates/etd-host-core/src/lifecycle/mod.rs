@@ -96,6 +96,7 @@ pub type EpochDirectoryIdentity = fn(&std::path::Path) -> std::io::Result<etd_sy
 
 /// Shared by the actor and every supervisor.
 pub(crate) struct Ctx {
+    pub timeline: Arc<crate::events::timeline::KernelTimeline>,
     pub deps: Arc<HostDeps>,
     pub config: LifecycleConfig,
     pub epoch_directory_identity: Option<EpochDirectoryIdentity>,
@@ -256,6 +257,7 @@ impl Orchestrator {
     ) -> Self {
         Self {
             ctx: Arc::new(Ctx {
+                timeline: port.timeline.clone(),
                 deps,
                 config,
                 epoch_directory_identity,
@@ -285,6 +287,7 @@ impl Orchestrator {
             commands,
             events,
             view,
+            ..
         } = self.port;
         let (reports_tx, reports_rx) = mpsc::unbounded_channel();
         let (presence, _) = watch::channel(ClientPresence::default());

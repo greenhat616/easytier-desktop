@@ -573,6 +573,49 @@ impl ContractHost {
     }
 }
 
+/// Run Hello and two timeline subscriptions against the supplied tonic host.
+/// The second subscription resumes from the first item's negotiated cursor.
+pub async fn read_reconnected_kernel_events(
+    service: tonic::service::Routes,
+    mut request: StreamKernelEventsRequest,
+) -> (KernelTimelineItem, KernelTimelineItem) {
+    use etd_client::{
+        ConnectionState, HostClient,
+        grpc::{ClientOptions, GrpcHostClient},
+    };
+    let (wire, listener) = Wire::new();
+    tokio::spawn(
+        Server::builder()
+            .add_routes(service)
+            .serve_with_incoming(incoming(listener)),
+    );
+    let client = GrpcHostClient::new(
+        Arc::new(WireConnector(Arc::new(wire))),
+        ScriptedHost::endpoint(),
+        ClientOptions::default(),
+    );
+    let mut connection = client.connection();
+    connection
+        .wait_for(|state| matches!(state, ConnectionState::Connected(_)))
+        .await
+        .expect("contract host handshake");
+    let mut first_stream = client.stream_kernel_events(connection.clone(), request.clone());
+    let first = first_stream
+        .next()
+        .await
+        .expect("first event")
+        .expect("client accepted first event");
+    drop(first_stream);
+    request.after = first.cursor.clone();
+    let next = client
+        .stream_kernel_events(connection, request)
+        .next()
+        .await
+        .expect("resumed event")
+        .expect("client accepted resumed event");
+    (first, next)
+}
+
 struct WireConnector(Arc<Wire>);
 
 #[async_trait]
@@ -1149,8 +1192,13 @@ impl HostService for ScriptedService {
         &self,
         request: Request<CommitTomlImportRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.enter("CommitTomlImport", &request).await?;
-        Err(Status::unimplemented("Capability unavailable"))
+        self.mutate(
+            "CommitTomlImport",
+            request,
+            |body| body.header.clone(),
+            |receipt| ApplyResponse { receipt },
+        )
+        .await
     }
 
     async fn export_toml(

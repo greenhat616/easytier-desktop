@@ -229,6 +229,30 @@ impl ManifestCoreStore {
             usage,
         })
     }
+    fn entry_with_support(&self, entry: ManifestEntry, support: CoreSupport) -> CoreEntry {
+        let config_capabilities = if support == CoreSupport::Profiled {
+            let privilege = if self.mode == HostMode::User {
+                Privilege::User
+            } else {
+                Privilege::System
+            };
+            crate::lifecycle::plan::host_form_rows(
+                self.mode,
+                self.driver
+                    .config_capabilities(&entry.descriptor(), privilege),
+            )
+        } else {
+            Vec::new()
+        };
+        CoreEntry {
+            version: entry.version,
+            proto_revision: entry.proto_revision,
+            sha256: entry.sha256,
+            support: support as i32,
+            config_capabilities,
+            operation_capabilities: Vec::new(),
+        }
+    }
     async fn support(&self, entry: &ManifestEntry) -> CoreSupport {
         // Single-flight cache misses, without holding the operations lock.
         let _verification = self.list_verification.lock().await;
@@ -273,6 +297,33 @@ impl ManifestCoreStore {
         support
     }
 }
+#[async_trait::async_trait]
+impl crate::service::PortableProfiles for ManifestCoreStore {
+    async fn verified(&self, version: Option<String>) -> Result<CoreEntry, StoreError> {
+        let entry = self
+            .manifest()
+            .await?
+            .select(&CoreSelector { version })?
+            .clone();
+        let open = self.open(&entry).await?;
+        let profiled = self
+            .cache
+            .lock()
+            .unwrap()
+            .get(&entry.sha256)
+            .is_some_and(|cached| {
+                cached.support == CoreSupport::Profiled
+                    && cached.stamps == open.stamps
+                    && cached.descriptor == entry.descriptor()
+            });
+        if !profiled {
+            return Err(StoreError::NoProfile {
+                version: entry.version,
+            });
+        }
+        Ok(self.entry_with_support(entry, CoreSupport::Profiled))
+    }
+}
 impl ManifestEntry {
     fn descriptor(&self) -> CoreDescriptor {
         CoreDescriptor {
@@ -298,34 +349,7 @@ impl CoreStore for ManifestCoreStore {
         let mut cores = Vec::new();
         for entry in manifest.cores {
             let support = self.support(&entry).await;
-            let config_capabilities = if support == CoreSupport::Profiled {
-                let privilege = if self.mode == HostMode::User {
-                    Privilege::User
-                } else {
-                    Privilege::System
-                };
-                self.driver
-                    .config_capabilities(&entry.descriptor(), privilege)
-                    .into_iter()
-                    // System privilege also includes ElevatedSession, which
-                    // lacks manual-route acceptance evidence.
-                    .filter(|row| {
-                        *row != etd_contract::capability::CONFIG_MANUAL_ROUTES
-                            || self.mode == HostMode::Service
-                    })
-                    .map(str::to_owned)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            cores.push(CoreEntry {
-                version: entry.version,
-                proto_revision: entry.proto_revision,
-                sha256: entry.sha256,
-                support: support as i32,
-                config_capabilities,
-                operation_capabilities: Vec::new(),
-            });
+            cores.push(self.entry_with_support(entry, support));
         }
         Ok(cores)
     }

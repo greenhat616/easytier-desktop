@@ -102,6 +102,7 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
         .flex_col()
         .gap_4()
         .child(header)
+        .children(super::timeline::catalog_retry(view, cx))
         .child(tabs)
         .child(frame)
         .into_any_element()
@@ -183,6 +184,7 @@ fn render_tab_body(view: &MainView, active: DetailTab, cx: &mut Context<MainView
             .child(super::logs::render(view, cx))
             .into_any_element(),
         DetailTab::WireGuard => super::wireguard::render(view, cx),
+        DetailTab::Timeline => super::timeline::render(view, cx),
         DetailTab::Configuration => {
             let mut config = div().id("page-configuration").flex().flex_col().gap_2();
             if let Some(spec) = selected_entry(view.controller.model.read(cx))
@@ -232,6 +234,7 @@ fn render_tabs(
                 DetailTab::Logs => ("tab-logs", t!("UI3-shell.logs")),
                 DetailTab::Configuration => ("tab-configuration", t!("UI3-shell.configuration")),
                 DetailTab::WireGuard => ("tab-wireguard", t!("CB-wg-ui.title")),
+                DetailTab::Timeline => ("tab-timeline", t!("CE-ui.timeline")),
             };
             (id.into(), label)
         })

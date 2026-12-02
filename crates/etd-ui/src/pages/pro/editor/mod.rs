@@ -1,6 +1,7 @@
 //! Professional editor state and registry-driven configuration groups.
 pub(crate) mod acl;
 pub(crate) mod address;
+mod dirty;
 pub(crate) mod dns;
 mod extended;
 pub(crate) mod identity;
@@ -11,6 +12,7 @@ pub(crate) mod relay;
 pub(crate) mod routes;
 mod runtime;
 pub(crate) mod services;
+pub(crate) mod transfer;
 pub(crate) mod wireguard;
 
 use crate::{
@@ -269,6 +271,8 @@ pub struct NetworkEditorState {
     pub validation_error: Option<String>,
     pub(super) host_backed: bool,
     original: NetworkSpec,
+    draft_baseline: Vec<SharedString>,
+    draft_observers: dirty::DraftObservers,
     extended: extended::ExtendedEditor,
     dns: dns::DnsEditor,
     wireguard: wireguard::WireGuardEditor,
@@ -374,6 +378,8 @@ impl NetworkEditorState {
             secret: SecretField::default(),
             validation_error: None,
             original: NetworkSpec::default(),
+            draft_baseline: Vec::new(),
+            draft_observers: Default::default(),
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
             dns: dns::DnsEditor::load(None, window, cx),
             wireguard: wireguard::WireGuardEditor::load(None, window, cx),
@@ -546,6 +552,7 @@ impl NetworkEditorState {
             .collect();
         self.proxy_cidrs = tokens("editor-proxy-cidrs", &spec.proxy_cidrs, window, cx);
         self.exit_nodes = tokens("editor-exit-nodes", &spec.exit_nodes, window, cx);
+        self.capture_draft_baseline(cx);
     }
 
     pub(crate) fn reconcile_secret_capabilities(&mut self, store: &etd_app::StateStore) {
@@ -1674,6 +1681,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .overflow_hidden()
         .child(header)
         .children(runtime::render(view, cx))
+        .child(transfer::toolbar(view, cx))
         .children(
             view.editor
                 .validation_error
@@ -1683,6 +1691,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .children(composer)
         .children(top_toc)
         .child(form)
+        .children(transfer::dialog(view, cx))
         .into_any_element()
 }
 

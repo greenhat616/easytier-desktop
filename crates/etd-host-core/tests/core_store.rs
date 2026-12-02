@@ -39,6 +39,9 @@ impl CoreDriver for Driver {
             vec![
                 etd_contract::capability::CONFIG_IPV6_CIDR,
                 etd_contract::capability::CONFIG_MANUAL_ROUTES,
+                etd_contract::capability::CONFIG_SECURE_MODE,
+                etd_contract::capability::CONFIG_CREDENTIAL,
+                etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
             ]
         } else {
             vec![]
@@ -98,8 +101,9 @@ impl Drop for Root {
     }
 }
 #[tokio::test]
-async fn manual_routes_advertised_only_on_service_host() {
+async fn service_only_rows_filtered_on_list_and_portable_verification() {
     use etd_contract::capability;
+    use etd_host_core::service::PortableProfiles;
     let (root, _) = Root::new();
     for (mode, expected) in [
         (
@@ -107,6 +111,9 @@ async fn manual_routes_advertised_only_on_service_host() {
             vec![
                 capability::CONFIG_IPV6_CIDR,
                 capability::CONFIG_MANUAL_ROUTES,
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+                capability::CONFIG_MANAGED_CREDENTIALS,
             ],
         ),
         (
@@ -124,6 +131,10 @@ async fn manual_routes_advertised_only_on_service_host() {
         )
         .unwrap();
         assert_eq!(store.list().await.unwrap()[0].config_capabilities, expected);
+        assert_eq!(
+            store.verified(None).await.unwrap().config_capabilities,
+            expected
+        );
     }
 }
 
@@ -480,4 +491,23 @@ async fn user_driver_bundle_removal_is_refused_even_without_guard() {
             .contains("ask an administrator")
     );
     assert!(binary.exists());
+}
+
+#[tokio::test]
+async fn portable_target_requires_unchanged_verified_bundle_and_never_identifies() {
+    use etd_host_core::service::PortableProfiles;
+    use std::sync::atomic::Ordering;
+    let (root, binary) = Root::new();
+    let driver = Arc::new(Driver::new(true, "rev"));
+    let store =
+        ManifestCoreStore::new(root.0.clone(), HostMode::Service, driver.clone(), trusted())
+            .unwrap();
+    assert!(store.verified(None).await.is_err());
+    assert_eq!(driver.2.load(Ordering::SeqCst), 0);
+    let known = store.list().await.unwrap().remove(0);
+    assert_eq!(store.verified(None).await.unwrap(), known);
+    assert!(store.verified(Some("other".into())).await.is_err());
+    fs::write(binary, b"changed bundle").unwrap();
+    assert!(store.verified(None).await.is_err());
+    assert_eq!(driver.2.load(Ordering::SeqCst), 1);
 }

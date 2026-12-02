@@ -3,6 +3,7 @@
 //! is staged and published only after its transaction has committed.
 mod codec;
 pub mod forward_claims;
+pub mod portable;
 mod portal;
 mod runtime;
 mod state;
@@ -251,6 +252,32 @@ impl Ledger for SqliteLedger {
             .await
     }
 
+    async fn commit_toml(
+        &self,
+        expected: Revision,
+        request: RequestRecord,
+        id: &InstanceId,
+        patch: etd_contract::v1::TomlPatch,
+    ) -> Result<Receipt, PortableLedgerError> {
+        let id = id.clone();
+        self.call(move |w| {
+            Ok(w.write(move |s, boot| s.commit_toml(expected, request, &id, patch, boot)))
+        })
+        .await?
+    }
+    async fn issue_kernel_cursor(
+        &self,
+        id: &InstanceId,
+        stream: &str,
+        epoch: Epoch,
+        after: Option<&etd_contract::v1::KernelCursor>,
+    ) -> Result<Option<etd_contract::v1::GapReason>, PortableLedgerError> {
+        let (id, stream, after) = (id.clone(), stream.to_owned(), after.cloned());
+        self.call(move |w| {
+            Ok(w.write(move |s, _| s.issue_kernel_cursor(&id, &stream, epoch, after.as_ref())))
+        })
+        .await?
+    }
     async fn commit_runtime(
         &self,
         expected: Revision,

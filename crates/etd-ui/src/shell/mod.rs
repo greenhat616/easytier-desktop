@@ -41,6 +41,7 @@ impl gpui_kit::EventEmitter<ShowProDetail> for crate::model::UiModel {}
 pub struct MainView {
     pub controller: UiController,
     pub editor: NetworkEditorState,
+    pub(crate) transfer: pro::editor::transfer::TransferState,
     pub(crate) simple_form: simple::lobby::RoomForm,
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
     pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
@@ -84,6 +85,7 @@ impl MainView {
                 model,
                 view.controller.pro_page_visible(Section::Instances, cx),
             );
+            pro::editor::transfer::reconcile(view, cx);
             cx.notify();
         })
         .detach();
@@ -114,6 +116,7 @@ impl MainView {
         Self {
             controller,
             editor,
+            transfer: Default::default(),
             simple_form: simple::lobby::RoomForm::new(window, cx),
             diagnosis: Default::default(),
             core_confirmation: None,
@@ -414,6 +417,16 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.editor_is_current(window, cx) {
+            self.transfer.clear();
+            self.editor.stop_observing_draft();
+        } else {
+            self.editor.observe_draft_changes(cx);
+            pro::editor::transfer::reconcile(self, cx);
+            if self.transfer.take_submitted() {
+                self.cancel_editor(window, cx);
+            }
+        }
         self.editor.wide_toc = window.viewport_size().width >= px(1000.);
         if self
             .last_page
@@ -499,6 +512,7 @@ impl Render for MainView {
                 BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/navigation.svg"),
                 cx.listener(|view, _, _, cx| {
                     view.wireguard.clear();
+                    view.transfer.clear();
                     view.narrow_detail = false;
                     cx.notify();
                 }),

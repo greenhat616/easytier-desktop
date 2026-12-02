@@ -12,6 +12,7 @@ pub struct LedgerState {
     pub(super) spec_revisions: BTreeMap<InstanceId, Revision>,
     pub(super) removal_pending: BTreeSet<InstanceId>,
     pub(super) settings: HostSettings,
+    pub(super) namespaces: Vec<super::portable::Namespace>,
     pub(super) runtime: BTreeMap<String, super::runtime::Entry>,
     pub(super) portals: BTreeMap<InstanceId, super::portal::PrivateGeneration>,
     pub(super) requests: BTreeMap<RequestId, (RequestRecord, Ticket)>,
@@ -73,6 +74,7 @@ impl LedgerState {
         if self.is_purge_ticket(ticket) {
             self.portals.clear();
             self.runtime.clear();
+            self.namespaces.clear();
         }
         let (_, t) = self
             .requests
@@ -205,6 +207,7 @@ impl LedgerState {
             .ok_or_else(|| LedgerError::UnknownInstance(instance.clone()))?;
         stored.desired = Desired::Stopped as i32;
         if self.ensure_closed(instance).is_ok() {
+            self.namespaces.retain(|n| n.instance != instance.as_str());
             self.retire_portal(instance);
             self.instances.remove(instance);
             self.spec_revisions.remove(instance);
@@ -625,6 +628,7 @@ impl LedgerState {
                     .revision
                     .checked_add(1)
                     .ok_or(LedgerError::CounterExhausted("revision"))?;
+                self.namespaces.retain(|n| n.instance != instance.as_str());
                 self.retire_portal(&instance);
                 self.instances.remove(&instance);
                 self.spec_revisions.remove(&instance);

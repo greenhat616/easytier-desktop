@@ -3,10 +3,20 @@
 mod acl;
 mod allow_list;
 pub(crate) mod diagnostics;
+mod portable;
 mod portal;
 mod runtime;
 
 pub use diagnostics::DiagnosticConnection;
+
+/// Check the selected bundle against an already verified descriptor without executing it.
+#[async_trait::async_trait]
+pub trait PortableProfiles: Send + Sync {
+    async fn verified(
+        &self,
+        version: Option<String>,
+    ) -> Result<CoreEntry, crate::core_store::StoreError>;
+}
 
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
@@ -73,6 +83,8 @@ struct Inner {
     handle: OrchestratorHandle,
     journal: EventJournal,
     mutations: Mutex<()>,
+    portable_codec: Option<Arc<dyn etd_core_api::PortableToml>>,
+    portable_profiles: Option<Arc<dyn PortableProfiles>>,
     diagnostic_slots: Arc<tokio::sync::Semaphore>,
     presence: watch::Sender<ClientPresence>,
     /// Set once the host stops: every event and log stream ends.
@@ -169,7 +181,14 @@ impl ContractService {
         let mut capabilities = capabilities;
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
+        portable::hide_unproved(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
+        if capabilities
+            .iter()
+            .any(|cap| cap == capability::EVENTS_KERNEL)
+        {
+            handle.timeline.enable();
+        }
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
         let publisher = handle.clone();
@@ -193,12 +212,26 @@ impl ContractService {
                 handle,
                 journal,
                 mutations: Mutex::new(()),
+                portable_codec: None,
+                portable_profiles: None,
                 diagnostic_slots: Arc::new(tokio::sync::Semaphore::new(8)),
                 presence,
                 closing: watch::Sender::new(false),
                 capabilities,
             }),
         }
+    }
+    /// Install the in-memory codec used for portable configuration.
+    pub fn with_portable_codec(
+        mut self,
+        codec: Arc<dyn etd_core_api::PortableToml>,
+        profiles: Arc<dyn PortableProfiles>,
+    ) -> Self {
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("configure before cloning the contract service");
+        inner.portable_codec = Some(codec);
+        inner.portable_profiles = Some(profiles);
+        self
     }
     /// The composition root may expose diagnostics and maintenance while
     /// refusing new starts if required native effect adapters are absent.
@@ -1226,7 +1259,10 @@ impl HostService for ContractService {
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
-                .flat_map(|entry| entry.config_capabilities)
+                .flat_map(|mut entry| {
+                    portable::hide_unproved(&mut entry.config_capabilities);
+                    entry.config_capabilities
+                })
                 .collect();
             capabilities.extend(configuration);
         }
@@ -1590,6 +1626,8 @@ impl HostService for ContractService {
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            portable::hide_unproved(&mut core.config_capabilities);
+            portable::hide_unproved(&mut core.operation_capabilities);
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
@@ -1703,33 +1741,21 @@ impl HostService for ContractService {
         &self,
         request: Request<ImportTomlRequest>,
     ) -> Result<Response<ImportTomlResponse>, Status> {
-        self.guard(&request, "ImportToml")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.preview_import(request).await.map(Response::new)
     }
 
     async fn commit_toml_import(
         &self,
         request: Request<CommitTomlImportRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.guard(&request, "CommitTomlImport")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.commit_import(request).await.map(Response::new)
     }
 
     async fn export_toml(
         &self,
         request: Request<ExportTomlRequest>,
     ) -> Result<Response<ExportTomlResponse>, Status> {
-        self.guard(&request, "ExportToml")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.export_portable(request).await.map(Response::new)
     }
 
     type StreamKernelEventsStream = BoxStream<'static, Result<KernelTimelineItem, Status>>;
@@ -1738,11 +1764,7 @@ impl HostService for ContractService {
         &self,
         request: Request<StreamKernelEventsRequest>,
     ) -> Result<Response<Self::StreamKernelEventsStream>, Status> {
-        self.guard(&request, "StreamKernelEvents")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.kernel_stream(request).await.map(Response::new)
     }
 }
 

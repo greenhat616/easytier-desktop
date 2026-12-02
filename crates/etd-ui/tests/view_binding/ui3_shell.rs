@@ -771,4 +771,5 @@ fn capture_product_layout_screenshots() {
     super::ui3_editor::capture_editor_screenshots();
     super::cb_dns::capture_dns_screenshots();
     super::cb_wg::capture_wg_screenshots();
+    super::ce_ui::capture_ce_screenshots();
 }

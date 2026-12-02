@@ -51,6 +51,25 @@ impl MemoryLedger {
 }
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn commit_toml(
+        &self,
+        expected: Revision,
+        request: RequestRecord,
+        id: &InstanceId,
+        p: etd_contract::v1::TomlPatch,
+    ) -> Result<Receipt, PortableLedgerError> {
+        self.lock()?
+            .commit_toml(expected, request, id, p, &self.boot())
+    }
+    async fn issue_kernel_cursor(
+        &self,
+        id: &InstanceId,
+        stream: &str,
+        epoch: Epoch,
+        after: Option<&etd_contract::v1::KernelCursor>,
+    ) -> Result<Option<etd_contract::v1::GapReason>, PortableLedgerError> {
+        self.lock()?.issue_kernel_cursor(id, stream, epoch, after)
+    }
     async fn runtime_epoch_for_spec(
         &self,
         id: &InstanceId,

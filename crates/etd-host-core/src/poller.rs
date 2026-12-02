@@ -4,7 +4,7 @@
 //! EasyTier has no streaming RPC, so the host polls the management session
 //! of every fully ready instance and turns what changed into contract
 //! events; clients get a real push stream. The supervisor calls
-//! [`poll_round`] whenever [`Poller::due`] says so and re-arms it with the
+//! a poll against the epoch’s fingerprint window whenever [`Poller::due`] says so and re-arms it with the
 //! current [`crate::api::ClientPresence`].
 use crate::api::ClientPresence;
 use etd_core_api::{CoreError, CoreEvent, CoreEventCursor, CoreSession};
@@ -74,8 +74,22 @@ pub async fn poll_round(
     cursor: Option<CoreEventCursor>,
 ) -> Result<(Vec<CoreEvent>, Option<CoreEventCursor>), CoreError> {
     let events = session.poll_events(cursor).await?;
+    Ok(with_cursor(events, cursor))
+}
+pub(crate) async fn poll_epoch_round(
+    session: &dyn CoreSession,
+    cursor: Option<CoreEventCursor>,
+    window: &mut Vec<[u8; 32]>,
+) -> Result<(Vec<CoreEvent>, Option<CoreEventCursor>), CoreError> {
+    let events = session.poll_epoch_events(cursor, window).await?;
+    Ok(with_cursor(events, cursor))
+}
+fn with_cursor(
+    events: Vec<CoreEvent>,
+    cursor: Option<CoreEventCursor>,
+) -> (Vec<CoreEvent>, Option<CoreEventCursor>) {
     let next = events.iter().map(|e| e.cursor).max().or(cursor);
-    Ok((events, next))
+    (events, next)
 }
 
 #[cfg(test)]

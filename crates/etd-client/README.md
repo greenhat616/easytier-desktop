@@ -11,7 +11,7 @@ resumption and lost-reply recovery. It is on the UI side and never depends on Ea
 
 | Item | Purpose |
 | --- | --- |
-| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `query_at_epoch`, `query_endpoints`, `validate_apply`, `apply_runtime`, `change_status`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `confirmed_claim_portal_client`, `negotiated()` and `connection()` |
+| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `query_at_epoch`, `query_endpoints`, `validate_apply`, `apply_runtime`, `change_status`, `import_toml`, `commit_toml_import`, `export_toml`, `stream_kernel_events`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `confirmed_claim_portal_client`, `negotiated()` and `connection()` |
 | `CallError` (frozen) | `VersionMismatch`, `Unsupported`, `SessionChanged`, `Unavailable`, `HostNotVerified`, `PermissionDenied`, `ElevationRequired`, `Conflict`, `RequestIdReused`, `Rejected(ErrorDetail)`, `Cancelled`, `Transport` |
 | `ConnectionState` (frozen) | `Connecting`, `Connected(Negotiated)`, `Reconnecting { attempt }`, `UpgradeRequired { .. }`, `Closed` |
 | `new_request_id()` (frozen) | Fresh UUID v4 `RequestId` for a `MutationHeader` |
@@ -85,6 +85,8 @@ the revision it last saw. See
 | `runtime.validate` | Read-only `validate_apply` (Control or above; current verified 1.2 connection and observed revision) |
 | `runtime.apply` | `apply_runtime` (Control or above; observed connection, nonzero epoch and confirmation revision; recover receipt only, never replay) |
 | `runtime.status` | `change_status` (Viewer or above; current observed connection, ticket readback) |
+| `toml.import` / `toml.commit` / `toml.export` | Pinned 1.2 CONTROL portable config; raw parser errors redacted, typed commit recovers only receipts. |
+| `events.kernel` | Pinned 1.2 VIEWER kernel timeline stream; fixed bounded items on the requested epoch. App owns cursor/gap recovery. |
 | `query.local_node` / `query.connections` / `query.proxy_sessions` | `query_endpoints` (Control/Admin only; same 1.2 and connection/epoch guards; no fallback to Query) |
 | `logs` | `logs` |
 | `reclaim` | `reclaim_report`, `retry_reclaim` |

@@ -71,9 +71,11 @@ mod public_nodes;
 mod request;
 mod runtime;
 mod tasks;
+mod timeline;
+mod toml_transfer;
 
 pub use extended_secrets::{AclSecretInput, ExtendedSecretInputs};
-use request::{Body, Intent, Job, Outcome, Request, execute, limited};
+use request::{Body, Intent, Job, Outcome, Request, Submission, execute, limited, lookup_receipt};
 use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
 /// A spec that cannot carry a secret: construction removes it. A secret
@@ -330,6 +332,30 @@ pub enum UserCommand {
         preview: u64,
         draft: Box<ApplyDraft>,
     },
+    /// Raw input is write-only; the buffer clears its own bytes on drop.
+    PreviewTomlImport {
+        instance: InstanceId,
+        text: crate::pro::toml_transfer::TomlInput,
+    },
+    /// Correlate a UI read with its own dialog even if the latest-state
+    /// channel coalesces intermediate Loading publications. The tag is local
+    /// metadata, not a mutation request id and never travels to the host.
+    PreviewTomlImportTagged {
+        instance: InstanceId,
+        text: crate::pro::toml_transfer::TomlInput,
+        tag: RequestId,
+    },
+    ConfirmTomlImport(u64),
+    CancelTomlImport,
+    ExportToml(InstanceId),
+    /// The export equivalent of a local, dialog-tagged import read.
+    ExportTomlTagged {
+        instance: InstanceId,
+        tag: RequestId,
+    },
+    CancelTomlExport,
+    WatchKernelTimeline(Option<InstanceId>),
+    RetryKernelTimeline,
     CancelRuntimePreview,
     /// Poll nodes only at three-second intervals while either simple window
     /// is visible. None cancels the poll immediately.
@@ -556,7 +582,7 @@ enum Msg {
     Finished {
         session: u64,
         id: RequestId,
-        request: Box<Request>,
+        submission: Box<Submission>,
         outcome: Outcome,
     },
     LookedUp {
@@ -568,6 +594,22 @@ enum Msg {
         watch: u64,
         kind: QueryKind,
         result: Result<QueryResponse, Failure>,
+    },
+    TomlImported {
+        id: u64,
+        result: Result<etd_contract::v1::ImportTomlResponse, Failure>,
+    },
+    TomlExported {
+        id: u64,
+        result: Result<etd_contract::v1::ExportTomlResponse, Failure>,
+    },
+    TimelineItem {
+        watch: u64,
+        item: etd_contract::v1::KernelTimelineItem,
+    },
+    TimelineEnded {
+        watch: u64,
+        result: Option<Failure>,
     },
     RuntimeValidated {
         preview: u64,
@@ -653,12 +695,18 @@ struct Actor {
     in_flight: Option<(RequestId, AbortHandle)>,
     busy: watch::Sender<bool>,
     /// Requests that may still be resent unchanged.
-    retained: BTreeMap<RequestId, Request>,
+    retained: BTreeMap<RequestId, Submission>,
     /// The stop to resend for "retry confirm".
     stop_retry: BTreeMap<InstanceId, RequestId>,
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
     watch_epoch: Option<u64>,
+    toml_import_task: Option<toml_transfer::TransferTask>,
+    toml_export_task: Option<toml_transfer::TransferTask>,
+    timeline_intent: Option<InstanceId>,
+    timeline_task: Option<timeline::TimelineTask>,
+    timeline_blocked: Option<crate::pro::timeline::TimelineGuard>,
+    timeline_reset: Option<crate::pro::timeline::TimelineGuard>,
     runtime_preview: Option<runtime::PreviewTask>,
     runtime_status_tasks: BTreeMap<RequestId, (u64, CancellationToken)>,
     diagnostic_intent: Option<DiagnosticWatch>,
@@ -741,6 +789,12 @@ impl Actor {
             forget_on_accept: BTreeMap::new(),
             watch: None,
             watch_epoch: None,
+            toml_import_task: None,
+            toml_export_task: None,
+            timeline_intent: None,
+            timeline_task: None,
+            timeline_blocked: None,
+            timeline_reset: None,
             runtime_preview: None,
             runtime_status_tasks: BTreeMap::new(),
             diagnostic_intent: None,
@@ -802,6 +856,8 @@ impl Actor {
             self.refresh_logs();
             self.dispatch();
             self.refresh_runtime();
+            self.refresh_toml();
+            self.refresh_timeline();
             self.publish();
         }
     }
@@ -976,6 +1032,23 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
+            UserCommand::PreviewTomlImport { instance, text } => {
+                self.preview_toml_import(instance, text, None)
+            }
+            UserCommand::PreviewTomlImportTagged {
+                instance,
+                text,
+                tag,
+            } => self.preview_toml_import(instance, text, Some(tag)),
+            UserCommand::ConfirmTomlImport(id) => self.confirm_toml_import(id),
+            UserCommand::CancelTomlImport => self.cancel_toml_import(),
+            UserCommand::ExportToml(instance) => self.export_toml(instance, None),
+            UserCommand::ExportTomlTagged { instance, tag } => {
+                self.export_toml(instance, Some(tag))
+            }
+            UserCommand::CancelTomlExport => self.cancel_toml_export(),
+            UserCommand::WatchKernelTimeline(instance) => self.watch_kernel_timeline(instance),
+            UserCommand::RetryKernelTimeline => self.retry_kernel_timeline(),
             UserCommand::PreviewRuntime(draft) => self.preview_runtime(draft),
             UserCommand::ConfirmRuntime { preview, draft } => self.confirm_runtime(preview, &draft),
             UserCommand::CancelRuntimePreview => self.stop_runtime_preview(),
@@ -1385,7 +1458,7 @@ impl Actor {
         let Some(request) = self.retained.get(&id).cloned() else {
             return;
         };
-        if request.receipt_only() {
+        if request.request.receipt_only() {
             self.look_up_unconfirmed();
             return;
         }
@@ -1431,7 +1504,10 @@ impl Actor {
                 OperationKind::ResolveCandidates
                     | OperationKind::ClaimPortalClient
                     | OperationKind::RegeneratePortalServerKey
-            ) || self.retained.get(&id).is_some_and(Request::receipt_only)
+            ) || self
+                .retained
+                .get(&id)
+                .is_some_and(|submission| submission.request.receipt_only())
             {
                 self.look_up_unconfirmed();
                 return;
@@ -1439,7 +1515,7 @@ impl Actor {
             if let Some(error) = self
                 .retained
                 .get(&id)
-                .and_then(Request::admin_guard)
+                .and_then(|submission| submission.request.admin_guard())
                 .and_then(|(guard, cap)| guard.failure(&self.store, cap))
             {
                 self.store
@@ -1571,11 +1647,11 @@ impl Actor {
             if let Some(job) = self.queue.pop_front_if(|job| {
                 matches!(&job.body, Body::New(Intent::StopOther(id, guard)) if !guard.permits(&self.store, id))
                     || matches!(&job.body, Body::New(intent) if !intent.admin_permitted(&self.store))
-                    || matches!(&job.body, Body::Resend(request) if request.admin_guard().is_some_and(|(guard, cap)| !guard.permits(&self.store, cap)))
+                    || matches!(&job.body, Body::Resend(submission) if submission.request.admin_guard().is_some_and(|(guard, cap)| !guard.permits(&self.store, cap)))
             }) {
                 let error = match &job.body {
                     Body::New(intent) => intent.admin_failure(&self.store),
-                    Body::Resend(request) => request.admin_guard().and_then(|(guard, cap)| guard.failure(&self.store, cap)),
+                    Body::Resend(submission) => submission.request.admin_guard().and_then(|(guard, cap)| guard.failure(&self.store, cap)),
                 }.unwrap_or(Failure::Local(LocalFailure::OtherNetworkChanged));
                 self.fail_job_with(job, error);
                 continue;
@@ -1674,8 +1750,12 @@ impl Actor {
                     continue;
                 }
             }
+            let Some(negotiated) = self.store.negotiated.clone() else {
+                self.fail_job(job, LocalFailure::NotConnected);
+                continue;
+            };
             let resending = matches!(&job.body, Body::Resend(_));
-            let request = match job.body {
+            let submission = match job.body {
                 Body::New(Intent::SimpleApply {
                     mut draft,
                     creating,
@@ -1719,11 +1799,18 @@ impl Actor {
                         self.store.simple_create =
                             Some((draft.instance_id.clone(), job.id.clone()));
                     }
-                    Intent::Apply(draft).into_request(&job.id, self.store.revision)
+                    Submission::new(
+                        Intent::Apply(draft).into_request(&job.id, self.store.revision),
+                        &negotiated,
+                    )
                 }
-                Body::New(intent) => intent.into_request(&job.id, self.store.revision),
-                Body::Resend(request) => request,
+                Body::New(intent) => Submission::new(
+                    intent.into_request(&job.id, self.store.revision),
+                    &negotiated,
+                ),
+                Body::Resend(submission) => submission,
             };
+            let request = &submission.request;
             let connection = if request.pinned() {
                 let Some(connection) = self.current_connection() else {
                     if matches!(request, Request::Resolve(..)) {
@@ -1754,7 +1841,7 @@ impl Actor {
             let task = tokio::spawn(async move {
                 let outcome = execute(
                     client.as_ref(),
-                    &request,
+                    &submission,
                     &id,
                     config,
                     connection,
@@ -1765,7 +1852,7 @@ impl Actor {
                     .send(Msg::Finished {
                         session,
                         id,
-                        request: Box::new(request),
+                        submission: Box::new(submission),
                         outcome,
                     })
                     .await;
@@ -1816,8 +1903,9 @@ impl Actor {
         }
     }
 
-    fn finish(&mut self, id: RequestId, request: Request, outcome: Outcome) {
-        let stop_of = match &request {
+    fn finish(&mut self, id: RequestId, submission: Submission, outcome: Outcome) {
+        let request = &submission.request;
+        let stop_of = match request {
             Request::SetDesired(r) if r.desired() == Desired::Stopped => {
                 Some(InstanceId(r.instance_id.clone()))
             }
@@ -1877,7 +1965,7 @@ impl Actor {
                 self.store
                     .set_operation_status(&id, OperationStatus::Failed(failure));
                 match stop_of.filter(|_| keep) {
-                    Some(instance) => self.retain_stop(instance, id, request),
+                    Some(instance) => self.retain_stop(instance, id, submission),
                     None => {
                         self.retained.remove(&id);
                         self.stop_retry.retain(|_, stop| stop != &id);
@@ -1896,9 +1984,9 @@ impl Actor {
                 self.store
                     .set_operation_status(&id, OperationStatus::Unconfirmed(error));
                 match stop_of {
-                    Some(instance) => self.retain_stop(instance, id, request),
+                    Some(instance) => self.retain_stop(instance, id, submission),
                     None => {
-                        self.retained.insert(id, request);
+                        self.retained.insert(id, submission);
                     }
                 }
                 if admin && self.current_connection().is_some() {
@@ -1908,13 +1996,13 @@ impl Actor {
         }
     }
 
-    fn retain_stop(&mut self, instance: InstanceId, id: RequestId, request: Request) {
+    fn retain_stop(&mut self, instance: InstanceId, id: RequestId, submission: Submission) {
         if let Some(older) = self.stop_retry.insert(instance, id.clone())
             && older != id
         {
             self.retained.remove(&older);
         }
-        self.retained.insert(id, request);
+        self.retained.insert(id, submission);
     }
 
     /// A confirmed stop needs no retry any more.
@@ -1933,31 +2021,36 @@ impl Actor {
         let Some(session) = &self.session else {
             return;
         };
-        let ids: Vec<RequestId> = self
+        if self.current_connection().is_none() {
+            return;
+        }
+        let ids: Vec<_> = self
             .store
             .operations
             .iter()
             .filter(|op| matches!(op.status, OperationStatus::Unconfirmed(_)))
-            .filter(|op| {
-                self.retained
-                    .get(&op.request_id)
-                    .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
+            .filter_map(|op| {
+                let authority = &self.retained.get(&op.request_id)?.authority;
+                authority
+                    .permits_store(&self.store)
+                    .then(|| (op.request_id.clone(), authority.clone()))
             })
-            .map(|op| op.request_id.clone())
             .collect();
         if ids.is_empty() {
             return;
         }
+        let cancel = session.cancel.clone();
         let (client, session, inbox, limit) = (
             session.client.clone(),
             session.id,
             self.inbox.clone(),
             self.config.call_timeout,
         );
-        let cancel = self.subscriptions.clone();
         tokio::spawn(cancel.run_until_cancelled_owned(async move {
-            for id in ids {
-                if let Ok(Some(receipt)) = limited(limit, client.receipt(id.clone())).await {
+            for (id, authority) in ids {
+                if let Ok(Some(receipt)) =
+                    lookup_receipt(client.as_ref(), &authority, &id, limit).await
+                {
                     let _ = inbox
                         .send(Msg::LookedUp {
                             session,
@@ -2465,7 +2558,7 @@ impl Actor {
             Msg::Finished {
                 session,
                 id,
-                request,
+                submission,
                 outcome,
             } => {
                 if !self.session_is(session) {
@@ -2479,17 +2572,14 @@ impl Actor {
                     self.in_flight = None;
                 }
                 let outcome = if matches!(&outcome, Outcome::Accepted(_) | Outcome::Claimed(_))
-                    && request.confirmation_stream().is_some_and(|stream| {
-                        self.store
-                            .negotiated
-                            .as_ref()
-                            .is_none_or(|n| n.stream_id != stream)
-                    }) {
+                    && (self.current_connection().is_none()
+                        || !submission.authority.permits_store(&self.store))
+                {
                     Outcome::Unconfirmed(Failure::Local(LocalFailure::ReceiptHostChanged))
                 } else {
                     outcome
                 };
-                self.finish(id, *request, outcome);
+                self.finish(id, *submission, outcome);
                 self.dirty = true;
             }
             Msg::LookedUp {
@@ -2503,17 +2593,11 @@ impl Actor {
                     .is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_)));
                 if self.session_is(session)
                     && unconfirmed
-                    && self.retained.get(&id).is_none_or(|request| {
-                        !request.is_runtime() || self.current_connection().is_some()
+                    && self.current_connection().is_some()
+                    && self.retained.get(&id).is_some_and(|submission| {
+                        submission.request.receipt_matches(&id, &receipt)
+                            && submission.authority.permits_store(&self.store)
                     })
-                    && self
-                        .retained
-                        .get(&id)
-                        .is_none_or(|request| request.receipt_matches(&id, &receipt))
-                    && self
-                        .retained
-                        .get(&id)
-                        .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
                 {
                     self.accept(&id, receipt);
                     self.dirty = true;
@@ -2541,6 +2625,10 @@ impl Actor {
                     self.dirty = true;
                 }
             }
+            Msg::TomlImported { id, result } => self.on_toml_imported(id, result),
+            Msg::TomlExported { id, result } => self.on_toml_exported(id, result),
+            Msg::TimelineItem { watch, item } => self.on_timeline_item(watch, item),
+            Msg::TimelineEnded { watch, result } => self.on_timeline_ended(watch, result),
             Msg::RuntimeValidated { preview, result } => self.on_runtime_validated(preview, result),
             Msg::RuntimeStatus { watch, id, result } => self.on_runtime_status(watch, id, result),
             Msg::DiagnosticEnded { watch } => {

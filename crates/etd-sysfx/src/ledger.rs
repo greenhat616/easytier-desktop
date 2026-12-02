@@ -379,8 +379,45 @@ pub enum LedgerError {
     Unreadable(String),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PortableLedgerError {
+    #[error("portable operation unavailable")]
+    Unsupported,
+    #[error("instance is not stopped and clean")]
+    Busy,
+    #[error("invalid portable patch or cursor")]
+    Invalid,
+    #[error("unknown or retired kernel cursor")]
+    Reset,
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+}
+
 #[async_trait]
 pub trait Ledger: Send + Sync {
+    /// Apply an allowlisted typed patch to the stored representation only after
+    /// checking the caller's receipt, revision and stopped/clean target.
+    async fn commit_toml(
+        &self,
+        _expected: Revision,
+        _request: RequestRecord,
+        _instance: &InstanceId,
+        _patch: etd_contract::v1::TomlPatch,
+    ) -> Result<Receipt, PortableLedgerError> {
+        Err(PortableLedgerError::Unsupported)
+    }
+    /// Register the active namespace before exposing any cursor, and recognize
+    /// a previously issued namespace in the same transaction.
+    async fn issue_kernel_cursor(
+        &self,
+        _instance: &InstanceId,
+        _stream: &str,
+        _epoch: Epoch,
+        _after: Option<&etd_contract::v1::KernelCursor>,
+    ) -> Result<Option<etd_contract::v1::GapReason>, PortableLedgerError> {
+        Err(PortableLedgerError::Unsupported)
+    }
+
     /// Identify desired revisions accepted for this running epoch. Lifecycle
     /// replay must not convert an accepted live change into an implicit restart.
     async fn runtime_epoch_for_spec(

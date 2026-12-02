@@ -73,7 +73,7 @@ fn plan_with_key(
     let inputs = &ctx.inputs;
     let profile = resolve_profile(ctx)?;
     let mut features =
-        classify::configuration_for_privilege(&inputs.spec, profile, inputs.privilege);
+        classify::configuration_for_privilege(&inputs.spec, profile, inputs.privilege, platform);
     if let Some(key) = key {
         if inputs.privilege != Privilege::System
             || inputs.guard != ManagementGuard::Fence
@@ -285,3 +285,5 @@ fn readiness_listener(settings: &spec::Settings) -> Option<SocketAddr> {
                 .map(|port| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
         })
 }
+
+pub mod portable;

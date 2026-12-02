@@ -196,6 +196,110 @@ fn invalid_runtime_request() -> CallError {
     })
 }
 
+// The source request buffer remains ours until the RPC ends/cancels.
+// Tonic owns the encoded request copy; its buffers cannot be guaranteed
+// overwritten. Clear only our own initialized bytes, best effort.
+struct PendingToml(String);
+impl Drop for PendingToml {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+    }
+}
+
+const TOML_LIMIT: usize = 1024 * 1024;
+
+fn invalid_transfer_request() -> CallError {
+    CallError::Rejected(ErrorDetail {
+        code: ErrorCode::InvalidSpec as i32,
+        message: "invalid portable configuration or timeline request".into(),
+        ..Default::default()
+    })
+}
+
+// Frozen ErrorDetail has no coordinate fields. The approved convention
+// carries only fixed field paths and a bounded canonical decimal row.
+fn toml_error_features(features: &[String]) -> Vec<String> {
+    let mut fields = features.iter().filter_map(|feature| {
+        let path = feature.strip_prefix("toml_field=")?;
+        matches!(
+            path,
+            "hostname"
+                | "ipv4"
+                | "ipv4_cidr"
+                | "dhcp"
+                | "ipv6"
+                | "ipv6_cidr"
+                | "peer"
+                | "peers"
+                | "listeners"
+                | "no_listener"
+                | "proxy_network"
+                | "proxy_cidrs"
+                | "port_forward"
+                | "port_forwards"
+                | "mtu"
+                | "flags.mtu"
+                | "disable_relay_data"
+                | "flags.disable_relay_data"
+                | "prefer_peer_relay"
+                | "flags.prefer_peer_relay"
+        )
+        .then_some(feature)
+    });
+    let mut rows = features.iter().filter_map(|feature| {
+        let row = feature.strip_prefix("toml_row=")?;
+        let number: usize = row.parse().ok()?;
+        ((1..=4096).contains(&number) && number.to_string() == row).then_some(feature)
+    });
+    let mut result = Vec::new();
+    if let Some(field) = fields.next()
+        && fields.next().is_none()
+    {
+        result.push(field.clone());
+    }
+    if let Some(row) = rows.next()
+        && rows.next().is_none()
+    {
+        result.push(row.clone());
+    }
+    result
+}
+
+// Parser/transport prose can contain the input or an unknown field name.
+// Keep the structured code and revision but never expose opaque details.
+fn transfer_error(error: CallError, operation: &'static str) -> CallError {
+    match error {
+        CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
+            code: detail.code,
+            current_revision: detail.current_revision,
+            host_major: detail.host_major,
+            host_minor: detail.host_minor,
+            message: "portable configuration or timeline operation rejected".into(),
+            features: if matches!(operation, capability::TOML_IMPORT | capability::TOML_EXPORT)
+                && detail.code() == ErrorCode::InvalidSpec
+            {
+                toml_error_features(&detail.features)
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }),
+        CallError::Transport(_) => {
+            CallError::Transport("portable configuration or timeline result unavailable".into())
+        }
+        CallError::Unavailable(_) => {
+            CallError::Unavailable("portable configuration or timeline result unavailable".into())
+        }
+        CallError::HostNotVerified(_) => {
+            CallError::HostNotVerified("background service verification failed".into())
+        }
+        CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
+        other => other,
+    }
+}
+
 fn check_v12_capability(
     negotiated: &Negotiated,
     capability: &str,
@@ -448,6 +552,20 @@ impl GrpcHostClient {
             return Err(CallError::SessionChanged);
         }
         Ok(session)
+    }
+
+    async fn recover_toml_receipt(&self, id: &RequestId, original: &Negotiated) -> Option<Receipt> {
+        reconnect::recover_receipt_if(&self.shared, id, |session| {
+            let negotiated = &session.negotiated;
+            negotiated.host_mode == original.host_mode
+                && negotiated.major == original.major
+                && check_v12_capability(negotiated, capability::INSTANCES, false).is_ok()
+                && self
+                    .shared
+                    .current()
+                    .is_ok_and(|current| Arc::ptr_eq(&current, session))
+        })
+        .await
     }
 
     async fn settle(
@@ -793,6 +911,152 @@ impl HostClient for GrpcHostClient {
         Ok(reply)
     }
 
+    async fn import_toml(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        mut request: ImportTomlRequest,
+    ) -> Result<ImportTomlResponse, CallError> {
+        let source = PendingToml(std::mem::take(&mut request.toml));
+        if request.instance_id.is_empty() || source.0.len() > TOML_LIMIT {
+            return Err(invalid_transfer_request());
+        }
+        let revision = request.expected_revision;
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::TOML_IMPORT, true)?;
+        let mut client = session.client.clone();
+        request.toml = source.0.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "ImportToml",
+            client.import_toml(request),
+        )
+        .await;
+        drop(source);
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        let response = reply.map_err(|err| transfer_error(err.into(), capability::TOML_IMPORT))?;
+        if response.revision != revision || response.patch.is_none() {
+            return Err(CallError::Transport(
+                "invalid import preview response".into(),
+            ));
+        }
+        Ok(response)
+    }
+
+    async fn commit_toml_import(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: CommitTomlImportRequest,
+    ) -> Result<Receipt, CallError> {
+        let header = request
+            .header
+            .as_ref()
+            .ok_or_else(invalid_transfer_request)?;
+        if request.instance_id.is_empty() || request.patch.is_none() || header.request_id.is_empty()
+        {
+            return Err(invalid_transfer_request());
+        }
+        let id = RequestId(header.request_id.clone());
+        let revision = header.expected_revision;
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::TOML_COMMIT, true)?;
+        let mut client = session.client.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "CommitTomlImport",
+            client.commit_toml_import(request),
+        )
+        .await;
+        let receipt = match reply {
+            Ok(reply) => reply
+                .receipt
+                .ok_or_else(|| CallError::Transport("reply carried no receipt".into())),
+            Err(Failure::Definite(error)) => Err(error),
+            Err(Failure::Ambiguous(error)) => {
+                // Shared reconnects only on this client's verified target.
+                // Permit metadata recovery across a host restart, not a
+                // different host mode, obsolete minor or unauthorized role.
+                self.recover_toml_receipt(&id, &session.negotiated)
+                    .await
+                    .ok_or(error)
+            }
+        }
+        .map_err(|err| transfer_error(err, capability::TOML_COMMIT))?;
+        if receipt.request_id != id.0
+            || receipt.ticket.is_empty()
+            || revision.checked_add(1) != Some(receipt.revision)
+        {
+            return Err(CallError::Transport("invalid TOML commit receipt".into()));
+        }
+        Ok(receipt)
+    }
+
+    async fn export_toml(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ExportTomlRequest,
+    ) -> Result<ExportTomlResponse, CallError> {
+        if request.instance_id.is_empty() {
+            return Err(invalid_transfer_request());
+        }
+        let revision = request.expected_revision;
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::TOML_EXPORT, true)?;
+        let mut client = session.client.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "ExportToml",
+            client.export_toml(request),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        let response = reply.map_err(|err| transfer_error(err.into(), capability::TOML_EXPORT))?;
+        if response.revision != revision || response.toml.len() > TOML_LIMIT {
+            return Err(CallError::Transport("invalid export response".into()));
+        }
+        Ok(response)
+    }
+
+    fn stream_kernel_events(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: StreamKernelEventsRequest,
+    ) -> BoxStream<'static, Result<KernelTimelineItem, CallError>> {
+        let session = (|| {
+            if request.instance_id.is_empty()
+                || request.expected_epoch == 0
+                || request.after.as_ref().is_some_and(|cursor| {
+                    cursor.instance_id != request.instance_id
+                        || cursor.stream_id.is_empty()
+                        || cursor.epoch == 0
+                })
+            {
+                return Err(invalid_transfer_request());
+            }
+            let session = self.confirmed_session(&expected)?;
+            check_v12_capability(&session.negotiated, capability::EVENTS_KERNEL, false)?;
+            Ok(session)
+        })();
+        let shared = self.shared.clone();
+        Box::pin(stream::unfold(
+            Some(TimelineStream::Opening(
+                session,
+                Box::new(request),
+                expected,
+            )),
+            move |state| {
+                let shared = shared.clone();
+                async move { next_timeline(shared, state?).await }
+            },
+        ))
+    }
+
     // Log lines have no cursor, so a broken stream is reported instead of
     // being resumed: resuming would repeat or drop lines.
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
@@ -1030,6 +1294,160 @@ impl HostClient for GrpcHostClient {
     }
 }
 
+enum TimelineStream {
+    Opening(
+        Result<Arc<Session>, CallError>,
+        Box<StreamKernelEventsRequest>,
+        watch::Receiver<ConnectionState>,
+    ),
+    Open {
+        session: Arc<Session>,
+        items: Box<Streaming<KernelTimelineItem>>,
+        expected: watch::Receiver<ConnectionState>,
+        instance: String,
+        epoch: u64,
+    },
+}
+
+fn valid_timeline_item(
+    item: &KernelTimelineItem,
+    stream: &str,
+    instance: &str,
+    epoch: u64,
+) -> bool {
+    use kernel_timeline_item::Payload;
+    let Some(cursor) = &item.cursor else {
+        return false;
+    };
+    if item.encoded_len() > 256
+        || cursor.stream_id != stream
+        || cursor.instance_id != instance
+        || cursor.epoch != epoch
+    {
+        return false;
+    }
+    match &item.payload {
+        Some(Payload::Event(event)) => {
+            let peer = matches!(
+                event.kind(),
+                TimelineKind::PeerUp
+                    | TimelineKind::PeerDown
+                    | TimelineKind::ConnectionUp
+                    | TimelineKind::ConnectionDown
+            );
+            event.kind() != TimelineKind::Unspecified
+                && peer == event.peer_id.is_some()
+                && cursor.seq != 0
+        }
+        Some(Payload::Gap(gap)) => {
+            gap.reason() != GapReason::Unspecified
+                && (gap.reason() != GapReason::UpstreamRollover || cursor.seq != 0)
+        }
+        None => false,
+    }
+}
+
+async fn next_timeline(
+    shared: Arc<Shared>,
+    mut state: TimelineStream,
+) -> Option<(
+    Result<KernelTimelineItem, CallError>,
+    Option<TimelineStream>,
+)> {
+    loop {
+        state = match state {
+            TimelineStream::Opening(Err(error), _, _) => return Some((Err(error), None)),
+            TimelineStream::Opening(Ok(session), request, mut expected) => {
+                if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+                    return Some((Err(CallError::SessionChanged), None));
+                }
+                let instance = request.instance_id.clone();
+                let epoch = request.expected_epoch;
+                let mut client = session.client.clone();
+                let reply = tokio::select! {
+                    biased;
+                    _ = expected.changed() => return Some((Err(CallError::SessionChanged), None)),
+                    _ = session.lost.cancelled() => return Some((Err(CallError::SessionChanged), None)),
+                    reply = bounded(&shared, &session, "StreamKernelEvents", client.stream_kernel_events(*request)) => reply,
+                };
+                match reply {
+                    Ok(items) => TimelineStream::Open {
+                        session,
+                        items: Box::new(items),
+                        expected,
+                        instance,
+                        epoch,
+                    },
+                    Err(error) => {
+                        return Some((
+                            Err(transfer_error(error.into(), capability::EVENTS_KERNEL)),
+                            None,
+                        ));
+                    }
+                }
+            }
+            TimelineStream::Open {
+                session,
+                mut items,
+                mut expected,
+                instance,
+                epoch,
+            } => {
+                if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+                    return Some((Err(CallError::SessionChanged), None));
+                }
+                let received = tokio::select! {
+                    biased;
+                    _ = shared.closed.cancelled() => return Some((Err(CallError::Cancelled), None)),
+                    _ = session.lost.cancelled() => return Some((Err(CallError::SessionChanged), None)),
+                    _ = expected.changed() => return Some((Err(CallError::SessionChanged), None)),
+                    received = items.message() => received,
+                };
+                if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+                    return Some((Err(CallError::SessionChanged), None));
+                }
+                return match received {
+                    Ok(Some(item))
+                        if valid_timeline_item(
+                            &item,
+                            &session.negotiated.stream_id,
+                            &instance,
+                            epoch,
+                        ) =>
+                    {
+                        Some((
+                            Ok(item),
+                            Some(TimelineStream::Open {
+                                session,
+                                items,
+                                expected,
+                                instance,
+                                epoch,
+                            }),
+                        ))
+                    }
+                    Ok(Some(_)) => Some((
+                        Err(CallError::Rejected(ErrorDetail {
+                            code: ErrorCode::InvalidSpec as i32,
+                            message: "invalid kernel timeline item".into(),
+                            ..Default::default()
+                        })),
+                        None,
+                    )),
+                    Ok(None) => None,
+                    Err(status) => Some((
+                        Err(transfer_error(
+                            call_error("StreamKernelEvents", &status),
+                            capability::EVENTS_KERNEL,
+                        )),
+                        None,
+                    )),
+                };
+            }
+        };
+    }
+}
+
 enum Logs {
     Opening(Result<Arc<Session>, CallError>, Box<StreamLogsRequest>),
     Open(Arc<Session>, Box<Streaming<LogLine>>),
@@ -1080,6 +1498,118 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[tokio::test]
+    async fn toml_receipt_rechecks_authority_on_delivery() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let host = ScriptedHost::start();
+        host.edit_welcome(|welcome| {
+            welcome.minor = 2;
+            welcome.capabilities.push(capability::TOML_COMMIT.into());
+        });
+        let client = GrpcHostClient::new(
+            host.connector(),
+            ScriptedHost::endpoint(),
+            ClientOptions::default(),
+        );
+        let mut observed = client.connection();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            observed.wait_for(|state| matches!(state, ConnectionState::Connected(_))),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let id = RequestId("fixture".into());
+        let accepted = client
+            .commit_toml_import(
+                observed,
+                CommitTomlImportRequest {
+                    instance_id: "fixture".into(),
+                    header: Some(MutationHeader {
+                        request_id: id.0.clone(),
+                        expected_revision: 0,
+                    }),
+                    patch: Some(TomlPatch {
+                        mtu: Some(1400),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.request_id, id.0);
+        let checks = AtomicUsize::new(0);
+        // Model authority being lost between the metadata request and its
+        // delivery; a matching durable receipt must no longer be returned.
+        let recovered = reconnect::recover_receipt_if(&client.shared, &id, |_| {
+            checks.fetch_add(1, Ordering::SeqCst) == 0
+        })
+        .await;
+        assert!(recovered.is_none());
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        assert_eq!(host.count("GetReceipt"), 1);
+        assert_eq!(host.count("CommitTomlImport"), 1);
+    }
+
+    #[test]
+    fn toml_error_coordinates_only_preserve_fixed_fields_and_canonical_rows() {
+        let details = ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: "fixture-context".into(),
+            features: vec![
+                "toml_field=peers".into(),
+                "toml_row=4096".into(),
+                "fixture-context".into(),
+            ],
+            ..Default::default()
+        };
+        let CallError::Rejected(safe) =
+            transfer_error(CallError::Rejected(details), capability::TOML_IMPORT)
+        else {
+            unreachable!()
+        };
+        assert_eq!(safe.features, ["toml_field=peers", "toml_row=4096"]);
+        assert!(!format!("{safe:?}").contains("fixture-context"));
+        assert!(
+            toml_error_features(&[
+                "toml_field=unknown".into(),
+                "toml_row=4097".into(),
+                "toml_row=01".into()
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn timeline_wire_shape_checks_namespace_kind_and_bound() {
+        let mut item = KernelTimelineItem {
+            cursor: Some(KernelCursor {
+                stream_id: "fixture".into(),
+                instance_id: "room".into(),
+                epoch: 8,
+                seq: 1,
+            }),
+            payload: Some(kernel_timeline_item::Payload::Event(KernelTimelineEvent {
+                kind: TimelineKind::PeerUp as i32,
+                peer_id: Some(7),
+                at_unix_ms: 0,
+            })),
+        };
+        assert!(valid_timeline_item(&item, "fixture", "room", 8));
+        assert!(!valid_timeline_item(&item, "fixture", "room", 9));
+        assert!(!valid_timeline_item(&item, "fixture", "other", 8));
+        let Some(kernel_timeline_item::Payload::Event(event)) = &mut item.payload else {
+            unreachable!()
+        };
+        event.peer_id = None;
+        assert!(!valid_timeline_item(&item, "fixture", "room", 8));
+        item.payload = Some(kernel_timeline_item::Payload::Gap(TimelineGap {
+            reason: GapReason::Retention as i32,
+        }));
+        item.cursor.as_mut().unwrap().stream_id = "x".repeat(300);
+        assert!(!valid_timeline_item(&item, &"x".repeat(300), "room", 8));
+    }
 
     #[test]
     fn undispatched_device_configuration_is_cleared_on_guard_drop() {

@@ -2,6 +2,7 @@
 
 pub mod diagnostics;
 pub mod fields;
+pub mod portal;
 pub mod reclaim;
 pub mod telemetry;
 pub mod tray_model;

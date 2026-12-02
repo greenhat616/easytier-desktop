@@ -287,7 +287,9 @@ impl UiModel {
                         self.detail_tab = DetailTab::Overview;
                         self.clear_new_editor();
                     }
-                    OperationStatus::Failed(_) | OperationStatus::ReportChanged => {
+                    OperationStatus::Failed(_)
+                    | OperationStatus::ConfigRejected(_)
+                    | OperationStatus::ReportChanged => {
                         self.new_editor_pending = false;
                     }
                     _ => {}

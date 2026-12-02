@@ -3,14 +3,15 @@
 //! `negotiate.rs` (C1).
 use async_trait::async_trait;
 use etd_contract::v1::{
-    ApplyRequest, EndpointQueryRequest, GetAllowListResponse, LeaseRelease, ListCoresResponse,
-    PurgeAllDataRequest, ReleaseLeaseResponse, RemoveInstanceRequest, ResolveCandidatesRequest,
-    RetryReclaimRequest, RetryStartRequest, SelectCoreRequest, SetAllowListRequest,
-    SetDesiredRequest, StreamLogsRequest,
+    ApplyRequest, ClaimPortalClientRequest, ClaimPortalClientResponse, EndpointQueryRequest,
+    GetAllowListResponse, LeaseRelease, ListCoresResponse, PurgeAllDataRequest,
+    RegeneratePortalServerKeyRequest, ReleaseLeaseResponse, RemoveInstanceRequest,
+    ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
+    SetAllowListRequest, SetDesiredRequest, StreamLogsRequest,
 };
 use etd_contract::{
     ErrorDetail, Event, EventCursor, HostSnapshot, InstanceId, LogLine, Negotiated, QueryKind,
-    QueryResponse, Receipt, ReclaimReport, RequestId, Revision, Role,
+    QueryResponse, Receipt, ReclaimReport, RequestId, Revision, Role, capability,
 };
 use futures_util::stream::BoxStream;
 use tokio::sync::watch;
@@ -73,6 +74,7 @@ pub enum ConfirmedMutation {
     SetAllowList(SetAllowListRequest),
     SelectCore(SelectCoreRequest),
     ResolveCandidates(ResolveCandidatesRequest),
+    RegeneratePortalServerKey(RegeneratePortalServerKeyRequest),
 }
 /// The UI's whole world. Mutations take the contract request messages; the
 /// caller fills `MutationHeader` (a fresh [`new_request_id`] per logical
@@ -157,7 +159,24 @@ pub trait HostClient: Send + Sync {
             ConfirmedMutation::SetAllowList(req) => self.set_allow_list(req).await,
             ConfirmedMutation::SelectCore(req) => self.select_core(req).await,
             ConfirmedMutation::ResolveCandidates(req) => self.resolve_candidates(req).await,
+            ConfirmedMutation::RegeneratePortalServerKey(_) => Err(CallError::Unsupported(
+                capability::PORTAL_REGENERATE_KEY.into(),
+            )),
         }
+    }
+
+    /// Deliver a device configuration only on the confirmed connection. On a lost
+    /// reply, recover only the receipt; never replay the claim. Implementations
+    /// must pin the observed session before sending. The compatibility default
+    /// refuses instead of risking an unpinned request.
+    async fn confirmed_claim_portal_client(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _req: ClaimPortalClientRequest,
+    ) -> Result<ClaimPortalClientResponse, CallError> {
+        Err(CallError::Unsupported(
+            capability::PORTAL_CLAIM_CLIENT.into(),
+        ))
     }
 }
 

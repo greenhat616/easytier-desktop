@@ -18,11 +18,15 @@ use crate::simple::public_nodes::{
     PublicNode, PublicNodesError, fetch_public_nodes, public_nodes_available,
 };
 use crate::{
-    AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure,
-    LocalFailure, Operation, OperationKind, OperationStatus, Profile, Secret, SecretInput,
-    StateStore, SyncState, WatchedInstance, new_instance_id,
+    AppServices, ConfigRejection, ExitSteps, Failure, HostLink, HostTarget, LaunchError,
+    LaunchFailure, LocalFailure, Operation, OperationKind, OperationStatus, Profile, Secret,
+    SecretInput, StateStore, SyncState, WatchedInstance, new_instance_id,
     pro::{
         diagnostics::{DiagnosticGuard, DiagnosticKind, DiagnosticWatch},
+        portal::{
+            PortalClaimDelivery, PortalClaimGuard, PortalClaimResult, PortalRotationGuard,
+            delivery_error,
+        },
         reclaim::ReclaimGuard,
         telemetry::{LoadState, LogTarget},
         vm::{AdminGuard, PurgeConfirmation},
@@ -47,7 +51,7 @@ use etd_contract::{
     LogLine, NetworkSpec, QueryKind, QueryResponse, Receipt, RequestId,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::Arc,
     thread::{self, JoinHandle},
@@ -67,7 +71,7 @@ mod public_nodes;
 mod request;
 mod tasks;
 
-pub use extended_secrets::ExtendedSecretInputs;
+pub use extended_secrets::{AclSecretInput, ExtendedSecretInputs};
 use request::{Body, Intent, Job, Outcome, Request, execute, limited};
 use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
@@ -81,6 +85,9 @@ impl SecretFreeSpec {
         scrub_secret(&mut spec);
         spec.network_secret_set = false;
         etd_contract::clear_secret_hints(&mut spec);
+        if let Some(portal) = &mut spec.vpn_portal {
+            portal.key_generation = 0;
+        }
         Self(Box::new(spec), Vec::new(), Vec::new())
     }
 
@@ -118,12 +125,10 @@ impl SecretFreeSpec {
     /// Record only contract capabilities represented by the editor. The actor
     /// rechecks the actual selected core and host before dispatch.
     pub fn declare_understood_capabilities(&mut self, caps: &[&str]) -> bool {
-        use crate::pro::fields::{Availability, FIELDS};
-        if !caps.iter().all(|cap| {
-            FIELDS
-                .iter()
-                .any(|row| matches!(row.availability, Availability::Core(name) if name == *cap))
-        }) {
+        if !caps
+            .iter()
+            .all(|cap| crate::pro::fields::understands_config_capability(cap))
+        {
             return false;
         }
         self.1 = caps.iter().map(|cap| (*cap).to_owned()).collect();
@@ -173,7 +178,7 @@ pub struct ApplyDraft {
     pub spec: SecretFreeSpec,
     /// The user's choice; asked on every create and edit.
     pub secret: SecretInput,
-    /// Separate write-only contract 1.1 inputs. Never persisted.
+    /// Separate write-only configuration inputs. Never persisted.
     pub extended_secrets: ExtendedSecretInputs,
     /// `Unspecified` keeps the current desired state.
     pub desired: Desired,
@@ -190,6 +195,65 @@ impl ApplyDraft {
             desired: Desired::Unspecified,
         }
     }
+}
+
+// A clear marker describes a row the editor understands, not a claim that
+// the current kernel still implements it. Only rows retained in the new spec
+// require the current Welcome and exact selected-core proof.
+fn config_rejection(
+    store: &StateStore,
+    draft: &ApplyDraft,
+    current: Option<&NetworkSpec>,
+    only_batch_b: bool,
+) -> Option<ConfigRejection> {
+    use crate::pro::fields::{
+        BATCH_B_CONFIG_CAPABILITIES, available_config_capabilities, understands_config_capability,
+    };
+    let applies = |cap: &str| !only_batch_b || BATCH_B_CONFIG_CAPABILITIES.contains(&cap);
+    let supported_version = |cap: &str| {
+        !BATCH_B_CONFIG_CAPABILITIES.contains(&cap)
+            || store
+                .negotiated
+                .as_ref()
+                .is_some_and(|welcome| welcome.minor >= 2)
+    };
+    let understood = |cap: &str| {
+        understands_config_capability(cap)
+            && draft.spec.1.iter().any(|name| name == cap)
+            && supported_version(cap)
+    };
+    let active = etd_contract::configured_capabilities(draft.spec.get());
+    for cap in current
+        .map(etd_contract::configured_capabilities)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(active.iter().copied())
+        .chain(draft.spec.1.iter().map(String::as_str))
+        .filter(|cap| applies(cap))
+    {
+        if !understood(cap) {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+    }
+    let available = available_config_capabilities(store);
+    for cap in active.into_iter().filter(|cap| applies(cap)) {
+        if !store.has_capability(cap)
+            || (cap == etd_contract::capability::CONFIG_VPN_PORTAL
+                && !store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|welcome| privileged_host(welcome.host_mode)))
+        {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+        if !matches!(store.cores, LoadState::Loaded(_)) {
+            return Some(ConfigRejection::CatalogUnavailable);
+        }
+        if !available.contains(&cap) {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -272,6 +336,13 @@ pub enum UserCommand {
     /// Requires the UI's explicit second confirmation.
     PurgeAllData {
         confirmation: PurgeConfirmation,
+    },
+    ClaimPortalClient {
+        guard: PortalClaimGuard,
+        delivery: PortalClaimDelivery,
+    },
+    RegeneratePortalServerKey {
+        guard: PortalRotationGuard,
     },
     /// Exit intent: stop this simple instance on the service host only,
     /// after any already-queued Apply. Session lease release is separate.
@@ -919,6 +990,12 @@ impl Actor {
             UserCommand::PurgeAllData { confirmation } => {
                 self.enqueue_admin(Intent::PurgeAllData(confirmation))
             }
+            UserCommand::ClaimPortalClient { guard, delivery } => {
+                self.enqueue_admin(Intent::ClaimPortalClient(guard, delivery))
+            }
+            UserCommand::RegeneratePortalServerKey { guard } => {
+                self.enqueue_admin(Intent::RegeneratePortalServerKey(guard))
+            }
             UserCommand::StopOtherNetworks(plan) => {
                 for id in plan.ids() {
                     if plan.guard.permits(&self.store, id) {
@@ -940,7 +1017,7 @@ impl Actor {
                 let already_removing = self.store.operations.iter().any(|op| {
                     op.instance.as_ref() == Some(&previous)
                         && op.kind == OperationKind::Remove
-                        && !matches!(op.status, OperationStatus::Failed(_))
+                        && !op.status.is_failed()
                 });
                 if !already_removing {
                     if plan.permits(&self.store) {
@@ -1222,7 +1299,7 @@ impl Actor {
                 matches!(
                     op.kind,
                     OperationKind::Apply | OperationKind::Start | OperationKind::RetryStart
-                ) && !matches!(op.status, OperationStatus::Failed(_))
+                ) && !op.status.is_failed()
             });
         if active || joining {
             self.enqueue(Intent::SetDesired(instance, Desired::Stopped));
@@ -1302,7 +1379,12 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
-            if op.kind == OperationKind::ResolveCandidates {
+            if matches!(
+                op.kind,
+                OperationKind::ResolveCandidates
+                    | OperationKind::ClaimPortalClient
+                    | OperationKind::RegeneratePortalServerKey
+            ) {
                 self.look_up_unconfirmed();
                 return;
             }
@@ -1344,6 +1426,11 @@ impl Actor {
             self.dirty = true;
             return;
         }
+        if let Body::New(intent) = &job.body
+            && let Some(delivery) = intent.claim_delivery()
+        {
+            delivery.complete(Err(delivery_error(failure.clone())));
+        }
         let status = match job.body {
             // Never sent, so the outcome is known.
             Body::New(_) => {
@@ -1365,6 +1452,50 @@ impl Actor {
             status: OperationStatus::ReportChanged,
         });
         self.request_resync();
+        self.dirty = true;
+    }
+
+    fn simple_job_needs_catalog(&self, job: &Job) -> bool {
+        let Body::New(Intent::SimpleApply { draft, .. }) = &job.body else {
+            return false;
+        };
+        let has_batch_b = |spec: &NetworkSpec| {
+            etd_contract::configured_capabilities(spec)
+                .iter()
+                .any(|cap| crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES.contains(cap))
+        };
+        has_batch_b(draft.spec.get())
+            || self
+                .store
+                .instance(&draft.instance_id)
+                .and_then(|entry| entry.desired.as_ref())
+                .and_then(|desired| desired.spec.as_ref())
+                .is_some_and(has_batch_b)
+    }
+
+    // Keep same-instance ordering: a queued Stop must not jump ahead of
+    // the waiting Apply. Independent operations can use the dispatch slot.
+    fn catalog_independent_job(&self) -> Option<usize> {
+        let mut waiting = BTreeSet::new();
+        self.queue.iter().position(|job| {
+            let instance = self
+                .store
+                .operation(&job.id)
+                .and_then(|op| op.instance.as_ref());
+            if self.simple_job_needs_catalog(job) {
+                if let Some(id) = instance {
+                    waiting.insert(id);
+                }
+                false
+            } else {
+                instance.is_none_or(|id| !waiting.contains(id))
+            }
+        })
+    }
+
+    fn config_rejected(&mut self, id: &RequestId, reason: ConfigRejection) {
+        self.store
+            .set_operation_status(id, OperationStatus::ConfigRejected(reason));
         self.dirty = true;
     }
 
@@ -1437,6 +1568,25 @@ impl Actor {
             if !ready {
                 break;
             }
+            if self
+                .queue
+                .front()
+                .is_some_and(|job| self.simple_job_needs_catalog(job))
+            {
+                if matches!(self.store.cores, LoadState::Idle) {
+                    self.load_cores();
+                    self.dirty = true;
+                }
+                if matches!(self.store.cores, LoadState::Loading) {
+                    if let Some(index) = self.catalog_independent_job()
+                        && let Some(job) = self.queue.remove(index)
+                    {
+                        self.queue.push_front(job);
+                        continue; // Recheck the newly selected job's guards.
+                    }
+                    break;
+                }
+            }
             let Some(job) = self.queue.pop_front() else {
                 break;
             };
@@ -1446,22 +1596,20 @@ impl Actor {
                     .instance(&draft.instance_id)
                     .and_then(|entry| entry.desired.as_ref())
                     .and_then(|desired| desired.spec.as_ref());
-                let available = crate::pro::fields::available_config_capabilities(&self.store);
-                let supported = |cap: &str| {
-                    available.contains(&cap)
-                        && draft.spec.1.iter().any(|understood| understood == cap)
-                };
-                let config_matches = draft.spec.1.iter().all(|cap| supported(cap))
-                    && etd_contract::configured_capabilities(draft.spec.get())
-                        .into_iter()
-                        .all(supported)
-                    && current.is_none_or(|current| {
-                        etd_contract::configured_capabilities(current)
-                            .into_iter()
-                            .all(supported)
-                    });
+                if let Some(reason) =
+                    config_rejection(&self.store, draft, current, false).or_else(|| {
+                        draft.extended_secrets.acl_rejection(
+                            draft.spec.get(),
+                            &draft.spec.1,
+                            current,
+                            &draft.secret,
+                        )
+                    })
+                {
+                    self.config_rejected(&job.id, reason);
+                    continue;
+                }
                 if !draft.spec.clears_match_host(current)
-                    || !config_matches
                     || !draft.extended_secrets.valid_for(
                         draft.spec.get(),
                         &draft.spec.1,
@@ -1500,6 +1648,24 @@ impl Actor {
                         self.record_simple_failure(draft.instance_id, reason);
                         continue;
                     }
+                    let current = self
+                        .store
+                        .instance(&draft.instance_id)
+                        .and_then(|entry| entry.desired.as_ref())
+                        .and_then(|desired| desired.spec.as_ref());
+                    if let Some(reason) = config_rejection(&self.store, &draft, current, true)
+                        .or_else(|| {
+                            draft.extended_secrets.acl_rejection(
+                                draft.spec.get(),
+                                &draft.spec.1,
+                                current,
+                                &draft.secret,
+                            )
+                        })
+                    {
+                        self.config_rejected(&job.id, reason);
+                        continue;
+                    }
                     self.save_profile(draft.instance_id.clone(), draft.spec.clone());
                     if creating {
                         self.store.simple_create =
@@ -1515,6 +1681,9 @@ impl Actor {
                     if matches!(request, Request::Resolve(..)) {
                         self.report_changed(job.id);
                         continue;
+                    }
+                    if let Some(delivery) = request.claim_delivery() {
+                        delivery.complete(Err(CallError::SessionChanged));
                     }
                     let failure = Failure::Call(CallError::SessionChanged);
                     let status = if resending {
@@ -1587,6 +1756,10 @@ impl Actor {
                 self.request_resync();
             }
             Some((OperationKind::SetAllowList, _)) => self.load_allow_list(),
+            Some((
+                OperationKind::ClaimPortalClient | OperationKind::RegeneratePortalServerKey,
+                _,
+            )) => self.request_resync(),
             Some((OperationKind::PurgeAllData, _)) => {
                 self.clear_professional_reads();
                 self.request_resync();
@@ -1603,14 +1776,39 @@ impl Actor {
             _ => None,
         };
         match outcome {
+            Outcome::Claimed(mut result) => {
+                // The RPC task may have returned before a reconnect publication
+                // reached the actor. Never expose bytes through stale authority.
+                let expose = self.current_connection().is_some()
+                    && request.claim_exposure_permitted(&self.store);
+                if !expose {
+                    result.configuration = None;
+                }
+                let receipt = result.receipt.clone();
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Ok(result));
+                }
+                self.accept(&id, receipt);
+            }
             Outcome::ReportChanged => self.report_changed(id),
             Outcome::Rejected(Failure::Call(CallError::Conflict { .. }))
                 if matches!(request, Request::Resolve(..)) =>
             {
                 self.report_changed(id)
             }
-            Outcome::Accepted(receipt) => self.accept(&id, receipt),
+            Outcome::Accepted(receipt) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Ok(PortalClaimResult {
+                        receipt: receipt.clone(),
+                        configuration: None,
+                    }));
+                }
+                self.accept(&id, receipt);
+            }
             Outcome::Rejected(error) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Err(delivery_error(error.clone())));
+                }
                 // These say the store is behind the host.
                 let outdated = matches!(error, Failure::Call(CallError::Conflict { .. }));
                 let failure = error;
@@ -1643,6 +1841,9 @@ impl Actor {
                 }
             }
             Outcome::Unconfirmed(error) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Err(delivery_error(error.clone())));
+                }
                 let admin = request.admin_guard().is_some();
                 self.store
                     .set_operation_status(&id, OperationStatus::Unconfirmed(error));
@@ -1692,13 +1893,7 @@ impl Actor {
             .filter(|op| {
                 self.retained
                     .get(&op.request_id)
-                    .and_then(Request::admin_guard)
-                    .is_none_or(|(guard, _)| {
-                        self.store
-                            .negotiated
-                            .as_ref()
-                            .is_some_and(|n| n.stream_id == guard.stream_id)
-                    })
+                    .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
             })
             .map(|op| op.request_id.clone())
             .collect();
@@ -2235,7 +2430,7 @@ impl Actor {
                 {
                     self.in_flight = None;
                 }
-                let outcome = if matches!(&outcome, Outcome::Accepted(_))
+                let outcome = if matches!(&outcome, Outcome::Accepted(_) | Outcome::Claimed(_))
                     && request.admin_guard().is_some_and(|(guard, _)| {
                         self.store
                             .negotiated
@@ -2263,13 +2458,11 @@ impl Actor {
                     && self
                         .retained
                         .get(&id)
-                        .and_then(Request::admin_guard)
-                        .is_none_or(|(guard, _)| {
-                            self.store
-                                .negotiated
-                                .as_ref()
-                                .is_some_and(|n| n.stream_id == guard.stream_id)
-                        })
+                        .is_none_or(|request| request.receipt_matches(&id, &receipt))
+                    && self
+                        .retained
+                        .get(&id)
+                        .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
                 {
                     self.accept(&id, receipt);
                     self.dirty = true;

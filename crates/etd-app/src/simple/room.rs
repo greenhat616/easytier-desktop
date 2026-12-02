@@ -180,7 +180,7 @@ impl RoomSwitch {
         instance != &self.replacement
             || store
                 .operation(request)
-                .is_none_or(|op| matches!(op.status, OperationStatus::Failed(_)))
+                .is_none_or(|op| op.status.is_failed())
     }
 
     /// Called on published states after the join. Inside the atomic prefs

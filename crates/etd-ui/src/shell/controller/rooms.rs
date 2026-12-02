@@ -122,9 +122,7 @@ impl Join {
             || changed_host
             || store.session_host_exited
             || store.unverified_host.is_some()
-            || self
-                .creation(store)
-                .is_some_and(|op| matches!(op.status, OperationStatus::Failed(_)))
+            || self.creation(store).is_some_and(|op| op.status.is_failed())
             || (self.saw_actor && self.switch.as_ref().is_some_and(|s| s.is_abandoned(store)))
     }
 }

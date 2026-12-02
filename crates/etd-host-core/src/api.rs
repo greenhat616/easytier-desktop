@@ -107,6 +107,12 @@ pub enum Command {
         start: bool,
         reply: Reply<Planned>,
     },
+    /// Recover the running profile from the authenticated launch record.
+    RunningRuntimeProfile {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        reply: Reply<(crate::core_store::VerifiedCore, etd_contract::v1::CoreEntry)>,
+    },
     /// Validate a merged target against a previously authenticated profile
     /// without opening a listener or acquiring a generation.
     PreviewRuntime {

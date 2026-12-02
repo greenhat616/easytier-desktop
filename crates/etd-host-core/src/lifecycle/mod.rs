@@ -788,6 +788,11 @@ impl Actor {
             } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::RunningRuntimeProfile {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::PreviewRuntime {
                 instance, reply, ..
             }
@@ -834,6 +839,11 @@ impl Actor {
             return self.on_command_not_serving(cmd);
         }
         match cmd {
+            Command::RunningRuntimeProfile {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::PreviewRuntime {
                 instance, reply, ..
             }

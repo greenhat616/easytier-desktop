@@ -8,6 +8,10 @@ on:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
         default: false
+      batch_b_linux_only:
+        description: Run only the batch B Linux isolated-link proof (ACL, Magic DNS, WireGuard portal; proof branch only)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -40,7 +44,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.batch_b_linux_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,6 +326,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
+    if: ${{ !inputs.batch_b_linux_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -386,6 +391,73 @@ jobs:
         run: cargo nextest run --locked --profile privileged --run-ignored only -p etd-testkit --test tier3 -E "$env:ETD_G2_FILTER" --success-output immediate
       - name: Native proof (root)
         if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
+          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
+            "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
+            "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
+            "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  # Proof branch only (topic#118): batch B rows on a test-owned Linux
+  # network namespace. Run-generated secrets; counts-only scans of every
+  # product sink and journald; nothing raw is printed or uploaded.
+  batch-b-proof:
+    if: ${{ inputs.batch_b_linux_only && github.ref_name == 'wbs/CB-proof' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [acl, dns, dns_overlap, wireguard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      ETD_G2_CI: '1'
+      ETD_G2_FILTER: test(=batch_b_netns_${{ matrix.case }})
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux libraries, network inspection and WireGuard tools
+        run: |
+          bash .github/scripts/install-ubuntu-packages.sh libdbus-1-dev libssl-dev mold nftables iproute2 wireguard-tools iputils-ping
+          sudo systemctl start systemd-resolved
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - name: Set up the tier-three Python interpreter
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Allow for native cleanup across the generations
+        shell: pwsh
+        run: |
+          @'
+
+          [[profile.privileged.overrides]]
+          filter = 'test(/^batch_b_netns_/)'
+          slow-timeout = { period = "120s", terminate-after = 20 }
+          '@ | Add-Content -LiteralPath .config/nextest.toml
+      - name: Fetch the verified release kernel beside the host image
+        run: cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+      - name: Build the host with the committed release hashes
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked -p etd-host -p etd-ctl
+          $digest = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
+          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
+      - name: Native proof (root)
         shell: bash
         run: |
           cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"

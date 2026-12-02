@@ -164,9 +164,8 @@ pub(super) fn compile(spec: &NetworkSpec) -> Result<Option<KernelAcl>, CoreError
         let default_action = verdict(chain.default_action)?;
         let mut seen = BTreeSet::new();
         let mut rules = Vec::new();
-        for (i, rule) in chain.rules.iter().enumerate() {
-            let index = u16::try_from(i).map_err(|_| invalid("rules.priority"))?;
-            let priority = rule.priority.unwrap_or(u32::from(u16::MAX - index));
+        for rule in &chain.rules {
+            let priority = rule.priority.ok_or_else(|| invalid("rules.priority"))?;
             if priority > 65535 || !seen.insert(priority) {
                 return Err(invalid("rules.priority"));
             }
@@ -216,6 +215,7 @@ mod tests {
     fn rule(name: &str) -> AclRule {
         AclRule {
             name: name.into(),
+            priority: Some(65535),
             enabled: true,
             protocol: AclProtocol::Tcp as i32,
             action: AclVerdict::Allow as i32,
@@ -228,7 +228,13 @@ mod tests {
             direction: AclDirection::In as i32,
             default_action: AclVerdict::Drop as i32,
             enabled: true,
-            rules: vec![rule("first"), rule("second")],
+            rules: vec![
+                rule("first"),
+                AclRule {
+                    priority: Some(65534),
+                    ..rule("second")
+                },
+            ],
             ..Default::default()
         }
     }
@@ -352,20 +358,7 @@ mod tests {
         for r in &mut implicit.rules {
             r.priority = None;
         }
-        implicit.rules.reverse();
-        let acl = compile(&spec(vec![implicit]))
-            .unwrap()
-            .unwrap()
-            .0
-            .acl_v1
-            .unwrap();
-        assert_eq!(
-            (
-                acl.chains[0].rules[0].name.as_str(),
-                acl.chains[0].rules[0].priority
-            ),
-            ("second", 65535)
-        );
+        assert!(compile(&spec(vec![implicit])).is_err());
         let mut conflict = spec(vec![c.clone()]);
         conflict.tcp_whitelist.push("443".into());
         assert!(compile(&conflict).is_err());

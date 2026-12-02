@@ -166,7 +166,8 @@ returns `LaunchError::Unsupported` (planned).
 ### Profiles and secrets
 
 `TomlProfileStore` keeps `profiles.toml` in the user's configuration directory
-(`TomlProfileStore::default_path`). Schema version 1 is current; an unversioned file is
+(`TomlProfileStore::default_path`). Schema version 1 is used for legacy-only
+profiles; an unversioned file is
 migrated on load and rewritten on the next save; a newer or unparsable file is never
 overwritten. Saves write a temporary file in the same directory and rename it into
 place. Network secrets are not persisted by the UI: the stored layout has no secret
@@ -246,6 +247,10 @@ credential metadata survive a round trip; public/private keys and credential
 secrets and URI userinfo never enter the profile library or the state store.
 A simple-mode edit declares the rows it carries through from the latest complete
 snapshot.
+Contract 1.2 Batch B rows (ACL, WireGuard device metadata and DNS) use profile
+version 3, including explicitly present empty messages. Versions 1 and 2 remain
+readable and are used when no Batch B row is present. ACL declaration secrets,
+portal key-generation hints and one-time device configuration are never stored.
 The concrete TOML export returns a notice that URI credentials are omitted,
 even when its input was already redacted. Imports never recreate userinfo;
 an unchanged endpoint on an existing instance retains its host-stored

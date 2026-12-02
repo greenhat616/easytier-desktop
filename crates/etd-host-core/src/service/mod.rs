@@ -222,6 +222,25 @@ impl ContractService {
             }),
         }
     }
+    /// Enable only the verified, single-bundle service used by the Linux CI proof.
+    pub fn with_cde_proof(mut self, entries: &[CoreEntry]) -> Self {
+        if let [entry] = entries
+            && crate::cde_proof::eligible(self.inner.mode, entry)
+        {
+            let inner = Arc::get_mut(&mut self.inner).expect("configure before serving");
+            inner
+                .capabilities
+                .extend(entry.operation_capabilities.iter().cloned());
+            inner
+                .capabilities
+                .push(capability::CONFIG_CONSOLE_LOG_LEVEL.into());
+            inner.capabilities.sort();
+            inner.capabilities.dedup();
+            inner.handle.timeline.enable();
+        }
+        self
+    }
+
     /// Install the in-memory codec used for portable configuration.
     pub fn with_portable_codec(
         mut self,
@@ -1270,6 +1289,29 @@ impl HostService for ContractService {
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
+        if self
+            .inner
+            .capabilities
+            .iter()
+            .any(|c| c == capability::EVENTS_KERNEL)
+        {
+            capabilities.extend(
+                crate::cde_proof::OPERATIONS
+                    .iter()
+                    .filter(|r| self.inner.capabilities.iter().any(|c| c == **r))
+                    .map(|r| (*r).to_string()),
+            );
+            if self
+                .inner
+                .capabilities
+                .iter()
+                .any(|r| r == capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
+                capabilities.push(capability::CONFIG_CONSOLE_LOG_LEVEL.into());
+            }
+            capabilities.sort();
+            capabilities.dedup();
+        }
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1634,6 +1676,19 @@ impl HostService for ContractService {
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
+            if crate::cde_proof::eligible(self.inner.mode, core)
+                && self
+                    .inner
+                    .capabilities
+                    .iter()
+                    .any(|r| r == capability::EVENTS_KERNEL)
+            {
+                crate::cde_proof::add_ops(self.inner.mode, core);
+                core.operation_capabilities.sort();
+                core.operation_capabilities.dedup();
+                core.config_capabilities
+                    .push(capability::CONFIG_CONSOLE_LOG_LEVEL.into());
+            }
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         for entry in &mut cores {

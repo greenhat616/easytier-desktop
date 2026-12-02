@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 # Composition root: wires real implementations; never calls OS APIs itself.
+[features]
+cde-proof = ["etd-host-core/cde-proof", "etd-core-easytier/cde-proof"]
+
 [dependencies]
 etd-contract = { workspace = true }
 etd-core-api = { workspace = true }

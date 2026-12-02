@@ -8,6 +8,7 @@
 //! H2 owns `service/`, `auth/`, `core_store/`, `negotiate`, `events`.
 pub mod api;
 pub mod auth;
+mod cde_proof;
 pub mod core_store;
 
 /// tonic server stubs for `etd.v1`, reusing `etd_contract::v1` messages.

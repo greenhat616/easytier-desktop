@@ -124,6 +124,8 @@ static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
 // manual routes they also require a Service host, which the host layer
 // enforces. macOS and Windows stay locked until their own proof.
 const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
+    #[cfg(all(feature = "cde-proof", target_arch = "x86_64"))]
+    capability::CONFIG_CONSOLE_LOG_LEVEL,
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,

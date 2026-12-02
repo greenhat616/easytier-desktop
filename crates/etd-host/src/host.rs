@@ -605,6 +605,12 @@ async fn serve_locked(
         missing,
         sqlite,
     } = dependencies(mode, &layout).await?;
+    let proof_entries =
+        if cfg!(all(feature = "cde-proof", target_os = "linux")) && mode == HostMode::Service {
+            host.core_store.list().await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
     let stopped = serving::serve_configured(
         mode,
         guard,
@@ -613,7 +619,7 @@ async fn serve_locked(
         missing,
         on_serving,
         move |s| {
-            s.with_portable_codec(
+            s.with_cde_proof(&proof_entries).with_portable_codec(
                 Arc::new(etd_core_easytier::plan::portable::PortableCodec),
                 portable_profiles,
             )

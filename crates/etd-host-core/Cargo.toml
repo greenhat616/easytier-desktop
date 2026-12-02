@@ -7,6 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 # Trait crates only (architecture boundary 3, enforced by xtask).
+[features]
+cde-proof = []
+
 [dependencies]
 etd-contract = { workspace = true }
 etd-core-api = { workspace = true }

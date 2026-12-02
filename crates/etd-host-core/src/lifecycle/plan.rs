@@ -241,6 +241,8 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
 /// Configuration rows whose acceptance evidence covers only the system
 /// service host: manual routes, and the key rows (Linux proof, topic#69).
 pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
+    #[cfg(feature = "cde-proof")]
+    etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
     etd_contract::capability::CONFIG_MANUAL_ROUTES,
     etd_contract::capability::CONFIG_SECURE_MODE,
     etd_contract::capability::CONFIG_CREDENTIAL,
@@ -430,7 +432,7 @@ pub(crate) async fn running_runtime_profile(
             .core
             .config_capabilities(&descriptor, generation.inputs.privilege),
     );
-    let entry = CoreEntry {
+    let mut entry = CoreEntry {
         version: descriptor.version.clone(),
         proto_revision: descriptor.proto_revision.clone(),
         sha256: core.sha256.iter().map(|b| format!("{b:02x}")).collect(),
@@ -439,6 +441,7 @@ pub(crate) async fn running_runtime_profile(
         // Enable each runtime row only after this profile and host form have field evidence.
         operation_capabilities: Vec::new(),
     };
+    crate::cde_proof::add_ops(ctx.deps.mode, &mut entry);
     Ok((
         VerifiedCore {
             descriptor,

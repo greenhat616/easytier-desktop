@@ -253,14 +253,16 @@ impl ManifestCoreStore {
         } else {
             Vec::new()
         };
-        CoreEntry {
+        let mut result = CoreEntry {
             version: entry.version,
             proto_revision: entry.proto_revision,
             sha256: entry.sha256,
             support: support as i32,
             config_capabilities,
             operation_capabilities: Vec::new(),
-        }
+        };
+        crate::cde_proof::add_ops(self.mode, &mut result);
+        result
     }
     async fn support(&self, entry: &ManifestEntry) -> CoreSupport {
         // Single-flight cache misses, without holding the operations lock.

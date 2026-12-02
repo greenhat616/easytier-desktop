@@ -87,6 +87,9 @@ pub enum MutationReply {
     Reject(CallError),
     /// The change commits but the caller only gets the error.
     LoseReply(CallError),
+    /// Commit, lose the reply, and publish a different handshake before
+    /// allowing the caller to attempt receipt recovery.
+    LoseReplyAfterHandshake(CallError, Box<Negotiated>),
     /// No answer at all.
     Hang,
 }
@@ -106,6 +109,7 @@ struct Inner {
     subscribers: Vec<mpsc::UnboundedSender<Result<Event, CallError>>>,
     replies: VecDeque<MutationReply>,
     receipt_errors: VecDeque<CallError>,
+    receipt_handshake: Option<Negotiated>,
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
     validation: Result<ValidateApplyResponse, CallError>,
@@ -179,6 +183,7 @@ impl FakeHostClient {
                 subscribers: Vec::new(),
                 replies: VecDeque::new(),
                 receipt_errors: VecDeque::new(),
+                receipt_handshake: None,
                 committed: BTreeMap::new(),
                 validation: Ok(ValidateApplyResponse::default()),
                 import_toml: Ok(ImportTomlResponse::default()),
@@ -310,6 +315,11 @@ impl FakeHostClient {
     /// Queued replies are used once each, in order; then mutations succeed.
     pub fn script(&self, reply: MutationReply) {
         self.lock().replies.push_back(reply);
+    }
+
+    /// Change the live handshake immediately before returning the next receipt.
+    pub fn change_handshake_after_next_receipt(&self, negotiated: Negotiated) {
+        self.lock().receipt_handshake = Some(negotiated);
     }
 
     /// The next receipt lookups fail with these errors.
@@ -470,9 +480,12 @@ impl FakeHostClient {
             }
             inner.replies.pop_front().unwrap_or(MutationReply::Accept)
         };
-        let lost = match reply {
-            MutationReply::Accept => None,
-            MutationReply::LoseReply(error) => Some(error),
+        let (lost, handshake) = match reply {
+            MutationReply::Accept => (None, None),
+            MutationReply::LoseReply(error) => (Some(error), None),
+            MutationReply::LoseReplyAfterHandshake(error, negotiated) => {
+                (Some(error), Some(negotiated))
+            }
             MutationReply::Reject(error) => return Err(error),
             MutationReply::Hang => return std::future::pending().await,
         };
@@ -533,6 +546,9 @@ impl FakeHostClient {
                 .insert(header.request_id, (content, receipt.clone()));
             (receipt, output)
         };
+        if let Some(negotiated) = handshake {
+            self.set_connection(ConnectionState::Connected(negotiated));
+        }
         match lost {
             Some(error) => Err(error),
             None => Ok((receipt, output)),
@@ -647,14 +663,21 @@ impl HostClient for FakeHostClient {
 
     async fn receipt(&self, request_id: RequestId) -> Result<Option<Receipt>, CallError> {
         self.connected(HostCall::Receipt(request_id.clone()))?;
-        let mut inner = self.lock();
-        if let Some(error) = inner.receipt_errors.pop_front() {
-            return Err(error);
+        let (receipt, handshake) = {
+            let mut inner = self.lock();
+            if let Some(error) = inner.receipt_errors.pop_front() {
+                return Err(error);
+            }
+            let receipt = inner
+                .committed
+                .get(&request_id.0)
+                .map(|(_, receipt)| receipt.clone());
+            (receipt, inner.receipt_handshake.take())
+        };
+        if let Some(negotiated) = handshake {
+            self.set_connection(ConnectionState::Connected(Box::new(negotiated)));
         }
-        Ok(inner
-            .committed
-            .get(&request_id.0)
-            .map(|(_, receipt)| receipt.clone()))
+        Ok(receipt)
     }
 
     async fn query(&self, id: InstanceId, kind: QueryKind) -> Result<QueryResponse, CallError> {

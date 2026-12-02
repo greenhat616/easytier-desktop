@@ -3994,6 +3994,162 @@ mtu = 0
 }
 
 #[tokio::test]
+async fn batch_e_import_receipts_never_cross_host_mode_or_major() {
+    use etd_app::pro::{
+        telemetry::LoadState,
+        toml_transfer::{ImportState, TomlInput},
+    };
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, ImportTomlResponse, ListCoresResponse, TomlPatch,
+    };
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut snapshot = snapshot(
+        3,
+        0,
+        vec![view(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    snapshot.default_core_version = "selected-proof".into();
+    app.host.set_snapshot(snapshot);
+    let mut original = app.host.negotiated().unwrap();
+    original.role = Role::Control;
+    let caps = [capability::TOML_IMPORT, capability::TOML_COMMIT];
+    original.capabilities.extend(
+        caps.into_iter()
+            .chain([capability::ADMIN_CORES])
+            .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original.clone())));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "selected-proof".into(),
+        cores: vec![CoreEntry {
+            version: "selected-proof".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: caps.map(str::to_owned).to_vec(),
+            ..Default::default()
+        }],
+    });
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    app.host.set_import_toml(Ok(ImportTomlResponse {
+        revision: 3,
+        patch: Some(TomlPatch {
+            mtu: Some(1400),
+            ..Default::default()
+        }),
+        changed_paths: vec!["flags.mtu".into()],
+    }));
+    app.send(UserCommand::PreviewTomlImport {
+        instance,
+        text: TomlInput::new("[flags]\nmtu = 1400"),
+    });
+    let ready = wait_state(&mut app, |s| {
+        matches!(s.toml_import, Some(ImportState::Ready(_)))
+    })
+    .await;
+    let Some(ImportState::Ready(preview)) = ready.toml_import else {
+        unreachable!()
+    };
+    let mut wrong_mode = original.clone();
+    wrong_mode.host_mode = HostMode::User;
+    wrong_mode.stream_id = "other-mode".into();
+    app.host.script(MutationReply::LoseReplyAfterHandshake(
+        CallError::Transport("fixture lost reply".into()),
+        Box::new(wrong_mode),
+    ));
+    app.send(UserCommand::ConfirmTomlImport(preview.id));
+    let unsettled = wait_state(&mut app, |s| matches!(&s.toml_import, Some(ImportState::Submitted { request_id, .. }) if s.operation(request_id).is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_)))) && s.negotiated.as_ref().is_some_and(|n| n.host_mode == HostMode::User)).await;
+    let Some(ImportState::Submitted { request_id, .. }) = unsettled.toml_import else {
+        unreachable!()
+    };
+    let no_receipt = |app: &App| {
+        assert_eq!(app.host.mutations().len(), 1);
+        assert!(
+            !app.host
+                .calls()
+                .iter()
+                .any(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+        );
+    };
+    no_receipt(&app);
+    // The explicit retry shares the background readback path. The cancel
+    // command is a state-publication barrier for the earlier retry command.
+    app.send(UserCommand::RetryOperation(request_id.clone()));
+    app.send(UserCommand::CancelTomlImport);
+    wait_state(&mut app, |s| s.toml_import.is_none()).await;
+    no_receipt(&app);
+    let mut wrong_major = original.clone();
+    wrong_major.major += 1;
+    wrong_major.stream_id = "other-major".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(wrong_major.clone())));
+    let rejected = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.major == wrong_major.major)
+    })
+    .await;
+    assert!(matches!(
+        rejected.operation(&request_id).unwrap().status,
+        OperationStatus::Unconfirmed(_)
+    ));
+    no_receipt(&app);
+    // A receipt started in the correct mode must also be rejected if the
+    // handshake changes before it is returned to the application.
+    let mut revoked = original.clone();
+    revoked.host_mode = HostMode::User;
+    revoked.stream_id = "mode-changed-on-delivery".into();
+    app.host.change_handshake_after_next_receipt(revoked);
+    original.stream_id = "original-mode-first-readback".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original.clone())));
+    let rejected = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.stream_id == "mode-changed-on-delivery")
+    })
+    .await;
+    assert!(matches!(
+        rejected.operation(&request_id).unwrap().status,
+        OperationStatus::Unconfirmed(_)
+    ));
+    assert_eq!(
+        app.host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+            .count(),
+        1
+    );
+    assert_eq!(app.host.mutations().len(), 1);
+    // A new run of the original verified mode/major may recover metadata,
+    // not the mutation. The same request id must be accepted exactly once.
+    original.stream_id = "original-mode-restarted".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original)));
+    let settled = wait_state(&mut app, |s| {
+        s.operation(&request_id)
+            .is_some_and(|op| matches!(op.status, OperationStatus::Accepted(_)))
+    })
+    .await;
+    assert_eq!(settled.revision, 4);
+    assert_eq!(app.host.mutations().len(), 1);
+    assert!(
+        app.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+    );
+    app.exit();
+}
+
+#[tokio::test]
 async fn batch_e_timeline_resumes_epoch_and_host_gaps_resets_once_and_clears_on_downgrade() {
     use etd_app::pro::timeline::{TimelineEntry, TimelineFailure, TimelineUnavailable};
     use etd_contract::v1::{

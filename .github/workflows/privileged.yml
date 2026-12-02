@@ -12,6 +12,10 @@ on:
         description: Run only the batch B Linux isolated-link proof (ACL, Magic DNS, WireGuard portal; proof branch only)
         type: boolean
         default: false
+      batch_b_case:
+        description: One batch B case (acl, dns, dns_overlap, wireguard); empty runs all four
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -408,7 +412,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [acl, dns, dns_overlap, wireguard]
+        case: ${{ fromJSON(inputs.batch_b_case != '' && format('["{0}"]', inputs.batch_b_case) || '["acl","dns","dns_overlap","wireguard"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

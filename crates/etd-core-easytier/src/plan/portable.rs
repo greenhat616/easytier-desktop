@@ -233,7 +233,7 @@ fn valid_patch(p: &TomlPatch) -> Result<(), PortableProblem> {
     }
     if let Some(x) = &p.proxy_cidrs {
         list("proxy_cidrs", &x.values, |v| {
-            super::spec::parse_ipv4_net("proxy_cidrs", v).is_ok()
+            super::spec::ipv4_net(v).is_ok()
         })?;
     }
     if let Some(x) = &p.port_forwards {

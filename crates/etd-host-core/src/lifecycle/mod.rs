@@ -788,6 +788,14 @@ impl Actor {
             } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::PreviewRuntime {
+                instance, reply, ..
+            }
+            | Command::RealizeRuntime {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::Committed { .. } => {} // replayed from the ledger later
             Command::Cut { instance, reply } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
@@ -826,6 +834,18 @@ impl Actor {
             return self.on_command_not_serving(cmd);
         }
         match cmd {
+            Command::PreviewRuntime {
+                instance, reply, ..
+            }
+            | Command::RealizeRuntime {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(error(
+                    ErrorCode::FeatureRejected,
+                    "Runtime changes unavailable",
+                    instance.as_str(),
+                )));
+            }
             Command::Plan {
                 instance,
                 spec,

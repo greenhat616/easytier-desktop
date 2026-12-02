@@ -107,6 +107,23 @@ pub enum Command {
         start: bool,
         reply: Reply<Planned>,
     },
+    /// Validate a merged target against a previously authenticated profile
+    /// without opening a listener or acquiring a generation.
+    PreviewRuntime {
+        instance: InstanceId,
+        epoch: Option<etd_sysfx::Epoch>,
+        core: Box<crate::core_store::VerifiedCore>,
+        spec: Box<NetworkSpec>,
+        reply: Reply<()>,
+    },
+    /// Apply and read back one durable ticket only in its original session.
+    RealizeRuntime {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        ticket: String,
+        edit: Box<etd_core_api::RuntimeEdit>,
+        reply: Reply<()>,
+    },
     /// A mutation is durable; its ticket is pending in the ledger.
     Committed {
         receipt: Receipt,

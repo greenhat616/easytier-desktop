@@ -69,6 +69,19 @@ fn value(entity: &Entity<InputState>, cx: &App) -> String {
 }
 
 impl WireGuardEditor {
+    pub(super) fn scan_draft(&self, scan: &mut super::dirty::DraftScan, cx: &App) {
+        scan.scalar(self.present);
+        scan.scalar(self.cleared);
+        scan.scalar(self.enabled);
+        scan.input(&self.listen, cx);
+        scan.scalar(self.devices.len());
+        for device in &self.devices {
+            scan.input(&device.name, cx);
+            scan.input(&device.address, cx);
+            scan.tokens(&device.groups, cx);
+        }
+    }
+
     pub(super) fn load(portal: Option<&PortalSpec>, window: &mut Window, cx: &mut App) -> Self {
         let devices: Vec<_> = portal.map_or_else(Vec::new, |portal| {
             portal

@@ -3894,19 +3894,22 @@ async fn batch_e_toml_preview_commit_and_export_are_typed_and_receipt_only() {
     .await;
     app.send(UserCommand::LoadCores);
     wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
-    app.send(UserCommand::PreviewTomlImport {
+    let oversize_tag = etd_contract::RequestId("oversize-read".into());
+    app.send(UserCommand::PreviewTomlImportTagged {
         instance: instance.clone(),
         text: etd_app::pro::toml_transfer::TomlInput::new(
             "x".repeat(etd_app::pro::toml_transfer::TOML_MAX_BYTES + 1),
         ),
+        tag: oversize_tag.clone(),
     });
-    wait_state(&mut app, |s| {
+    let oversize = wait_state(&mut app, |s| {
         matches!(
             s.toml_import,
             Some(ImportState::Failed(TomlFailure::TooLarge))
         )
     })
     .await;
+    assert_eq!(oversize.toml_import_tag.as_ref(), Some(&oversize_tag));
     assert!(
         !app.host
             .calls()
@@ -3953,6 +3956,7 @@ disable_relay_data = false
         )
     })
     .await;
+    assert!(rejected.toml_import_tag.is_none());
     assert!(!format!("{rejected:?}").contains("fixture-parser-context"));
     app.host
         .set_import_toml(Err(CallError::Rejected(ErrorDetail {

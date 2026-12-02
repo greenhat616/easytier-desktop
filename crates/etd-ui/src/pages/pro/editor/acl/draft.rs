@@ -294,6 +294,49 @@ pub(in super::super) struct AclEditor {
     pub(super) motion: ListMotion,
 }
 impl AclEditor {
+    pub(in super::super) fn scan_draft(&self, scan: &mut super::super::dirty::DraftScan, cx: &App) {
+        scan.scalar(self.present);
+        scan.scalar(self.cleared);
+        scan.tokens(&self.members, cx);
+        scan.scalar(self.groups.len());
+        for group in &self.groups {
+            scan.input(&group.name, cx);
+            scan.scalar(&group.original);
+            scan.scalar(group.replacing);
+            scan.scalar(group.secret.is_some());
+        }
+        scan.scalar(self.chains.len());
+        for chain in &self.chains {
+            scan.input(&chain.name, cx);
+            scan.input(&chain.description, cx);
+            scan.scalar(chain.direction);
+            scan.scalar(chain.enabled);
+            scan.scalar(chain.default_action);
+            scan.scalar(chain.rules.len());
+            for rule in &chain.rules {
+                for field in [
+                    &rule.name,
+                    &rule.description,
+                    &rule.priority,
+                    &rule.src,
+                    &rule.dst,
+                    &rule.src_ports,
+                    &rule.dst_ports,
+                    &rule.rate,
+                    &rule.burst,
+                ] {
+                    scan.input(field, cx);
+                }
+                scan.scalar(rule.enabled);
+                scan.scalar(rule.protocol);
+                scan.scalar(rule.action);
+                scan.scalar(rule.stateful);
+                scan.tokens(&rule.src_groups, cx);
+                scan.tokens(&rule.dst_groups, cx);
+            }
+        }
+    }
+
     pub(in super::super) fn load(
         policy: Option<&AclPolicy>,
         host: bool,

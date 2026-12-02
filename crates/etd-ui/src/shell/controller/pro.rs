@@ -20,6 +20,7 @@ pub(super) struct ProWatches {
     diagnostics: Option<etd_app::pro::diagnostics::DiagnosticWatch>,
     peer: Option<crate::pages::pro::sessions::PeerSelection>,
     catalog_requested: bool,
+    timeline: Option<InstanceId>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -158,7 +159,7 @@ impl UiController {
         if network.is_none() || previous.peer.as_ref().is_some_and(|p| !p.current(m)) {
             previous.peer = None;
         }
-        // Load core proof for the node chooser or a declared WireGuard configuration.
+        // Load core proof for node diagnostics, WireGuard, or the selected network timeline.
         let needs_catalog = network.as_ref().is_some_and(|id| {
             ((m.detail_tab == DetailTab::Nodes
                 && etd_app::pro::diagnostics::diagnostic_available(
@@ -166,7 +167,9 @@ impl UiController {
                     id,
                     crate::pages::pro::sessions::CONNECTIONS_PROBE,
                 ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending))
-                || etd_app::pro::portal::page_candidate(&m.store, id))
+                || etd_app::pro::portal::page_candidate(&m.store, id)
+                || etd_app::pro::timeline::timeline_available(&m.store, id)
+                    == Err(etd_app::pro::timeline::TimelineUnavailable::CatalogPending))
                 && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
         });
         if !needs_catalog {
@@ -181,6 +184,18 @@ impl UiController {
             && self.try_send_command(UserCommand::WatchDiagnostics(diagnostics.clone()))
         {
             previous.diagnostics = diagnostics;
+        }
+        let timeline = network
+            .as_ref()
+            .filter(|id| {
+                m.detail_tab == DetailTab::Timeline
+                    && crate::pages::pro::timeline::tab_available(m, id)
+            })
+            .cloned();
+        if timeline != previous.timeline
+            && self.try_send_command(UserCommand::WatchKernelTimeline(timeline.clone()))
+        {
+            previous.timeline = timeline;
         }
         let logs = if visible && m.active_section == Section::HostLogs {
             Some(LogTarget::Host)

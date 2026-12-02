@@ -6,7 +6,7 @@ use rusqlite::{Connection, Error, ErrorCode, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-pub(super) const VERSION: u32 = 3;
+pub(super) const VERSION: u32 = 4;
 const BASELINE: &str = include_str!("../../migrations/000_baseline.sql");
 const SETTINGS: &str = include_str!("../../migrations/001_settings.sql");
 
@@ -116,7 +116,11 @@ pub(super) fn open(
             tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
                 .map_err(storage_error)?;
         }
-        tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
+        if version < 3 {
+            tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
+                .map_err(storage_error)?;
+        }
+        tx.execute_batch(include_str!("../../migrations/004_kernel_namespaces.sql"))
             .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
     }
@@ -170,6 +174,9 @@ fn validate_schema(conn: &Connection, version: u32) -> Result<bool, LedgerError>
     }
     if version >= 3 {
         expected.push(("runtime_changes", &["id", "payload"]));
+    }
+    if version >= 4 {
+        expected.push(("kernel_namespaces", &["id", "payload"]));
     }
     expected.sort_by_key(|(name, _)| *name);
     if objects.len() != expected.len() {
@@ -353,6 +360,15 @@ fn load(conn: &Connection, version: u32) -> Result<LedgerState, LedgerError> {
         load_portals(conn, &mut state)?;
     }
     if version >= 3 {
+        if version >= 4 {
+            for (key, raw) in payload_rows(conn, "kernel_namespaces")? {
+                if key != "issued" || raw.len() > 1024 * 1024 {
+                    return Err(LedgerError::Unreadable("kernel namespace index".into()));
+                }
+                state.namespaces = decode(&raw)?;
+                super::portable::validate_index(&state.namespaces)?;
+            }
+        }
         for (ticket, raw) in payload_rows(conn, "runtime_changes")? {
             let entry: super::runtime::Entry = decode(&raw)?;
             if !entry.valid(&ticket, state.revision) {
@@ -475,6 +491,14 @@ pub(super) fn persist(
         if old.runtime.get(ticket) != Some(entry) {
             upsert_payload(&tx, "runtime_changes", ticket, &encode(entry)?)?;
         }
+    }
+    if old.namespaces != new.namespaces {
+        upsert_payload(
+            &tx,
+            "kernel_namespaces",
+            "issued",
+            &encode(&new.namespaces)?,
+        )?;
     }
     observer(Requests);
     for id in old

@@ -150,6 +150,14 @@ otherwise first run. Removal is explicitly confirmed and executed through the pr
 installed host with platform authorization. Failures retain service state in the UI
 and show a diagnostic with Details.
 
+The Magic DNS editor exposes custom domains, zones and A/AAAA/CNAME records only
+when both the background service and exact selected kernel prove `config.dns`.
+Empty zone cache time means no caching; an empty record cache time inherits the zone.
+The form offers 300 seconds, warns about suffix-wide routing and restart, and reports
+located validation failures without echoing opaque host diagnostics. Removing an
+existing DNS configuration is explicit and keeps its understood marker even when
+support is withdrawn; offline saves preserve other stored DNS data.
+
 Professional mode lists networks by instance ID in the navigation pane. Selecting
 one opens its overview. The pane also shows saved profiles, the Simple-mode room,
 network status and peer counts when available. At narrow widths, Back returns

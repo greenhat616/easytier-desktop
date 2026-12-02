@@ -1,5 +1,8 @@
 //! GPUI view-binding tests running the real desktop views with fake host, tray and installer ports.
 
+#[path = "view_binding/cb_dns.rs"]
+mod cb_dns;
+
 #[path = "view_binding/cc_diagnostics.rs"]
 mod cc_diagnostics;
 

@@ -28,9 +28,9 @@ pub fn selected_config_core(store: &StateStore) -> Option<&CoreEntry> {
     (selected.next().is_none() && core.support() == CoreSupport::Profiled).then_some(core)
 }
 
-/// Batch B's app encoding is implemented before the corresponding UI packages.
-/// The existing editor registry leaves those rows locked until their controls
-/// exist; this capability list is the app-side admission and persistence table.
+/// Batch B's app encoding is independent of the corresponding UI packages.
+/// Registry rows become Core-gated as their controls land; this capability
+/// list also covers rows not yet present in the editor.
 pub const BATCH_B_CONFIG_CAPABILITIES: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_VPN_PORTAL,
@@ -220,8 +220,8 @@ pub const FIELDS: &[FieldRow] = &[
     row!(Services, "port_forwards", Base),
     row!(Services, "udp_broadcast_relay", Locked),
     row!(MagicDns, "magic_dns", Base),
-    row!(MagicDns, "magic_dns_domain", Locked),
-    row!(MagicDns, "magic_dns_records", Locked),
+    row!(MagicDns, "magic_dns_domain", Core(CONFIG_DNS)),
+    row!(MagicDns, "magic_dns_records", Core(CONFIG_DNS)),
     row!(WireGuard, "vpn_portal", Locked),
     row!(WireGuard, "vpn_portal_listen", Locked),
     row!(WireGuard, "vpn_portal_private_key", Locked),

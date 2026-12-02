@@ -2,6 +2,7 @@
 //! connection, with WAL + synchronous=FULL (macOS fullfsync). Every mutation
 //! is staged and published only after its transaction has committed.
 mod codec;
+mod portal;
 mod state;
 mod storage;
 
@@ -92,13 +93,13 @@ impl Worker {
         Ok(())
     }
 
-    fn write<T>(
+    fn write<T, E: From<LedgerError>>(
         &mut self,
-        f: impl FnOnce(&mut LedgerState, &BootId) -> Result<T, LedgerError>,
-    ) -> Result<T, LedgerError> {
+        f: impl FnOnce(&mut LedgerState, &BootId) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.refresh()?;
         if self.options.read_only {
-            return Err(LedgerError::Unavailable(StorageFault::ReadOnly));
+            return Err(LedgerError::Unavailable(StorageFault::ReadOnly).into());
         }
         let mut staged = self.state.clone();
         let value = f(&mut staged, &self.boot)?;
@@ -109,13 +110,21 @@ impl Worker {
         };
         if let Err(error) = storage::persist(&mut self.conn, &self.state, &staged, &observer) {
             self.reload = true;
-            return Err(error);
+            return Err(error.into());
         }
         // A purge's transaction can delete historical credentials from the
         // main database, but older WAL frames must also be removed. A
         // pending purge ticket survives crashes and forces this checkpoint
         // on reopen before its receipt can be returned.
-        self.pending_checkpoint |= self.state.has_pending_purge() || staged.has_pending_purge();
+        self.pending_checkpoint |= self.state.has_pending_purge()
+            || staged.has_pending_purge()
+            || self.state.portals.iter().any(|(id, old)| {
+                old.master.is_some()
+                    && staged
+                        .portals
+                        .get(id)
+                        .is_none_or(|new| new.generation != old.generation || new.master.is_none())
+            });
         self.state = staged;
         let _ = self.finish_checkpoint();
         Ok(value)
@@ -140,7 +149,8 @@ impl SqliteLedger {
             .spawn(move || {
                 let mut worker = match storage::open(&path, &options) {
                     Ok((conn, state)) => Worker {
-                        pending_checkpoint: state.has_pending_purge(),
+                        pending_checkpoint: state.has_pending_purge()
+                            || (!options.read_only && !state.portals.is_empty()),
                         conn,
                         state,
                         boot,
@@ -215,6 +225,32 @@ impl SqliteLedger {
 
 #[async_trait]
 impl Ledger for SqliteLedger {
+    async fn portal_key(
+        &self,
+        instance: &InstanceId,
+    ) -> Result<Option<PortalServerKey>, PortalError> {
+        let instance = instance.clone();
+        Ok(self
+            .read(move |state| Ok(state.portal_key(&instance)))
+            .await?)
+    }
+
+    async fn commit_portal(
+        &self,
+        instance: &InstanceId,
+        expected: Revision,
+        request: RequestRecord,
+        change: PortalMutation,
+    ) -> Result<PortalCommit, PortalError> {
+        let instance = instance.clone();
+        self.call(move |worker| {
+            Ok(worker.write(move |state, boot| {
+                state.commit_portal(&instance, expected, request, change, boot)
+            }))
+        })
+        .await?
+    }
+
     async fn commit(&self, expected: Revision, change: ChangeSet) -> Result<Receipt, LedgerError> {
         self.call(move |worker| {
             worker.refresh()?;

@@ -38,7 +38,7 @@ async fn migrate_v0_preserves_open_record_and_high_water() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
             .unwrap(),
-        1
+        2
     );
 }
 
@@ -55,7 +55,7 @@ async fn newer_schema_not_modified() {
         SqliteLedger::open(&path, BootId("boot".into())).await,
         Err(LedgerError::SchemaTooNew {
             found: 99,
-            supported: 1
+            supported: 2
         })
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -111,7 +111,7 @@ async fn migrate_scrubs_legacy_completed_ticket() {
             [serde_json::to_vec(&old).unwrap()],
         )
         .unwrap();
-        conn.execute_batch("DROP TABLE settings; DROP TABLE removal_pending; DROP TABLE spec_revisions; PRAGMA user_version=0;").unwrap();
+        conn.execute_batch("DROP TABLE portal_generations; DROP TABLE settings; DROP TABLE removal_pending; DROP TABLE spec_revisions; PRAGMA user_version=0;").unwrap();
     }
     let ledger = SqliteLedger::open(&path, boot).await.unwrap();
     assert_eq!(ledger.receipt(&"one".into()).await.unwrap(), Some(receipt));

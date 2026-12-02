@@ -109,10 +109,6 @@ async fn sqlite_refuses_reserved_rows_atomically() {
     let before = ledger.desired().await.unwrap();
     for spec in [
         NetworkSpec {
-            vpn_portal: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
             dns: Some(Default::default()),
             ..Default::default()
         },

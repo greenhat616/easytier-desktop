@@ -6,7 +6,7 @@ use rusqlite::{Connection, Error, ErrorCode, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-pub(super) const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 2;
 const BASELINE: &str = include_str!("../../migrations/000_baseline.sql");
 const SETTINGS: &str = include_str!("../../migrations/001_settings.sql");
 
@@ -104,12 +104,16 @@ pub(super) fn open(
     #[cfg(target_os = "macos")]
     conn.pragma_update(None, "fullfsync", true)
         .map_err(storage_error)?;
-    if version == 0 {
+    if version < VERSION {
         let tx = conn.transaction().map_err(storage_error)?;
         if empty {
             tx.execute_batch(BASELINE).map_err(storage_error)?;
         }
-        tx.execute_batch(SETTINGS).map_err(storage_error)?;
+        if version == 0 {
+            tx.execute_batch(SETTINGS).map_err(storage_error)?;
+        }
+        tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
+            .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
     }
     if let Some(max) = options.max_page_count {
@@ -153,6 +157,12 @@ fn validate_schema(conn: &Connection, version: u32) -> Result<bool, LedgerError>
         ("spec_revisions", &["id", "revision"][..]),
     ];
     let mut expected = expected[..if version == 0 { 6 } else { 9 }].to_vec();
+    if version >= 2 {
+        expected.push((
+            "portal_generations",
+            &["id", "generation", "master", "metadata"],
+        ));
+    }
     expected.sort_by_key(|(name, _)| *name);
     if objects.len() != expected.len() {
         return Err(unreadable());
@@ -331,7 +341,67 @@ fn load(conn: &Connection, version: u32) -> Result<LedgerState, LedgerError> {
             state.removal_pending.insert(id);
         }
     }
+    if version >= 2 {
+        load_portals(conn, &mut state)?;
+    }
     Ok(state)
+}
+
+fn load_portals(conn: &Connection, state: &mut LedgerState) -> Result<(), LedgerError> {
+    use super::portal::{PortalMetadata, PrivateGeneration};
+    use zeroize::Zeroizing;
+    let mut stmt = conn
+        .prepare("SELECT id, generation, master, metadata FROM portal_generations")
+        .map_err(storage_error)?;
+    let mut rows = stmt.query([]).map_err(storage_error)?;
+    let mut generations = std::collections::BTreeSet::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let id = InstanceId(row.get(0).map_err(storage_error)?);
+        let generation = number(row.get(1).map_err(storage_error)?)?;
+        let master = match row.get_ref(2).map_err(storage_error)? {
+            rusqlite::types::ValueRef::Null => None,
+            rusqlite::types::ValueRef::Blob(raw) => {
+                Some(Zeroizing::new(raw.try_into().map_err(|_| unreadable())?))
+            }
+            _ => return Err(unreadable()),
+        };
+        let metadata: PortalMetadata = decode(
+            row.get_ref(3)
+                .map_err(storage_error)?
+                .as_blob()
+                .map_err(|_| unreadable())?,
+        )?;
+        if generation == 0
+            || master.is_some() && !state.instances.contains_key(&id)
+            || metadata
+                .retired_generations
+                .iter()
+                .any(|g| *g == 0 || *g > generation || !generations.insert(*g))
+            || (master.is_some() && !generations.insert(generation))
+            || (master.is_none() && !metadata.retired_generations.contains(&generation))
+        {
+            return Err(unreadable());
+        }
+        state.portals.insert(
+            id,
+            PrivateGeneration {
+                generation,
+                master,
+                metadata,
+            },
+        );
+    }
+    for (id, (desired, _)) in &state.instances {
+        if let Some(p) = desired.spec.as_ref().and_then(|s| s.vpn_portal.as_ref())
+            && state
+                .portals
+                .get(id)
+                .is_none_or(|entry| entry.master.is_none() || entry.generation != p.key_generation)
+        {
+            return Err(unreadable());
+        }
+    }
+    Ok(())
 }
 
 // Writes are incremental: rows unrelated to this mutation are not rewritten.
@@ -428,6 +498,20 @@ pub(super) fn persist(
         params![new.revision.to_string(), new.next_effect.to_string()],
     )
     .map_err(storage_error)?;
+    for id in old
+        .portals
+        .keys()
+        .filter(|id| !new.portals.contains_key(*id))
+    {
+        delete_payload(&tx, "portal_generations", &id.0)?;
+    }
+    for (id, entry) in &new.portals {
+        if old.portals.get(id) != Some(entry) {
+            let master = entry.master.as_ref().map(|k| k.as_slice());
+            tx.execute("INSERT INTO portal_generations(id,generation,master,metadata) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET generation=excluded.generation, master=excluded.master, metadata=excluded.metadata",
+                params![id.0, entry.generation.to_string(), master, encode(&entry.metadata)?]).map_err(storage_error)?;
+        }
+    }
     observer(Desired);
     for (id, epoch) in &new.high_water {
         if old.high_water.get(id) != Some(epoch) {

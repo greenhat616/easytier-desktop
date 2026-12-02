@@ -2,6 +2,7 @@
 //! the same version and role guard; identities come from IPC connect info.
 mod acl;
 mod allow_list;
+mod portal;
 
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
@@ -1204,6 +1205,7 @@ impl HostService for ContractService {
                 .collect();
             capabilities.extend(configuration);
         }
+        portal::hide_unproved_capabilities(&mut capabilities);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1254,6 +1256,14 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
+        if let Some(portal) = request
+            .get_ref()
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.vpn_portal.as_ref())
+        {
+            portal::check_apply_input(self.inner.mode, portal)?;
+        }
         // Rows without a private codec and digest stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
@@ -1511,12 +1521,16 @@ impl HostService for ContractService {
         request: Request<ListCoresRequest>,
     ) -> Result<Response<ListCoresResponse>, Status> {
         self.guard(&request, "ListCores")?;
-        let cores = self
+        let mut cores = self
             .inner
             .store
             .list()
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
+        for core in &mut cores {
+            portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+        }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         let selected =
             match settings.selected_core {
@@ -1547,6 +1561,7 @@ impl HostService for ContractService {
         request: Request<ClaimPortalClientRequest>,
     ) -> Result<Response<ClaimPortalClientResponse>, Status> {
         self.guard(&request, "ClaimPortalClient")?;
+        portal::require_privileged_host(self.inner.mode, capability::PORTAL_CLAIM_CLIENT)?;
         Err(rejection(
             ErrorCode::FeatureRejected,
             "Capability unavailable",
@@ -1558,6 +1573,7 @@ impl HostService for ContractService {
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "RegeneratePortalServerKey")?;
+        portal::require_privileged_host(self.inner.mode, capability::PORTAL_REGENERATE_KEY)?;
         Err(rejection(
             ErrorCode::FeatureRejected,
             "Capability unavailable",

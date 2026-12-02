@@ -306,6 +306,11 @@ async fn user_host_owner_admin_is_unprivileged_and_allow_list_unavailable() {
             capability::TUN.into(),
             capability::ADMIN_ALLOW_LIST.into(),
             capability::ADMIN_PURGE.into(),
+            capability::CONFIG_VPN_PORTAL.into(),
+            capability::PORTAL_CLAIM_CLIENT.into(),
+            capability::PORTAL_REGENERATE_KEY.into(),
+            capability::QUERY_PORTAL_DEVICES.into(),
+            capability::RUNTIME_PORTAL_DEVICES.into(),
         ],
         8,
     );
@@ -321,6 +326,23 @@ async fn user_host_owner_admin_is_unprivileged_and_allow_list_unavailable() {
         .into_inner();
     assert_eq!(welcome.role(), Role::Admin);
     assert_eq!(welcome.capabilities, vec![capability::ADMIN_PURGE]);
+    // The user-session owner has ADMIN locally, but individual client
+    // configuration may only be obtained from a proven, fenced service.
+    let before = f.ledger.desired().await.unwrap();
+    let claim = svc
+        .claim_portal_client(request(ClaimPortalClientRequest::default(), Role::Control))
+        .await
+        .unwrap_err();
+    assert_eq!(code(claim), ErrorCode::FeatureRejected);
+    let rotate = svc
+        .regenerate_portal_server_key(request(
+            RegeneratePortalServerKeyRequest::default(),
+            Role::Control,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(code(rotate), ErrorCode::FeatureRejected);
+    assert_eq!(f.ledger.desired().await.unwrap(), before);
     let set = SetAllowListRequest {
         header: Some(MutationHeader {
             expected_revision: 1,

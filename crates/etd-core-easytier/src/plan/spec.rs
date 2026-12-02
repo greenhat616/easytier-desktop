@@ -16,6 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 mod acl;
 mod extended;
+mod portal;
 use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
 
 /// Listener port upstream's CLI expands by default (tcp/udp 11010, then
@@ -180,6 +181,18 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_spec(spec: &NetworkSpec) -> Result<Self, CoreError> {
+        if let Some(portal) = &spec.vpn_portal {
+            portal::validate(portal)?;
+            if portal.enabled {
+                // This entry point has no private key from the host ledger.
+                // Rendering without it would let the kernel choose another key.
+                return Err(CoreError::FeatureRejected {
+                    feature: etd_contract::capability::CONFIG_VPN_PORTAL.into(),
+                    reason: "An active fenced host and private portal generation are required"
+                        .into(),
+                });
+            }
+        }
         let invalid = |message: String| CoreError::InvalidSpec(message);
         if spec.network_name.trim().is_empty() {
             return Err(invalid("network_name is empty".into()));

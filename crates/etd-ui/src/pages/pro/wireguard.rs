@@ -23,7 +23,13 @@ use gpui_kit::{
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, point, px,
 };
-use std::{cell::RefCell, io::Write, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    fs::File,
+    io::{ErrorKind, Write},
+    path::Path,
+    rc::Rc,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 enum Confirmation {
@@ -323,6 +329,8 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
                 || view.wireguard.scope.as_ref() != Some(&scope)
                 || !scope.current(view.controller.model.read(cx))
             {
+                // Reconciliation clears the slot and resets busy when the
+                // page or captured scope is no longer current.
                 return;
             }
             if view.controller.model.read(cx).store.sync != SyncState::Synced {
@@ -333,30 +341,54 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
             }
             match path {
                 Ok(Ok(Some(path))) => {
-                    let Some(config) = view.wireguard.config.borrow_mut().config.take() else {
-                        return;
+                    let prepared =
+                        take_for_export(&path, &mut view.wireguard.config.borrow_mut().config);
+                    let (file, config) = match prepared {
+                        Ok(Some(value)) => value,
+                        Ok(None) => {
+                            view.wireguard.busy = false;
+                            cx.notify();
+                            return;
+                        }
+                        Err(error) => {
+                            view.wireguard.busy = false;
+                            view.wireguard.notice = Some(match error {
+                                ErrorKind::AlreadyExists => t!("CB-wg-ui.export_exists"),
+                                ErrorKind::PermissionDenied => t!("CB-wg-ui.export_permission"),
+                                ErrorKind::NotFound => t!("CB-wg-ui.export_missing_folder"),
+                                _ => t!("CB-wg-ui.export_open_failed"),
+                            });
+                            cx.notify();
+                            return;
+                        }
                     };
                     let owner = Rc::clone(&view.wireguard.config);
-                    let write = cx
-                        .background_executor()
-                        .spawn(async move { write_config(path, config) });
-                    // The user has selected the destination. A subsequent page close
-                    // must not interrupt the approved write or retain its bytes.
+                    let write = cx.background_executor().spawn(async move {
+                        write_config(file, config, PortalDeviceConfig::as_bytes)
+                    });
+                    // Once the new file has been opened at the user's chosen
+                    // destination, complete the approved write even if the page closes.
                     cx.spawn(async move |this, cx| {
-                        let success = write.await;
+                        let result = write.await;
                         let _ = this.update(cx, |view, cx| {
                             if Rc::ptr_eq(&view.wireguard.config, &owner)
                                 && view.wireguard.scope.as_ref() == Some(&scope)
                                 && currently_visible(view, cx)
+                                && scope.current(view.controller.model.read(cx))
                             {
                                 view.wireguard.busy = false;
-                                view.wireguard.notice = Some(if success {
-                                    t!("CB-wg-ui.exported")
-                                } else {
-                                    t!("CB-wg-ui.export_failed")
+                                view.wireguard.notice = Some(match result {
+                                    Ok(()) => t!("CB-wg-ui.exported"),
+                                    Err(config) => {
+                                        // Restore the same disposable owner, not a copy.
+                                        // During a refresh the slot stays hidden until proof returns.
+                                        view.wireguard.config.borrow_mut().config = Some(config);
+                                        t!("CB-wg-ui.export_failed")
+                                    }
                                 });
                                 cx.notify();
                             }
+                            // Otherwise the failed result drops its disposable bytes.
                         });
                     })
                     .detach();
@@ -374,11 +406,13 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
     cx.notify();
 }
 
-fn write_config(path: PathBuf, config: PortalDeviceConfig) -> bool {
-    write_new_file(path, config.as_bytes())
-}
-
-fn write_new_file(path: PathBuf, bytes: &[u8]) -> bool {
+/// Create a new file before transferring the one-time owner. A failed open
+/// leaves the original slot untouched. Generic over the owner so tests can
+/// use nonsecret bytes without exposing a PortalDeviceConfig constructor.
+fn take_for_export<T>(path: &Path, slot: &mut Option<T>) -> Result<Option<(File, T)>, ErrorKind> {
+    if slot.is_none() {
+        return Ok(None);
+    }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -386,19 +420,21 @@ fn write_new_file(path: PathBuf, bytes: &[u8]) -> bool {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let Ok(mut file) = options.open(path) else {
-        return false;
-    };
+    let file = options.open(path).map_err(|error| error.kind())?;
+    Ok(slot.take().map(|config| (file, config)))
+}
+
+fn write_config<T>(mut file: File, config: T, bytes: impl FnOnce(&T) -> &[u8]) -> Result<(), T> {
     if file
-        .write_all(bytes)
+        .write_all(bytes(&config))
         .and_then(|()| file.sync_all())
         .is_err()
     {
         // Only touch the just-created handle; never delete a name that may have changed.
         let _ = file.set_len(0);
-        return false;
+        return Err(config);
     }
-    true
+    Ok(())
 }
 
 const COLS: usize = 76;
@@ -702,22 +738,49 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 mod tests {
     use super::*;
     #[test]
-    fn explicit_export_writes_exact_bytes_without_overwriting() {
+    fn failed_open_keeps_the_owner_and_an_explicit_retry_writes_exact_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.conf");
+        let path = dir.path().join("existing.conf");
+        std::fs::write(&path, b"existing").unwrap();
         let sample = b"public synthetic fixture\r\n";
-        assert!(write_new_file(path.clone(), sample));
-        assert_eq!(std::fs::read(&path).unwrap(), sample);
-        assert!(!write_new_file(path.clone(), b"other"));
-        assert_eq!(std::fs::read(&path).unwrap(), sample);
+        let mut slot = Some(sample.to_vec());
+        assert!(matches!(
+            take_for_export(&path, &mut slot),
+            Err(ErrorKind::AlreadyExists)
+        ));
+        assert_eq!(slot.as_deref(), Some(sample.as_slice()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+
+        let new = dir.path().join("new.conf");
+        let (file, config) = take_for_export(&new, &mut slot).unwrap().unwrap();
+        assert!(slot.is_none());
+        assert!(write_config(file, config, Vec::as_slice).is_ok());
+        assert_eq!(std::fs::read(&new).unwrap(), sample);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                std::fs::metadata(&new).unwrap().permissions().mode() & 0o077,
                 0
             );
         }
+    }
+
+    #[test]
+    fn failed_write_returns_the_same_owner_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("readonly.conf");
+        std::fs::write(&path, b"").unwrap();
+        let file = File::open(&path).unwrap(); // deliberately not opened for writing
+        let config = b"public synthetic fixture".to_vec();
+        let address = config.as_ptr();
+        let config = write_config(file, config, Vec::as_slice).unwrap_err();
+        assert_eq!(config.as_ptr(), address);
+        let mut slot = Some(config);
+        let new = dir.path().join("retry.conf");
+        let (file, config) = take_for_export(&new, &mut slot).unwrap().unwrap();
+        assert!(write_config(file, config, Vec::as_slice).is_ok());
+        assert_eq!(std::fs::read(&new).unwrap(), b"public synthetic fixture");
     }
 
     #[test]

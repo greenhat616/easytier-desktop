@@ -132,6 +132,14 @@ pub(crate) fn call_error(method: &str, status: &Status) -> CallError {
         };
     };
     match detail.code() {
+        // An epoch-pinned diagnostic read is refused if the network changed runs.
+        // The same detail on ResourceExhausted is a temporary query-capacity refusal.
+        ErrorCode::InstanceBusy
+            if status.code() == Code::FailedPrecondition
+                && matches!(method, "Query" | "QueryEndpoints") =>
+        {
+            CallError::SessionChanged
+        }
         ErrorCode::VersionMismatch => CallError::VersionMismatch {
             host_major: detail.host_major,
             host_minor: detail.host_minor,
@@ -1174,6 +1182,24 @@ mod tests {
         for method in ["Query", "QueryEndpoints"] {
             assert!(
                 matches!(call_error(method, &status), CallError::Rejected(d) if d.code() == ErrorCode::InstanceBusy)
+            );
+        }
+        let detail = ErrorDetail {
+            code: ErrorCode::InstanceBusy as i32,
+            ..Default::default()
+        };
+        for method in ["Query", "QueryEndpoints"] {
+            let busy =
+                etd_testkit::scripted_server::rejection(Code::ResourceExhausted, detail.clone());
+            let switched =
+                etd_testkit::scripted_server::rejection(Code::FailedPrecondition, detail.clone());
+            assert!(matches!(call_error(method, &busy), CallError::Rejected(d) if d == detail));
+            assert!(matches!(
+                call_error(method, &switched),
+                CallError::SessionChanged
+            ));
+            assert!(
+                matches!(call_error("Apply", &switched), CallError::Rejected(d) if d == detail)
             );
         }
         assert!(matches!(

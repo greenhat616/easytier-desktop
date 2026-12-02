@@ -75,6 +75,20 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
             .into_any_element();
     }
     rows.sort_by_key(|(at, _)| Reverse(*at));
+    // Resolve holder names against the same snapshot as these event indices.
+    let deferred: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|(_, event)| {
+            let EventIndex::Notice(i) = *event else {
+                return None;
+            };
+            let n = &store.session_notices[i].notice;
+            (n.code == "start.deferred")
+                .then(|| host::start_wait(&n.message, store))
+                .flatten()
+                .map(|text| (i, text))
+        })
+        .collect();
     let notices = store.session_notices.clone();
     let exits = store.session_exits.clone();
     let profiles = store.profiles.iter().map(|p| (&p.instance_id, &p.spec));
@@ -100,7 +114,10 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
                 let (id, summary, details) = match event {
                     EventIndex::Notice(i) => {
                         let notice = &notices[i].notice;
-                        let diag = host::network_notice(notice, store);
+                        let diag = deferred.get(&i).map_or_else(
+                            || host::notice(notice),
+                            |summary| crate::i18n::Diagnostic::new(summary.clone(), ""),
+                        );
                         (
                             notice.instance_id.as_str(),
                             diag.summary,

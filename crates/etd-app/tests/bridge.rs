@@ -3361,6 +3361,18 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
 
     // New epoch, old replies deliberately still scripted: they cannot
     // republish the old endpoint or partial-source data.
+    app.host.set_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        Err(CallError::SessionChanged),
+    );
+    // The host reports an epoch change before a new snapshot or event arrives.
+    // The previous run loses every sample and no busy retry can be offered.
+    wait_state(&mut app, |s| {
+        s.sync == SyncState::Synced && s.diagnostics.is_none()
+    })
+    .await;
+    script(&app.host, 9);
     status.epoch = 10;
     app.host
         .update_snapshot(|snapshot| snapshot.instances[0].status = Some(status.clone()));
@@ -3373,10 +3385,17 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     assert!(
         fresh
             .diagnostics
+            .as_ref()
             .unwrap()
             .states
             .values()
             .all(|state| !matches!(state, DiagnosticState::Ready(_)))
+    );
+    assert!(
+        !fresh
+            .diagnostics
+            .as_ref()
+            .is_some_and(|data| data.states.values().any(DiagnosticState::busy))
     );
     script(&app.host, 10);
     wait_state(&mut app, |s| {

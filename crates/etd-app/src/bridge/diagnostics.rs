@@ -45,6 +45,12 @@ impl Actor {
             self.stop_diagnostics();
             return;
         };
+        // The host has already rejected this run. Wait for new proof instead of
+        // repeatedly querying and reloading the same stale snapshot.
+        if self.invalid_diagnostic_guard.as_ref() == Some(&guard) {
+            return;
+        }
+        self.invalid_diagnostic_guard = None;
         let same_guard = self
             .diagnostic_task
             .as_ref()
@@ -126,6 +132,15 @@ impl Actor {
                 .as_ref()
                 != Some(guard)
         {
+            return;
+        }
+        if matches!(
+            result,
+            Err(Failure::Call(etd_client::CallError::SessionChanged))
+        ) {
+            self.invalid_diagnostic_guard = Some(guard.clone());
+            self.stop_diagnostics();
+            self.request_resync();
             return;
         }
         if let Some(snapshot) = self.store.diagnostics.as_mut() {

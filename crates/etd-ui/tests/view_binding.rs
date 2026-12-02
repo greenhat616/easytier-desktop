@@ -1,5 +1,8 @@
 //! GPUI view-binding tests running the real desktop views with fake host, tray and installer ports.
 
+#[path = "view_binding/cc_diagnostics.rs"]
+mod cc_diagnostics;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "view_binding/detail_gallery.rs"]
 mod detail_gallery;

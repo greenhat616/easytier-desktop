@@ -17,6 +17,9 @@ pub(super) struct ProWatches {
     admin: Option<(Section, u64, String, String)>,
     network: Option<NetworkWatch>,
     logs: Option<LogTarget>,
+    diagnostics: Option<etd_app::pro::diagnostics::DiagnosticWatch>,
+    peer: Option<crate::pages::pro::sessions::PeerSelection>,
+    node_catalog_requested: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -53,6 +56,23 @@ impl UiController {
             && !self.pro_watches.borrow().content_hidden
             && window.visibility() == Visibility::Shown
             && !window.is_exiting()
+    }
+
+    pub(crate) fn diagnostic_peer(&self) -> Option<crate::pages::pro::sessions::PeerSelection> {
+        self.pro_watches.borrow().peer.clone()
+    }
+
+    pub(crate) fn select_diagnostic_peer(
+        &self,
+        peer: crate::pages::pro::sessions::PeerSelection,
+        cx: &mut App,
+    ) {
+        if !self.pro_page_visible(Section::Instances, cx) || !peer.current(self.model.read(cx)) {
+            return;
+        }
+        self.pro_watches.borrow_mut().peer = Some(peer);
+        self.sync_pro_watches(cx);
+        self.model.update(cx, |_, cx| cx.notify());
     }
 
     fn admin_read_intent(&self, cx: &App) -> Option<(Section, u64, String, String)> {
@@ -135,6 +155,32 @@ impl UiController {
                 visible && m.active_section == Section::Instances && m.store.instance(id).is_some()
             })
             .cloned();
+        if network.is_none() || previous.peer.as_ref().is_some_and(|p| !p.current(m)) {
+            previous.peer = None;
+        }
+        // The node chooser has no selected peer yet. Load its catalog without polling a peer.
+        let needs_catalog = m.detail_tab == DetailTab::Nodes
+            && network.as_ref().is_some_and(|id| {
+                etd_app::pro::diagnostics::diagnostic_available(
+                    &m.store,
+                    id,
+                    etd_app::pro::diagnostics::DiagnosticKind::Connections(0),
+                ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending)
+                    && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
+            });
+        if !needs_catalog {
+            previous.node_catalog_requested = false;
+        } else if !previous.node_catalog_requested {
+            previous.node_catalog_requested = self.try_send_command(UserCommand::LoadCores);
+        }
+        let diagnostics = network
+            .as_ref()
+            .and_then(|id| crate::pages::pro::sessions::watch(m, id, previous.peer.as_ref()));
+        if diagnostics != previous.diagnostics
+            && self.try_send_command(UserCommand::WatchDiagnostics(diagnostics.clone()))
+        {
+            previous.diagnostics = diagnostics;
+        }
         let logs = if visible && m.active_section == Section::HostLogs {
             Some(LogTarget::Host)
         } else if m.detail_tab == DetailTab::Logs {

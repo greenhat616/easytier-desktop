@@ -177,9 +177,13 @@ the separate nodes window show name, virtual IPv4, latency, connection and traff
 by default. The Columns picker adds IPv6, loss, tunnels, NAT, version and peer ID.
 The nodes window uses the network’s display name, follows the selected network
 and keeps a nodes-only watch when the main detail page is hidden. The Traffic tab
-shows received and sent bytes and packets, with a per-peer breakdown. The host
-contract supplies node-level metrics and tunnel names. Per-connection and FEC
-statistics are unavailable.
+shows received and sent bytes and packets, with a per-peer breakdown. When the background service and the running kernel support connection diagnostics,
+the Overview also shows local addresses, access-rule counters, proxy sessions and
+connected devices. A source that cannot report its sessions has its own row.
+The Nodes tab loads connection details for the selected peer. Viewers can read
+aggregate rule counters, virtual device addresses and health. A transient refresh
+failure labels the retained values with the reason. Changing the run, connection
+or role resets the diagnostic subscription.
 
 The lobby and optional 420 × 520 members window display IP, latency and connection
 path. They share a three-second nodes subscription while either members view is open.

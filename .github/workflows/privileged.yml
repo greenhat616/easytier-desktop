@@ -8,6 +8,11 @@ on:
         description: Dispatch the CDE proof on its dedicated Linux branch
         type: boolean
         default: false
+      cde_row:
+        description: Select one CDE row or the full matrix
+        type: choice
+        default: all
+        options: [all, diagnostics, live_changes, log_level, portable, timeline]
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -406,7 +411,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: [diagnostics, live_changes, log_level, portable, timeline]
+        row: ${{ fromJSON(inputs.cde_row && inputs.cde_row != 'all' && format('["{0}"]', inputs.cde_row) || '["diagnostics","live_changes","log_level","portable","timeline"]') }}
     timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: '0'
@@ -452,6 +457,17 @@ jobs:
           "$py" -m pip install grpcio-tools==1.75.1 psutil==7.0.0 cryptography==46.0.3
           mkdir "$RUNNER_TEMP/cde-proto"
           "$py" -m grpc_tools.protoc -Icrates/etd-contract/proto --python_out="$RUNNER_TEMP/cde-proto" --grpc_python_out="$RUNNER_TEMP/cde-proto" crates/etd-contract/proto/etd/v1/{options,host}.proto
+      - name: Prepare the diagnostic clients for unprivileged Unix users
+        if: matrix.row == 'diagnostics'
+        run: |
+          bash .github/scripts/install-ubuntu-packages.sh python3-venv
+          clients=$(mktemp -d /tmp/cde-clients.XXXXXXXX)
+          chmod 755 "$clients"
+          /usr/bin/python3 -m venv "$clients/venv"
+          "$clients/venv/bin/python" -m pip install grpcio==1.75.1 protobuf==6.32.1
+          cp -R "$RUNNER_TEMP/cde-proto/etd" "$clients/"
+          cp crates/etd-testkit/tests/tier3/cde_{diagnostics,rpc}.py "$clients/"
+          echo "CDE_ROLE_CLIENTS=$clients" >> "$GITHUB_ENV"
       - name: Exercise installed service and check cleanup
         env:
           PROOF_ROW: ${{ matrix.row }}
@@ -459,6 +475,6 @@ jobs:
           fixture="$GITHUB_WORKSPACE/proof-fixtures/crates/etd-testkit/tests/tier3"
           sudo env "PATH=$PATH" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
             "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_REF_NAME=$GITHUB_REF_NAME" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" ETD_G2_CI=1 \
-            "PYTHONPATH=$RUNNER_TEMP/cde-proto:$fixture" "ETD_G2_BIN=$GITHUB_WORKSPACE/target/debug" \
+            "CDE_ROLE_CLIENTS=${CDE_ROLE_CLIENTS:-}" "PYTHONPATH=$RUNNER_TEMP/cde-proto:$fixture" "ETD_G2_BIN=$GITHUB_WORKSPACE/target/debug" \
             "ETD_G2_CORE=$ETD_G2_CORE" "ETD_G2_SHA=$(sha256sum "$ETD_G2_CORE" | cut -d' ' -f1)" \
             "$RUNNER_TEMP/cde-venv/bin/python" crates/etd-testkit/tests/tier3/cde_proof.py "$PROOF_ROW"

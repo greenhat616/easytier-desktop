@@ -60,9 +60,7 @@ def quota(instance_id, epoch, connections, errors):
 
 
 def worker(role, uid, gid, instance_id, epoch):
-    os.setgroups([])
-    os.setgid(gid)
-    os.setuid(uid)
+    require(os.geteuid() == uid and os.getegid() == gid and not os.getgroups(), "worker-identity")
     records, errors, quota_records = [], [], []
     with connection() as client:
         welcome = client.Handshake(pb.Hello(major=1, minor=2), metadata=METADATA, timeout=10)
@@ -121,8 +119,13 @@ def diagnostics(instance, spec, status, service, scan):
     by_role = {}
     try:
         for user, role in subjects:
-            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(role), str(user.pw_uid),
-                    str(user.pw_gid), instance.id, str(status.epoch)], capture_output=True, timeout=65)
+            clients = Path(os.environ["CDE_ROLE_CLIENTS"])
+            proc = subprocess.run([clients / "venv/bin/python", clients / "cde_diagnostics.py",
+                    str(role), str(user.pw_uid), str(user.pw_gid), instance.id, str(status.epoch)],
+                    cwd=clients, env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(clients),
+                                      "PYTHONDONTWRITEBYTECODE": "1"},
+                    user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                    capture_output=True, timeout=65)
             instance.scan("diagnostic-worker-stderr", proc.stderr)
             if proc.returncode != 0:
                 marker = proc.stdout.strip()

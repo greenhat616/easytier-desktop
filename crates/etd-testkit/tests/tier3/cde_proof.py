@@ -101,7 +101,8 @@ def run(row):
     sentinel_self_test()
     material = keys()
     secret = uuid.uuid4().hex + uuid.uuid4().hex
-    scanner = Scanner(representations(material, secret))
+    plain_trace = row == "log_level_plain"
+    scanner = Scanner(representations([] if plain_trace else material, secret))
     port = local_port()
     config, peer_key, peer_secret, grants = fixture_configuration(
         "own_keys", material, secret, port, "198.51.100.2")
@@ -109,8 +110,12 @@ def run(row):
                           hostname="cde-baseline", ipv4_cidr=config["ipv4_cidr"], no_listener=True,
                           flags=pb.NetworkFlags(disable_ipv6=True, disable_udp_hole_punching=True))
     spec.peers.extend(config["peers"])
-    spec.secure_mode.own_keys.private_key = material[0]["private"]
-    spec.secure_mode.own_keys.public_key = material[0]["public"]
+    if plain_trace:
+        peer_key = None
+        config.pop("secure_mode")
+    else:
+        spec.secure_mode.own_keys.private_key = material[0]["private"]
+        spec.secure_mode.own_keys.public_key = material[0]["public"]
     for field in ("stun_servers", "stun_servers_v6", "tcp_stun_servers"):
         getattr(spec, field).SetInParent()
     service = Service()
@@ -139,6 +144,21 @@ def run(row):
                         if row == "diagnostics":
                             from cde_diagnostics import diagnostics
                             diagnostics(instance, spec, status, service, capture)
+                        elif plain_trace:
+                            epoch = cde_rows.log_level(instance, spec, status, service, capture)
+                            def trace_output():
+                                lines = instance.client.StreamLogs(pb.StreamLogsRequest(instance_id=instance.id, tail_lines=256),
+                                                                   metadata=METADATA, timeout=10)
+                                for line in lines:
+                                    if line.instance_id == instance.id and line.epoch == epoch and line.text:
+                                        scanner.check("trace-instance-stream", line.SerializeToString())
+                                directory = service.runtime / instance.id / str(epoch)
+                                count, size = scan_log_files(directory.glob("*.log*"), scanner.patterns, "trace-epoch-files")
+                                scanner.attempts["trace-epoch-files"] += 1
+                                scanner.records["trace-epoch-files"] += count
+                                scanner.sizes["trace-epoch-files"] += size
+                                return scanner.records["trace-instance-stream"] and size
+                            wait("trace-output-present", trace_output)
                         elif row in ("portable", "live_changes"):
                             observe = cde_rows.peer_observer(namespace, fixture, instance)
                             getattr(cde_rows, row)(instance, spec, status, service, capture, observe)
@@ -195,6 +215,8 @@ def run(row):
 if __name__ == "__main__":
     try:
         result = run(sys.argv[1])
+        if result == 0 and sys.argv[1] == "log_level":
+            result = run("log_level_plain")
     except Exception as final_error:
         # Last resort: keep chained exceptions and captured command output private.
         print("FAIL proof-infrastructure error=" + type(final_error).__name__, flush=True)

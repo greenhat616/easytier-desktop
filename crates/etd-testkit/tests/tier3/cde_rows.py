@@ -90,6 +90,7 @@ def log_level(instance, spec, status, service, scan):
     require(matching == [True], "trace-launch-confirmed")
     wait("trace-peer-active", lambda: len(nodes(instance, current.epoch)) >= 2)
     scan()
+    return current.epoch
 
 
 def portable(instance, spec, status, service, scan, observe):

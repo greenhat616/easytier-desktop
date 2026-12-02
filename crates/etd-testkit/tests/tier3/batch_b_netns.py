@@ -51,7 +51,8 @@ TRAFFIC = Path(__file__).with_name("batch_b_traffic.py")
 LINKS = {"wireguard": ("10.254.73.1", "10.254.73.2")}
 DEFAULT_LINK = ("198.51.100.1", "198.51.100.2")
 DEVICE = "proof-device"
-DEVICE_IP = "192.0.2.50"
+# Inside the network's /28, so the host's own replies route back over its TUN.
+DEVICE_IP = "192.0.2.45"
 CB_SINKS = CONTRACT_SINKS + (
     "apply-receipt", "apply-error-message", "apply-error-details", "claim-receipt",
     "claim-file", "claim-error-message", "claim-error-details", "rotate-receipt",
@@ -314,6 +315,19 @@ def wireguard(namespace, device):
         yield name
     finally:
         ns(IP, "link", "del", name, check=False)
+
+
+def wireguard_facts(namespace, name):
+    """Booleans only: whether the host's virtual IP routes over the device,
+    and whether the device has sent and received any bytes."""
+    route = command(IP, "netns", "exec", namespace, IP, "-j", "route", "get", HOST_IP,
+                    check=False)
+    routed = route.returncode == 0 and any(
+        entry.get("dev") == name for entry in json.loads(route.stdout or "[]"))
+    transfer = command(IP, "netns", "exec", namespace, "wg", "show", name, "transfer",
+                       check=False).stdout.split()
+    rx, tx = (int(transfer[1]), int(transfer[2])) if len(transfer) == 3 else (0, 0)
+    return f"routed={routed} rx={rx > 0} tx={tx > 0}"
 
 
 def handshakes(namespace, name):
@@ -771,8 +785,14 @@ class Proof:
                 eventually("device handshake", lambda: handshakes(self.namespace, name),
                            lambda stamp: stamp > 0, timeout=90)
                 self.diagnostic[:] = ["wireguard-traffic"]
-                replies = eventually("device traffic", lambda: ping(self.namespace, HOST_IP, 3, name),
-                                     lambda n: n > 0, timeout=60)
+                try:
+                    replies = eventually("device traffic",
+                                         lambda: ping(self.namespace, HOST_IP, 3, name),
+                                         lambda n: n > 0, timeout=60)
+                except AssertionError:
+                    self.diagnostic[:] = ["wireguard-traffic "
+                                          + wireguard_facts(self.namespace, name)]
+                    raise
             return replies
 
         def refused(device):

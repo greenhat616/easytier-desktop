@@ -134,6 +134,8 @@ impl<D> FirewallGated<D> {
         Ok(plan)
     }
 }
+// A CoreDriver method with a default body compiles without a forward here.
+// Forward every new method and add it to forwards_every_driver_method.
 #[async_trait::async_trait]
 impl<D: CoreDriver> CoreDriver for FirewallGated<D> {
     async fn identify(&self, binary: &Path) -> Result<CoreDescriptor, CoreError> {

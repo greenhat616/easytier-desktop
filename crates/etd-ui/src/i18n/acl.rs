@@ -13,6 +13,8 @@ pub(crate) struct Issue {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
+    UnsupportedCondition,
+    ForwardTcpOnly,
     Priority,
     DuplicatePriority,
     DropRate,
@@ -40,13 +42,6 @@ fn indexed<'a>(s: &'a str, kind: &str) -> Option<(usize, &'a str)> {
 }
 impl Issue {
     pub(crate) fn parse(detail: &ErrorDetail) -> Option<Self> {
-        if detail.code() != ErrorCode::InvalidSpec {
-            return None;
-        }
-        let (_, message) = detail.message.split_once("acl.")?;
-        let (path, reason) = message
-            .split_once(char::is_whitespace)
-            .unwrap_or((message, ""));
         let mut issue = Self {
             chain: None,
             rule: None,
@@ -55,6 +50,40 @@ impl Issue {
             field: "",
             reason: Reason::Invalid,
         };
+        if detail.code() == ErrorCode::FeatureRejected {
+            let [feature] = detail.features.as_slice() else {
+                return None;
+            };
+            (issue.field, issue.reason) = match feature.as_str() {
+                "config.acl.destination_groups" => {
+                    ("destination_groups", Reason::UnsupportedCondition)
+                }
+                "config.acl.source_ports" => ("source_ports", Reason::UnsupportedCondition),
+                "config.acl.forward_protocol" => ("protocol", Reason::ForwardTcpOnly),
+                _ => return None,
+            };
+            // A redacted rejection may omit the location. Use only numeric
+            // indices when the reported field also matches the typed feature.
+            if let Some(start) = detail.message.find("acl.chains[")
+                && let Some((chain, tail)) = indexed(&detail.message[start..], "acl.chains")
+                && let Some((rule, tail)) = indexed(tail, ".rules")
+                && tail
+                    .strip_prefix('.')
+                    .and_then(|field| field.split_whitespace().next())
+                    == Some(issue.field)
+            {
+                issue.chain = Some(chain);
+                issue.rule = Some(rule);
+            }
+            return Some(issue);
+        }
+        if detail.code() != ErrorCode::InvalidSpec {
+            return None;
+        }
+        let (_, message) = detail.message.split_once("acl.")?;
+        let (path, reason) = message
+            .split_once(char::is_whitespace)
+            .unwrap_or((message, ""));
         let field = if let Some((chain, tail)) = indexed(path, "chains") {
             issue.chain = Some(chain);
             if let Some((r, tail)) = indexed(tail, ".rules") {
@@ -152,6 +181,8 @@ impl Issue {
             |i| t!("CB-acl.field_entry", field = field, entry = i),
         );
         let reason = match self.reason {
+            Reason::UnsupportedCondition => t!("CB-acl.unsupported_condition"),
+            Reason::ForwardTcpOnly => t!("CB-acl.forward_tcp_only"),
             Reason::Priority => t!("CB-acl.priority_invalid"),
             Reason::DuplicatePriority => t!("CB-acl.duplicate_priority"),
             Reason::DropRate => t!("CB-acl.drop_rate"),

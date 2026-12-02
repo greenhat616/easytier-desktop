@@ -402,6 +402,48 @@ fn console_level_prerequisite_explains_how_to_recover_on_both_start_paths() {
 }
 
 #[test]
+fn named_acl_rule_refusals_identify_the_condition_even_without_a_location() {
+    use etd_contract::{ErrorCode, ErrorDetail};
+    for (feature, field, label, reason) in [
+        (
+            "config.acl.destination_groups",
+            "destination_groups",
+            t!("CB-acl.dst_groups"),
+            t!("CB-acl.unsupported_condition"),
+        ),
+        (
+            "config.acl.source_ports",
+            "source_ports",
+            t!("CB-acl.src_ports"),
+            t!("CB-acl.unsupported_condition"),
+        ),
+        (
+            "config.acl.forward_protocol",
+            "protocol",
+            t!("CC-ui.protocol"),
+            t!("CB-acl.forward_tcp_only"),
+        ),
+    ] {
+        let detail = ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            features: vec![feature.into()],
+            ..Default::default()
+        };
+        let expected = t!("CB-acl.field_error", field = label, reason = reason);
+        assert_eq!(acl::Issue::parse(&detail).unwrap().message(), expected);
+        let located = ErrorDetail {
+            message: format!("{feature}: acl.chains[1].rules[2].{field} opaque reason"),
+            ..detail
+        };
+        let cause = etd_app::Failure::Call(etd_client::CallError::Rejected(located));
+        assert_eq!(
+            host::failure(&cause).summary,
+            t!("CB-acl.rule_error", chain = 2, rule = 3, reason = expected)
+        );
+    }
+}
+
+#[test]
 fn host_rejections_keep_the_originating_reason_and_feature_labels() {
     let failure =
         etd_app::Failure::Call(etd_client::CallError::Rejected(etd_contract::ErrorDetail {

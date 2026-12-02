@@ -94,34 +94,43 @@ async fn seed(path: &Path) {
     db.close().await.unwrap();
 }
 
+fn roles() -> Vec<AllowEntry> {
+    [(7, Role::Admin), (8, Role::Admin), (9, Role::Viewer)]
+        .into_iter()
+        .map(|(uid, role)| AllowEntry {
+            principal: Some(OsPrincipal {
+                id: Some(os_principal::Id::UnixUid(uid)),
+            }),
+            role: role as i32,
+            ..Default::default()
+        })
+        .collect()
+}
+
 async fn service(
     path: &Path,
     read_only: bool,
+    revoke_at_commit: bool,
 ) -> (ContractService, Arc<AtomicUsize>, Arc<SqliteLedger>) {
+    let auth = Arc::new(AllowListAuthorizer::new(HostMode::Service, None));
+    auth.replace(roles());
+    let on_commit = auth.clone();
     let db = SqliteLedger::open_with_options(
         path,
         BootId("test".into()),
         OpenOptions {
             read_only,
+            commit_observer: Some(Arc::new(move |stage| {
+                if revoke_at_commit && stage == sqlite::CommitStage::Committed {
+                    on_commit.invalidate();
+                }
+            })),
             ..Default::default()
         },
     )
     .await
     .unwrap();
     let db = Arc::new(db);
-    let auth = Arc::new(AllowListAuthorizer::new(HostMode::Service, None));
-    auth.replace(
-        [(7, Role::Admin), (8, Role::Admin), (9, Role::Viewer)]
-            .into_iter()
-            .map(|(uid, role)| AllowEntry {
-                principal: Some(OsPrincipal {
-                    id: Some(os_principal::Id::UnixUid(uid)),
-                }),
-                role: role as i32,
-                ..Default::default()
-            })
-            .collect(),
-    );
     let (handle, mut port) = orchestrator_channel(
         16,
         HostView {
@@ -181,12 +190,12 @@ async fn private_bytes_released_once_after_commit_and_only_to_request_owner() {
     let path =
         std::env::temp_dir().join(format!("etd-portal-test-{}.sqlite", uuid::Uuid::new_v4()));
     seed(&path).await;
-    let (ro, reads, db) = service(&path, true).await;
+    let (ro, reads, db) = service(&path, true, false).await;
     assert!(ro.claim_device(request(claim(), 7)).await.is_err());
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     drop(ro);
     Arc::into_inner(db).unwrap().close().await.unwrap();
-    let (svc, reads, db) = service(&path, false).await;
+    let (svc, reads, db) = service(&path, false, false).await;
     assert!(svc.claim_device(request(claim(), 9)).await.is_err());
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     let (a, b) = tokio::join!(
@@ -233,6 +242,24 @@ async fn private_bytes_released_once_after_commit_and_only_to_request_owner() {
             .receipt,
         a.receipt
     );
+    drop(svc);
+    Arc::into_inner(db).unwrap().close().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test]
+async fn revocation_after_durable_claim_discards_file_and_replay_returns_only_receipt() {
+    let path =
+        std::env::temp_dir().join(format!("etd-portal-test-{}.sqlite", uuid::Uuid::new_v4()));
+    seed(&path).await;
+    let (svc, reads, db) = service(&path, false, true).await;
+    let revoked = svc.claim_device(request(claim(), 7)).await.unwrap_err();
+    assert_eq!(revoked.code(), tonic::Code::PermissionDenied);
+    svc.inner.authorizer.replace(roles());
+    let replay = svc.claim_device(request(claim(), 7)).await.unwrap();
+    assert!(replay.receipt.is_some());
+    assert!(replay.client_config_utf8.is_empty());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
     drop(svc);
     Arc::into_inner(db).unwrap().close().await.unwrap();
     std::fs::remove_file(path).unwrap();

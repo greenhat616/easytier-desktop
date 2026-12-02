@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 mod acl;
 mod dns;
 mod extended;
-pub(super) mod portal;
+pub(crate) mod portal;
 use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
 
 /// Listener port upstream's CLI expands by default (tcp/udp 11010, then

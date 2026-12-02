@@ -414,6 +414,13 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
         }
     };
     PlanFailure::Core(match error {
+        CoreError::InvalidSpec(message)
+            if spec.vpn_portal.is_some()
+                && message
+                    == "vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port" =>
+        {
+            CoreError::InvalidSpec(message)
+        }
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
         CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
             feature: stable_feature(feature),

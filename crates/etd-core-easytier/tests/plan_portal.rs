@@ -11,7 +11,7 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
     let mut spec = fixture::basic();
     spec.vpn_portal = Some(PortalSpec {
         enabled: true,
-        listen_socket: "192.0.2.5:51820".into(),
+        listen_socket: "192.168.1.5:51820".into(),
         key_generation: 7,
         devices: vec![PortalDevice {
             name: "Mobile".into(),

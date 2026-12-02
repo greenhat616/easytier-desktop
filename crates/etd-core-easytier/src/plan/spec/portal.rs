@@ -3,12 +3,36 @@ use etd_contract::v1::PortalSpec;
 use etd_core_api::CoreError;
 use std::{
     collections::BTreeSet,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
 };
+
+pub(crate) fn usable_endpoint(addr: SocketAddr) -> bool {
+    !matches!(addr, SocketAddr::V6(a) if a.scope_id() != 0)
+        && addr.port() != 0
+        && match addr.ip() {
+            IpAddr::V4(ip) => {
+                ip.octets()[0] != 0
+                    && ip.octets()[0] < 224
+                    && !ip.is_documentation()
+                    && !ip.is_loopback()
+                    && !ip.is_link_local()
+            }
+            IpAddr::V6(ip) => {
+                !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_unicast_link_local()
+                    && !ip.is_multicast()
+                    && ip.to_ipv4().is_none()
+            }
+        }
+}
 
 pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     if portal.enabled || !portal.listen_socket.is_empty() {
         let listen = portal.listen_socket.parse::<SocketAddr>().ok();
+        if portal.enabled && listen.is_none_or(|s| !usable_endpoint(s)) {
+            return Err(CoreError::InvalidSpec("vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port".into()));
+        }
         if listen.is_none_or(|s| s.port() == 0 || s.ip().is_multicast()) {
             return Err(CoreError::InvalidSpec(
                 "vpn_portal.listen_socket requires a UDP socket address with a nonzero port".into(),
@@ -141,7 +165,7 @@ mod tests {
     fn named_devices_use_exact_names_and_unique_addresses() {
         let mut row = PortalSpec {
             enabled: true,
-            listen_socket: "0.0.0.0:51820".into(),
+            listen_socket: "192.168.1.2:51820".into(),
             devices: vec![
                 device("Peer-1", "10.0.0.2/24"),
                 device("peer-1", "10.0.0.3/32"),
@@ -161,6 +185,31 @@ mod tests {
         ] {
             row.devices = vec![device(name, addr)];
             assert!(validate(&row).is_err());
+        }
+    }
+
+    #[test]
+    fn enabled_portal_rejects_unreachable_listeners_but_disabled_draft_can_bind_anywhere() {
+        for value in [
+            "0.0.0.0:51820",
+            "[::]:51820",
+            "127.0.0.1:51820",
+            "[::1]:51820",
+            "169.254.1.2:51820",
+            "[fe80::1]:51820",
+        ] {
+            let mut row = PortalSpec {
+                listen_socket: value.into(),
+                ..Default::default()
+            };
+            assert!(validate(&row).is_ok());
+            row.enabled = true;
+            assert!(
+                validate(&row)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("vpn_portal.listen_socket")
+            );
         }
     }
 
@@ -193,7 +242,7 @@ mod tests {
         assert!(validate(&row).is_err());
         row.listen_socket = "127.0.0.1:0".into();
         assert!(validate(&row).is_err());
-        row.listen_socket = "[::]:51820".into();
+        row.listen_socket = "[fd00::7]:51820".into();
         let spec = NetworkSpec {
             network_name: "test".into(),
             vpn_portal: Some(row),

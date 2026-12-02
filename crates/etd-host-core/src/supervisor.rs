@@ -1100,7 +1100,7 @@ impl Supervisor {
     ) -> Result<Box<Live>, LaunchFail> {
         let deps = self.ctx.deps.clone();
         let inputs = stored.inputs.clone();
-        let plan = plan::replay(&self.ctx, &self.id, epoch, stored)
+        let mut plan = plan::replay(&self.ctx, &self.id, epoch, stored)
             .await
             .map_err(|f| LaunchFail::Fatal(f.message()))?;
 
@@ -1184,7 +1184,9 @@ impl Supervisor {
                 "planned files escape the runtime directory".into(),
             ));
         }
-        let files = plan.files.clone();
+        // The supervisor needs only the diagnostics/readiness plan after this.
+        // Move the generated credentials into the writer exactly once.
+        let files = std::mem::take(&mut plan.files);
         let write_dir = dir.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             // The directory stays writable (the kernel's file log and panic
@@ -2877,7 +2879,18 @@ impl Supervisor {
         let file = session
             .portal_client_file(&self.id, device, &key)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|e| match e {
+                etd_core_api::CoreError::InvalidSpec(_) => error(
+                    ErrorCode::InvalidSpec,
+                    "vpn_portal.listen_socket must be a local address reachable by the device",
+                    self.id.as_str(),
+                ),
+                _ => error(
+                    ErrorCode::ManagementUnavailable,
+                    "Named device configuration could not be verified",
+                    self.id.as_str(),
+                ),
+            })?;
         if !matches!(verified().await, fence_seq::Recheck::Verified) {
             return Err(unavailable());
         }

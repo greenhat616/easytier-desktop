@@ -69,6 +69,10 @@ impl Drop for PrivateReply {
     }
 }
 
+fn invalid_endpoint() -> CoreError {
+    CoreError::InvalidSpec("vpn_portal.listen_socket must be reachable by the device".into())
+}
+
 fn select(
     info: VpnPortalInfo,
     wanted: &PortalDevice,
@@ -84,8 +88,8 @@ fn select(
         .as_deref()
         .and_then(|url| url.strip_prefix("wg://"))
         .and_then(|addr| addr.trim_end_matches('/').parse().ok())
-        .filter(|a| routable(*a))
-        .ok_or_else(unavailable)?;
+        .filter(|a| crate::plan::spec::portal::usable_endpoint(*a))
+        .ok_or_else(invalid_endpoint)?;
     let (expected_ip, _) = wanted
         .virtual_ipv4_cidr
         .split_once('/')
@@ -111,25 +115,6 @@ fn select(
     Ok(PortalClientFile::new(
         std::mem::take(&mut peer.client_config).into_bytes(),
     ))
-}
-
-fn routable(addr: SocketAddr) -> bool {
-    addr.port() != 0
-        && match addr.ip() {
-            IpAddr::V4(ip) => {
-                ip.octets()[0] != 0
-                    && ip.octets()[0] < 224
-                    && !ip.is_loopback()
-                    && !ip.is_link_local()
-            }
-            IpAddr::V6(ip) => {
-                !ip.is_unspecified()
-                    && !ip.is_loopback()
-                    && !ip.is_unicast_link_local()
-                    && !ip.is_multicast()
-                    && ip.to_ipv4().is_none()
-            }
-        }
 }
 
 fn decode_key(text: &str) -> Result<Zeroizing<[u8; 32]>, CoreError> {
@@ -187,7 +172,8 @@ fn validate(
             .strip_prefix("PublicKey = ")
             .ok_or_else(unavailable)?,
     )?;
-    let expected = PublicKey::from(&StaticSecret::from(*key.expose()));
+    let master = Zeroizing::new(*key.expose());
+    let expected = PublicKey::from(&StaticSecret::from(*master));
     if expected.as_bytes() != &*server {
         return Err(unavailable());
     }
@@ -201,8 +187,10 @@ fn validate(
         .strip_prefix("Endpoint = ")
         .and_then(|s| s.strip_suffix(" # replace wildcard with the public address"))
         .and_then(|s| s.parse::<SocketAddr>().ok());
-    if address != Some(endpoint) || next()? != "PersistentKeepalive = 25" || lines.next().is_some()
-    {
+    if address != Some(endpoint) {
+        return Err(invalid_endpoint());
+    }
+    if next()? != "PersistentKeepalive = 25" || lines.next().is_some() {
         return Err(unavailable());
     }
     Ok(())
@@ -282,10 +270,21 @@ mod tests {
         ] {
             let (mut info, wanted, key) = reply();
             info.clients[1].client_config = info.clients[1].client_config.replace(from, to);
-            assert!(select(info, &wanted, &key).is_err());
+            let expected = if from == "192.168.1.2:51820" {
+                invalid_endpoint()
+            } else {
+                unavailable()
+            };
+            assert_eq!(
+                select(info, &wanted, &key).unwrap_err().to_string(),
+                expected.to_string()
+            );
         }
         let (mut info, wanted, key) = reply();
         info.listener = Some("wg://0.0.0.0:51820".into());
-        assert!(select(info, &wanted, &key).is_err());
+        assert_eq!(
+            select(info, &wanted, &key).unwrap_err().to_string(),
+            invalid_endpoint().to_string()
+        );
     }
 }

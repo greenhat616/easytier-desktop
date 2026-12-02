@@ -221,6 +221,8 @@ impl ContractService {
             PortalCommit::Replay(r) => (r, None),
             PortalCommit::Applied(r) => (r, Some(file)),
         };
+        // Revocation after durable consumption has the same outcome as a lost
+        // reply. Only receipt metadata is recoverable; a current admin can rotate.
         self.guard(&request, "ClaimPortalClient")?;
         Ok(ClaimPortalClientResponse {
             receipt: Some(receipt),

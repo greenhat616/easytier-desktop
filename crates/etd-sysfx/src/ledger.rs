@@ -535,6 +535,13 @@ pub trait Ledger: Send + Sync {
     /// Count a failed reclaim attempt; returns the consecutive failure count.
     async fn record_failure(&self, id: &EffectId, error: &str) -> Result<u32, LedgerError>;
 
+    /// Clear a resolved failure detail only if the open record still matches
+    /// the snapshot. The record keeps its state and failure count. Returns
+    /// false if unsupported or if a newer observation won the race.
+    async fn clear_failure_detail(&self, _expected: &Effect) -> Result<bool, LedgerError> {
+        Ok(false)
+    }
+
     /// Records not yet closed, matching the filter.
     async fn open_effects(&self, filter: &ScopeFilter) -> Result<Vec<Effect>, LedgerError>;
 

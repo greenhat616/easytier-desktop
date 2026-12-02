@@ -140,6 +140,9 @@ impl Ledger for MemoryLedger {
     ) -> Result<(), LedgerError> {
         self.write(|s| s.transition(id, to, obs))
     }
+    async fn clear_failure_detail(&self, expected: &Effect) -> Result<bool, LedgerError> {
+        self.write(|s| Ok(s.clear_failure_detail(expected)))
+    }
     async fn record_failure(&self, id: &EffectId, error: &str) -> Result<u32, LedgerError> {
         self.write(|s| s.record_failure(id, error))
     }

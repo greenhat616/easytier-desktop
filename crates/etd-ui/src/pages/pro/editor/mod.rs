@@ -1294,6 +1294,9 @@ pub(super) fn locked_row(
     cx: &App,
 ) -> AnyElement {
     use gpui_kit::component::{Icon, Sizable as _};
+    let value = value
+        .map(SharedString::from)
+        .unwrap_or_else(|| t!("UI3-editor.value_default").into());
     div()
         .flex()
         .flex_col()
@@ -1315,13 +1318,9 @@ pub(super) fn locked_row(
             div()
                 .id(SharedString::from(format!("editor-current-{}", row.id)))
                 .test_support()
-                .aria_label(
-                    value
-                        .clone()
-                        .unwrap_or_else(|| t!("UI3-editor.value_unavailable").to_owned()),
-                )
+                .aria_label(value.clone())
                 .text_sm()
-                .child(value.unwrap_or_else(|| t!("UI3-editor.value_unavailable").to_owned())),
+                .child(value),
         )
         .child(
             div()

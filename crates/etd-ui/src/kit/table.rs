@@ -1,7 +1,7 @@
 //! Sortable columns and virtualized, variable-height row details.
 use crate::{
     kit::{
-        theme_transition::{self, Arrival, DELETE_FADE, Move},
+        theme_transition::{self, DELETE_FADE, Move},
         ui::keyboard_focus,
     },
     theme,
@@ -11,7 +11,10 @@ use gpui_kit::{
     ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 pub(crate) fn table_header(
     id: impl Into<gpui_kit::ElementId>,
@@ -75,6 +78,7 @@ pub struct DataTable {
     columns: Vec<Column>,
     rows: Vec<Row>,
     row_ids: Vec<SharedString>,
+    added_at: HashMap<SharedString, Instant>,
     presentation: Option<Presentation>,
     order: Vec<usize>,
     sort: Option<(usize, bool)>,
@@ -98,9 +102,34 @@ impl DataTable {
             list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
             rows,
             row_ids: vec![],
+            added_at: HashMap::new(),
             presentation: None,
             height,
         }
+    }
+
+    // Track insertion in the data set, independently of row virtualization.
+    // The first snapshot and reduced-motion updates carry no arrival times.
+    fn update_arrivals(&mut self, ids: &[SharedString], now: Instant, reduced: bool) {
+        if self.presentation.is_none() || reduced {
+            self.added_at.clear();
+            return;
+        }
+        if ids == self.row_ids {
+            return;
+        }
+        let previous: HashSet<_> = self.row_ids.iter().collect();
+        self.added_at = ids
+            .iter()
+            .filter_map(|id| {
+                let added_at = self
+                    .added_at
+                    .get(id)
+                    .copied()
+                    .or_else(|| (!previous.contains(id)).then_some(now))?;
+                Some((id.clone(), added_at))
+            })
+            .collect();
     }
 
     fn sort_column(&mut self, col: usize) {
@@ -322,20 +351,20 @@ impl DataTable {
             if cx.reduce_motion() {
                 return item;
             }
-            let item = if let Some(left) = style.leaving {
+            let (item, added_at) = if let Some(left) = style.leaving {
                 window.request_animation_frame();
                 let age = cx
                     .background_executor()
                     .now()
                     .saturating_duration_since(left);
-                div()
+                let fading = div()
                     .opacity(theme_transition::leaving_opacity(age, DELETE_FADE).unwrap_or(0.))
-                    .child(item)
-                    .into_any_element()
+                    .child(item);
+                (fading.into_any_element(), None)
             } else {
-                theme_transition::arrive(key.clone(), Arrival::Added, item)
+                (item, self.added_at.get(&key).copied())
             };
-            return theme_transition::reposition(key, presentation.movement, item);
+            return theme_transition::reposition_row(key, presentation.movement, item, added_at);
         }
         if expanded {
             item = item.child(div().px_4().pb_2().text_sm().children(data.details.clone()));
@@ -364,7 +393,9 @@ impl RenderOnce for LiveTable {
         });
         let (ids, rows): (Vec<_>, Vec<_>) = self.rows.into_iter().unzip();
         let old = table.read(cx);
-        if old.rows != rows
+        let reduced = cx.reduce_motion();
+        if (reduced && !old.added_at.is_empty())
+            || old.rows != rows
             || old.row_ids != ids
             || old.columns != self.columns
             || old.presentation != presentation
@@ -391,6 +422,7 @@ impl RenderOnce for LiveTable {
                             .map(|col| (col, descending))
                     });
                 }
+                t.update_arrivals(&ids, cx.background_executor().now(), reduced);
                 t.presentation = presentation;
                 if t.rows.len() != rows.len() {
                     t.list.reset(rows.len());
@@ -499,5 +531,46 @@ impl Render for DataTable {
             .overflow_x_scroll()
             .w_full()
             .child(div().min_w(total_width).child(header).child(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn arrivals_follow_inserted_ids_across_polls_and_reordering() {
+        let mut table = DataTable::new("table", vec![], vec![], px(100.));
+        let first = Instant::now();
+        let later = first + Duration::from_secs(1);
+        let mut snapshot = |ids: &[&'static str], at, reduced| {
+            let ids: Vec<SharedString> = ids.iter().copied().map(Into::into).collect();
+            table.update_arrivals(&ids, at, reduced);
+            table.presentation.get_or_insert_with(|| Presentation {
+                columns: vec![],
+                rows: vec![],
+                movement: Move::make_room(),
+            });
+            table.row_ids = ids;
+            table.added_at.clone()
+        };
+        assert!(snapshot(&["a", "b"], first, false).is_empty());
+        assert!(snapshot(&["b", "a"], first, false).is_empty());
+        let inserted = HashMap::from([(SharedString::from("c"), first)]);
+        assert_eq!(snapshot(&["c", "b", "a"], first, false), inserted);
+        assert_eq!(snapshot(&["b", "a", "c"], later, false), inserted);
+        assert!(snapshot(&["b"], later, false).is_empty());
+        assert_eq!(
+            snapshot(&["b", "c"], later, false).get(&SharedString::from("c")),
+            Some(&later)
+        );
+        assert!(snapshot(&["b", "c", "d"], later, true).is_empty());
+        assert!(snapshot(&["b", "c", "d"], later, false).is_empty());
+        assert!(snapshot(&[], later, false).is_empty());
+        assert_eq!(
+            snapshot(&["a"], later, false).get(&SharedString::from("a")),
+            Some(&later)
+        );
     }
 }

@@ -128,6 +128,7 @@ impl Intent {
                     SecretInput::Clear => Some(String::new()),
                     SecretInput::Set(secret) => Some(secret.expose().to_owned()),
                 };
+                draft.extended_secrets.write_into(&mut spec);
                 Request::Apply(Box::new(ApplyRequest {
                     header,
                     instance_id: draft.instance_id.0,

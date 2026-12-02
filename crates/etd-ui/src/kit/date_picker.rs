@@ -4,7 +4,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, RenderOnce,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     anchored,
-    component::{ActiveTheme as _, Size, button::ButtonVariant},
+    component::{ActiveTheme as _, Icon, Sizable as _, Size, button::ButtonVariant},
     deferred, div, px,
 };
 use jiff::{Span, civil::Date};
@@ -128,21 +128,45 @@ impl DatePicker {
         };
         let next = self.step(Span::new().months(months));
         let focus = focus.clone();
-        action_button(
-            (ElementId::from(self.id), suffix),
-            label,
-            BtnStyle::new(ButtonVariant::Ghost, Size::Small)
-                .icon(icon)
-                .icon_only()
-                .disabled(next.first_of_month() == self.cursor.first_of_month()),
-            cx.listener(move |this, _, window, cx| {
-                if this.open {
-                    this.cursor = next;
-                    focus.focus(window, cx);
-                    cx.notify();
-                }
-            }),
-        )
+        // The flyout may be nested in a scrolling editor. Use the same
+        // lightweight button primitive as the day cells, rather than mounting
+        // a full component button inside the calendar's deferred layout.
+        let disabled = next.first_of_month() == self.cursor.first_of_month();
+        let color = if disabled {
+            theme::text_disabled(cx)
+        } else {
+            cx.theme().foreground
+        };
+        let hover = theme::subtle_fill_secondary(cx);
+        let pressed = theme::subtle_fill_tertiary(cx);
+        let mut button = gpui_kit::base::Button::new((ElementId::from(self.id), suffix))
+            .accessibility_label(label)
+            .disabled(disabled)
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .child(
+                Icon::default()
+                    .path(icon)
+                    .with_size(Size::Small)
+                    .text_color(color),
+            );
+        if !disabled {
+            button = button
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.open {
+                        this.cursor = next;
+                        focus.focus(window, cx);
+                        cx.notify();
+                    }
+                }));
+        }
+        button.into_any_element()
     }
 
     fn day_cell(&self, date: Date, cx: &Context<Self>) -> AnyElement {

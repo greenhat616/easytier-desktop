@@ -342,14 +342,26 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        // A 1.0 host may silently discard unknown fields. A 1.1 host has
-        // the authoritative commit guard, and its Welcome can become stale
-        // while a core is installed or recovery finishes.
-        if session.negotiated.minor < 1
-            && let Some(spec) = &req.spec
-        {
+        // A host must understand every active row to guard a full replacement.
+        // For rows it understands, 1.1+ checks the exact profile at commit time;
+        // its earlier Welcome may be stale after core installation or recovery.
+        if let Some(spec) = &req.spec {
             for name in etd_contract::configured_capabilities(spec) {
-                negotiate::require(&session.negotiated, name)?;
+                // Older writers/readers cannot preserve these rows in a full replacement.
+                if session.negotiated.minor < 2
+                    && matches!(
+                        name,
+                        capability::CONFIG_ACL
+                            | capability::CONFIG_VPN_PORTAL
+                            | capability::CONFIG_DNS
+                            | capability::CONFIG_CONSOLE_LOG_LEVEL
+                    )
+                {
+                    return Err(CallError::Unsupported(name.to_owned()));
+                }
+                if session.negotiated.minor < 1 {
+                    negotiate::require(&session.negotiated, name)?;
+                }
             }
         }
         let request_id = req
@@ -392,7 +404,19 @@ impl HostClient for GrpcHostClient {
     }
 
     async fn query(&self, id: InstanceId, kind: QueryKind) -> Result<QueryResponse, CallError> {
+        match kind {
+            QueryKind::AclHits => {
+                return Err(CallError::Unsupported(capability::QUERY_ACL_HITS.into()));
+            }
+            QueryKind::PortalDevices => {
+                return Err(CallError::Unsupported(
+                    capability::QUERY_PORTAL_DEVICES.into(),
+                ));
+            }
+            _ => {}
+        }
         let request = QueryRequest {
+            expected_epoch: None,
             instance_id: id.0,
             kind: kind as i32,
         };

@@ -121,6 +121,7 @@ impl SimpleView {
             instance_id,
             spec: SecretFreeSpec::from_preserved_spec(spec),
             secret,
+            extended_secrets: Default::default(),
             desired,
         }
     }
@@ -713,6 +714,10 @@ mod tests {
                     tcp_whitelist,
                     udp_whitelist,
                     managed_credentials,
+                    acl: None,
+                    vpn_portal: None,
+                    dns: None,
+                    console_log_level: None,
                 },
             )
     }

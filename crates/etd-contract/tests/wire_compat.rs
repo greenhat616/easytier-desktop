@@ -122,6 +122,10 @@ fn spec() -> NetworkSpec {
         manual_routes: Some(StringList::default()),
         tcp_whitelist: vec!["80".into()],
         udp_whitelist: vec!["2000-2010".into()],
+        acl: Some(AclPolicy::default()),
+        vpn_portal: Some(PortalSpec::default()),
+        dns: Some(DnsSpec::default()),
+        console_log_level: Some(KernelLogLevel::Off as i32),
         managed_credentials: Some(ManagedCredentials {
             values: vec![managed_credential()],
         }),
@@ -189,6 +193,7 @@ fn status() -> InstanceStatus {
         core_version: "2.7.1".into(),
         state_since_unix_ms: 3,
         open_residues: 2,
+        effective_console_log_level: Some(KernelLogLevel::Info as i32),
     }
 }
 fn cursor() -> EventCursor {
@@ -312,7 +317,7 @@ all_messages! {
     RemoveInstanceResponse => RemoveInstanceResponse { receipt: receipt() },
     GetReceiptRequest => GetReceiptRequest { request_id: "req-1".into() },
     GetReceiptResponse => GetReceiptResponse { receipt: receipt() },
-    QueryRequest => QueryRequest { instance_id: "3f9a1c2e".into(), kind: QueryKind::Nodes as i32 },
+    QueryRequest => QueryRequest { instance_id: "3f9a1c2e".into(), kind: QueryKind::Nodes as i32, expected_epoch: Some(4) },
     Node => Node {
         peer_id: 1, hostname: "pc".into(), ipv4_cidr: "10.0.0.2/24".into(), version: "2.7.1".into(),
         latency_us: 900, loss_rate: 0.01, nat_type: "full-cone".into(), tunnels: vec!["udp".into()],
@@ -330,6 +335,8 @@ all_messages! {
         peers: vec![PeerTraffic { peer_id: 2, rx_bytes: 1, tx_bytes: 2 }],
     },
     QueryResponse => QueryResponse {
+        epoch: 0,
+        truncated: false,
         result: Some(query_response::Result::Traffic(TrafficStats { rx_bytes: 1, ..Default::default() })),
         at_unix_ms: 12,
     },
@@ -375,6 +382,7 @@ all_messages! {
         version: "2.7.1".into(), proto_revision: "c97f36b".into(), sha256: "ab".repeat(32),
         support: CoreSupport::Profiled as i32,
         config_capabilities: vec!["config.secure_mode".into()],
+        operation_capabilities: Vec::new(),
     },
     ListCoresRequest => ListCoresRequest {},
     ListCoresResponse => ListCoresResponse {
@@ -385,6 +393,48 @@ all_messages! {
     SelectCoreResponse => SelectCoreResponse { receipt: receipt() },
     PurgeAllDataRequest => PurgeAllDataRequest { header: header(), confirm: true },
     PurgeAllDataResponse => PurgeAllDataResponse { receipt: receipt() },
+    RegeneratePortalServerKeyRequest => RegeneratePortalServerKeyRequest { header: header(), instance_id: "net".into(), expected_key_generation: 2 },
+    PortRange => PortRange { first: 80, last: 443 },
+    AclRule => AclRule { priority: Some(0), action: AclVerdict::Allow as i32, ..Default::default() },
+    AclChain => AclChain { direction: AclDirection::Forward as i32, default_action: AclVerdict::Drop as i32, ..Default::default() },
+    AclDeclaration => AclDeclaration { name: "staff".into(), secret: None, secret_set: true },
+    AclPolicy => AclPolicy { members: vec!["staff".into()], ..Default::default() },
+    PortalDevice => PortalDevice { name: "laptop".into(), virtual_ipv4_cidr: "10.0.0.3/32".into(), groups: Vec::new() },
+    PortalSpec => PortalSpec { key_generation: 2, ..Default::default() },
+    ZoneRecord => ZoneRecord { owner: "desktop".into(), r#type: ZoneRecordType::A as i32, ttl_seconds: None, value: "192.0.2.1".into() },
+    DnsZone => DnsZone { origin: "example.test".into(), ttl_seconds: Some(60), records: Vec::new() },
+    DnsSpec => DnsSpec { domain: Some("example.test".into()), zones: Vec::new() },
+    ClaimPortalClientRequest => ClaimPortalClientRequest { header: header(), instance_id: "net".into(), expected_epoch: 2, device_name: "laptop".into() },
+    ClaimPortalClientResponse => ClaimPortalClientResponse { receipt: receipt(), client_config_utf8: Vec::new() },
+    EndpointQueryRequest => EndpointQueryRequest { instance_id: "net".into(), kind: EndpointQueryKind::Connections as i32, peer_id: Some(3), expected_epoch: 4 },
+    LocalNode => LocalNode { peer_id: 3, udp_nat: NatClass::Restricted as i32, ..Default::default() },
+    SocketEndpoint => SocketEndpoint { ip: "192.0.2.1".into(), port: 443 },
+    ConnectionDetail => ConnectionDetail { peer_id: 3, latency_us: Some(0), loss_ratio: None, ..Default::default() },
+    ConnectionList => ConnectionList { items: vec![ConnectionDetail::default()] },
+    ProxySource => ProxySource { transport: ProxyTransport::Kcp as i32, side: ProxySide::Client as i32 },
+    ProxySession => ProxySession { state: ProxyState::Connected as i32, side: ProxySide::Server as i32, ..Default::default() },
+    ProxySessionList => ProxySessionList { unavailable: vec![ProxySource::default()], ..Default::default() },
+    AclHit => AclHit { rule_name: "office".into(), priority: 7, packets: 42, bytes: 1000 },
+    AclHitList => AclHitList { items: vec![AclHit::default()] },
+    PortalStatus => PortalStatus { state: PortalState::Offline as i32, peer_id: None, ..Default::default() },
+    PortalStatusList => PortalStatusList { devices: vec![PortalStatus::default()] },
+    ValidateApplyRequest => ValidateApplyRequest { instance_id: "net".into(), spec: Some(spec()), expected_revision: 3, understood_config_capabilities: Vec::new() },
+    ValidateApplyResponse => ValidateApplyResponse { revision: 3, epoch: 4, mode: ChangeMode::DeferredNextEpoch as i32, changed_paths: vec!["console_log_level".into()] },
+    ApplyRuntimeRequest => ApplyRuntimeRequest { proposed: Some(ApplyRequest::default()), expected_epoch: 4 },
+    ChangeStatusRequest => ChangeStatusRequest { ticket: "t-1".into() },
+    ChangeStatusResponse => ChangeStatusResponse { state: Realization::Pending as i32, instance_id: "net".into(), revision: 3, epoch: 4, error: ErrorCode::Unspecified as i32 },
+    ImportTomlRequest => ImportTomlRequest { instance_id: "net".into(), toml: "mtu = 1380".into(), expected_revision: 3 },
+    TomlForwardList => TomlForwardList { rules: vec![PortForward::default()] },
+    TomlPatch => TomlPatch { ipv4_mode: Some(toml_patch::Ipv4Mode::Dhcp(false)), peers: Some(StringList::default()), disable_relay_data: Some(false), ..Default::default() },
+    ImportTomlResponse => ImportTomlResponse { patch: Some(TomlPatch::default()), revision: 3, changed_paths: vec!["mtu".into()] },
+    CommitTomlImportRequest => CommitTomlImportRequest { header: header(), instance_id: "net".into(), patch: Some(TomlPatch::default()) },
+    ExportTomlRequest => ExportTomlRequest { instance_id: "net".into(), expected_revision: 3 },
+    ExportTomlResponse => ExportTomlResponse { toml: "mtu = 1380".into(), omitted_paths: vec!["network_secret".into()], revision: 3 },
+    KernelCursor => KernelCursor { stream_id: "stream".into(), instance_id: "net".into(), epoch: 4, seq: 12 },
+    StreamKernelEventsRequest => StreamKernelEventsRequest { instance_id: "net".into(), expected_epoch: 4, after: Some(KernelCursor::default()) },
+    KernelTimelineEvent => KernelTimelineEvent { kind: TimelineKind::PeerUp as i32, peer_id: Some(3), at_unix_ms: 1000 },
+    TimelineGap => TimelineGap { reason: GapReason::NewEpoch as i32 },
+    KernelTimelineItem => KernelTimelineItem { cursor: Some(KernelCursor::default()), payload: Some(kernel_timeline_item::Payload::Gap(TimelineGap { reason: GapReason::Retention as i32 })) },
     ErrorDetail => ErrorDetail {
         code: ErrorCode::RevisionConflict as i32, message: "stale".into(), current_revision: 14,
         features: vec!["magic_dns".into()], instance_id: "3f9a1c2e".into(), host_major: 1, host_minor: 0,
@@ -449,4 +499,54 @@ fn configuration_presence_survives_the_wire() {
         ..extended.clone()
     };
     assert_ne!(extended.encode_to_vec(), absent.encode_to_vec());
+}
+
+#[test]
+fn toml_patch_distinguishes_omission_from_explicit_defaults() {
+    for patch in [
+        TomlPatch {
+            hostname: Some(String::new()),
+            ..Default::default()
+        },
+        TomlPatch {
+            peers: Some(StringList::default()),
+            ..Default::default()
+        },
+        TomlPatch {
+            mtu: Some(0),
+            ..Default::default()
+        },
+        TomlPatch {
+            disable_relay_data: Some(false),
+            ..Default::default()
+        },
+        TomlPatch {
+            ipv4_mode: Some(toml_patch::Ipv4Mode::Dhcp(false)),
+            ..Default::default()
+        },
+    ] {
+        assert!(!patch.encode_to_vec().is_empty());
+        check(patch);
+    }
+}
+
+#[test]
+fn toml_debug_omits_raw_input_and_projected_text() {
+    let marker = format!("fixture-{}", 42);
+    let input = ImportTomlRequest {
+        toml: marker.clone(),
+        ..Default::default()
+    };
+    let exported = ExportTomlResponse {
+        toml: marker.clone(),
+        ..Default::default()
+    };
+    let committed = CommitTomlImportRequest {
+        patch: Some(TomlPatch {
+            hostname: Some(marker.clone()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(!format!("{input:?}{exported:?}{committed:?}").contains(&marker));
 }

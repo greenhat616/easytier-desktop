@@ -77,6 +77,38 @@ fn a_missing_file_is_an_empty_library() {
 }
 
 #[test]
+fn reserved_rows_cannot_replace_the_profile_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    store.save(&[profile("existing", full_spec())]).unwrap();
+    let original = fs::read(store.path()).unwrap();
+    for spec in [
+        NetworkSpec {
+            acl: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            vpn_portal: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            dns: Some(Default::default()),
+            ..Default::default()
+        },
+        NetworkSpec {
+            console_log_level: Some(0),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            store.save(&[profile("new", spec)]),
+            Err(ProfileError::Corrupt(_))
+        ));
+        assert_eq!(fs::read(store.path()).unwrap(), original);
+    }
+}
+
+#[test]
 fn every_field_round_trips_and_no_temporary_file_stays() {
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("not/yet/there");

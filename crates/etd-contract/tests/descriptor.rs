@@ -138,3 +138,35 @@ fn descriptor_matches_baseline() {
         "additive contract change; review and regenerate the baseline with ETD_UPDATE_BASELINE=1: {added:#?}"
     );
 }
+
+#[test]
+fn viewer_query_reserves_the_endpoint_query_numbers() {
+    let set = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let file = set
+        .file
+        .iter()
+        .find(|file| file.name() == "etd/v1/host.proto")
+        .unwrap();
+    let kind = file
+        .enum_type
+        .iter()
+        .find(|value| value.name() == "QueryKind")
+        .unwrap();
+    // Enum reserved ends are inclusive; message field reserved ends are exclusive.
+    assert!(
+        kind.reserved_range
+            .iter()
+            .any(|range| range.start() == 4 && range.end() == 6)
+    );
+    let request = file
+        .message_type
+        .iter()
+        .find(|value| value.name() == "QueryRequest")
+        .unwrap();
+    assert!(
+        request
+            .reserved_range
+            .iter()
+            .any(|range| range.start() == 3 && range.end() == 4)
+    );
+}

@@ -11,7 +11,7 @@ this crate, the root `buf.yaml`, the handshake and guard in `etd-host-core`
 | Constant | Value | Rule |
 | --- | --- | --- |
 | `VERSION_MAJOR` | `1` | Must match exactly between client and host |
-| `VERSION_MINOR` | `1` | Minor versions only add; nobody compares it |
+| `VERSION_MINOR` | `2` | Minor versions only add; nobody compares it |
 
 The Protobuf package name carries the major version (`etd.v1`). A major version is
 needed for any change that an existing peer could misread: removing, renumbering,
@@ -392,3 +392,32 @@ an incidental edit. A compatible change:
    `tests/roles.rs` for new methods;
 4. regenerates the baseline with `ETD_UPDATE_BASELINE=1`, and passes `buf lint` and
    `buf breaking` (above).
+
+## Contract 1.2
+
+The following additions reserve wire shapes and capability names. A name is offered
+only after the corresponding implementation and platform proof. The schema alone
+does not enable a feature.
+
+The rows config.acl, config.vpn_portal and config.dns are present even when empty
+or disabled. CoreEntry.operation_capabilities belongs to the exact kernel profile.
+Both portal.claim_client and portal.regenerate_key require ADMIN and a verified
+service/session management fence. A lost claim reply consumes the claim. Rotation
+requires stopped, cleaned resources and invalidates old devices. DNS edits take
+effect after restart.
+
+Endpoint diagnostics (query.local_node, query.connections, query.proxy_sessions)
+require CONTROL. The VIEWER Query method adds query.acl_hits and
+query.portal_devices with restricted projections. New queries bind to the
+running epoch. Missing measurements remain absent and truncation is explicit.
+
+runtime.validate previews the impact without writing. runtime.apply returns an
+acceptance receipt; runtime.status reports realization. Live changes depend on
+individually proven runtime.acl, runtime.port_forwards, runtime.portal_devices
+and runtime.hostname. config.console_log_level distinguishes requested and
+effective levels; deferred changes take effect at the next epoch.
+
+toml.import previews a bounded typed patch. toml.commit applies only present
+fields to a stopped and cleaned instance, with its expected revision. toml.export
+returns an allowlisted representation and omitted paths. events.kernel streams
+redacted events and explicit gaps, resumed by stream, instance, epoch and sequence.

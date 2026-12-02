@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Mutex, MutexGuard},
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// A call the fake received. Contains whatever the caller sent, secrets
 /// included, so that tests can assert on them.
@@ -99,6 +99,7 @@ struct Inner {
     calls: Vec<HostCall>,
     log_subscribers: Vec<LogSubscriber>,
     cores: ListCoresResponse,
+    cores_pause: Option<oneshot::Receiver<()>>,
     allow_list: Vec<AllowEntry>,
     // Explicitly scripted synthetic bytes, removed at the first committed claim.
     portal_configs: BTreeMap<(String, String), Vec<u8>>,
@@ -163,6 +164,7 @@ impl FakeHostClient {
                 calls: Vec::new(),
                 log_subscribers: Vec::new(),
                 cores: ListCoresResponse::default(),
+                cores_pause: None,
                 allow_list: Vec::new(),
                 portal_configs: BTreeMap::new(),
             }),
@@ -291,6 +293,13 @@ impl FakeHostClient {
     }
 
     /// Sets the core inventory returned by the next read.
+    /// Hold the next inventory reply until the returned sender is signalled.
+    pub fn pause_cores(&self) -> oneshot::Sender<()> {
+        let (send, receive) = oneshot::channel();
+        self.lock().cores_pause = Some(receive);
+        send
+    }
+
     pub fn set_cores(&self, cores: ListCoresResponse) {
         self.lock().cores = cores;
     }
@@ -656,6 +665,10 @@ impl HostClient for FakeHostClient {
 
     async fn cores(&self) -> Result<ListCoresResponse, CallError> {
         self.connected(HostCall::Cores)?;
+        let pause = self.lock().cores_pause.take();
+        if let Some(pause) = pause {
+            pause.await.map_err(|_| CallError::Cancelled)?;
+        }
         Ok(self.lock().cores.clone())
     }
 

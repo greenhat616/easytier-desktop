@@ -1,5 +1,5 @@
 //! Write-only configuration choices. Never part of a saved profile or spec.
-use crate::{Secret, SecretInput};
+use crate::{ConfigRejection, Secret, SecretInput};
 use etd_contract::{NetworkSpec, capability, v1::secure_mode::KeySource};
 use std::{collections::BTreeMap, fmt};
 
@@ -116,36 +116,56 @@ impl ExtendedSecretInputs {
         current: Option<&NetworkSpec>,
         network_secret: &SecretInput,
     ) -> bool {
+        self.acl_rejection(spec, understood, current, network_secret)
+            .is_none()
+    }
+
+    pub(super) fn acl_rejection(
+        &self,
+        spec: &NetworkSpec,
+        understood: &[String],
+        current: Option<&NetworkSpec>,
+        network_secret: &SecretInput,
+    ) -> Option<ConfigRejection> {
         let Some(policy) = &spec.acl else {
-            return self.acl.is_empty();
+            return (!self.acl.is_empty()).then_some(ConfigRejection::AclDeclarationsInvalid);
         };
-        if !understood.iter().any(|cap| cap == capability::CONFIG_ACL)
-            || policy.declares.len() != self.acl.len()
-        {
-            return false;
+        if !understood.iter().any(|cap| cap == capability::CONFIG_ACL) {
+            return Some(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ));
         }
         let same = same_identity_source(spec, current, network_secret);
-        self.acl.iter().all(|(name, choice)| {
-            !name.is_empty()
-                && policy
+        for (index, group) in policy.declares.iter().enumerate() {
+            let name = &group.name;
+            if name.is_empty()
+                || policy
                     .declares
                     .iter()
-                    .filter(|group| &group.name == name)
+                    .filter(|other| &other.name == name)
                     .count()
-                    == 1
-                && match choice {
-                    AclSecretInput::Set(secret) => !secret.expose().is_empty(),
-                    AclSecretInput::Keep => {
-                        same && current.and_then(|old| old.acl.as_ref()).is_some_and(|old| {
-                            old.declares
-                                .iter()
-                                .filter(|group| &group.name == name)
-                                .count()
-                                == 1
-                        })
-                    }
+                    != 1
+            {
+                return Some(ConfigRejection::AclDeclarationsInvalid);
+            }
+            let valid = match self.acl.get(name) {
+                Some(AclSecretInput::Set(secret)) => !secret.expose().is_empty(),
+                Some(AclSecretInput::Keep) => {
+                    same && current.and_then(|old| old.acl.as_ref()).is_some_and(|old| {
+                        old.declares
+                            .iter()
+                            .filter(|other| &other.name == name)
+                            .count()
+                            == 1
+                    })
                 }
-        })
+                None => false,
+            };
+            if !valid {
+                return Some(ConfigRejection::AclSecretRequired { group: index + 1 });
+            }
+        }
+        (policy.declares.len() != self.acl.len()).then_some(ConfigRejection::AclDeclarationsInvalid)
     }
 
     /// Called only while constructing the outgoing Apply.

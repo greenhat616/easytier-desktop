@@ -18,9 +18,9 @@ use crate::simple::public_nodes::{
     PublicNode, PublicNodesError, fetch_public_nodes, public_nodes_available,
 };
 use crate::{
-    AppServices, ExitSteps, Failure, HostLink, HostTarget, LaunchError, LaunchFailure, Operation,
-    OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
-    WatchedInstance, new_instance_id,
+    AppServices, ConfigRejection, ExitSteps, Failure, HostLink, HostTarget, LaunchError,
+    LaunchFailure, Operation, OperationKind, OperationStatus, Profile, Secret, SecretInput,
+    StateStore, SyncState, WatchedInstance, new_instance_id,
     pro::{
         portal::{
             PortalClaimDelivery, PortalClaimGuard, PortalClaimResult, PortalRotationGuard,
@@ -50,7 +50,7 @@ use etd_contract::{
     LogLine, NetworkSpec, QueryKind, QueryResponse, Receipt, RequestId,
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::Arc,
     thread::{self, JoinHandle},
@@ -193,6 +193,65 @@ impl ApplyDraft {
             desired: Desired::Unspecified,
         }
     }
+}
+
+// A clear marker describes a row the editor understands, not a claim that
+// the current kernel still implements it. Only rows retained in the new spec
+// require the current Welcome and exact selected-core proof.
+fn config_rejection(
+    store: &StateStore,
+    draft: &ApplyDraft,
+    current: Option<&NetworkSpec>,
+    only_batch_b: bool,
+) -> Option<ConfigRejection> {
+    use crate::pro::fields::{
+        BATCH_B_CONFIG_CAPABILITIES, available_config_capabilities, understands_config_capability,
+    };
+    let applies = |cap: &str| !only_batch_b || BATCH_B_CONFIG_CAPABILITIES.contains(&cap);
+    let supported_version = |cap: &str| {
+        !BATCH_B_CONFIG_CAPABILITIES.contains(&cap)
+            || store
+                .negotiated
+                .as_ref()
+                .is_some_and(|welcome| welcome.minor >= 2)
+    };
+    let understood = |cap: &str| {
+        understands_config_capability(cap)
+            && draft.spec.1.iter().any(|name| name == cap)
+            && supported_version(cap)
+    };
+    let active = etd_contract::configured_capabilities(draft.spec.get());
+    for cap in current
+        .map(etd_contract::configured_capabilities)
+        .unwrap_or_default()
+        .into_iter()
+        .chain(active.iter().copied())
+        .chain(draft.spec.1.iter().map(String::as_str))
+        .filter(|cap| applies(cap))
+    {
+        if !understood(cap) {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+    }
+    let available = available_config_capabilities(store);
+    for cap in active.into_iter().filter(|cap| applies(cap)) {
+        if !store.has_capability(cap)
+            || (cap == etd_contract::capability::CONFIG_VPN_PORTAL
+                && !store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|welcome| privileged_host(welcome.host_mode)))
+        {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+        if !matches!(store.cores, LoadState::Loaded(_)) {
+            return Some(ConfigRejection::CatalogUnavailable);
+        }
+        if !available.contains(&cap) {
+            return Some(ConfigRejection::UnsupportedRow(cap.into()));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -934,7 +993,7 @@ impl Actor {
                 let already_removing = self.store.operations.iter().any(|op| {
                     op.instance.as_ref() == Some(&previous)
                         && op.kind == OperationKind::Remove
-                        && !matches!(op.status, OperationStatus::Failed(_))
+                        && !op.status.is_failed()
                 });
                 if !already_removing {
                     if plan.permits(&self.store) {
@@ -1216,7 +1275,7 @@ impl Actor {
                 matches!(
                     op.kind,
                     OperationKind::Apply | OperationKind::Start | OperationKind::RetryStart
-                ) && !matches!(op.status, OperationStatus::Failed(_))
+                ) && !op.status.is_failed()
             });
         if active || joining {
             self.enqueue(Intent::SetDesired(instance, Desired::Stopped));
@@ -1376,6 +1435,50 @@ impl Actor {
         self.dirty = true;
     }
 
+    fn simple_job_needs_catalog(&self, job: &Job) -> bool {
+        let Body::New(Intent::SimpleApply { draft, .. }) = &job.body else {
+            return false;
+        };
+        let has_batch_b = |spec: &NetworkSpec| {
+            etd_contract::configured_capabilities(spec)
+                .iter()
+                .any(|cap| crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES.contains(cap))
+        };
+        has_batch_b(draft.spec.get())
+            || self
+                .store
+                .instance(&draft.instance_id)
+                .and_then(|entry| entry.desired.as_ref())
+                .and_then(|desired| desired.spec.as_ref())
+                .is_some_and(has_batch_b)
+    }
+
+    // Keep same-instance ordering: a queued Stop must not jump ahead of
+    // the waiting Apply. Independent operations can use the dispatch slot.
+    fn catalog_independent_job(&self) -> Option<usize> {
+        let mut waiting = BTreeSet::new();
+        self.queue.iter().position(|job| {
+            let instance = self
+                .store
+                .operation(&job.id)
+                .and_then(|op| op.instance.as_ref());
+            if self.simple_job_needs_catalog(job) {
+                if let Some(id) = instance {
+                    waiting.insert(id);
+                }
+                false
+            } else {
+                instance.is_none_or(|id| !waiting.contains(id))
+            }
+        })
+    }
+
+    fn config_rejected(&mut self, id: &RequestId, reason: ConfigRejection) {
+        self.store
+            .set_operation_status(id, OperationStatus::ConfigRejected(reason));
+        self.dirty = true;
+    }
+
     fn dispatch(&mut self) {
         while self.in_flight.is_none() && !self.queue.is_empty() {
             if let Some(job) = self.queue.pop_front_if(|job| {
@@ -1445,29 +1548,22 @@ impl Actor {
             if !ready {
                 break;
             }
-            let simple_batch_b = self.queue.front().is_some_and(|job| {
-                let Body::New(Intent::SimpleApply { draft, .. }) = &job.body else {
-                    return false;
-                };
-                let has_batch_b = |spec: &NetworkSpec| {
-                    etd_contract::configured_capabilities(spec)
-                        .iter()
-                        .any(|cap| crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES.contains(cap))
-                };
-                has_batch_b(draft.spec.get())
-                    || self
-                        .store
-                        .instance(&draft.instance_id)
-                        .and_then(|entry| entry.desired.as_ref())
-                        .and_then(|desired| desired.spec.as_ref())
-                        .is_some_and(has_batch_b)
-            });
-            if simple_batch_b {
+            if self
+                .queue
+                .front()
+                .is_some_and(|job| self.simple_job_needs_catalog(job))
+            {
                 if matches!(self.store.cores, LoadState::Idle) {
                     self.load_cores();
                     self.dirty = true;
                 }
                 if matches!(self.store.cores, LoadState::Loading) {
+                    if let Some(index) = self.catalog_independent_job()
+                        && let Some(job) = self.queue.remove(index)
+                    {
+                        self.queue.push_front(job);
+                        continue; // Recheck the newly selected job's guards.
+                    }
                     break;
                 }
             }
@@ -1480,22 +1576,20 @@ impl Actor {
                     .instance(&draft.instance_id)
                     .and_then(|entry| entry.desired.as_ref())
                     .and_then(|desired| desired.spec.as_ref());
-                let available = crate::pro::fields::available_config_capabilities(&self.store);
-                let supported = |cap: &str| {
-                    available.contains(&cap)
-                        && draft.spec.1.iter().any(|understood| understood == cap)
-                };
-                let config_matches = draft.spec.1.iter().all(|cap| supported(cap))
-                    && etd_contract::configured_capabilities(draft.spec.get())
-                        .into_iter()
-                        .all(supported)
-                    && current.is_none_or(|current| {
-                        etd_contract::configured_capabilities(current)
-                            .into_iter()
-                            .all(supported)
-                    });
+                if let Some(reason) =
+                    config_rejection(&self.store, draft, current, false).or_else(|| {
+                        draft.extended_secrets.acl_rejection(
+                            draft.spec.get(),
+                            &draft.spec.1,
+                            current,
+                            &draft.secret,
+                        )
+                    })
+                {
+                    self.config_rejected(&job.id, reason);
+                    continue;
+                }
                 if !draft.spec.clears_match_host(current)
-                    || !config_matches
                     || !draft.extended_secrets.valid_for(
                         draft.spec.get(),
                         &draft.spec.1,
@@ -1539,29 +1633,17 @@ impl Actor {
                         .instance(&draft.instance_id)
                         .and_then(|entry| entry.desired.as_ref())
                         .and_then(|desired| desired.spec.as_ref());
-                    let available = crate::pro::fields::available_config_capabilities(&self.store);
-                    let batch_b = crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES;
-                    let supported = etd_contract::configured_capabilities(draft.spec.get())
-                        .into_iter()
-                        .filter(|cap| batch_b.contains(cap))
-                        .all(|cap| {
-                            available.contains(&cap) && draft.spec.1.iter().any(|name| name == cap)
-                        });
-                    if !supported
-                        || !draft.extended_secrets.valid_acl_for(
-                            draft.spec.get(),
-                            &draft.spec.1,
-                            current,
-                            &draft.secret,
-                        )
+                    if let Some(reason) = config_rejection(&self.store, &draft, current, true)
+                        .or_else(|| {
+                            draft.extended_secrets.acl_rejection(
+                                draft.spec.get(),
+                                &draft.spec.1,
+                                current,
+                                &draft.secret,
+                            )
+                        })
                     {
-                        self.store.set_operation_status(
-                            &job.id,
-                            OperationStatus::Failed(Failure(CallError::Conflict {
-                                current: self.store.revision,
-                            })),
-                        );
-                        self.dirty = true;
+                        self.config_rejected(&job.id, reason);
                         continue;
                     }
                     self.save_profile(draft.instance_id.clone(), draft.spec.clone());

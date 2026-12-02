@@ -218,7 +218,7 @@ fn accepted(status: &OperationStatus) -> bool {
 }
 
 fn failed(status: &OperationStatus) -> bool {
-    matches!(status, OperationStatus::Failed(_))
+    status.is_failed()
 }
 
 fn unconfirmed(status: &OperationStatus) -> bool {
@@ -2561,7 +2561,9 @@ fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
         0
     );
     app.send(UserCommand::Apply(Box::new(draft.clone())));
-    app.wait_operation(0, "no exact inventory", failed);
+    app.wait_operation(0, "no exact inventory", |status| {
+        *status == OperationStatus::ConfigRejected(etd_app::ConfigRejection::CatalogUnavailable)
+    });
     assert!(app.host.mutations().is_empty());
     app.send(UserCommand::LoadCores);
     app.wait("core inventory", |_, s| {
@@ -2569,8 +2571,17 @@ fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
     });
     assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
     assert!(!format!("{draft:?}").contains(&synthetic));
+    let mut missing_secret = draft.clone();
+    missing_secret.extended_secrets.acl.clear();
+    app.send(UserCommand::Apply(Box::new(missing_secret)));
+    app.wait_operation(1, "ACL group 1 needs a secret", |status| {
+        *status
+            == OperationStatus::ConfigRejected(etd_app::ConfigRejection::AclSecretRequired {
+                group: 1,
+            })
+    });
     app.send(UserCommand::Apply(Box::new(draft)));
-    app.wait_operation(1, "accepted", accepted);
+    app.wait_operation(2, "accepted", accepted);
     let calls = app.host.mutations();
     let [HostCall::Apply(request)] = calls.as_slice() else {
         panic!("one Apply");
@@ -2673,6 +2684,175 @@ fn simple_join_loads_batch_b_inventory_and_preserves_metadata_without_acl_secret
                 .any(|name| name == cap)
         );
     }
+    app.exit();
+}
+
+fn batch_b_acl_app(proven: bool) -> (App, NetworkSpec) {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{AclDeclaration, AclPolicy, CoreEntry, CoreSupport, ListCoresResponse},
+    };
+    let mut app = App::with_config(
+        HostMode::Service,
+        Arc::new(FakeProfileStore::default()),
+        BridgeConfig {
+            call_timeout: Duration::from_secs(10),
+            ..config()
+        },
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: [
+                capability::INSTANCES,
+                capability::ADMIN_CORES,
+                capability::CONFIG_ACL,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut first = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = first.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.acl = Some(AclPolicy {
+        declares: vec![AclDeclaration {
+            name: "group".into(),
+            secret_set: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let spec = spec.clone();
+    let mut snap = snapshot(
+        1,
+        0,
+        vec![first, view(2, Desired::Stopped, InstanceState::Stopped)],
+    );
+    snap.default_core_version = "fixture".into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fixture".into(),
+        cores: vec![CoreEntry {
+            version: "fixture".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: if proven {
+                vec![capability::CONFIG_ACL.into()]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    (app, spec)
+}
+
+#[test]
+fn batch_b_acl_can_be_cleared_without_kernel_proof_but_requires_marker() {
+    use etd_app::{ConfigRejection, pro::telemetry::LoadState};
+    let (mut app, mut spec) = batch_b_acl_app(false);
+    app.send(UserCommand::LoadCores);
+    app.wait("inventory", |_, s| matches!(s.cores, LoadState::Loaded(_)));
+    let mut retained = ApplyDraft::create(spec.clone(), SecretInput::Keep);
+    retained.instance_id = InstanceId(id(1));
+    retained
+        .spec
+        .declare_understood_capabilities(&[capability::CONFIG_ACL]);
+    app.send(UserCommand::Apply(Box::new(retained)));
+    app.wait_operation(0, "unsupported retained ACL", |status| {
+        *status
+            == OperationStatus::ConfigRejected(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ))
+    });
+    spec.acl = None;
+    let mut clear = ApplyDraft::create(spec, SecretInput::Keep);
+    clear.instance_id = InstanceId(id(1));
+    app.send(UserCommand::Apply(Box::new(clear.clone())));
+    app.wait_operation(1, "missing clear marker", |status| {
+        *status
+            == OperationStatus::ConfigRejected(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ))
+    });
+    assert!(app.host.mutations().is_empty());
+    clear
+        .spec
+        .declare_understood_capabilities(&[capability::CONFIG_ACL]);
+    app.send(UserCommand::Apply(Box::new(clear)));
+    app.wait_operation(2, "clear unsupported ACL", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one explicit clear")
+    };
+    assert!(request.spec.as_ref().unwrap().acl.is_none());
+    assert_eq!(
+        request.understood_config_capabilities,
+        [capability::CONFIG_ACL]
+    );
+    app.exit();
+}
+
+#[test]
+fn simple_batch_b_password_change_requires_explicit_acl_secret() {
+    let (mut app, spec) = batch_b_acl_app(true);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: SimpleView::from_spec(&spec),
+        password: Some(Secret::new(etd_app::new_instance_id().0)),
+    });
+    app.wait_operation(0, "new ACL secret required", |status| {
+        *status
+            == OperationStatus::ConfigRejected(etd_app::ConfigRejection::AclSecretRequired {
+                group: 1,
+            })
+    });
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn batch_b_catalog_wait_blocks_only_same_instance_jobs() {
+    use etd_app::pro::telemetry::LoadState;
+    let (mut app, spec) = batch_b_acl_app(true);
+    let resume = app.host.pause_cores();
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: SimpleView::from_spec(&spec),
+        password: None,
+    });
+    app.wait("only the simple edit waits", |_, s| {
+        matches!(s.cores, LoadState::Loading)
+            && s.operations
+                .first()
+                .is_some_and(|op| op.status == OperationStatus::Queued)
+    });
+    app.send(UserCommand::SetDesired {
+        instance: InstanceId(id(1)),
+        desired: Desired::Stopped,
+    });
+    app.send(UserCommand::SetDesired {
+        instance: InstanceId(id(2)),
+        desired: Desired::Running,
+    });
+    let state = app.wait_operation(2, "unrelated start dispatched", accepted);
+    assert_eq!(state.operations[0].status, OperationStatus::Queued);
+    assert_eq!(state.operations[1].status, OperationStatus::Queued);
+    let calls = app.host.mutations();
+    assert!(matches!(calls.as_slice(), [HostCall::SetDesired(req)] if req.instance_id == id(2)));
+    resume.send(()).unwrap();
+    app.wait_operation(1, "same-instance stop follows apply", accepted);
+    let calls = app.host.mutations();
+    assert!(
+        matches!(calls.as_slice(), [HostCall::SetDesired(_), HostCall::Apply(req), HostCall::SetDesired(stop)] if req.instance_id == id(1) && stop.instance_id == id(1))
+    );
     app.exit();
 }
 

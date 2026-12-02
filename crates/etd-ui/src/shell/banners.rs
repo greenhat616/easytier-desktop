@@ -347,10 +347,7 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             .operations
             .iter()
             .filter(|op| {
-                matches!(
-                    op.status,
-                    OperationStatus::Unconfirmed(_) | OperationStatus::Failed(_)
-                )
+                matches!(op.status, OperationStatus::Unconfirmed(_)) || op.status.is_failed()
             })
             .cloned()
             .collect();
@@ -1075,12 +1072,19 @@ fn render_operation_row(
 ) -> Option<AnyElement> {
     let req_id = op.request_id.clone();
     let req_id_dismiss = op.request_id.clone();
-    let (failure, can_retry) = match &op.status {
-        OperationStatus::Unconfirmed(failure) => (failure, true),
-        OperationStatus::Failed(failure) => (failure, false),
+    let (diagnostic, can_retry) = match &op.status {
+        OperationStatus::Unconfirmed(failure) => {
+            (crate::i18n::host::operation_failure(op.kind, failure), true)
+        }
+        OperationStatus::Failed(failure) => (
+            crate::i18n::host::operation_failure(op.kind, failure),
+            false,
+        ),
+        OperationStatus::ConfigRejected(reason) => {
+            (crate::i18n::host::config_rejection(reason), false)
+        }
         _ => return None,
     };
-    let diagnostic = crate::i18n::host::operation_failure(op.kind, failure);
     let kind = crate::i18n::host::operation(op.kind);
     let label = if can_retry {
         t!(

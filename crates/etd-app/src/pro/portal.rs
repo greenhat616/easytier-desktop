@@ -180,8 +180,10 @@ impl PortalRotationGuard {
     }
 }
 
-/// The only app-side owner of returned device configuration bytes. Not
-/// Clone, serializable or part of any StateStore/operation or profile.
+/// A disposable app-side owner of returned device configuration bytes. Not
+/// Clone, serializable or part of any StateStore/operation or profile. Drop
+/// clears the initialized owned bytes, best effort; it cannot clear copies in
+/// transport, allocator or a caller that has taken ownership.
 pub struct PortalDeviceConfig(Vec<u8>);
 impl PortalDeviceConfig {
     pub(crate) fn new(bytes: Vec<u8>) -> Option<Self> {
@@ -190,8 +192,19 @@ impl PortalDeviceConfig {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.0
+    /// Explicit export transfers responsibility for clearing the buffer to the
+    /// caller. Dropping this wrapper otherwise clears its owned bytes.
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+    fn clear(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+    }
+}
+impl Drop for PortalDeviceConfig {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 impl fmt::Debug for PortalDeviceConfig {
@@ -273,5 +286,34 @@ pub(crate) fn redact_error(error: CallError, operation: &'static str) -> CallErr
         | CallError::SessionChanged
         | CallError::Cancelled) => other,
         _ => CallError::Transport("device operation failed".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposable_config_clear_and_export() {
+        let mut config = PortalDeviceConfig::new(vec![1, 2, 3, 4]).unwrap();
+        // Drop calls this exact routine. Observe the initialized bytes before
+        // deallocation; examining freed memory would not be safe or reliable.
+        config.clear();
+        assert_eq!(config.as_bytes(), [0; 4]);
+
+        let config = PortalDeviceConfig::new(vec![1, 2, 3, 4]).unwrap();
+        assert_eq!(config.into_bytes(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn cancelled_one_shot_delivery_discards_config() {
+        let (delivery, receiver) = PortalClaimDelivery::channel();
+        drop(receiver);
+        assert!(!delivery.is_open());
+        delivery.complete(Ok(PortalClaimResult {
+            receipt: Receipt::default(),
+            configuration: PortalDeviceConfig::new(vec![1, 2, 3, 4]),
+        }));
+        assert!(delivery.0.lock().unwrap().is_none());
     }
 }

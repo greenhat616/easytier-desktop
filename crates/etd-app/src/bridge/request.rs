@@ -514,6 +514,9 @@ impl Request {
                     .confirmed_claim_portal_client(expected.clone(), request)
                     .await
                     .map_err(|err| self.redacted_error(err))?;
+                // Own the decoded bytes before validating anything that may
+                // discard the response. The disposable wrapper clears on drop.
+                let configuration = PortalDeviceConfig::new(response.client_config_utf8);
                 let receipt = response
                     .receipt
                     .filter(|receipt| receipt.request_id == request_id && !request_id.is_empty())
@@ -522,7 +525,7 @@ impl Request {
                     })?;
                 let configuration =
                     if !expected.has_changed().unwrap_or(true) && self.same_admin_host(client) {
-                        PortalDeviceConfig::new(response.client_config_utf8)
+                        configuration
                     } else {
                         None
                     };

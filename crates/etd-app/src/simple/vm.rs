@@ -2,8 +2,8 @@
 //! translates these typed presentation states and sends explicit commands.
 use super::online_preset;
 use crate::{
-    Failure, HostLink, InstanceCondition, InstanceEntry, LaunchFailure, LaunchFailureKind,
-    OperationKind, OperationStatus, StateStore, SyncState, UserCommand,
+    ConfigRejection, Failure, HostLink, InstanceCondition, InstanceEntry, LaunchFailure,
+    LaunchFailureKind, OperationKind, OperationStatus, StateStore, SyncState, UserCommand,
     launcher_session::HostChoice,
 };
 use etd_contract::{
@@ -62,6 +62,7 @@ pub enum SimpleBanner {
     Waiting,
     UnknownInstance,
     OperationFailed(Failure),
+    ConfigRejected(ConfigRejection),
     OperationUnconfirmed(Failure),
     JoinNotApplied(SimpleJoinFailure),
 }
@@ -367,6 +368,12 @@ impl SimpleVm {
                     // Keep the actual connected/cleanup/retry state, but make
                     // the most recent failed operation visible in details.
                     vm.banner = Some(SimpleBanner::OperationFailed(failure.clone()));
+                    if vm.phase == SimplePhase::Lobby {
+                        vm.phase = SimplePhase::Failed;
+                    }
+                }
+                OperationStatus::ConfigRejected(reason) => {
+                    vm.banner = Some(SimpleBanner::ConfigRejected(reason.clone()));
                     if vm.phase == SimplePhase::Lobby {
                         vm.phase = SimplePhase::Failed;
                     }

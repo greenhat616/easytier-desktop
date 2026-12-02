@@ -50,8 +50,11 @@ the revision it last saw. See
   require protocol 1.2, a verified privileged administrator and the corresponding
   Welcome capabilities; their compatibility defaults refuse the call. Both pin the
   confirmed session. A lost device-configuration reply is recovered only as a
-  receipt with no configuration bytes; the claim is never re-sent. The application
-  must not cache, log, or persist the returned configuration.
+  receipt with no configuration bytes; the claim is never re-sent. The client
+  best-effort clears the initialized decoded configuration bytes on rejection or
+  session suppression. A valid response transfers ownership to the caller, which
+  must use a disposable buffer and must not cache, log, or persist the result.
+  This does not guarantee that transport or allocator copies are wiped.
 - **Events.** `subscribe(after)` survives reconnects. It resumes from the last
   delivered cursor and drops duplicates, so each event arrives once. Subscribing "from
   now" takes a snapshot first so that it has a cursor. The stream ends after yielding
@@ -84,7 +87,7 @@ the revision it last saw. See
 | `admin.allow_list` | `allow_list`, `set_allow_list` |
 | `admin.cores` | `cores`, `select_core` |
 | `admin.purge` | `purge_all_data` |
-| `config.acl`, `config.vpn_portal`, `config.dns` | Batch B `apply` fields and understood markers; 1.2 required |
+| `config.acl`, `config.vpn_portal`, `config.dns` | Batch B `apply` fields need advertised proof; clear markers need only 1.2 |
 | `config.vpn_portal` + `portal.claim_client` | `confirmed_claim_portal_client`; 1.2 privileged admin |
 | `config.vpn_portal` + `portal.regenerate_key` | Confirmed server-key replacement; 1.2 privileged admin |
 

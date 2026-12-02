@@ -173,6 +173,24 @@ pub(crate) async fn bounded<T>(
     }
 }
 
+// Guard the decoded response until its receipt and confirmed session have
+// been checked. This clears our initialized bytes on rejection; transport
+// buffers and allocator copies are outside this guard's ownership.
+struct PendingDeviceConfig<'a>(&'a mut Vec<u8>);
+
+impl PendingDeviceConfig<'_> {
+    fn release(self) -> Vec<u8> {
+        std::mem::take(self.0)
+    }
+}
+
+impl Drop for PendingDeviceConfig<'_> {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&*self.0);
+    }
+}
+
 fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<(), CallError> {
     if negotiated.role != Role::Admin {
         return Err(CallError::PermissionDenied {
@@ -387,9 +405,9 @@ impl HostClient for GrpcHostClient {
             {
                 return Err(CallError::Unsupported(name.to_owned()));
             }
-            if batch_b.contains(&name) {
-                // A 1.2 host reader alone does not prove this row; require
-                // the advertised feature and an explicit understood marker.
+            if batch_b.contains(&name) && active.contains(&name) {
+                // Retaining or writing a row needs proof; a marker used only
+                // to clear it requires 1.2 but no advertised capability.
                 negotiate::require(&session.negotiated, name)?;
                 if !req
                     .understood_config_capabilities
@@ -674,6 +692,7 @@ impl HostClient for GrpcHostClient {
         .await
         {
             Ok(mut response) => {
+                let configuration = PendingDeviceConfig(&mut response.client_config_utf8);
                 if !response
                     .receipt
                     .as_ref()
@@ -684,7 +703,11 @@ impl HostClient for GrpcHostClient {
                     ));
                 }
                 if session.lost.is_cancelled() || expected.has_changed().unwrap_or(true) {
-                    response.client_config_utf8 = Vec::new();
+                    drop(configuration);
+                    response.client_config_utf8.clear();
+                } else {
+                    // Only a valid response transfers ownership to the caller.
+                    response.client_config_utf8 = configuration.release();
                 }
                 Ok(response)
             }
@@ -756,6 +779,18 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[test]
+    fn undispatched_device_configuration_is_cleared_on_guard_drop() {
+        let mut bytes = vec![1, 2, 3, 4];
+        drop(PendingDeviceConfig(&mut bytes));
+        assert_eq!(bytes, [0; 4]);
+
+        let mut bytes = vec![1, 2, 3, 4];
+        let exported = PendingDeviceConfig(&mut bytes).release();
+        assert!(bytes.is_empty());
+        assert_eq!(exported, [1, 2, 3, 4]);
+    }
 
     #[tokio::test]
     async fn confirmed_mutation_checks_the_pinned_session_not_only_the_watch() {

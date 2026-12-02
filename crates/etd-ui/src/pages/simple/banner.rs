@@ -146,6 +146,7 @@ pub(in crate::pages::simple) fn diagnostic(
             )
         }
         SimpleBanner::OperationFailed(error) => (Error, host::failure(error)),
+        SimpleBanner::ConfigRejected(reason) => (Error, host::config_rejection(reason)),
         SimpleBanner::OperationUnconfirmed(error) => {
             let diagnostic = host::failure(error);
             (

@@ -7,22 +7,17 @@ use std::{path::Path, time::Instant};
 
 /// One validated device's client configuration. Only the first, durably
 /// accepted claim transfers these bytes to the authenticated response.
-pub struct PortalClientFile(Vec<u8>);
+pub struct PortalClientFile(zeroize::Zeroizing<Vec<u8>>);
 
 impl PortalClientFile {
+    /// Adopt the bounded, already allocated response without copying its bytes.
     pub fn new(contents: Vec<u8>) -> Self {
-        Self(contents)
+        Self(zeroize::Zeroizing::new(contents))
     }
 
+    /// Transfer ownership only after durable consumption to the original IPC reply.
     pub fn into_bytes(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl Drop for PortalClientFile {
-    fn drop(&mut self) {
-        self.0.fill(0);
-        std::hint::black_box(self.0.as_slice());
+        std::mem::take(&mut *self.0)
     }
 }
 
@@ -83,6 +78,7 @@ pub trait CoreSession: Send + Sync {
         &self,
         _instance: &etd_contract::InstanceId,
         _device: &etd_contract::v1::PortalDevice,
+        _key: &etd_sysfx::PortalServerKey,
     ) -> Result<PortalClientFile, CoreError> {
         Err(CoreError::Unsupported(
             "private portal client configuration".into(),

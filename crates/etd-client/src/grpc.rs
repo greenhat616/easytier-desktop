@@ -113,6 +113,14 @@ pub(crate) fn is_transport(status: &Status) -> bool {
 
 pub(crate) fn call_error(method: &str, status: &Status) -> CallError {
     let Some(detail) = error_detail(status) else {
+        if status.code() == Code::ResourceExhausted && matches!(method, "Query" | "QueryEndpoints")
+        {
+            return CallError::Rejected(ErrorDetail {
+                code: ErrorCode::InstanceBusy as i32,
+                message: status.message().to_owned(),
+                ..Default::default()
+            });
+        }
         // A connection that breaks under a call surfaces as `Unknown` with
         // the I/O error as its source.
         let broken = status.code() == Code::Unavailable
@@ -1158,6 +1166,20 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_query_capacity_errors_are_classified_as_busy() {
+        let status = Status::resource_exhausted("capacity");
+        for method in ["Query", "QueryEndpoints"] {
+            assert!(
+                matches!(call_error(method, &status), CallError::Rejected(d) if d.code() == ErrorCode::InstanceBusy)
+            );
+        }
+        assert!(matches!(
+            call_error("Apply", &status),
+            CallError::Transport(_)
+        ));
     }
 
     #[test]

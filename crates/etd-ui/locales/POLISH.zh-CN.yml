@@ -1,0 +1,4 @@
+POLISH.busy: "诊断繁忙，请稍后重试"
+POLISH.key_logs: "使用密钥的网络仅显示后台服务事件。"
+POLISH.forward: "端口转发 %{endpoint}"
+POLISH.held: "%{network} 正在使用%{feature}。"

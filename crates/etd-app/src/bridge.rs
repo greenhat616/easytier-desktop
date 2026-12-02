@@ -322,6 +322,7 @@ pub enum UserCommand {
     Watch(Option<InstanceId>),
     /// Watch only the selected Batch C diagnostic kinds on one instance.
     WatchDiagnostics(Option<DiagnosticWatch>),
+    RetryDiagnostics(Box<DiagnosticGuard>, DiagnosticKind),
     /// Read-only classification of this exact draft.
     PreviewRuntime(Box<ApplyDraft>),
     /// Confirm the most recent live preview once; never falls back to Apply.
@@ -976,6 +977,19 @@ impl Actor {
             UserCommand::PreviewRuntime(draft) => self.preview_runtime(draft),
             UserCommand::ConfirmRuntime { preview, draft } => self.confirm_runtime(preview, &draft),
             UserCommand::CancelRuntimePreview => self.stop_runtime_preview(),
+            UserCommand::RetryDiagnostics(expected, kind) => {
+                if let Some((_, guard, cancel, _)) = &self.diagnostic_task
+                    && guard == expected.as_ref()
+                    && self
+                        .store
+                        .diagnostics
+                        .as_ref()
+                        .and_then(|s| s.states.get(&kind))
+                        .is_some_and(|s| s.busy())
+                {
+                    cancel.cancel();
+                }
+            }
             UserCommand::WatchDiagnostics(watch) => {
                 if self.diagnostic_intent != watch {
                     self.stop_diagnostics();

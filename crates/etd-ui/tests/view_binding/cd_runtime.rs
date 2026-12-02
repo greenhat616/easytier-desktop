@@ -22,6 +22,20 @@ const SCROLL: &str = "network-editor-scroll";
 fn id() -> InstanceId {
     InstanceId("workshop".into())
 }
+fn use_network_key(s: &mut StateStore, source: etd_contract::v1::secure_mode::KeySource) {
+    s.instances
+        .get_mut(&id())
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .secure_mode = Some(etd_contract::v1::SecureMode {
+        key_source: Some(source),
+    });
+}
 fn store() -> StateStore {
     use capability::*;
     let mut s = connected_store(&[
@@ -399,6 +413,22 @@ fn shows_saved_and_effective_levels_independently(cx: &mut TestAppContext) {
         .as_mut()
         .unwrap()
         .effective_console_log_level = None;
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("logs-key-network").is_none())
+    })
+    .unwrap();
+    use etd_contract::v1::secure_mode::KeySource;
+    for source in [
+        KeySource::OwnKeys(Default::default()),
+        KeySource::Credential(Default::default()),
+    ] {
+        use_network_key(&mut s, source);
+        h.push_store(s.clone(), cx);
+        cx.update_window(h.window, |_, w, _| {
+            assert!(w.find("logs-key-network").visible())
+        })
+        .unwrap();
+    }
     h.push_store(s, cx);
     cx.update_window(h.window, |_, w, _| {
         assert!(
@@ -494,6 +524,20 @@ pub(super) fn capture(
         app.capture_screenshot(handle)
             .unwrap()
             .save(out.join(format!("cd-logs-{locale}-{theme}.png")))
+            .unwrap();
+        use_network_key(
+            &mut s,
+            etd_contract::v1::secure_mode::KeySource::OwnKeys(Default::default()),
+        );
+        app.update(|cx| ctrl.apply_store(s, cx));
+        app.update_window(handle, |_, w, cx| {
+            w.render_frame(cx);
+            assert!(w.find("logs-key-network").visible());
+        })
+        .unwrap();
+        app.capture_screenshot(handle)
+            .unwrap()
+            .save(out.join(format!("polish-key-logs-{locale}-{theme}.png")))
             .unwrap();
     }
     etd_ui::i18n::init(Some("en"));

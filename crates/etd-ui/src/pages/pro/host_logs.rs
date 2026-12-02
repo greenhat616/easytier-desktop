@@ -100,7 +100,7 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
                 let (id, summary, details) = match event {
                     EventIndex::Notice(i) => {
                         let notice = &notices[i].notice;
-                        let diag = host::notice(notice);
+                        let diag = host::network_notice(notice, store);
                         (
                             notice.instance_id.as_str(),
                             diag.summary,

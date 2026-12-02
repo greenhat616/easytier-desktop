@@ -38,6 +38,7 @@ const QUERIES: [&str; 5] = [
 
 #[derive(Clone, Copy)]
 enum Scene {
+    Busy,
     Available,
     Partial,
     Viewer,
@@ -195,6 +196,19 @@ fn fixture(scene: Scene) -> StateStore {
             })
             .collect(),
     });
+    if matches!(scene, Scene::Busy) {
+        store.diagnostics.as_mut().unwrap().states.insert(
+            Kind::LocalNode,
+            DiagnosticState::Failed(etd_app::pro::diagnostics::DiagnosticError::Request(
+                etd_app::Failure::Call(etd_client::CallError::Rejected(
+                    etd_contract::ErrorDetail {
+                        code: etd_contract::ErrorCode::InstanceBusy as i32,
+                        ..Default::default()
+                    },
+                )),
+            )),
+        );
+    }
     store
 }
 
@@ -204,6 +218,33 @@ fn reveal(w: &mut Window, scroll: &'static str, anchor: &'static str, cx: &mut A
     let delta = top - w.find(anchor).bounds().top();
     w.scroll(scroll, ScrollDelta::Pixels(point(px(0.), delta)), cx);
     w.render_frame(cx);
+}
+
+#[gpui_kit::test]
+fn busy_diagnostic_offers_a_retry_for_this_network(cx: &mut TestAppContext) {
+    let h = TestHarness::new(
+        cx,
+        Box::new(FakeTray::available().0),
+        FakeInstaller::ok().0,
+        false,
+    );
+    h.push_store(fixture(Scene::Busy), cx);
+    cx.update(|cx| h.controller.select_instance(Some(id()), cx));
+    cx.update_window(h.window, |_, w, cx| {
+        reveal(w, "detail-scroll-0", "cc-local", cx);
+        let key = gpui_kit::ElementId::from("cc-local");
+        assert!(
+            w.find((key.clone(), "failed"))
+                .label()
+                .unwrap()
+                .contains("Diagnostics are busy")
+        );
+        w.click((key, "retry"), cx);
+    })
+    .unwrap();
+    assert!(h.drain_commands().iter().any(
+        |c| matches!(c, UserCommand::RetryDiagnostics(g, Kind::LocalNode) if g.instance == id())
+    ));
 }
 
 #[gpui_kit::test]
@@ -358,7 +399,41 @@ pub(super) fn capture(
 ) {
     for locale in ["en", "zh-CN"] {
         etd_ui::i18n::init(Some(locale));
+        let mut waiting = fixture(Scene::Available);
+        let holder = make_entry(
+            "holder",
+            "Studio network",
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            true,
+        );
+        waiting.instances.insert(holder.id.clone(), holder);
+        let status = waiting
+            .instances
+            .get_mut(&id())
+            .unwrap()
+            .status
+            .as_mut()
+            .unwrap();
+        status.state = InstanceState::Waiting as i32;
+        status.message = "waiting for tcp-forward/127.0.0.1:80, held by instance holder".into();
+        app.update(|cx| {
+            controller.apply_store(waiting, cx);
+            controller.select_instance(Some(id()), cx);
+            cx.refresh_windows();
+        });
+        app.update_window(main, |_, w, cx| {
+            w.render_frame(cx);
+            let note = w.find("waiting-detail-office");
+            assert!(note.visible() && note.label().unwrap().contains("Studio network"));
+        })
+        .unwrap();
+        app.capture_screenshot(main)
+            .unwrap()
+            .save(output.join(format!("polish-forward-{locale}-{theme}.png")))
+            .unwrap();
         for (name, scene, anchor) in [
+            ("busy", Scene::Busy, "cc-local"),
             ("available", Scene::Available, "cc-local"),
             ("partial", Scene::Partial, "cc-proxy"),
             ("viewer", Scene::Viewer, "cc-acl"),

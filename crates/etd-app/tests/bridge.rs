@@ -3296,8 +3296,28 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
         call,
         HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
     )));
+    app.host.set_query(
+        QueryKind::AclHits,
+        Err(CallError::Rejected(etd_contract::ErrorDetail {
+            code: etd_contract::ErrorCode::InstanceBusy as i32,
+            ..Default::default()
+        })),
+    );
     app.host.set_cores(catalog);
     app.send(UserCommand::LoadCores);
+    let busy = wait_state(&mut app, |s| {
+        s.diagnostics
+            .as_ref()
+            .and_then(|d| d.states.get(&DiagnosticKind::AclHits))
+            .is_some_and(DiagnosticState::busy)
+    })
+    .await;
+    let guard = etd_app::pro::diagnostics::DiagnosticGuard::capture(&busy, &watch).unwrap();
+    script(&app.host, 9);
+    app.send(UserCommand::RetryDiagnostics(
+        Box::new(guard),
+        DiagnosticKind::AclHits,
+    ));
     let ready_viewer = |s: &StateStore| {
         s.diagnostics.as_ref().is_some_and(|d| {
             d.states.len() == 2

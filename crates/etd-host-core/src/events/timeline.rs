@@ -92,6 +92,23 @@ impl KernelTimeline {
     pub fn enable(&self) {
         self.enabled.store(true, Ordering::Release);
     }
+    pub async fn ensure_active(
+        &self,
+        id: &InstanceId,
+        epoch: Epoch,
+        supported: &mut Option<bool>,
+        proof: impl Future<Output = Option<bool>>,
+    ) {
+        if !self.enabled() || *supported == Some(false) || self.ring(id, epoch).is_some() {
+            return;
+        }
+        if supported.is_none() {
+            *supported = proof.await;
+        }
+        if *supported == Some(true) {
+            self.activate(id, epoch);
+        }
+    }
     pub fn enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
     }
@@ -197,6 +214,39 @@ mod tests {
             at: UNIX_EPOCH,
             kind,
         }
+    }
+    #[tokio::test]
+    async fn activation_retries_transient_proof_and_full_table_without_readers_creating_rings() {
+        let timeline = KernelTimeline::default();
+        timeline.enable();
+        let id = InstanceId("pending".into());
+        let epoch = Epoch(9);
+        let mut proof = None;
+        timeline
+            .ensure_active(&id, epoch, &mut proof, std::future::ready(None))
+            .await;
+        assert!(proof.is_none() && timeline.ring(&id, epoch).is_none());
+        for n in 0..4096 {
+            assert!(
+                timeline
+                    .activate(&InstanceId(n.to_string()), Epoch(1))
+                    .is_some()
+            );
+        }
+        timeline
+            .ensure_active(&id, epoch, &mut proof, std::future::ready(Some(true)))
+            .await;
+        assert_eq!(proof, Some(true));
+        assert!(timeline.ring(&id, epoch).is_none());
+        timeline.retire(&InstanceId("0".into()), Epoch(1));
+        timeline
+            .ensure_active(&id, epoch, &mut proof, async {
+                panic!("valid epoch proof reused")
+            })
+            .await;
+        assert!(timeline.ring(&id, epoch).is_some());
+        timeline.retire(&id, epoch);
+        assert!(timeline.ring(&id, epoch).is_none());
     }
     #[test]
     fn retention_and_rollover_resume_strictly_after_issued_cursor() {

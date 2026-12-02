@@ -183,6 +183,7 @@ enum LaunchFail {
 
 #[derive(Default)]
 struct SessionCursor {
+    window: Vec<[u8; 32]>,
     after: Option<CoreEventCursor>,
     attached: bool,
 }
@@ -226,6 +227,7 @@ struct Live {
     attach_after: Instant,
     poller: Option<Poller>,
     cursor: SessionCursor,
+    timeline_supported: Option<bool>,
     /// Kernel records still `Planned` (enumerated until they appear).
     pending: Vec<Effect>,
     /// Program firewall rule records (core-binary scope) this start may
@@ -1367,6 +1369,7 @@ impl Supervisor {
             attach_after: now,
             poller: None,
             cursor: SessionCursor::default(),
+            timeline_supported: None,
             pending,
             rules,
             rule_gate,
@@ -1552,9 +1555,22 @@ impl Supervisor {
         if let (Some(session), Some(poller)) = (live.session.clone(), live.poller.as_mut())
             && poller.due(self.now())
         {
-            match poller::poll_round(session.as_ref(), live.cursor.after).await {
-                Ok((events, cursor)) => {
-                    live.cursor.after = cursor;
+            Self::ensure_timeline(
+                &self.ctx,
+                &self.id,
+                live.epoch,
+                &mut live.timeline_supported,
+            )
+            .await;
+            match poller::poll_epoch_round(
+                session.as_ref(),
+                live.cursor.after,
+                &mut live.cursor.window,
+            )
+            .await
+            {
+                Ok((events, next)) => {
+                    live.cursor.after = next;
                     for e in events {
                         self.ctx.timeline.observe(&self.id, live.epoch, &e);
                         self.on_core_event(live.epoch, e.kind);
@@ -2203,6 +2219,26 @@ impl Supervisor {
         }
     }
 
+    async fn ensure_timeline(
+        ctx: &Ctx,
+        id: &InstanceId,
+        epoch: Epoch,
+        supported: &mut Option<bool>,
+    ) {
+        ctx.timeline
+            .ensure_active(id, epoch, supported, async {
+                plan::running_runtime_profile(ctx, id, epoch)
+                    .await
+                    .ok()
+                    .map(|(_, entry)| {
+                        entry
+                            .operation_capabilities
+                            .iter()
+                            .any(|cap| cap == etd_contract::capability::EVENTS_KERNEL)
+                    })
+            })
+            .await;
+    }
     async fn attach(&mut self, live: &mut Live) {
         let deps = self.ctx.deps.clone();
         // Unfenced (user host): the port was free when planned, but another
@@ -2253,16 +2289,13 @@ impl Supervisor {
                 if let Some(cidr) = info.ipv4_cidr {
                     self.status.addresses = self.secrets.address(&cidr).into_iter().collect();
                 }
-                if self.ctx.timeline.enabled()
-                    && let Ok((_, entry)) =
-                        plan::running_runtime_profile(&self.ctx, &self.id, live.epoch).await
-                    && entry
-                        .operation_capabilities
-                        .iter()
-                        .any(|cap| cap == etd_contract::capability::EVENTS_KERNEL)
-                {
-                    self.ctx.timeline.activate(&self.id, live.epoch);
-                }
+                Self::ensure_timeline(
+                    &self.ctx,
+                    &self.id,
+                    live.epoch,
+                    &mut live.timeline_supported,
+                )
+                .await;
                 live.cursor.attach(&self.ctx.timeline, &self.id, live.epoch);
                 live.session = Some(session);
                 let presence = *self.presence.borrow();

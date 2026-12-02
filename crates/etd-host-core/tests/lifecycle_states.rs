@@ -145,6 +145,11 @@ async fn reattached_management_session_reads_its_first_event_in_the_same_epoch()
     let address = |cidr: &str| CoreEventKind::AddressChanged {
         ipv4_cidr: Some(cidr.to_owned()),
     };
+    let failure = || CoreEventKind::ListenerFailed {
+        url: "udp://127.0.0.1:9".into(),
+        message: "fixture".into(),
+    };
+    world.driver.push_event(failure());
     world.driver.push_event(address("192.0.2.8/24"));
     world.driver.push_event(address("192.0.2.9/24"));
     h.until("last event of first session", |h| {
@@ -158,7 +163,8 @@ async fn reattached_management_session_reads_its_first_event_in_the_same_epoch()
         .driver
         .set_attach_error(Some(CoreError::Connect("fixture unavailable".into())));
     h.wait_state("a", S::ReadyBasic).await;
-    world.driver.reset_event_history();
+    // The kernel retains its old journal when only the management transport reconnects.
+    world.driver.push_event(failure());
     world.driver.push_event(address("192.0.2.10/24"));
     world.driver.set_poll_error(None);
     world.driver.set_attach_error(None);
@@ -167,6 +173,7 @@ async fn reattached_management_session_reads_its_first_event_in_the_same_epoch()
         h.status("a").unwrap().addresses == ["192.0.2.10/24"]
     })
     .await;
+    assert_eq!(h.log.iter().filter(|e|matches!(&e.payload,etd_contract::v1::event::Payload::Notice(n) if n.code=="core.listener_failed")).count(),2);
     assert_eq!(h.status("a").unwrap().epoch, epoch);
     assert_eq!(world.spawned().len(), 1);
 }

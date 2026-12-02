@@ -16,10 +16,32 @@ pub(super) struct Journal {
     previous: Vec<[u8; 32]>,
     history: VecDeque<CoreEvent>,
     cursor: u64,
+    polled: bool,
 }
 
 impl Journal {
-    pub(super) fn ingest(&mut self, mut newest_first: Vec<String>) {
+    pub(super) fn ingest(&mut self, newest_first: Vec<String>) {
+        self.ingest_snapshot(newest_first, false);
+    }
+    pub(super) fn poll_epoch(
+        &mut self,
+        events: Vec<String>,
+        since: Option<CoreEventCursor>,
+        window: &mut Vec<[u8; 32]>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        // Only delivered windows cross a session boundary. Internal cursors
+        // and decoded events belong to this management connection alone.
+        let resumed = !self.polled && !window.is_empty();
+        if resumed {
+            self.previous.clone_from(window);
+        }
+        self.ingest_snapshot(events, resumed);
+        let outgoing = self.after(since)?;
+        window.clone_from(&self.previous);
+        Ok(outgoing)
+    }
+    fn ingest_snapshot(&mut self, mut newest_first: Vec<String>, resumed: bool) {
+        self.polled = true;
         let clipped = newest_first.len() > UPSTREAM_LIMIT;
         newest_first.truncate(UPSTREAM_LIMIT);
         newest_first.reverse();
@@ -32,7 +54,11 @@ impl Journal {
             .rev()
             .find(|&len| self.previous[self.previous.len() - len..] == marks[..len])
             .unwrap_or(0);
-        if overlap == 0 && (clipped || !self.previous.is_empty()) && !newest_first.is_empty() {
+        if !resumed
+            && overlap == 0
+            && (clipped || !self.previous.is_empty())
+            && !newest_first.is_empty()
+        {
             self.push(
                 SystemTime::now(),
                 CoreEventKind::Other {
@@ -186,4 +212,44 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
         other("UnrecognizedEvent")
     };
     (at, kind)
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::*;
+    #[test]
+    fn reattach_deduplicates_raw_ordered_windows_and_preserves_identical_occurrences() {
+        let a = r#"{"event":{"PeerAdded":1}}"#.to_owned();
+        let b = r#"{"event":{"PeerAdded":2}}"#.to_owned();
+        let c = r#"{"event":{"PeerAdded":3}}"#.to_owned();
+        let mut window = vec![];
+        let mut first = Journal::default();
+        assert_eq!(
+            first
+                .poll_epoch(vec![b.clone(), a.clone()], None, &mut window)
+                .unwrap()
+                .len(),
+            2
+        );
+        let mut second = Journal::default();
+        let next = second
+            .poll_epoch(vec![c.clone(), b.clone(), a], None, &mut window)
+            .unwrap();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].kind, CoreEventKind::PeerAdded { peer_id: 3 });
+        let after = Some(next[0].cursor);
+        let repeated = second
+            .poll_epoch(vec![c.clone(), c.clone(), b.clone()], after, &mut window)
+            .unwrap();
+        assert_eq!(repeated.len(), 1);
+        assert_eq!(repeated[0].kind, next[0].kind);
+        let mut new_epoch = Journal::default();
+        assert_eq!(
+            new_epoch
+                .poll_epoch(vec![c.clone(), c, b], None, &mut Vec::new())
+                .unwrap()
+                .len(),
+            3
+        );
+    }
 }

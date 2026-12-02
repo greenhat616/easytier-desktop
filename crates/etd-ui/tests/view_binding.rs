@@ -11,6 +11,9 @@ mod cb_wg;
 #[path = "view_binding/cc_diagnostics.rs"]
 mod cc_diagnostics;
 
+#[path = "view_binding/cd_runtime.rs"]
+mod cd_runtime;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "view_binding/detail_gallery.rs"]
 mod detail_gallery;

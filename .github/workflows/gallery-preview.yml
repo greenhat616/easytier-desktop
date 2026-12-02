@@ -63,6 +63,9 @@ jobs:
               for page in available partial viewer unavailable connections; do
                 test -s "$GALLERY_SCREENSHOT_DIR/cc-$page-$locale-$theme.png"
               done
+              for state in live local submitting accepted pending applied reconcile superseded unconfirmed failed level logs; do
+                test -s "$GALLERY_SCREENSHOT_DIR/cd-$state-$locale-$theme.png"
+              done
               for page in overview nodes routes traffic nodes-window nodes-addresses; do
                 test -s "$GALLERY_SCREENSHOT_DIR/pro-detail-$page-$locale-$theme.png"
               done

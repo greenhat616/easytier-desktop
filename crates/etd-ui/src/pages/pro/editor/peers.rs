@@ -229,6 +229,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
 #[inline(never)]
 pub(super) fn composer(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     div()
+        .track_focus(&view.editor.composer_focus)
+        .capture_any_mouse_down(cx.listener(|v, _, _, cx| v.resume_editor_input(cx)))
         .flex()
         .flex_col()
         .gap_2()

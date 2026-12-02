@@ -500,6 +500,36 @@ pub(crate) fn merge_secret(
             _ => {}
         }
     }
+    if let Some(policy) = &mut new.acl {
+        let old_policy = stored.filter(|_| same).and_then(|spec| spec.acl.as_ref());
+        let mut old_secrets = std::collections::BTreeMap::new();
+        if let Some(old) = old_policy {
+            for entry in &old.declares {
+                if old_secrets
+                    .insert(entry.name.as_str(), entry.secret.as_ref())
+                    .is_some()
+                {
+                    return Err(invalid("acl.declares.name"));
+                }
+            }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for declaration in &mut policy.declares {
+            if !names.insert(&declaration.name) {
+                return Err(invalid("acl.declares.name"));
+            }
+            if declaration.secret.is_none() {
+                declaration.secret = old_secrets
+                    .get(declaration.name.as_str())
+                    .copied()
+                    .flatten()
+                    .cloned();
+            }
+            if declaration.secret.as_deref().is_none_or(str::is_empty) {
+                return Err(invalid("acl.declares.secret"));
+            }
+        }
+    }
     let old_list = stored.and_then(|spec| spec.managed_credentials.as_ref());
     if let Some(list) = new.managed_credentials.as_mut() {
         if same {
@@ -585,6 +615,52 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acl_declarations_keep_by_identity_and_name_only() {
+        use etd_contract::v1::{AclDeclaration, AclPolicy};
+        let marker = uuid::Uuid::new_v4().to_string();
+        let mut original = NetworkSpec {
+            network_name: "room".into(),
+            acl: Some(AclPolicy {
+                declares: vec![AclDeclaration {
+                    name: "group".into(),
+                    secret: Some(marker.clone()),
+                    secret_set: false,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut edit = original.clone();
+        etd_contract::redact_config_secrets(&mut edit);
+        assert!(edit.acl.as_ref().unwrap().declares[0].secret.is_none());
+        assert!(merge_secret(edit.clone(), Some(&original)).unwrap() == original);
+        let mut renamed = edit.clone();
+        renamed.acl.as_mut().unwrap().declares[0].name = "other".into();
+        assert!(merge_secret(renamed, Some(&original)).is_err());
+        let mut changed_source = edit.clone();
+        changed_source.secure_mode = Some(etd_contract::v1::SecureMode {
+            key_source: Some(etd_contract::v1::secure_mode::KeySource::Credential(
+                Default::default(),
+            )),
+        });
+        assert!(merge_secret(changed_source, Some(&original)).is_err());
+        let mut cleared = edit.clone();
+        cleared.acl.as_mut().unwrap().declares[0].secret = Some(String::new());
+        assert!(merge_secret(cleared, Some(&original)).is_err());
+        original.network_name = "other network".into();
+        assert!(merge_secret(edit.clone(), Some(&original)).is_err());
+        edit.acl.as_mut().unwrap().declares.clear();
+        assert!(
+            merge_secret(edit, Some(&original))
+                .unwrap()
+                .acl
+                .unwrap()
+                .declares
+                .is_empty()
+        );
+    }
 
     #[test]
     fn uri_userinfo_keeps_only_an_unambiguous_unchanged_endpoint() {

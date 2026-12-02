@@ -397,7 +397,7 @@ fn capture_members(c: &mut Capture<'_>) {
     let mut store = room_store(InstanceState::ReadyFull);
     store.watched.as_mut().unwrap().errors.push((
         etd_contract::QueryKind::Nodes,
-        Failure(etd_client::CallError::Unavailable(
+        Failure::Call(etd_client::CallError::Unavailable(
             "The host did not answer the member query".into(),
         )),
     ));
@@ -517,11 +517,13 @@ fn capture_failures(c: &mut Capture<'_>) {
         instance: Some(InstanceId(ROOM_ID.into())),
         kind: OperationKind::Apply,
         request_id: RequestId("sample-apply".into()),
-        status: OperationStatus::Failed(Failure(etd_client::CallError::Rejected(ErrorDetail {
-            code: ErrorCode::CoreUnavailable as i32,
-            message: "The bundled kernel could not be opened".into(),
-            ..Default::default()
-        }))),
+        status: OperationStatus::Failed(Failure::Call(etd_client::CallError::Rejected(
+            ErrorDetail {
+                code: ErrorCode::CoreUnavailable as i32,
+                message: "The bundled kernel could not be opened".into(),
+                ..Default::default()
+            },
+        ))),
     });
     c.store(store);
     c.page("s5-core-unavailable", "simple-status-banner");
@@ -530,7 +532,7 @@ fn capture_failures(c: &mut Capture<'_>) {
         instance: Some(InstanceId(ROOM_ID.into())),
         kind: OperationKind::Stop,
         request_id: RequestId("sample-stop".into()),
-        status: OperationStatus::Unconfirmed(Failure(etd_client::CallError::Unavailable(
+        status: OperationStatus::Unconfirmed(Failure::Call(etd_client::CallError::Unavailable(
             "The stop reply was lost".into(),
         ))),
     });
@@ -779,6 +781,21 @@ fn exercise_states(output: Option<&Path>) {
 
         capture_diagnosis(&mut c);
         capture_failures(&mut c);
+
+        // A service network already running in Professional mode remains
+        // running when Simple mode merely selects it. The note is dismissible.
+        c.store(room_store(InstanceState::ReadyFull));
+        c.click("simple-settings");
+        c.scroll_settings_to("simple-switch-pro");
+        c.click("simple-switch-pro");
+        c.click("pro-settings");
+        c.click("pro-simple-mode");
+        c.page("s5-preexisting-room", "simple-room-not-owned");
+        c.click("simple-room-not-owned-dismiss");
+        // The receiver belongs to the fake bridge only. Capture the single
+        // global error after every other interaction has finished.
+        c._commands.close();
+        c.page("s5-background-stopped", "background-stopped");
         etd_ui::i18n::pseudo::set(false);
     }
 }

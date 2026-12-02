@@ -1,5 +1,6 @@
 //! Contract RPC service. All methods, including streaming methods, share
 //! the same version and role guard; identities come from IPC connect info.
+mod acl;
 mod allow_list;
 
 use crate::{
@@ -265,7 +266,7 @@ impl ContractService {
             .map_err(|_| host_closed())?;
         rx.await.map_err(|_| host_closed())?.map_err(status)
     }
-    async fn submit<T: DigestMessage + Send + 'static>(
+    async fn submit<T: DigestMessage + Send + Sync + 'static>(
         &self,
         request: Request<T>,
         method: &'static str,
@@ -296,7 +297,18 @@ impl ContractService {
                 digest,
             };
             service
-                .commit(header.expected_revision, record, mutation)
+                .commit(header.expected_revision, record, mutation, |caller| {
+                    request.get_ref().prior_domain().map(|domain| {
+                        digest_in_domain(
+                            method,
+                            caller,
+                            header.expected_revision,
+                            request.get_ref(),
+                            &service.inner.install_key,
+                            domain,
+                        )
+                    })
+                })
                 .await
         })
         .await
@@ -307,6 +319,7 @@ impl ContractService {
         expected: Revision,
         record: RequestRecord,
         mutation: Mutation,
+        prior_digest: impl FnOnce(&str) -> Option<RequestDigest>,
     ) -> Result<Receipt, Status> {
         if !self.inner.has_allow_list() && matches!(mutation, Mutation::AllowList(_)) {
             return Err(rejection(
@@ -318,6 +331,14 @@ impl ContractService {
         match known {
             Ok(RequestStatus::Done(receipt)) => return Ok(receipt),
             Ok(RequestStatus::Reused) => {
+                if let Some(digest) = prior_digest(&record.caller) {
+                    let prior = RequestRecord { digest, ..record };
+                    match self.inner.ledger.request_status(&prior).await {
+                        Ok(RequestStatus::Done(receipt)) => return Ok(receipt),
+                        Err(error) => return self.on_ledger_failure(error, &mutation).await,
+                        _ => {}
+                    }
+                }
                 return Err(rejection(
                     ErrorCode::RequestIdReused,
                     "Request id already used with different content",
@@ -458,6 +479,12 @@ impl ContractService {
     ) -> Result<(), Status> {
         if required.is_empty() {
             return Ok(());
+        }
+        if required.contains(capability::CONFIG_DNS) {
+            return Err(config_rejection(
+                [capability::CONFIG_DNS],
+                "DNS configuration awaits platform verification",
+            ));
         }
         let default;
         let version = if let Some(version) = version {
@@ -786,7 +813,12 @@ trait DigestMessage: Message + Sized {
         b"etd.v1/request/v2\0"
     }
 
-    fn digest_bytes(&self, _key: &InstallKey) -> Vec<u8> {
+    // A superseded domain is eligible only for matching an existing receipt.
+    fn prior_domain(&self) -> Option<&'static [u8]> {
+        None
+    }
+
+    fn digest_bytes(&self, _key: &InstallKey, _domain: &[u8]) -> Vec<u8> {
         self.encode_to_vec()
     }
 }
@@ -803,9 +835,27 @@ digest_messages!(
     SelectCoreRequest,
     PurgeAllDataRequest
 );
+fn uses_batch_b_marker(request: &ApplyRequest) -> bool {
+    request.understood_config_capabilities.iter().any(|row| {
+        matches!(
+            row.as_str(),
+            capability::CONFIG_ACL | capability::CONFIG_DNS
+        )
+    })
+}
+
 impl DigestMessage for ApplyRequest {
     fn digest_domain(&self) -> &'static [u8] {
-        if self.understood_config_capabilities.is_empty()
+        // Each implemented batch B marker represents a full-row replacement,
+        // including a clear when the value is absent. Both use v4.
+        if self
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.acl.is_some() || spec.dns.is_some())
+            || uses_batch_b_marker(self)
+        {
+            b"etd.v1/request/v4\0"
+        } else if self.understood_config_capabilities.is_empty()
             && self
                 .spec
                 .as_ref()
@@ -817,9 +867,20 @@ impl DigestMessage for ApplyRequest {
         }
     }
 
-    fn digest_bytes(&self, key: &InstallKey) -> Vec<u8> {
+    fn prior_domain(&self) -> Option<&'static [u8]> {
+        // Earlier hosts accepted unknown understood markers and could have
+        // stored this exact request with both batch B rows absent under v3.
+        (self
+            .spec
+            .as_ref()
+            .is_none_or(|spec| spec.acl.is_none() && spec.dns.is_none())
+            && uses_batch_b_marker(self))
+        .then_some(b"etd.v1/request/v3\0")
+    }
+
+    fn digest_bytes(&self, key: &InstallKey, domain: &[u8]) -> Vec<u8> {
         let mut canonical = self.clone();
-        if self.digest_domain() == b"etd.v1/request/v2\0" {
+        if domain == b"etd.v1/request/v2\0" {
             // Preserve the exact deployed v2 digest for a legacy request.
             if let Some(secret) = canonical
                 .spec
@@ -869,6 +930,9 @@ impl DigestMessage for ApplyRequest {
                         None => {}
                     }
                 }
+                if domain == b"etd.v1/request/v4\0" {
+                    acl::protect_digest_fields(spec, key);
+                }
                 if let Some(list) = spec.managed_credentials.as_mut() {
                     for entry in &mut list.values {
                         if let Some(secret) = entry.credential_secret.as_mut() {
@@ -902,12 +966,15 @@ fn mac_secret(secret: &mut String, key: &InstallKey, domain: Option<&str>, id: O
     } else {
         mac.update(secret.as_bytes());
     }
-    *secret = mac
-        .finalize()
+    *secret = finish_secret_mac(mac);
+}
+
+fn finish_secret_mac(mac: Hmac<Sha256>) -> String {
+    mac.finalize()
         .into_bytes()
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .collect()
 }
 /// Hash the canonical decoded protobuf, not its received wire spelling. The
 /// contract has no maps, so prost's field-order encoding is deterministic and
@@ -920,14 +987,32 @@ fn request_digest<T: DigestMessage>(
     request: &T,
     install_key: &InstallKey,
 ) -> RequestDigest {
+    digest_in_domain(
+        method,
+        caller,
+        expected_revision,
+        request,
+        install_key,
+        request.digest_domain(),
+    )
+}
+
+fn digest_in_domain<T: DigestMessage>(
+    method: &str,
+    caller: &str,
+    expected_revision: Revision,
+    request: &T,
+    install_key: &InstallKey,
+    domain: &[u8],
+) -> RequestDigest {
     let mut digest = Sha256::new();
-    digest.update(request.digest_domain());
+    digest.update(domain);
     for bytes in [method.as_bytes(), caller.as_bytes()] {
         digest.update((bytes.len() as u64).to_be_bytes());
         digest.update(bytes);
     }
     digest.update(expected_revision.to_be_bytes());
-    let body = request.digest_bytes(install_key);
+    let body = request.digest_bytes(install_key, domain);
     digest.update((body.len() as u64).to_be_bytes());
     digest.update(body);
     RequestDigest(digest.finalize().into())
@@ -1134,6 +1219,7 @@ impl HostService for ContractService {
                 .collect();
             capabilities.extend(configuration);
         }
+        capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1184,10 +1270,17 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
-        // Refuse reserved rows before cloning any declaration or computing a receipt digest.
+        if request
+            .get_ref()
+            .spec
+            .as_ref()
+            .is_some_and(|s| s.dns.is_some() && !s.magic_dns)
+        {
+            return Err(invalid("dns: Magic DNS must be on"));
+        }
+        // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
-                (capability::CONFIG_ACL, spec.acl.is_some()),
                 (
                     capability::CONFIG_CONSOLE_LOG_LEVEL,
                     spec.console_log_level.is_some(),
@@ -1442,13 +1535,21 @@ impl HostService for ContractService {
         request: Request<ListCoresRequest>,
     ) -> Result<Response<ListCoresResponse>, Status> {
         self.guard(&request, "ListCores")?;
-        let cores = self
+        let mut cores = self
             .inner
             .store
             .list()
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
+        for entry in &mut cores {
+            entry
+                .config_capabilities
+                .retain(|row| row != capability::CONFIG_DNS);
+            entry
+                .operation_capabilities
+                .retain(|row| row != capability::CONFIG_DNS);
+        }
         let selected =
             match settings.selected_core {
                 Some(version) => Some(version),
@@ -1667,7 +1768,8 @@ mod digest_tests {
             ..Default::default()
         };
         let key = InstallKey([7; 32]);
-        let canonical = ApplyRequest::decode(body.digest_bytes(&key).as_slice()).unwrap();
+        let canonical =
+            ApplyRequest::decode(body.digest_bytes(&key, body.digest_domain()).as_slice()).unwrap();
         let mut mac = Hmac::<Sha256>::new_from_slice(&key.0).unwrap();
         mac.update(b"synthetic-test");
         let expected: String = mac
@@ -1760,7 +1862,7 @@ mod digest_tests {
             ],
             ..Default::default()
         };
-        let canonical = request.digest_bytes(&key);
+        let canonical = request.digest_bytes(&key, request.digest_domain());
         assert!(
             !canonical
                 .windows(value.len())

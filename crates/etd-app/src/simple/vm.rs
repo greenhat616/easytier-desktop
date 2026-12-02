@@ -593,15 +593,15 @@ pub fn simple_host_mode(
     }
 }
 
-/// The service has no UI lease, so the selected simple room gets an explicit
-/// stop before the exit gate drains queued work. Session forms instead give
-/// back their lease with StopInstances. No other service instance is touched.
+/// Only a selected, simple-owned service room gets an explicit stop before
+/// the exit gate drains queued work. Session forms give back their lease with
+/// StopInstances. The caller must supply the owned instance, never just selection.
 pub fn quit_disconnect(
     _store: &StateStore,
-    selected: Option<&InstanceId>,
+    owned: Option<&InstanceId>,
     disconnect_on_exit: bool,
 ) -> Option<UserCommand> {
-    let id = selected?;
+    let id = owned?;
     if !disconnect_on_exit {
         return None;
     }

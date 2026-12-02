@@ -399,6 +399,7 @@ fn local_save_keeps_the_draft_when_the_background_actor_is_unavailable(cx: &mut 
         assert!(w.find("network-editor-view").visible());
         assert_eq!(w.find("editor-network-name").value(), Some("kept-offline"));
         assert!(w.find("editor-validation-error").visible());
+        assert!(w.find("background-stopped").visible());
     })
     .unwrap();
 }
@@ -698,6 +699,12 @@ fn extended_config_cannot_be_sent_through_the_base_apply_path(cx: &mut TestAppCo
             w.find("editor-current-ipv6_cidr").label(),
             Some("fd00::2/64")
         );
+        for id in [
+            "editor-current-dhcpv6",
+            "editor-current-ipv6_public_addr_auto",
+        ] {
+            assert_eq!(w.find(id).label(), Some("Default"), "{id}");
+        }
         for row in etd_app::pro::fields::FIELDS {
             assert_eq!(
                 w.find_all(gpui_kit::SharedString::from(format!(
@@ -749,7 +756,7 @@ fn host_rejection_marks_the_correct_field_until_a_new_apply(cx: &mut TestAppCont
         request_id: RequestId("failed-apply".into()),
         kind: OperationKind::Apply,
         instance: Some(id.clone()),
-        status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+        status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
             code: ErrorCode::FeatureRejected as i32,
             features: vec!["windows.magic_dns".into(), "unknown-feature".into()],
             message: "unstructured diagnostic".into(),
@@ -907,7 +914,7 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
         request_id: RequestId("new-rejected".into()),
         kind: OperationKind::Apply,
         instance: Some(draft.instance_id.clone()),
-        status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+        status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
             code: ErrorCode::FeatureRejected as i32,
             features: vec!["ipv6_cidr".into()],
             ..Default::default()

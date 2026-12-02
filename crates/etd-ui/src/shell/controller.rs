@@ -84,6 +84,7 @@ impl TrayBackend for BoxedTray {
 pub struct UiController {
     pub model: Entity<UiModel>,
     bridge: AppBridge,
+    _command_close_watch: Rc<gpui_kit::Task<()>>,
     installer: Arc<dyn ServiceInstaller>,
     desktop_platform: Rc<RefCell<Arc<dyn super::platform::DesktopPlatform>>>,
     startup_reconnect: Rc<Cell<settings::StartupReconnect>>,
@@ -101,6 +102,24 @@ pub struct UiController {
     shown_menu: Rc<RefCell<Option<etd_app::TrayMenu>>>,
     exit_gate: ExitGate,
     exit_hook: ExitHook,
+}
+
+// The production channel is unbounded. Observe its terminal closure once,
+// even when the actor stopped before a user action or a view is hidden.
+fn watch_command_close(
+    bridge: &AppBridge,
+    model: &Entity<UiModel>,
+    cx: &mut App,
+) -> Rc<gpui_kit::Task<()>> {
+    let commands = bridge.commands.clone();
+    let model = model.downgrade();
+    Rc::new(cx.spawn(async move |cx| {
+        commands.closed().await;
+        let _ = model.update(cx, |model, cx| {
+            model.background_stopped = true;
+            cx.notify();
+        });
+    }))
 }
 
 impl UiController {
@@ -152,6 +171,7 @@ impl UiController {
                 crate::composition::installed_service_binary().is_some_and(|p| p.is_file());
         }
         let model = cx.new(|_| ui);
+        let command_close_watch = watch_command_close(&bridge, &model, cx);
 
         let (window_tray, initial_action) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
@@ -169,6 +189,7 @@ impl UiController {
         let controller = Self {
             model,
             bridge: bridge.clone(),
+            _command_close_watch: command_close_watch,
             installer,
             desktop_platform: Rc::new(RefCell::new(Arc::new(
                 super::platform::UnavailableDesktop::Pending,
@@ -253,6 +274,7 @@ impl UiController {
         cx: &mut App,
     ) -> Self {
         let model = cx.new(|_| UiModel::new(is_elevated));
+        let command_close_watch = watch_command_close(&bridge, &model, cx);
         let (mut window_tray, _first) = WindowTray::new();
         let mut tray_driver = TrayDriver::new(BoxedTray(tray_backend));
         let availability = tray_driver.install(&tray_menu(
@@ -268,6 +290,7 @@ impl UiController {
         Self {
             model,
             bridge,
+            _command_close_watch: command_close_watch,
             installer,
             desktop_platform: Rc::new(RefCell::new(Arc::new(
                 super::platform::UnavailableDesktop::Pending,
@@ -295,21 +318,25 @@ impl UiController {
     }
 
     pub(crate) fn try_send_command(&self, command: UserCommand) -> bool {
-        self.queue_command(command).is_ok()
+        self.queue_command(command)
     }
 
-    pub(crate) fn queue_command(
-        &self,
-        command: UserCommand,
-    ) -> Result<(), async_channel::TrySendError<()>> {
-        self.bridge.commands.try_send(command).map_err(|error| {
-            tracing::warn!(%error, "failed to send command to background runtime");
-            if error.is_full() {
-                async_channel::TrySendError::Full(())
-            } else {
-                async_channel::TrySendError::Closed(())
+    pub(crate) fn queue_command(&self, command: UserCommand) -> bool {
+        match self.bridge.commands.try_send(command) {
+            Ok(()) => true,
+            Err(error) => {
+                // Closure wakes the single model watcher above. The caller
+                // only needs success/failure to preserve its local draft.
+                tracing::warn!(%error, "failed to send command to background runtime");
+                false
             }
-        })
+        }
+    }
+
+    pub(crate) fn background_stopped(&self, cx: &App) -> bool {
+        !self.is_exiting()
+            && !self.window_tray.borrow().is_exiting()
+            && (self.model.read(cx).background_stopped || self.bridge.commands.is_closed())
     }
 
     /// Updates [`UiModel`] and refreshes the tray indicator/tooltip when connected.

@@ -141,6 +141,104 @@ pub(crate) fn call_error(method: &str, status: &Status) -> CallError {
     }
 }
 
+// CallError is frozen and carries local client deadlines as Unavailable.
+// Keep their construction and classification beside the producer, not in UI
+// prose matching. The scope is a contract RPC name or the connection attempt.
+const DEADLINE_SUFFIX: &str = " timed out";
+pub(crate) fn deadline_error(scope: &str) -> CallError {
+    CallError::Unavailable(format!("{scope}{DEADLINE_SUFFIX}"))
+}
+
+/// True when the client or an unstructured gRPC status reported a deadline.
+/// Opaque connection diagnostics are not assumed to be local deadlines.
+pub fn is_deadline(error: &CallError) -> bool {
+    match error {
+        CallError::Unavailable(message) => {
+            message.strip_suffix(DEADLINE_SUFFIX).is_some_and(|scope| {
+                scope == "connecting"
+                    || required_role(&format!("/{SERVICE_NAME}/{scope}")).is_some()
+            })
+        }
+        CallError::Transport(message) => message.starts_with("DeadlineExceeded:"),
+        _ => false,
+    }
+}
+
+fn invalid_diagnostic_request() -> CallError {
+    CallError::Rejected(ErrorDetail {
+        code: ErrorCode::InvalidSpec as i32,
+        message: "invalid diagnostic query".into(),
+        ..Default::default()
+    })
+}
+
+fn check_diagnostic_capability(
+    negotiated: &Negotiated,
+    capability: &str,
+    endpoints: bool,
+) -> Result<(), CallError> {
+    if !(matches!(negotiated.role, Role::Control | Role::Admin)
+        || (!endpoints && negotiated.role == Role::Viewer))
+    {
+        return Err(CallError::PermissionDenied {
+            required: if endpoints {
+                Role::Control
+            } else {
+                Role::Viewer
+            },
+        });
+    }
+    if negotiated.minor < 2 {
+        return Err(CallError::Unsupported(capability.to_owned()));
+    }
+    negotiate::require(negotiated, capability)
+}
+
+fn validate_epoch_query(
+    kind: QueryKind,
+    epoch: u64,
+    response: QueryResponse,
+) -> Result<QueryResponse, CallError> {
+    use query_response::Result as Wire;
+    let matches_kind = matches!(
+        (kind, &response.result),
+        (QueryKind::Nodes, Some(Wire::Nodes(_)))
+            | (QueryKind::Routes, Some(Wire::Routes(_)))
+            | (QueryKind::Traffic, Some(Wire::Traffic(_)))
+            | (QueryKind::AclHits, Some(Wire::AclHits(_)))
+            | (QueryKind::PortalDevices, Some(Wire::PortalDevices(_)))
+    );
+    if response.epoch != epoch || !matches_kind {
+        return Err(CallError::Transport(
+            "invalid diagnostic query response".into(),
+        ));
+    }
+    Ok(response)
+}
+
+fn validate_endpoint_query(
+    kind: EndpointQueryKind,
+    peer_id: Option<u32>,
+    epoch: u64,
+    response: QueryResponse,
+) -> Result<QueryResponse, CallError> {
+    use query_response::Result as Wire;
+    let matches_kind = match (kind, &response.result) {
+        (EndpointQueryKind::LocalNode, Some(Wire::LocalNode(_)))
+        | (EndpointQueryKind::ProxySessions, Some(Wire::ProxySessions(_))) => true,
+        (EndpointQueryKind::Connections, Some(Wire::Connections(list))) => {
+            list.items.iter().all(|item| Some(item.peer_id) == peer_id)
+        }
+        _ => false,
+    };
+    if response.epoch != epoch || !matches_kind {
+        return Err(CallError::Transport(
+            "invalid diagnostic query response".into(),
+        ));
+    }
+    Ok(response)
+}
+
 /// Runs one call on `session` under the request timeout and the client's
 /// lifetime. A transport failure retires the session.
 pub(crate) async fn bounded<T>(
@@ -152,9 +250,7 @@ pub(crate) async fn bounded<T>(
     let limited = timeout(shared.options.request_timeout, call);
     match shared.closed.run_until_cancelled(limited).await {
         None => Err(Failure::Definite(CallError::Cancelled)),
-        Some(Err(_)) => Err(Failure::Ambiguous(CallError::Unavailable(format!(
-            "{method} timed out"
-        )))),
+        Some(Err(_)) => Err(Failure::Ambiguous(deadline_error(method))),
         Some(Ok(Ok(response))) => Ok(response.into_inner()),
         Some(Ok(Err(status))) => {
             let error = call_error(method, &status);
@@ -492,6 +588,74 @@ impl HostClient for GrpcHostClient {
         Ok(reply?)
     }
 
+    async fn query_at_epoch(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        id: InstanceId,
+        kind: QueryKind,
+        expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        let capability =
+            negotiate::query_capability(kind).ok_or_else(invalid_diagnostic_request)?;
+        if id.0.is_empty() || expected_epoch == 0 {
+            return Err(invalid_diagnostic_request());
+        }
+        let session = self.confirmed_session(&expected)?;
+        check_diagnostic_capability(&session.negotiated, capability, false)?;
+        let mut client = session.client.clone();
+        let result = bounded(
+            &self.shared,
+            &session,
+            "Query",
+            client.query(QueryRequest {
+                instance_id: id.0,
+                kind: kind as i32,
+                expected_epoch: Some(expected_epoch),
+            }),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        validate_epoch_query(kind, expected_epoch, result?)
+    }
+
+    async fn query_endpoints(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        let kind = request.kind();
+        let capability = match kind {
+            EndpointQueryKind::LocalNode => capability::QUERY_LOCAL_NODE,
+            EndpointQueryKind::Connections => capability::QUERY_CONNECTIONS,
+            EndpointQueryKind::ProxySessions => capability::QUERY_PROXY_SESSIONS,
+            EndpointQueryKind::Unspecified => return Err(invalid_diagnostic_request()),
+        };
+        let peer_id = request.peer_id;
+        let epoch = request.expected_epoch;
+        if request.instance_id.is_empty()
+            || epoch == 0
+            || peer_id.is_some() != (kind == EndpointQueryKind::Connections)
+        {
+            return Err(invalid_diagnostic_request());
+        }
+        let session = self.confirmed_session(&expected)?;
+        check_diagnostic_capability(&session.negotiated, capability, true)?;
+        let mut client = session.client.clone();
+        let result = bounded(
+            &self.shared,
+            &session,
+            "QueryEndpoints",
+            client.query_endpoints(request),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        validate_endpoint_query(kind, peer_id, epoch, result?)
+    }
+
     // Log lines have no cursor, so a broken stream is reported instead of
     // being resumed: resuming would repeat or drop lines.
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
@@ -790,6 +954,119 @@ mod tests {
         let exported = PendingDeviceConfig(&mut bytes).release();
         assert!(bytes.is_empty());
         assert_eq!(exported, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn diagnostic_query_role_minor_capability_and_response_shape_fail_closed() {
+        use query_response::Result as Wire;
+        let mut negotiated = Negotiated {
+            major: etd_contract::VERSION_MAJOR,
+            minor: 2,
+            capabilities: vec![
+                capability::QUERY_ACL_HITS.into(),
+                capability::QUERY_LOCAL_NODE.into(),
+            ],
+            role: Role::Viewer,
+            host_mode: etd_contract::HostMode::Service,
+            host_phase: etd_contract::HostPhase::Serving,
+            host_build: String::new(),
+            stream_id: "fixture".into(),
+        };
+        assert!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_ACL_HITS, false).is_ok()
+        );
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            Err(CallError::PermissionDenied {
+                required: Role::Control
+            })
+        ));
+        negotiated.role = Role::Control;
+        assert!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true).is_ok()
+        );
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_CONNECTIONS, true),
+            Err(CallError::Unsupported(_))
+        ));
+        negotiated.minor = 1;
+        assert!(matches!(
+            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            Err(CallError::Unsupported(_))
+        ));
+
+        let payload = |epoch, result| QueryResponse {
+            epoch,
+            result: Some(result),
+            ..Default::default()
+        };
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(4, Wire::AclHits(AclHitList::default()))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(4, Wire::LocalNode(LocalNode::default()))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_epoch_query(
+                QueryKind::AclHits,
+                4,
+                payload(3, Wire::AclHits(AclHitList::default()))
+            )
+            .is_err()
+        );
+        assert!(
+            validate_endpoint_query(
+                EndpointQueryKind::Connections,
+                Some(7),
+                4,
+                payload(
+                    4,
+                    Wire::Connections(ConnectionList {
+                        items: vec![ConnectionDetail {
+                            peer_id: 8,
+                            ..Default::default()
+                        }],
+                    })
+                )
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deadline_classifier_recognizes_the_client_producers_and_not_opaque_disconnects() {
+        for scope in [
+            "connecting",
+            "Apply",
+            "Snapshot",
+            "SelectCore",
+            "GetReceipt",
+        ] {
+            assert!(is_deadline(&deadline_error(scope)), "{scope}");
+        }
+        assert!(is_deadline(&call_error(
+            "Apply",
+            &Status::deadline_exceeded("expired")
+        )));
+        assert!(!is_deadline(&CallError::Unavailable(
+            "connection lost".into()
+        )));
+        assert!(!is_deadline(&CallError::Unavailable(
+            "another operation timed out".into()
+        )));
+        assert!(!is_deadline(&CallError::Transport(
+            "Internal: framing".into()
+        )));
     }
 
     #[tokio::test]

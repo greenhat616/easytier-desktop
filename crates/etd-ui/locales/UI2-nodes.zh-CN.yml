@@ -13,5 +13,3 @@ UI2-nodes.too_large: "公共节点列表过大，无法安全加载。请重试�
 UI2-nodes.unavailable: "无法访问公共节点列表。请重试或手动输入服务器。"
 UI2-nodes.no_relay: "不中转"
 UI2-nodes.not_loaded: "尚未加载公共服务器。请刷新重试。"
-UI2-nodes.queue_full: "应用正忙，请稍后重试。"
-UI2-nodes.queue_closed: "后台已停止，请重新打开应用后重试。"

@@ -227,7 +227,7 @@ impl MainView {
                     .controller
                     .try_send_command(UserCommand::Apply(Box::new(draft)))
                 {
-                    self.editor.validation_error = Some(t!("UI3-admin.queue_closed").into());
+                    // Terminal command-channel closure is explained by the shared shell banner.
                     cx.notify();
                     return;
                 }

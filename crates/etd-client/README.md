@@ -11,12 +11,13 @@ resumption and lost-reply recovery. It is on the UI side and never depends on Ea
 
 | Item | Purpose |
 | --- | --- |
-| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `confirmed_claim_portal_client`, `negotiated()` and `connection()` |
+| `HostClient` (frozen, `host_client.rs`) | Async trait: `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `query`, `query_at_epoch`, `query_endpoints`, `logs`, `reclaim_report`, `retry_reclaim`, `retry_start`, `resolve_candidates`, `release_lease`, `allow_list`, `set_allow_list`, `cores`, `select_core`, `purge_all_data`, plus `confirmed_mutation`, `confirmed_claim_portal_client`, `negotiated()` and `connection()` |
 | `CallError` (frozen) | `VersionMismatch`, `Unsupported`, `SessionChanged`, `Unavailable`, `HostNotVerified`, `PermissionDenied`, `ElevationRequired`, `Conflict`, `RequestIdReused`, `Rejected(ErrorDetail)`, `Cancelled`, `Transport` |
 | `ConnectionState` (frozen) | `Connecting`, `Connected(Negotiated)`, `Reconnecting { attempt }`, `UpgradeRequired { .. }`, `Closed` |
 | `new_request_id()` (frozen) | Fresh UUID v4 `RequestId` for a `MutationHeader` |
 | `grpc::GrpcHostClient` | `new(connector, endpoint, options)`, `close()`; closes on drop |
 | `grpc::ClientOptions` | Client kind, build string, backoff and timeouts |
+| `grpc::is_deadline(error)` | Classifies client-generated deadlines and gRPC DeadlineExceeded without matching diagnostic prose in callers. |
 | `stub` | tonic client stubs for `etd.v1`, reusing `etd_contract::v1` messages |
 
 Mutations take the contract request messages unchanged. The caller fills the
@@ -80,6 +81,8 @@ the revision it last saw. See
 | --- | --- |
 | `instances` | `snapshot`, `subscribe`, `apply`, `set_desired`, `remove_instance`, `receipt`, `retry_start` |
 | `query.nodes` / `query.routes` / `query.traffic` | `query` by kind |
+| `query.acl_hits` / `query.portal_devices` | `query_at_epoch` (Viewer or above; 1.2 and exact observed connection/epoch) |
+| `query.local_node` / `query.connections` / `query.proxy_sessions` | `query_endpoints` (Control/Admin only; same 1.2 and connection/epoch guards; no fallback to Query) |
 | `logs` | `logs` |
 | `reclaim` | `reclaim_report`, `retry_reclaim` |
 | `reclaim.candidates` | `resolve_candidates` |

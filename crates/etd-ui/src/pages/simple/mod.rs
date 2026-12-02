@@ -158,6 +158,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         .flex_col()
         .bg(cx.theme().background)
         .text_color(cx.theme().foreground)
+        .children(banners::render_background_stopped(view, cx))
         .children(banners::render_preferences_banner(cx))
         .children(banners::render_profile_error(
             m.store.profile_error.as_deref(),

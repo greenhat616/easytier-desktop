@@ -658,9 +658,7 @@ impl AccessPage {
                             cx.notify();
                             return;
                         };
-                        if let Err(error) = this.controller.queue_command(command) {
-                            this.notice = Some(super::admin::queue_error(error));
-                        }
+                        this.controller.queue_command(command);
                     }
                     this.dialog = None;
                     cx.notify();

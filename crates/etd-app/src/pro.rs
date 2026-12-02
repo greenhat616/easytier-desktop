@@ -1,5 +1,6 @@
 //! Professional-mode presentation and application logic.
 
+pub mod diagnostics;
 pub mod fields;
 pub mod portal;
 pub mod reclaim;

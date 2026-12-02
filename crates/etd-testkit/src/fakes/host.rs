@@ -34,6 +34,8 @@ pub enum HostCall {
     ResolveCandidates(ResolveCandidatesRequest),
     Receipt(RequestId),
     Query(InstanceId, QueryKind),
+    QueryAtEpoch(QueryRequest),
+    QueryEndpoints(EndpointQueryRequest),
     ReleaseLease(LeaseRelease),
     Logs(StreamLogsRequest),
     Cores,
@@ -94,12 +96,14 @@ struct Inner {
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
+    endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
     release: Result<bool, CallError>,
     release_hangs: bool,
     calls: Vec<HostCall>,
     log_subscribers: Vec<LogSubscriber>,
     cores: ListCoresResponse,
     cores_pause: Option<oneshot::Receiver<()>>,
+    cores_error: Option<CallError>,
     allow_list: Vec<AllowEntry>,
     // Explicitly scripted synthetic bytes, removed at the first committed claim.
     portal_configs: BTreeMap<(String, String), Vec<u8>>,
@@ -159,12 +163,14 @@ impl FakeHostClient {
                 receipt_errors: VecDeque::new(),
                 committed: BTreeMap::new(),
                 queries: BTreeMap::new(),
+                endpoint_queries: BTreeMap::new(),
                 release: Ok(true),
                 release_hangs: false,
                 calls: Vec::new(),
                 log_subscribers: Vec::new(),
                 cores: ListCoresResponse::default(),
                 cores_pause: None,
+                cores_error: None,
                 allow_list: Vec::new(),
                 portal_configs: BTreeMap::new(),
             }),
@@ -292,6 +298,17 @@ impl FakeHostClient {
         self.lock().queries.insert(kind as i32, reply);
     }
 
+    pub fn set_endpoint_query(
+        &self,
+        kind: EndpointQueryKind,
+        peer: Option<u32>,
+        reply: Result<QueryResponse, CallError>,
+    ) {
+        self.lock()
+            .endpoint_queries
+            .insert((kind as i32, peer), reply);
+    }
+
     /// Sets the core inventory returned by the next read.
     /// Hold the next inventory reply until the returned sender is signalled.
     pub fn pause_cores(&self) -> oneshot::Sender<()> {
@@ -301,7 +318,14 @@ impl FakeHostClient {
     }
 
     pub fn set_cores(&self, cores: ListCoresResponse) {
-        self.lock().cores = cores;
+        let mut inner = self.lock();
+        inner.cores = cores;
+        inner.cores_error = None;
+    }
+
+    /// Scripts a failed core inventory read until the next set_cores.
+    pub fn fail_cores(&self, error: CallError) {
+        self.lock().cores_error = Some(error);
     }
 
     /// Script one consumable, synthetic device result for fake-only tests.
@@ -597,6 +621,53 @@ impl HostClient for FakeHostClient {
             .unwrap_or_else(|| Ok(QueryResponse::default()))
     }
 
+    async fn query_at_epoch(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        id: InstanceId,
+        kind: QueryKind,
+        expected_epoch: u64,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.connected(HostCall::QueryAtEpoch(QueryRequest {
+            instance_id: id.0,
+            kind: kind as i32,
+            expected_epoch: Some(expected_epoch),
+        }))?;
+        self.lock()
+            .queries
+            .get(&(kind as i32))
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
+    async fn query_endpoints(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: EndpointQueryRequest,
+    ) -> Result<QueryResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let key = (request.kind, request.peer_id);
+        // Record actual requested kinds even if the fixture would not grant the
+        // capability: app tests must establish admission independently of it.
+        self.connected(HostCall::QueryEndpoints(request))?;
+        self.lock()
+            .endpoint_queries
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {
         let target = req.instance_id.clone();
         if let Err(error) = self.connected(HostCall::Logs(req)) {
@@ -669,7 +740,11 @@ impl HostClient for FakeHostClient {
         if let Some(pause) = pause {
             pause.await.map_err(|_| CallError::Cancelled)?;
         }
-        Ok(self.lock().cores.clone())
+        let inner = self.lock();
+        match &inner.cores_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(inner.cores.clone()),
+        }
     }
 
     async fn select_core(&self, req: SelectCoreRequest) -> Result<Receipt, CallError> {

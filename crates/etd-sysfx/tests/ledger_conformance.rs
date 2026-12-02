@@ -109,15 +109,7 @@ async fn sqlite_refuses_reserved_rows_atomically() {
     let before = ledger.desired().await.unwrap();
     for spec in [
         NetworkSpec {
-            acl: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
             vpn_portal: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
-            dns: Some(Default::default()),
             ..Default::default()
         },
         NetworkSpec {
@@ -143,6 +135,129 @@ async fn sqlite_refuses_reserved_rows_atomically() {
         assert!(ledger.receipt(&id).await.unwrap().is_none());
     }
     ledger.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_acl_survives_reopen_in_desired_and_generation() {
+    use etd_contract::v1::*;
+    let marker = uuid::Uuid::new_v4().to_string();
+    let spec = NetworkSpec {
+        acl: Some(AclPolicy {
+            chains: vec![AclChain {
+                name: "saved".into(),
+                direction: AclDirection::In as i32,
+                enabled: false,
+                default_action: AclVerdict::Drop as i32,
+                description: "kept".into(),
+                rules: vec![AclRule {
+                    name: "limit".into(),
+                    description: "editor".into(),
+                    priority: Some(0),
+                    enabled: true,
+                    protocol: AclProtocol::Tcp as i32,
+                    action: AclVerdict::Allow as i32,
+                    source_cidrs: vec!["192.0.2.1".into()],
+                    destination_cidrs: vec!["2001:db8::/64".into()],
+                    source_ports: vec![PortRange {
+                        first: 100,
+                        last: 200,
+                    }],
+                    destination_ports: vec![PortRange {
+                        first: 443,
+                        last: 443,
+                    }],
+                    source_groups: vec!["g".into()],
+                    destination_groups: vec!["g".into()],
+                    packets_per_second: 20,
+                    burst: 4,
+                    stateful: true,
+                }],
+            }],
+            declares: vec![AclDeclaration {
+                name: "g".into(),
+                secret: Some(marker),
+                secret_set: false,
+            }],
+            members: vec!["g".into()],
+        }),
+        ..Default::default()
+    };
+    assert_spec_survives_reopen(spec).await;
+}
+
+#[tokio::test]
+async fn sqlite_dns_survives_reopen_in_desired_and_generation() {
+    use etd_contract::v1::*;
+    let records = vec![ZoneRecord {
+        owner: "host".into(),
+        r#type: ZoneRecordType::Aaaa as i32,
+        ttl_seconds: None,
+        value: "2001:db8::1".into(),
+    }];
+    let zones = vec![DnsZone {
+        origin: "team.test.".into(),
+        ttl_seconds: Some(0),
+        records,
+    }];
+    for dns in [
+        None,
+        Some(DnsSpec::default()),
+        Some(DnsSpec {
+            domain: Some("team.test".into()),
+            zones,
+        }),
+    ] {
+        assert_spec_survives_reopen(NetworkSpec {
+            dns,
+            ..Default::default()
+        })
+        .await;
+    }
+}
+
+async fn assert_spec_survives_reopen(spec: etd_contract::NetworkSpec) {
+    use etd_contract::{InstanceId, v1::*};
+    use etd_sysfx::Epoch;
+    use etd_sysfx::{Change, Ledger};
+    use etd_testkit::conformance::ledger::{changes, plan_at};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.sqlite");
+    let boot = BootId("config-test".into());
+    let db = SqliteLedger::open(&path, boot.clone()).await.unwrap();
+    let desired = DesiredInstance {
+        instance_id: "a".into(),
+        spec: Some(spec.clone()),
+        desired: Desired::Running as i32,
+    };
+    let mut generation = plan_at("a", 1, &[], 1);
+    generation.inputs.spec = spec.clone();
+    db.commit(
+        0,
+        changes(
+            "store",
+            1,
+            vec![Change::PutInstance {
+                instance: Box::new(desired.clone()),
+                claims: vec![],
+            }],
+            vec![generation],
+        ),
+    )
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    let db = SqliteLedger::open(&path, boot).await.unwrap();
+    assert!(db.desired().await.unwrap().1 == [desired]);
+    assert!(
+        db.generation(&InstanceId("a".into()), Epoch(1))
+            .await
+            .unwrap()
+            .unwrap()
+            .inputs
+            .spec
+            == spec
+    );
+    db.close().await.unwrap();
 }
 
 #[tokio::test]

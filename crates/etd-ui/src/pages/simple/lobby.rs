@@ -109,6 +109,35 @@ pub(crate) fn render(
                 .render(cx),
         ));
     }
+    let model = view.controller.model.read(cx);
+    if model.unowned_room_notice.is_some()
+        && model.unowned_room_notice == model.simple_instance
+        && vm.action == SimpleAction::Disconnect
+    {
+        let dismiss = action_button(
+            "simple-room-not-owned-dismiss",
+            t!("host.dismiss"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Small)
+                .icon("fluent/dismiss.svg")
+                .icon_only(),
+            cx.listener(|view, _, _, cx| {
+                view.controller.model.update(cx, |m, cx| {
+                    m.unowned_room_notice = None;
+                    cx.notify();
+                });
+            }),
+        );
+        body = body.child(
+            FluentInfoBar::new(
+                "simple-room-not-owned",
+                InfoSeverity::Informational,
+                t!("UI3-shell.room_not_owned"),
+            )
+            .status()
+            .close(dismiss)
+            .render(cx),
+        );
+    }
     if let Some(state) = vm.banner.as_ref() {
         body = body.child(banner::status(state, view, cx));
     }

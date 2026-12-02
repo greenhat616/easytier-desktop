@@ -13,7 +13,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `HostLauncher`, `HostTarget`, `LaunchError` (`launcher.rs`, frozen) | Find (`probe`) or start (`ensure`) a host of one form. |
 | `Profile`, `ProfileStore`, `ProfileError` (`profiles.rs`, frozen) | The user's saved network configurations. |
 | `TrayBackend`, `TrayMenu`, `TrayEvent`, `TrayIndicator`, `TrayError` (`tray.rs`, frozen) | Minimal tray surface; implemented in `etd-ui`. Not `Send`. |
-| `StateStore`, `HostLink`, `InstanceCondition`, `Operation`, `AppServices` (`state.rs`) | The whole read model of the UI and its injected services. |
+| `StateStore`, `HostLink`, `InstanceCondition`, `Operation`, `Failure`, `AppServices` (`state.rs`) | The whole read model of the UI and its injected services. Failure preserves client errors or typed local causes for presentation. |
 | `AppRuntime`, `AppBridge`, `UserCommand`, `BridgeConfig` (`bridge.rs`) | Background runtime and the UI's two channel ends. |
 | `ExitGate`, `ExitSteps`, `ExitDeadlines`, `ExitReport` (`exit_gate.rs`) | The single exit path. |
 | `window_tray::{WindowTray, TrayDriver, tray_counts}` | Window/tray state machine, tray driver and unlocalized tray counts. |
@@ -29,6 +29,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision; the bridge forwards its observed connection to the client for transport-pinned administrative sends. |
 | `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
 | `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
+| `pro::diagnostics::{DiagnosticWatch, DiagnosticKind, diagnostic_available}` | Explicit Batch C query subscriptions tied to the verified connection, role, exact running core and epoch. Typed availability reasons explain why a view cannot query; retry a failed inventory with LoadCores. Per-kind results retain partial-source metadata and mark the last good sample stale after a transient failure; refusals pause that kind and clear the sample. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 
 `lib.rs`, `Cargo.toml` and the three frozen modules belong to the `freeze-v1` interface
@@ -125,8 +126,9 @@ told to quit. The order is fixed and runs once:
 1. **Settle instances**: apply commands already queued, wait for pending requests and
    profile writes, then give the lease back to a session-form host (user or elevated
    session) with the requested `LeaseRelease`. For a simple room on a service,
-   `DisconnectSimpleOnExit` orders the selected room's stop after any pending
-   Apply when disconnect-on-exit is enabled; other service rooms are untouched.
+   `DisconnectSimpleOnExit` orders the selected simple-owned room's stop after
+   any pending Apply when disconnect-on-exit is enabled. A pre-existing
+   professional room is not stopped just because it is selected in Simple mode.
 2. **Stop subscriptions**: cancel the event stream and query polling tasks.
 3. **Stop the tokio runtime** and join its thread without blocking the caller.
 4. **Quit the UI** (the caller's closure removes the tray icon and quits).

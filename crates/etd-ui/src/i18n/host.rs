@@ -157,6 +157,9 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
     let summary = match error {
         error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
+            if let Some(problem) = crate::pages::pro::editor::dns::host_problem(detail) {
+                return Diagnostic::new(problem.summary(), "");
+            }
             let details = if detail.features.is_empty() {
                 detail.message.clone()
             } else {

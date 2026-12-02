@@ -2675,3 +2675,244 @@ fn simple_join_loads_batch_b_inventory_and_preserves_metadata_without_acl_secret
     }
     app.exit();
 }
+
+fn portal_fake_app(wanted: Desired, running: bool) -> (App, StateStore) {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            CoreEntry, CoreSupport, ListCoresResponse, ManagementAccess, PortalDevice, PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_VPN_PORTAL,
+        capability::PORTAL_CLAIM_CLIENT,
+        capability::PORTAL_REGENERATE_KEY,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut instance = view(
+        1,
+        wanted,
+        if running {
+            InstanceState::ReadyFull
+        } else {
+            InstanceState::Stopped
+        },
+    );
+    let status = instance.status.as_mut().unwrap();
+    status.epoch = 7;
+    status.core_version = "portal-profile".into();
+    status.management = ManagementAccess::Available as i32;
+    instance
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .vpn_portal = Some(PortalSpec {
+        enabled: true,
+        key_generation: 2,
+        devices: vec![PortalDevice {
+            name: "device".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let mut snap = snapshot(1, 0, vec![instance]);
+    let default_version = if running {
+        "other-profile"
+    } else {
+        "portal-profile"
+    };
+    snap.default_core_version = default_version.into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: default_version.into(),
+        cores: vec![
+            CoreEntry {
+                version: "portal-profile".into(),
+                support: CoreSupport::Profiled as i32,
+                config_capabilities: vec![capability::CONFIG_VPN_PORTAL.into()],
+                operation_capabilities: vec![
+                    capability::PORTAL_CLAIM_CLIENT.into(),
+                    capability::PORTAL_REGENERATE_KEY.into(),
+                ],
+                ..Default::default()
+            },
+            CoreEntry {
+                version: "other-profile".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+        ],
+    });
+    app.connect(HostMode::Service);
+    app.send(UserCommand::LoadCores);
+    let state = app.wait("portal core inventory", |_, s| {
+        matches!(s.cores, etd_app::pro::telemetry::LoadState::Loaded(_))
+    });
+    (app, state)
+}
+
+#[test]
+fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_closed_delivery() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let instance = InstanceId(id(1));
+    let guard = PortalClaimGuard::capture(&state, &instance, "device")
+        .expect("running core, not default core");
+    let mut wrong = state.clone();
+    wrong
+        .instances
+        .get_mut(&instance)
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .core_version = "other-profile".into();
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().host_mode = HostMode::User;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().minor = 1;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    wrong = state.clone();
+    wrong.negotiated.as_mut().unwrap().role = Role::Control;
+    assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+
+    let (delivery, receiver) = PortalClaimDelivery::channel();
+    drop(receiver);
+    app.send(UserCommand::ClaimPortalClient {
+        guard: guard.clone(),
+        delivery,
+    });
+    app.wait_operation(0, "closed receiver", failed);
+    assert!(app.host.mutations().is_empty());
+    let old_generation = state.connection_generation;
+    app.host.reconnecting(1);
+    app.wait("reconnecting", |_, s| s.is_reconnecting());
+    app.host.reconnected();
+    app.wait("new connection", |_, s| {
+        s.connection_generation != old_generation
+            && s.link == HostLink::Connected
+            && s.sync == SyncState::Synced
+    });
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    app.wait_operation(1, "stale guard", failed);
+    assert!(matches!(
+        receiver.try_recv().unwrap(),
+        Err(CallError::SessionChanged)
+    ));
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[test]
+fn device_claim_never_replays_unconfirmed_and_opaque_fake_errors_do_not_escape() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let instance = InstanceId(id(1));
+    let marker = etd_app::new_instance_id().0;
+    let guard = PortalClaimGuard::capture(&state, &instance, "device").unwrap();
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::Reject(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            message: marker.clone(),
+            features: vec![marker.clone()],
+            instance_id: marker.clone(),
+            ..Default::default()
+        })));
+    app.send(UserCommand::ClaimPortalClient {
+        guard: guard.clone(),
+        delivery,
+    });
+    let failed_state = app.wait_operation(0, "rejected", failed);
+    let error = receiver.try_recv().unwrap().unwrap_err();
+    assert!(
+        matches!(&error, CallError::Rejected(detail) if detail.code() == ErrorCode::FeatureRejected && detail.features.is_empty() && detail.instance_id.is_empty())
+    );
+    assert!(!format!("{error:?} {error} {failed_state:?}").contains(&marker));
+
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::Reject(CallError::Unavailable(
+            marker.clone(),
+        )));
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    let unconfirmed = app.wait_operation(1, "unconfirmed", |status| {
+        matches!(status, OperationStatus::Unconfirmed(_))
+    });
+    assert!(!format!("{unconfirmed:?} {:?}", receiver.try_recv().unwrap()).contains(&marker));
+    assert_eq!(app.host.mutations().len(), 2);
+    let before = app
+        .host
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, HostCall::Receipt(_)))
+        .count();
+    app.send(UserCommand::RetryOperation(
+        unconfirmed.operations[1].request_id.clone(),
+    ));
+    app.wait("retry only reads", |app, _| {
+        app.host
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, HostCall::Receipt(_)))
+            .count()
+            > before
+    });
+    assert_eq!(app.host.mutations().len(), 2);
+    assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn key_rotation_requires_stopped_clean_generation_and_recovers_only_metadata() {
+    use etd_app::pro::portal::PortalRotationGuard;
+    let (mut app, state) = portal_fake_app(Desired::Stopped, false);
+    let instance = InstanceId(id(1));
+    let guard = PortalRotationGuard::capture(&state, &instance).unwrap();
+    let mut dirty = state.clone();
+    dirty
+        .instances
+        .get_mut(&instance)
+        .unwrap()
+        .status
+        .as_mut()
+        .unwrap()
+        .open_residues = 1;
+    assert!(PortalRotationGuard::capture(&dirty, &instance).is_none());
+    app.host
+        .script(MutationReply::LoseReply(CallError::Unavailable(
+            "lost".into(),
+        )));
+    app.send(UserCommand::RegeneratePortalServerKey { guard });
+    app.wait_operation(0, "rotation receipt", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::RegeneratePortalServerKey(request)] = calls.as_slice() else {
+        panic!("one rotation");
+    };
+    assert_eq!(request.instance_id, instance.0);
+    assert_eq!(request.expected_key_generation, 2);
+    assert_eq!(
+        request.header.as_ref().unwrap().expected_revision,
+        state.revision
+    );
+    app.exit();
+}

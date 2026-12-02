@@ -1169,7 +1169,10 @@ fn retry_allowed(model: &UiModel, vm: &ProVm, op: &Operation) -> bool {
         OperationKind::ResolveCandidates => model.can_resolve_candidates(),
         OperationKind::SelectCore => vm.can_select_core,
         // Reopening the review captures fresh authority and asks the user to confirm again.
-        OperationKind::SetAllowList | OperationKind::PurgeAllData => false,
+        OperationKind::SetAllowList
+        | OperationKind::PurgeAllData
+        | OperationKind::ClaimPortalClient
+        | OperationKind::RegeneratePortalServerKey => false,
         OperationKind::Apply
         | OperationKind::Start
         | OperationKind::Stop

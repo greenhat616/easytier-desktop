@@ -189,6 +189,12 @@ impl Actor {
                 .then_some(CallError::SessionChanged)
         });
         if let Some(error) = failure {
+            if let Some(delivery) = intent.claim_delivery() {
+                delivery.complete(Err(crate::pro::portal::redact_error(
+                    error.clone(),
+                    capability::PORTAL_CLAIM_CLIENT,
+                )));
+            }
             let (kind, instance) = intent.describe();
             self.store.put_operation(Operation {
                 request_id: new_request_id(),

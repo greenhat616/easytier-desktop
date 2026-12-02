@@ -88,13 +88,19 @@ impl AdminGuard {
         self.failure(store, capability).is_none()
     }
 
+    pub(crate) fn same_connection(&self, store: &StateStore) -> bool {
+        store.connection_generation == Some(self.generation)
+            && store
+                .negotiated
+                .as_ref()
+                .is_some_and(|n| n.stream_id == self.stream_id)
+    }
+
     pub(crate) fn failure(&self, store: &StateStore, capability: &str) -> Option<CallError> {
         let Some(negotiated) = store.negotiated.as_ref() else {
             return Some(CallError::SessionChanged);
         };
-        if store.connection_generation != Some(self.generation)
-            || negotiated.stream_id != self.stream_id
-        {
+        if !self.same_connection(store) {
             return Some(CallError::SessionChanged);
         }
         if negotiated.role != Role::Admin {

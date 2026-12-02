@@ -342,6 +342,8 @@ pub enum OperationKind {
     SelectCore,
     SetAllowList,
     PurgeAllData,
+    ClaimPortalClient,
+    RegeneratePortalServerKey,
 }
 
 /// A host rejection or call failure, kept for display.

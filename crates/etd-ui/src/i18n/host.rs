@@ -67,6 +67,8 @@ pub(crate) fn operation(kind: OperationKind) -> &'static str {
         OperationKind::SelectCore => t!("operation.select_core"),
         OperationKind::SetAllowList => t!("operation.set_allow_list"),
         OperationKind::PurgeAllData => t!("operation.purge_all_data"),
+        OperationKind::ClaimPortalClient => t!("CB-app.device_config"),
+        OperationKind::RegeneratePortalServerKey => t!("CB-app.replace_wireguard_key"),
     }
 }
 pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {

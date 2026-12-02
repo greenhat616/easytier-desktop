@@ -178,6 +178,20 @@ The professional editor separates 1.1 key and credential choices into
 `ExtendedSecretInputs`; the actor checks explicit understood capabilities against
 the synchronized Welcome and current exact core inventory before injecting them
 into the wire request. Neither the clean spec nor the saved profile carries them.
+Batch B ACL declaration secrets are write-only choices keyed by exact group name;
+retaining one requires the current matching declaration identity and source.
+Batch B writes, including clearing a row, require contract 1.2 and proof from both
+Welcome and the matching profiled core. Simple-mode edits preserve those rows and
+refuse replacement if that proof cannot be established.
+
+The WireGuard device-configuration action captures the current verified administrator,
+running instance epoch, active profiled core and device declaration. The result is
+returned through a disposable one-shot receiver, never through the state store or
+operation history. Its configuration wrapper masks Debug output and is not Clone
+or serializable. Stale sessions or lost replies yield at most the metadata receipt;
+manual retry is receipt lookup only. Server-key replacement confirms a stopped
+instance, its current key generation and revision. The host remains responsible for
+proving that reclaim is complete.
 
 `UiPreferencesStore` owns the separate, versioned `ui-preferences.json` file,
 including the existing theme preference. It atomically replaces the file and

@@ -22,6 +22,10 @@ use crate::{
     OperationKind, OperationStatus, Profile, Secret, SecretInput, StateStore, SyncState,
     WatchedInstance, new_instance_id,
     pro::{
+        portal::{
+            PortalClaimDelivery, PortalClaimGuard, PortalClaimResult, PortalRotationGuard,
+            redact_error,
+        },
         reclaim::ReclaimGuard,
         telemetry::{LoadState, LogTarget},
         vm::{AdminGuard, PurgeConfirmation},
@@ -269,6 +273,13 @@ pub enum UserCommand {
     /// Requires the UI's explicit second confirmation.
     PurgeAllData {
         confirmation: PurgeConfirmation,
+    },
+    ClaimPortalClient {
+        guard: PortalClaimGuard,
+        delivery: PortalClaimDelivery,
+    },
+    RegeneratePortalServerKey {
+        guard: PortalRotationGuard,
     },
     /// Exit intent: stop this simple instance on the service host only,
     /// after any already-queued Apply. Session lease release is separate.
@@ -896,6 +907,12 @@ impl Actor {
             UserCommand::PurgeAllData { confirmation } => {
                 self.enqueue_admin(Intent::PurgeAllData(confirmation))
             }
+            UserCommand::ClaimPortalClient { guard, delivery } => {
+                self.enqueue_admin(Intent::ClaimPortalClient(guard, delivery))
+            }
+            UserCommand::RegeneratePortalServerKey { guard } => {
+                self.enqueue_admin(Intent::RegeneratePortalServerKey(guard))
+            }
             UserCommand::StopOtherNetworks(plan) => {
                 for id in plan.ids() {
                     if plan.guard.permits(&self.store, id) {
@@ -1279,7 +1296,12 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
-            if op.kind == OperationKind::ResolveCandidates {
+            if matches!(
+                op.kind,
+                OperationKind::ResolveCandidates
+                    | OperationKind::ClaimPortalClient
+                    | OperationKind::RegeneratePortalServerKey
+            ) {
                 self.look_up_unconfirmed();
                 return;
             }
@@ -1320,6 +1342,14 @@ impl Actor {
             self.store.operations.retain(|op| op.request_id != job.id);
             self.dirty = true;
             return;
+        }
+        if let Body::New(intent) = &job.body
+            && let Some(delivery) = intent.claim_delivery()
+        {
+            delivery.complete(Err(redact_error(
+                error.clone(),
+                etd_contract::capability::PORTAL_CLAIM_CLIENT,
+            )));
         }
         let failure = Failure(error);
         let status = match job.body {
@@ -1550,6 +1580,9 @@ impl Actor {
                         self.report_changed(job.id);
                         continue;
                     }
+                    if let Some(delivery) = request.claim_delivery() {
+                        delivery.complete(Err(CallError::SessionChanged));
+                    }
                     let failure = Failure(CallError::SessionChanged);
                     let status = if resending {
                         OperationStatus::Unconfirmed(failure)
@@ -1621,6 +1654,10 @@ impl Actor {
                 self.request_resync();
             }
             Some((OperationKind::SetAllowList, _)) => self.load_allow_list(),
+            Some((
+                OperationKind::ClaimPortalClient | OperationKind::RegeneratePortalServerKey,
+                _,
+            )) => self.request_resync(),
             Some((OperationKind::PurgeAllData, _)) => {
                 self.clear_professional_reads();
                 self.request_resync();
@@ -1637,14 +1674,42 @@ impl Actor {
             _ => None,
         };
         match outcome {
+            Outcome::Claimed(mut result) => {
+                // The RPC task may have returned before a reconnect publication
+                // reached the actor. Never expose bytes through stale authority.
+                let expose = self.current_connection().is_some()
+                    && request.claim_exposure_permitted(&self.store);
+                if !expose {
+                    result.configuration = None;
+                }
+                let receipt = result.receipt.clone();
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Ok(result));
+                }
+                self.accept(&id, receipt);
+            }
             Outcome::ReportChanged => self.report_changed(id),
             Outcome::Rejected(CallError::Conflict { .. })
                 if matches!(request, Request::Resolve(..)) =>
             {
                 self.report_changed(id)
             }
-            Outcome::Accepted(receipt) => self.accept(&id, receipt),
+            Outcome::Accepted(receipt) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Ok(PortalClaimResult {
+                        receipt: receipt.clone(),
+                        configuration: None,
+                    }));
+                }
+                self.accept(&id, receipt);
+            }
             Outcome::Rejected(error) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Err(redact_error(
+                        error.clone(),
+                        etd_contract::capability::PORTAL_CLAIM_CLIENT,
+                    )));
+                }
                 // These say the store is behind the host.
                 let outdated = matches!(error, CallError::Conflict { .. });
                 let failure = Failure(error);
@@ -1677,6 +1742,12 @@ impl Actor {
                 }
             }
             Outcome::Unconfirmed(error) => {
+                if let Some(delivery) = request.claim_delivery() {
+                    delivery.complete(Err(redact_error(
+                        error.clone(),
+                        etd_contract::capability::PORTAL_CLAIM_CLIENT,
+                    )));
+                }
                 let admin = request.admin_guard().is_some();
                 self.store
                     .set_operation_status(&id, OperationStatus::Unconfirmed(Failure(error)));
@@ -1726,13 +1797,7 @@ impl Actor {
             .filter(|op| {
                 self.retained
                     .get(&op.request_id)
-                    .and_then(Request::admin_guard)
-                    .is_none_or(|(guard, _)| {
-                        self.store
-                            .negotiated
-                            .as_ref()
-                            .is_some_and(|n| n.stream_id == guard.stream_id)
-                    })
+                    .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
             })
             .map(|op| op.request_id.clone())
             .collect();
@@ -2269,7 +2334,7 @@ impl Actor {
                 {
                     self.in_flight = None;
                 }
-                let outcome = if matches!(&outcome, Outcome::Accepted(_))
+                let outcome = if matches!(&outcome, Outcome::Accepted(_) | Outcome::Claimed(_))
                     && request.admin_guard().is_some_and(|(guard, _)| {
                         self.store
                             .negotiated
@@ -2299,13 +2364,11 @@ impl Actor {
                     && self
                         .retained
                         .get(&id)
-                        .and_then(Request::admin_guard)
-                        .is_none_or(|(guard, _)| {
-                            self.store
-                                .negotiated
-                                .as_ref()
-                                .is_some_and(|n| n.stream_id == guard.stream_id)
-                        })
+                        .is_none_or(|request| request.receipt_matches(&id, &receipt))
+                    && self
+                        .retained
+                        .get(&id)
+                        .is_none_or(|request| request.receipt_recovery_permitted(&self.store))
                 {
                     self.accept(&id, receipt);
                     self.dirty = true;

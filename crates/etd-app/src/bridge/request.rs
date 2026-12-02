@@ -3,6 +3,10 @@ use super::{ApplyDraft, BridgeConfig, clearable_peer};
 use crate::{
     OperationKind, SecretInput, StateStore,
     pro::{
+        portal::{
+            PortalClaimDelivery, PortalClaimGuard, PortalClaimResult, PortalDeviceConfig,
+            PortalRotationGuard, redact_error,
+        },
         reclaim::ReclaimGuard,
         telemetry::LoadState,
         vm::{AdminGuard, PurgeConfirmation},
@@ -11,9 +15,10 @@ use crate::{
 };
 use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{
-    AllowEntry, ApplyRequest, MutationHeader, PurgeAllDataRequest, RemoveInstanceRequest,
-    ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
-    SetAllowListRequest, SetDesiredRequest,
+    AllowEntry, ApplyRequest, ClaimPortalClientRequest, MutationHeader, PurgeAllDataRequest,
+    RegeneratePortalServerKeyRequest, RemoveInstanceRequest, ResolveCandidatesRequest,
+    RetryReclaimRequest, RetryStartRequest, SelectCoreRequest, SetAllowListRequest,
+    SetDesiredRequest,
 };
 use etd_contract::{
     CandidateDecision, Desired, HostMode, InstanceId, Receipt, RequestId, Revision, Role,
@@ -48,6 +53,8 @@ pub(super) enum Intent {
     SelectCore(String, AdminGuard),
     SetAllowList(Vec<AllowEntry>, AdminGuard),
     PurgeAllData(PurgeConfirmation),
+    ClaimPortalClient(PortalClaimGuard, PortalClaimDelivery),
+    RegeneratePortalServerKey(PortalRotationGuard),
 }
 
 impl Intent {
@@ -70,6 +77,15 @@ impl Intent {
             Self::PurgeAllData(confirmation) => {
                 confirmation.0.failure(store, capability::ADMIN_PURGE)
             }
+            Self::ClaimPortalClient(guard, delivery) => guard.failure(store).or_else(|| (!delivery.is_open()).then_some(CallError::Cancelled)),
+            Self::RegeneratePortalServerKey(guard) => guard.failure(store),
+            _ => None,
+        }
+    }
+
+    pub(super) fn claim_delivery(&self) -> Option<&PortalClaimDelivery> {
+        match self {
+            Self::ClaimPortalClient(_, delivery) => Some(delivery),
             _ => None,
         }
     }
@@ -93,6 +109,14 @@ impl Intent {
             Self::SelectCore(..) => (OperationKind::SelectCore, None),
             Self::SetAllowList(..) => (OperationKind::SetAllowList, None),
             Self::PurgeAllData(_) => (OperationKind::PurgeAllData, None),
+            Self::ClaimPortalClient(guard, _) => (
+                OperationKind::ClaimPortalClient,
+                Some(guard.instance.clone()),
+            ),
+            Self::RegeneratePortalServerKey(guard) => (
+                OperationKind::RegeneratePortalServerKey,
+                Some(guard.instance.clone()),
+            ),
         }
     }
 
@@ -107,6 +131,8 @@ impl Intent {
             Self::Resolve(_, guard) => guard.host.revision,
             Self::SelectCore(_, guard) | Self::SetAllowList(_, guard) => guard.revision,
             Self::PurgeAllData(confirmation) => confirmation.0.revision,
+            Self::ClaimPortalClient(guard, _) => guard.admin.revision,
+            Self::RegeneratePortalServerKey(guard) => guard.admin.revision,
             _ => expected_revision,
         };
         let header = Some(MutationHeader {
@@ -184,6 +210,24 @@ impl Intent {
                 },
                 confirmation.0,
             ),
+            Self::ClaimPortalClient(guard, delivery) => Request::ClaimPortalClient(
+                ClaimPortalClientRequest {
+                    header,
+                    instance_id: guard.instance.0,
+                    expected_epoch: guard.epoch,
+                    device_name: guard.device,
+                },
+                guard.admin,
+                delivery,
+            ),
+            Self::RegeneratePortalServerKey(guard) => Request::RegeneratePortalServerKey(
+                RegeneratePortalServerKeyRequest {
+                    header,
+                    instance_id: guard.instance.0,
+                    expected_key_generation: guard.generation,
+                },
+                guard.admin,
+            ),
         }
     }
 }
@@ -225,7 +269,9 @@ mod tests {
         assert!(guard.permits(&store, &decisions));
         let request = Intent::Resolve(decisions, guard)
             .into_request(&RequestId("confirmed-cleanup".into()), store.revision);
-        let receipt = request.send(&host, &observed).await.unwrap();
+        let Outcome::Accepted(receipt) = request.send(&host, &observed).await.unwrap() else {
+            panic!("expected receipt")
+        };
         assert_eq!(receipt.revision, store.revision + 1);
         assert!(matches!(
             host.mutations().as_slice(),
@@ -294,6 +340,8 @@ pub(super) enum Request {
     SelectCore(SelectCoreRequest, AdminGuard),
     SetAllowList(SetAllowListRequest, AdminGuard),
     PurgeAllData(PurgeAllDataRequest, AdminGuard),
+    ClaimPortalClient(ClaimPortalClientRequest, AdminGuard, PortalClaimDelivery),
+    RegeneratePortalServerKey(RegeneratePortalServerKeyRequest, AdminGuard),
 }
 
 impl Request {
@@ -303,14 +351,109 @@ impl Request {
             Self::SelectCore(_, guard) => Some((guard, capability::ADMIN_CORES)),
             Self::SetAllowList(_, guard) => Some((guard, capability::ADMIN_ALLOW_LIST)),
             Self::PurgeAllData(_, guard) => Some((guard, capability::ADMIN_PURGE)),
+            Self::ClaimPortalClient(_, guard, _) => Some((guard, capability::PORTAL_CLAIM_CLIENT)),
+            Self::RegeneratePortalServerKey(_, guard) => {
+                Some((guard, capability::PORTAL_REGENERATE_KEY))
+            }
             _ => None,
+        }
+    }
+
+    pub(super) fn claim_delivery(&self) -> Option<&PortalClaimDelivery> {
+        match self {
+            Self::ClaimPortalClient(_, _, delivery) => Some(delivery),
+            _ => None,
+        }
+    }
+
+    pub(super) fn receipt_only(&self) -> bool {
+        matches!(
+            self,
+            Self::ClaimPortalClient(..) | Self::RegeneratePortalServerKey(..)
+        )
+    }
+
+    pub(super) fn claim_exposure_permitted(&self, store: &StateStore) -> bool {
+        let Self::ClaimPortalClient(request, admin, _) = self else {
+            return false;
+        };
+        admin.same_connection(store)
+            && PortalClaimGuard::capture(
+                store,
+                &InstanceId(request.instance_id.clone()),
+                &request.device_name,
+            )
+            .is_some_and(|guard| guard.epoch == request.expected_epoch)
+    }
+
+    pub(super) fn receipt_matches(&self, id: &RequestId, receipt: &Receipt) -> bool {
+        !self.receipt_only() || (!id.0.is_empty() && receipt.request_id == id.0)
+    }
+
+    fn redacted_error(&self, error: CallError) -> CallError {
+        if self.receipt_only() {
+            redact_error(
+                error,
+                self.admin_guard()
+                    .expect("portal action requires admin guard")
+                    .1,
+            )
+        } else {
+            error
+        }
+    }
+
+    // On the same verified client endpoint, a restarted background service
+    // may still hold the durable receipt. Only the metadata lookup may cross
+    // the stream boundary, never the original device mutation or its bytes.
+    fn portal_receipt_authority(&self, negotiated: &etd_contract::Negotiated) -> bool {
+        self.admin_guard().is_some_and(|(_, cap)| {
+            negotiated.role == Role::Admin
+                && negotiated.minor >= 2
+                && matches!(
+                    negotiated.host_mode,
+                    HostMode::Service | HostMode::ElevatedSession
+                )
+                && negotiated.has_capability(capability::INSTANCES)
+                && negotiated.has_capability(capability::CONFIG_VPN_PORTAL)
+                && negotiated.has_capability(cap)
+        })
+    }
+
+    pub(super) fn receipt_recovery_permitted(&self, store: &StateStore) -> bool {
+        if self.receipt_only() {
+            store.link == crate::HostLink::Connected
+                && store.unverified_host.is_none()
+                && !store.session_host_exited
+                && store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|n| self.portal_receipt_authority(n))
+        } else {
+            self.admin_guard().is_none_or(|(guard, _)| {
+                store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(|n| n.stream_id == guard.stream_id)
+            })
+        }
+    }
+
+    fn receipt_client_permitted(&self, client: &dyn HostClient) -> bool {
+        if self.receipt_only() {
+            matches!(&*client.connection().borrow(), ConnectionState::Connected(n) if self.portal_receipt_authority(n))
+        } else {
+            self.same_admin_host(client)
         }
     }
 
     fn same_admin_host(&self, client: &dyn HostClient) -> bool {
         self.admin_guard().is_none_or(|(guard, cap)| {
             matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
-                if n.stream_id == guard.stream_id && n.role == Role::Admin && n.has_capability(cap))
+                if n.stream_id == guard.stream_id && n.role == Role::Admin && n.has_capability(cap)
+                    && (!self.receipt_only() || (n.minor >= 2
+                        && matches!(n.host_mode, HostMode::Service | HostMode::ElevatedSession)
+                        && n.has_capability(capability::CONFIG_VPN_PORTAL))))
         })
     }
 
@@ -318,8 +461,8 @@ impl Request {
         &self,
         client: &dyn HostClient,
         expected: &watch::Receiver<ConnectionState>,
-    ) -> Result<Receipt, CallError> {
-        match self.clone() {
+    ) -> Result<Outcome, CallError> {
+        let receipt = match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
             Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
                 client.set_desired(request).await
@@ -350,7 +493,61 @@ impl Request {
                     .confirmed_mutation(expected.clone(), ConfirmedMutation::PurgeAllData(request))
                     .await
             }
+            Self::RegeneratePortalServerKey(request, _) => {
+                client
+                    .confirmed_mutation(
+                        expected.clone(),
+                        ConfirmedMutation::RegeneratePortalServerKey(request),
+                    )
+                    .await
+            }
+            Self::ClaimPortalClient(request, _, delivery) => {
+                if !delivery.is_open() {
+                    return Err(CallError::Cancelled);
+                }
+                let request_id = request
+                    .header
+                    .as_ref()
+                    .map(|header| header.request_id.clone())
+                    .unwrap_or_default();
+                let response = client
+                    .confirmed_claim_portal_client(expected.clone(), request)
+                    .await
+                    .map_err(|err| self.redacted_error(err))?;
+                let receipt = response
+                    .receipt
+                    .filter(|receipt| receipt.request_id == request_id && !request_id.is_empty())
+                    .ok_or_else(|| {
+                        CallError::Transport("device operation returned no matching receipt".into())
+                    })?;
+                let configuration =
+                    if !expected.has_changed().unwrap_or(true) && self.same_admin_host(client) {
+                        PortalDeviceConfig::new(response.client_config_utf8)
+                    } else {
+                        None
+                    };
+                return Ok(Outcome::Claimed(PortalClaimResult {
+                    receipt,
+                    configuration,
+                }));
+            }
+        };
+        let receipt = receipt.map_err(|err| self.redacted_error(err))?;
+        if let Self::RegeneratePortalServerKey(request, _) = self {
+            let id = RequestId(
+                request
+                    .header
+                    .as_ref()
+                    .map(|header| header.request_id.clone())
+                    .unwrap_or_default(),
+            );
+            if !self.receipt_matches(&id, &receipt) {
+                return Err(CallError::Transport(
+                    "device operation returned no matching receipt".into(),
+                ));
+            }
         }
+        Ok(Outcome::Accepted(receipt))
     }
 }
 
@@ -368,6 +565,8 @@ pub(super) struct Job {
 pub(super) enum Outcome {
     ReportChanged,
     Accepted(Receipt),
+    /// Transient one-time result; finish delivers it outside StateStore.
+    Claimed(PortalClaimResult),
     Rejected(CallError),
     /// The reply is missing and the lookups did not settle it.
     Unconfirmed(CallError),
@@ -420,17 +619,23 @@ pub(super) async fn execute(
             Outcome::Rejected(failure)
         };
     }
-    let mut last = match limited(config.call_timeout, request.send(client, &connection)).await {
-        Ok(receipt) => return Outcome::Accepted(receipt),
-        Err(error) if outcome_unknown(&error) => error,
-        Err(error @ CallError::SessionChanged) if resending => return Outcome::Unconfirmed(error),
-        Err(error) => return Outcome::Rejected(error),
+    let mut last = if resending && request.receipt_only() {
+        unavailable("device operation result not confirmed")
+    } else {
+        match limited(config.call_timeout, request.send(client, &connection)).await {
+            Ok(outcome) => return outcome,
+            Err(error) if outcome_unknown(&error) => error,
+            Err(error @ CallError::SessionChanged) if resending => {
+                return Outcome::Unconfirmed(error);
+            }
+            Err(error) => return Outcome::Rejected(error),
+        }
     };
     let mut delay = config.retry_min;
     for _ in 0..config.recovery_attempts {
         sleep(delay).await;
         delay = doubled(delay, &config);
-        if !request.same_admin_host(client) {
+        if !request.receipt_client_permitted(client) {
             if matches!(&*connection.borrow(), ConnectionState::Connected(_)) {
                 return Outcome::Unconfirmed(last);
             }
@@ -438,11 +643,18 @@ pub(super) async fn execute(
             continue;
         }
         match limited(config.call_timeout, client.receipt(id.clone())).await {
-            Ok(Some(receipt)) => return Outcome::Accepted(receipt),
+            Ok(Some(receipt)) if request.receipt_matches(id, &receipt) => {
+                return Outcome::Accepted(receipt);
+            }
+            Ok(Some(_)) => {
+                return Outcome::Unconfirmed(unavailable(
+                    "device operation returned no matching receipt",
+                ));
+            }
             // An old confirmation is not permission for a new connection.
             // Only recover its receipt; a fresh confirmation is required to
             // initiate a new request if there is no receipt.
-            Ok(None) if matches!(request, Request::Resolve(..)) => {
+            Ok(None) if matches!(request, Request::Resolve(..)) || request.receipt_only() => {
                 return Outcome::Unconfirmed(last);
             }
             Ok(None)
@@ -452,7 +664,7 @@ pub(super) async fn execute(
             }
             Ok(None) => match limited(config.call_timeout, request.send(client, &connection)).await
             {
-                Ok(receipt) => return Outcome::Accepted(receipt),
+                Ok(outcome) => return outcome,
                 Err(error) if outcome_unknown(&error) => last = error,
                 Err(CallError::SessionChanged) => return Outcome::Unconfirmed(last),
                 // The first send may still commit between the lookup and this
@@ -464,7 +676,7 @@ pub(super) async fn execute(
                     };
                 }
             },
-            Err(error) => last = error,
+            Err(error) => last = request.redacted_error(error),
         }
     }
     Outcome::Unconfirmed(last)

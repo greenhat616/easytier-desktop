@@ -792,6 +792,11 @@ impl Actor {
             Command::Cut { instance, reply } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::PortalClient {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::Query {
                 instance, reply, ..
             } => {
@@ -839,6 +844,11 @@ impl Actor {
                 } else {
                     let _ = reply.send(Err(unknown(&instance)));
                 }
+            }
+            Command::PortalClient {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
             }
             Command::Query {
                 instance,

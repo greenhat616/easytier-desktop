@@ -30,7 +30,7 @@ from batch_a_key_baseline import peer_sockets, query_nodes
 from batch_a_key_netns import local_topology
 from consistency import check_closed
 from batch_a_keys import (CONTRACT_LEAK, CONTRACT_SINKS, RPC_STAGES, SERVICE_UNIT, KeyLeak,
-                          ProofFailure, check, clamp, encodings, local_port, require,
+                          ProofFailure, check, clamp, encodings, hits, local_port, require,
                           scan_journal, scan_log_files, sentinel_self_test)
 from inventory import digest
 from product import recovery, spec
@@ -483,6 +483,7 @@ class Proof:
             self.stage = "dns after stop"
             self.diagnostic[:] = ["dns-cleared"]
             for name in names:
+                self.diagnostic[:] = [f"dns-cleared-{name}"]
                 eventually(f"{name} no longer resolves", lambda name=name: answer(name),
                            lambda result: result["status"] != "ok", timeout=60)
 
@@ -538,7 +539,7 @@ class Proof:
 
         def after_stop(service, instance):
             self.stage = "dns-overlap after stop"
-            self.diagnostic[:] = ["overlap-after-stop"]
+            self.diagnostic[:] = ["overlap-after-stop-real"]
             eventually("real domain after stop", lambda: resolve(real), public, timeout=60)
             require(resolve(inside)["status"] != "ok", "overlap-inside-after-stop")
 
@@ -689,6 +690,30 @@ class Proof:
          "wireguard": self.wireguard_case}[self.case]()
 
 
+def failure_context(error, captured, proof):
+    """Where the proof stopped, and what it printed, without any secret.
+    Code locations are always safe. The captured lifecycle output and the
+    exception text are printed only when they contain none of the run's
+    marker forms, and only after that scan."""
+    here = Path(__file__).resolve().parent
+    frames = []
+    trace = error.__traceback__
+    while trace is not None:
+        name = Path(trace.tb_frame.f_code.co_filename).resolve()
+        if here in name.parents or name.parent == here or name.parent.name == "sysdiff":
+            frames.append(f"{name.name}:{trace.tb_lineno}")
+        trace = trace.tb_next
+    print(f"failure location: {' > '.join(frames[-6:]) or 'unknown'}", flush=True)
+    markers = proof.markers() if proof else []
+    text = captured.getvalue()
+    found = hits(text.encode(), markers) + hits(str(error).encode(), markers)
+    print(f"captured lifecycle output: lines={len(text.splitlines())} marker hits={found}", flush=True)
+    if markers and found == 0:
+        print(f"  error: {str(error)[:300]}", flush=True)
+        for line in text.splitlines()[-40:]:
+            print(f"  | {line[:300]}", flush=True)
+
+
 def run(case):
     require_runner()
     assert sys.platform == "linux"
@@ -716,6 +741,7 @@ def run(case):
     except ProofFailure as error:
         stage, diagnostic = (proof.stage, proof.diagnostic[0]) if proof else ("initialization", "-")
         print(f"batch B {case} failed at {stage}: {diagnostic} / {error}", flush=True)
+        failure_context(error, captured, proof)
         raise SystemExit(1) from None
     except Exception as error:
         # Never print exception text, raw capture or traceback.
@@ -724,6 +750,7 @@ def run(case):
         kind = next((cls.__name__ for cls in kinds if type(error) is cls), "other")
         stage, diagnostic = (proof.stage, proof.diagnostic[0]) if proof else ("initialization", "-")
         print(f"batch B {case} failed at {stage}: {diagnostic} / {kind}", flush=True)
+        failure_context(error, captured, proof)
         raise SystemExit(1) from None
     finally:
         captured.close()

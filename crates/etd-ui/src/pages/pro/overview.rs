@@ -37,7 +37,7 @@ pub(super) fn current(store: &StateStore) -> bool {
         && !store.session_host_exited
 }
 
-fn timestamp(ms: i64) -> Option<String> {
+pub(super) fn timestamp(ms: i64) -> Option<String> {
     calendar_timestamp(ms, TimeZone::system())
 }
 
@@ -282,7 +282,13 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         ManagementAccess::LifecycleOnly => t!("UI3-detail.network.lifecycle_only"),
         _ => t!("UI3-detail.network.unspecified"),
     });
-    let listeners = spec.map(|s| {
+    let endpoint_role = store.negotiated.as_ref().is_some_and(|n| {
+        matches!(
+            n.role,
+            etd_contract::Role::Control | etd_contract::Role::Admin
+        )
+    });
+    let listeners = spec.filter(|_| endpoint_role).map(|s| {
         if s.no_listener {
             t!("UI3-detail.network.disabled").into()
         } else if s.listeners.is_empty() {
@@ -317,7 +323,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             t!("UI3-detail.data.residues"),
             status.map(|s| s.open_residues.to_string()),
         ),
-        (t!("UI3-detail.data.public_address"), None),
         (
             t!("UI3-detail.data.nat"),
             local.map(|n| n.nat_type.clone()).filter(|s| !s.is_empty()),
@@ -391,7 +396,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .render(cx),
         );
     }
-    body.child(details.child(facts)).into_any_element()
+    body.child(details.child(facts))
+        .child(super::sessions::overview(&view.controller, cx))
+        .into_any_element()
 }
 
 fn rate_label(bytes: f64) -> String {

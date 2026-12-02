@@ -9,6 +9,7 @@ pub(crate) mod network;
 pub(crate) mod nodes;
 pub(crate) mod overview;
 pub(crate) mod routes;
+pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod traffic;
 

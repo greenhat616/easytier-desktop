@@ -28,7 +28,13 @@ use std::collections::BTreeSet;
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    panel(view.controller.model.read(cx), cx)
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(panel(view.controller.model.read(cx), cx))
+        .child(super::sessions::connections(&view.controller, cx))
+        .into_any_element()
 }
 
 #[inline(never)]

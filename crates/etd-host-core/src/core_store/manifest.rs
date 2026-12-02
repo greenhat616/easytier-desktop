@@ -304,17 +304,13 @@ impl CoreStore for ManifestCoreStore {
                 } else {
                     Privilege::System
                 };
-                self.driver
-                    .config_capabilities(&entry.descriptor(), privilege)
-                    .into_iter()
-                    // System privilege also includes ElevatedSession, which
-                    // lacks manual-route acceptance evidence.
-                    .filter(|row| {
-                        *row != etd_contract::capability::CONFIG_MANUAL_ROUTES
-                            || self.mode == HostMode::Service
-                    })
-                    .map(str::to_owned)
-                    .collect()
+                // System privilege also includes ElevatedSession, which
+                // lacks manual-route and key-row acceptance evidence.
+                crate::lifecycle::plan::host_form_rows(
+                    self.mode,
+                    self.driver
+                        .config_capabilities(&entry.descriptor(), privilege),
+                )
             } else {
                 Vec::new()
             };

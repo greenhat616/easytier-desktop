@@ -1241,11 +1241,13 @@ impl Supervisor {
         // Each launch creates its epoch once. A restart reserves a new epoch.
         // Record exclusive creation before any write can leave a secret.
         let create_dir = dir.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let read_identity = self.ctx.epoch_directory_identity;
+        let credential = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             if let Some(parent) = create_dir.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::create_dir(create_dir)
+            std::fs::create_dir(&create_dir)?;
+            read_identity.map(|read| read(&create_dir)).transpose()
         })
         .await
         .map_err(|e| LaunchFail::Abnormal(e.to_string()))?
@@ -1255,8 +1257,10 @@ impl Supervisor {
                 &dir_record.id,
                 EffectState::Applied,
                 Some(Observation {
-                    credential: Some(Credential::ExclusiveContainer {
-                        container: deps.dirs.run_dir.display().to_string(),
+                    credential: credential.or_else(|| {
+                        Some(Credential::ExclusiveContainer {
+                            container: deps.dirs.run_dir.display().to_string(),
+                        })
                     }),
                     key: Some(dir_record.key.clone()),
                     observed_at: deps.clock.wall_now(),

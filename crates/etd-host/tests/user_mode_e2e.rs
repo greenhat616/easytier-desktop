@@ -19,7 +19,7 @@ use etd_host_core::{
     api::{HostDeps, HostDirs},
     auth::allow_list::AllowListAuthorizer,
     core_store::{CoreUsage, VerifiedCore},
-    reclaimers::host_reclaimers,
+    reclaimers::host_reclaimers_with_identity,
 };
 use etd_ipc::{
     Endpoint, HostForm, ServerExpectation, ServerRequirement,
@@ -182,7 +182,12 @@ async fn apply_ready_stop_and_reclaim_over_real_transport() {
     ));
     let reclaim = Arc::new(ReclaimEngineImpl::new(ReclaimDeps {
         ledger: ledger.clone(),
-        reclaimers: host_reclaimers(process.clone(), clock.clone(), run.clone()),
+        reclaimers: host_reclaimers_with_identity(
+            process.clone(),
+            clock.clone(),
+            run.clone(),
+            Some(etd_sysfx_os::service::epoch_directory_identity),
+        ),
         sweeper: fake.sweeper(),
         boot_id: boot_id.clone(),
         repair_index: index.clone(),

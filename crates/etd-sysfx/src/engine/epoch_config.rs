@@ -4,28 +4,41 @@ use super::{Ctx, ReclaimEngineImpl};
 use crate::{
     Effect, EffectId, EffectKind, EffectState, LedgerError, ObjectKey, Probe, StoredGeneration,
 };
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{collections::BTreeMap, io};
 
-pub(super) type EpochConfigCleanup = dyn Fn(&Effect) -> io::Result<()> + Send + Sync;
+/// How the current reclaim pass will dispose of this directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigCleanup {
+    /// Wipe best-effort. The ordinary directory reclaimer will remove the entry.
+    WholeDirectory,
+    /// The directory remains open. Wipe best-effort and unlink just the config.
+    RetainedDirectory,
+}
+
+pub(super) type EpochConfigCleanup = dyn Fn(&Effect, ConfigCleanup) -> io::Result<()> + Send + Sync;
+
+pub(super) fn eligible(dir: &Effect) -> bool {
+    dir.kind == EffectKind::RuntimeDir
+        && dir.scope.generation().is_some()
+        && !matches!(dir.state, EffectState::Candidate | EffectState::Conflict)
+}
 
 impl ReclaimEngineImpl {
-    pub(super) async fn clean_epoch_configs(
+    pub(super) async fn confirm_config_processes(
         &self,
         ctx: &mut Ctx<'_>,
         records: &[Effect],
         held: &mut Option<String>,
     ) -> Result<BTreeMap<EffectId, String>, LedgerError> {
         let mut holds = BTreeMap::new();
-        let Some(cleanup) = &self.epoch_config_cleanup else {
+        if self.epoch_config_cleanup.is_none() {
             return Ok(holds);
-        };
+        }
         for dir in records {
             let Some((instance, epoch)) = dir.scope.generation() else {
                 continue;
             };
-            if dir.kind != EffectKind::RuntimeDir
-                || matches!(dir.state, EffectState::Candidate | EffectState::Conflict)
-            {
+            if !eligible(dir) {
                 continue;
             }
             let generation = ctx.ledger.generation(instance, epoch).await?;
@@ -35,31 +48,77 @@ impl ReclaimEngineImpl {
                 ctx.notes
                     .push(format!("{} epoch {}: {note}", instance, epoch.0));
                 holds.insert(dir.id.clone(), note);
-                continue;
-            }
-
-            if !matches!((&dir.key, &generation), (ObjectKey::Path { path }, Some(g)) if path == &g.inputs.runtime_dir)
-            {
-                let note = "config.toml cleanup refused because the directory differs from the generation plan";
-                ctx.notes
-                    .push(format!("{} epoch {}: {note}", instance, epoch.0));
-                holds.insert(dir.id.clone(), note.into());
-                continue;
-            }
-            let cleanup = Arc::clone(cleanup);
-            let record = dir.clone();
-            let result = tokio::task::spawn_blocking(move || cleanup(&record))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|result| result);
-            if let Err(why) = result {
-                let note = format!("standalone config.toml cleanup failed ({why})");
-                ctx.notes
-                    .push(format!("{} epoch {}: {note}", instance, epoch.0));
-                holds.insert(dir.id.clone(), note);
             }
         }
         Ok(holds)
+    }
+
+    pub(super) async fn clean_config(&self, dir: &Effect, mode: ConfigCleanup) -> io::Result<()> {
+        let Some(cleanup) = self.epoch_config_cleanup.clone() else {
+            return Ok(());
+        };
+        let record = dir.clone();
+        tokio::task::spawn_blocking(move || cleanup(&record, mode))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// Only directories left behind by the ranked pass need standalone unlink.
+    /// A stable ownership refusal is recorded once. Retryable I/O uses the
+    /// ledger's ordinary five-failure quarantine.
+    pub(super) async fn clean_retained_configs(
+        &self,
+        ctx: &mut Ctx<'_>,
+        open: &[Effect],
+        holds: &BTreeMap<EffectId, String>,
+        directory_failures: &BTreeMap<EffectId, u32>,
+    ) -> Result<bool, LedgerError> {
+        if self.epoch_config_cleanup.is_none() {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for dir in open {
+            if !eligible(dir) || holds.contains_key(&dir.id) {
+                continue;
+            }
+            let Some(previous_failures) = directory_failures.get(&dir.id) else {
+                continue;
+            };
+            let Err(error) = self
+                .clean_config(dir, ConfigCleanup::RetainedDirectory)
+                .await
+            else {
+                if dir
+                    .last_error
+                    .as_deref()
+                    .is_some_and(|note| note.starts_with("Standalone config.toml cleanup failed"))
+                {
+                    ctx.notes.push(format!(
+                        "{}: config.toml cleanup has succeeded. The directory remains open.",
+                        dir.id.0
+                    ));
+                }
+                continue;
+            };
+            let note = format!("Standalone config.toml cleanup failed ({error}).");
+            ctx.notes.push(format!("{}: {note}", dir.id.0));
+            // The full-directory attempt and standalone unlink can encounter the
+            // same busy file in one pass. That counts as one failed pass.
+            if dir.failures > *previous_failures {
+                continue;
+            }
+            if error.kind() == io::ErrorKind::InvalidData || dir.state == EffectState::Quarantined {
+                if dir.last_error.as_deref() != Some(&note) {
+                    ctx.ledger.record_failure(&dir.id, &note).await?;
+                    changed = true;
+                }
+            } else {
+                ctx.reclaiming(dir).await?;
+                ctx.fail(dir, &note).await?;
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 
     // A closed process record can also mean an administrator released a
@@ -72,6 +131,9 @@ impl ReclaimEngineImpl {
         generation: Option<&StoredGeneration>,
     ) -> Result<(), String> {
         let generation = generation.ok_or("missing generation plan")?;
+        if !matches!(&dir.key, ObjectKey::Path { path } if path == &generation.inputs.runtime_dir) {
+            return Err("kernel generation marker does not identify this directory".into());
+        }
         let processes: Vec<_> = generation
             .effects
             .iter()

@@ -137,10 +137,12 @@ generation, or the ready product / core-binary records):
    On each reclaim pass the host also checks whether the epoch still needs its generated
    `config.toml`. Once the process identity confirms exit (or a reboot proves exit),
    the host attempts to zero the file and unlinks it from the recorded exclusive epoch
-   directory. This also runs when quarantine or an earlier rank holds the directory and
-   its diagnostic logs open. Uncertain exit keeps the config and records the reason for
-   the next pass. If standalone removal fails, the report records the failure. After
-   verified exit, ordinary directory reclamation still proceeds when its rank is reached.
+   directory when quarantine or an earlier rank retains its diagnostic logs. Standalone
+   removal requires the device and file ID captured when the host created that directory
+   exclusively. Legacy observations lack this proof. The report records ownership doubt
+   and uncertain process exit. Retryable standalone failures count once per reclaim pass
+   toward the directory's five-failure quarantine. At the normal directory rank, the
+   host attempts the wipe and proceeds with whole-directory reclamation.
 4. **Rank by rank,** lowest first, ties by record id:
 
    | Rank | Kinds |

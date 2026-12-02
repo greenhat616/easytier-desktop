@@ -12,7 +12,7 @@ use etd_host_core::{
     api::{HostDeps, HostDirs},
     auth::allow_list::AllowListAuthorizer,
     core_store::manifest::ManifestCoreStore,
-    reclaimers::host_reclaimers,
+    reclaimers::host_reclaimers_with_identity,
 };
 use etd_ipc::{
     Endpoint, HostForm, ListenerPolicy, OsUserId,
@@ -300,10 +300,11 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         store
     });
     let mut reclaimers = os.reclaimers;
-    reclaimers.extend(host_reclaimers(
+    reclaimers.extend(host_reclaimers_with_identity(
         process.clone(),
         clock.clone(),
         layout.run.clone(),
+        Some(etd_sysfx_os::service::epoch_directory_identity),
     ));
     let run_dir = layout.run.clone();
     let reclaim = Arc::new(
@@ -314,8 +315,8 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
             boot_id: os.boot_id.clone(),
             repair_index: index.clone(),
         })
-        .with_epoch_config_cleanup(move |dir| {
-            etd_sysfx_os::service::remove_epoch_config(&run_dir, dir)
+        .with_epoch_config_cleanup(move |dir, mode| {
+            etd_sysfx_os::service::clean_epoch_config(&run_dir, dir, mode)
         }),
     );
     let (owner, session) = host_owner(mode)?;
@@ -2666,10 +2667,6 @@ mod reclaim_outcome_tests {
     }
 }
 
-/// The purge/uninstall path end to end over the real engine and a fake
-/// machine (topic#40 msg#1503, msg#1506, msg#1507): shared driver services
-/// are left in place, their records closed, and a repeated purge or an
-/// uninstall after a purge succeeds too.
 #[cfg(test)]
 mod epoch_config_tests {
     use super::*;
@@ -2683,6 +2680,15 @@ mod epoch_config_tests {
 
     #[tokio::test]
     async fn legacy_nonempty_directory_closes_after_standalone_removal_is_refused() {
+        check_directory(false).await;
+    }
+
+    #[tokio::test]
+    async fn recorded_directory_replacement_is_kept_by_normal_reclaim() {
+        check_directory(true).await;
+    }
+
+    async fn check_directory(replaced: bool) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("run");
         let dir = root.join("a").join("1");
@@ -2712,26 +2718,55 @@ mod epoch_config_tests {
             vec![generation],
         );
         ledger.commit(0, change).await.unwrap();
+        if replaced {
+            let rows = ledger.open_effects(&ScopeFilter::all()).await.unwrap();
+            let row = rows
+                .iter()
+                .find(|r| r.kind == EffectKind::RuntimeDir)
+                .unwrap();
+            let observation = Observation {
+                key: Some(row.key.clone()),
+                observed_at: sys.now(),
+                detail: None,
+                credential: Some(etd_sysfx_os::service::epoch_directory_identity(&dir).unwrap()),
+            };
+            ledger
+                .transition(&row.id, EffectState::Applied, Some(observation))
+                .await
+                .unwrap();
+            std::fs::rename(&dir, temp.path().join("original")).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("config.toml"), b"another epoch").unwrap();
+        }
         let engine = ReclaimEngineImpl::new(ReclaimDeps {
             ledger,
             reclaimers: vec![
                 sys.reclaimer(EffectKind::Process),
-                Arc::new(RuntimeDirReclaimer::new(
-                    root.clone(),
-                    Arc::new(FakeClock::default()),
-                )),
+                Arc::new(
+                    RuntimeDirReclaimer::new(root.clone(), Arc::new(FakeClock::default()))
+                        .with_identity_reader(etd_sysfx_os::service::epoch_directory_identity),
+                ),
             ],
             sweeper: sys.sweeper(),
             boot_id: sys.boot_id_source(),
             repair_index: Arc::new(FileIndex::new(temp.path())),
         })
-        .with_epoch_config_cleanup(move |record| {
-            etd_sysfx_os::service::remove_epoch_config(&root, record)
+        .with_epoch_config_cleanup(move |record, mode| {
+            etd_sysfx_os::service::clean_epoch_config(&root, record, mode)
         });
         let report = engine
             .reclaim_generation(&"a".into(), Epoch(1))
             .await
             .unwrap();
+        if replaced {
+            assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
+            assert_eq!(engine.report().await.unwrap().conflicts.len(), 1);
+            assert_eq!(
+                std::fs::read(dir.join("config.toml")).unwrap(),
+                b"another epoch"
+            );
+            return;
+        }
         assert_eq!(report.outcome, GenerationOutcome::Closed);
         assert!(
             engine
@@ -2740,12 +2775,16 @@ mod epoch_config_tests {
                 .unwrap()
                 .notes
                 .iter()
-                .any(|note| note.contains("exclusive-container observation"))
+                .any(|note| note.contains("no recorded epoch directory identity"))
         );
         assert!(!dir.exists());
     }
 }
 
+/// The purge/uninstall path end to end over the real engine and a fake
+/// machine (topic#40 msg#1503, msg#1506, msg#1507): shared driver services
+/// are left in place, their records closed, and a repeated purge or an
+/// uninstall after a purge succeeds too.
 #[cfg(test)]
 mod purge_flow_tests {
     use super::*;

@@ -30,6 +30,7 @@ mod report;
 
 use crate::*;
 use async_trait::async_trait;
+pub use epoch_config::ConfigCleanup;
 use epoch_config::EpochConfigCleanup;
 use etd_contract::{CandidateDecision, InstanceId, v1::CandidateAction};
 use record::{Ctx, RecordOutcome};
@@ -178,7 +179,7 @@ impl ReclaimEngineImpl {
     /// Install the host filesystem adapter for generated epoch configs.
     pub fn with_epoch_config_cleanup(
         mut self,
-        cleanup: impl Fn(&Effect) -> std::io::Result<()> + Send + Sync + 'static,
+        cleanup: impl Fn(&Effect, ConfigCleanup) -> std::io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         self.epoch_config_cleanup = Some(Arc::new(cleanup));
         self
@@ -243,7 +244,9 @@ impl ReclaimEngineImpl {
                 }
             }
         }
-        let config_holds = self.clean_epoch_configs(ctx, &records, &mut held).await?;
+        let config_holds = self
+            .confirm_config_processes(ctx, &records, &mut held)
+            .await?;
         if let Some(why) = held {
             for e in &records {
                 ctx.notes.push(format!(
@@ -270,6 +273,17 @@ impl ReclaimEngineImpl {
             if blocked {
                 break;
             }
+            for dir in &records[i..end] {
+                if epoch_config::eligible(dir)
+                    && dir.state != EffectState::Quarantined
+                    && let Err(why) = self.clean_config(dir, ConfigCleanup::WholeDirectory).await
+                {
+                    ctx.notes.push(format!(
+                        "{}: config.toml wipe skipped ({why}). Continuing directory reclamation.",
+                        dir.id.0
+                    ));
+                }
+            }
             for outcome in step_rank(ctx, &records[i..end]).await? {
                 if outcome.blocks() {
                     blocked = true;
@@ -292,8 +306,19 @@ impl ReclaimEngineImpl {
     ) -> Result<GenerationReport, LedgerError> {
         let filter = ScopeFilter::epoch(instance.clone(), epoch);
         let records = self.deps.ledger.open_effects(&filter).await?;
+        let directory_failures = records
+            .iter()
+            .filter(|e| epoch_config::eligible(e))
+            .map(|e| (e.id.clone(), e.failures))
+            .collect();
         let mut config_holds = self.run_group(ctx, records).await?;
-        let open = self.deps.ledger.open_effects(&filter).await?;
+        let mut open = self.deps.ledger.open_effects(&filter).await?;
+        if self
+            .clean_retained_configs(ctx, &open, &config_holds, &directory_failures)
+            .await?
+        {
+            open = self.deps.ledger.open_effects(&filter).await?;
+        }
         let mut report = report::generation(instance, epoch, &open);
         for residue in &mut report.residues {
             if let Some(why) = config_holds.remove(&residue.effect) {

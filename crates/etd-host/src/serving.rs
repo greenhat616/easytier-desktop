@@ -551,7 +551,12 @@ pub(crate) async fn serve_with_deps_and(
         connections: tracked.presence.clone(),
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
-    let orchestrator = Orchestrator::new(deps, port);
+    let orchestrator = Orchestrator::with_epoch_directory_identity(
+        deps,
+        port,
+        Default::default(),
+        Some(etd_sysfx_os::service::epoch_directory_identity),
+    );
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();
     let mut orchestration = tokio::spawn(orchestrator.run());

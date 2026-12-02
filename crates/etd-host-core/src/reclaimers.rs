@@ -32,12 +32,26 @@ pub fn host_reclaimers(
     clock: Arc<dyn Clock>,
     run_dir: PathBuf,
 ) -> Vec<Arc<dyn Reclaimer>> {
+    host_reclaimers_with_identity(process, clock, run_dir, None)
+}
+
+/// Production supplies the same native identity reader used at exclusive mkdir.
+pub fn host_reclaimers_with_identity(
+    process: Arc<dyn ProcessEngine>,
+    clock: Arc<dyn Clock>,
+    run_dir: PathBuf,
+    identity: Option<crate::lifecycle::EpochDirectoryIdentity>,
+) -> Vec<Arc<dyn Reclaimer>> {
     vec![
         Arc::new(ProcessReclaimer {
             process,
             clock: clock.clone(),
         }),
-        Arc::new(RuntimeDirReclaimer { run_dir, clock }),
+        Arc::new(RuntimeDirReclaimer {
+            run_dir,
+            clock,
+            identity,
+        }),
     ]
 }
 
@@ -279,13 +293,47 @@ impl Reclaimer for ProcessReclaimer {
 /// write under the run directory), so it is deletable by key. Paths outside
 /// the run directory are never touched.
 pub struct RuntimeDirReclaimer {
+    identity: Option<crate::lifecycle::EpochDirectoryIdentity>,
     run_dir: PathBuf,
     clock: Arc<dyn Clock>,
 }
 
 impl RuntimeDirReclaimer {
     pub fn new(run_dir: PathBuf, clock: Arc<dyn Clock>) -> Self {
-        Self { run_dir, clock }
+        Self {
+            run_dir,
+            clock,
+            identity: None,
+        }
+    }
+
+    pub fn with_identity_reader(mut self, read: crate::lifecycle::EpochDirectoryIdentity) -> Self {
+        self.identity = Some(read);
+        self
+    }
+
+    fn directory_credential(
+        &self,
+        e: &Effect,
+    ) -> impl FnOnce(&Path) -> std::io::Result<Credential> + use<> {
+        let has_identity = matches!(
+            e.observation.as_ref().and_then(|o| o.credential.as_ref()),
+            Some(Credential::File { .. } | Credential::Opaque { .. })
+        );
+        let read = self.identity;
+        let root = self.run_dir.clone();
+        move |path| {
+            if has_identity {
+                let read = read.ok_or_else(|| {
+                    std::io::Error::other("missing epoch directory identity reader")
+                })?;
+                read(path)
+            } else {
+                Ok(Credential::ExclusiveContainer {
+                    container: root.display().to_string(),
+                })
+            }
+        }
     }
 
     fn target<'a>(&self, e: &'a Effect) -> Result<&'a Path, ReclaimError> {
@@ -375,18 +423,17 @@ impl Reclaimer for RuntimeDirReclaimer {
             Err(err) => return Probe::Indeterminate(err.to_string()),
         };
         let probe_path = path.clone();
+        let credential = self.directory_credential(e);
         match blocking(move || match std::fs::symlink_metadata(&probe_path) {
-            Ok(_) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Ok(_) => credential(&probe_path).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         })
         .await
         {
-            Ok(false) => Probe::Absent,
-            Ok(true) => Probe::Present(Observation {
-                credential: Some(Credential::ExclusiveContainer {
-                    container: self.run_dir.display().to_string(),
-                }),
+            Ok(None) => Probe::Absent,
+            Ok(Some(credential)) => Probe::Present(Observation {
+                credential: Some(credential),
                 key: Some(ObjectKey::Path { path }),
                 observed_at: self.clock.wall_now(),
                 detail: None,
@@ -398,6 +445,8 @@ impl Reclaimer for RuntimeDirReclaimer {
     async fn reclaim(&self, e: &Effect) -> Result<Reclaimed, ReclaimError> {
         let path = self.target(e)?.to_path_buf();
         let root = self.run_dir.clone();
+        let credential = self.directory_credential(e);
+        let expected = e.observation.as_ref().and_then(|o| o.credential.clone());
         blocking(move || {
             // A lexical key beneath run/ can still traverse a redirected
             // instance directory. Only the final component may itself be a link.
@@ -432,6 +481,14 @@ impl Reclaimer for RuntimeDirReclaimer {
                 }
                 Err(e) => return Err(e),
             };
+            if let Some(expected @ (Credential::File { .. } | Credential::Opaque { .. })) = expected
+                && credential(&path)? != expected
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "epoch directory identity changed",
+                ));
+            }
             // A link is removed itself, never followed.
             if meta.is_dir() {
                 make_writable(&path)?;

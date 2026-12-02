@@ -172,6 +172,56 @@ fn dhcp_with_listeners() {
     assert_eq!(loaded.get_listeners().unwrap().len(), 2);
 }
 
+#[test]
+fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
+    use easytier_core::config::normalize_secure_mode_config;
+    use easytier_proto::common::SecureModeConfig;
+    use etd_contract::v1::{OwnKeys, SecureMode, secure_mode::KeySource};
+
+    let keys = normalize_secure_mode_config(SecureModeConfig {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let own = SecureMode {
+        key_source: Some(KeySource::OwnKeys(OwnKeys {
+            private_key: keys.local_private_key,
+            public_key: keys.local_public_key,
+            ..Default::default()
+        })),
+    };
+    for secure in [None, Some(own)] {
+        let keyed = secure.is_some();
+        let mut spec = basic();
+        spec.secure_mode = secure;
+        if cfg!(target_arch = "x86_64") {
+            spec.console_log_level = Some(etd_contract::v1::KernelLogLevel::Trace as i32);
+        }
+        let mut launch = ctx(spec);
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        let plan = plan_private(&launch, Platform::Linux);
+        let args = &plan.command.args;
+        let values = |flag: &str| {
+            args.windows(2)
+                .filter(|pair| pair[0] == flag)
+                .map(|pair| pair[1].as_os_str())
+                .collect::<Vec<_>>()
+        };
+        assert!(values("--file-log-dir") == [launch.inputs.runtime_dir.as_os_str()]);
+        if cfg!(target_arch = "x86_64") {
+            assert!(values("--console-log-level") == [std::ffi::OsStr::new("trace")]);
+        }
+        let levels = values("--file-log-level");
+        if keyed {
+            assert!(levels == [std::ffi::OsStr::new("off")]);
+        } else {
+            assert!(levels.is_empty());
+        }
+        assert!(!table_private(&toml_of(&plan)).contains_key("file_logger"));
+    }
+}
+
 /// Linux, verified System release: the three key rows plan and render, and
 /// upstream's loader reads them back. Fresh throwaway keys; never printed.
 #[test]

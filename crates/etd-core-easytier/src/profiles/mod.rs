@@ -124,6 +124,8 @@ static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
 // manual routes they also require a Service host, which the host layer
 // enforces. macOS and Windows stay locked until their own proof.
 const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
+    #[cfg(target_arch = "x86_64")]
+    capability::CONFIG_CONSOLE_LOG_LEVEL,
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
@@ -245,6 +247,9 @@ mod tests {
                         capability::CONFIG_IPV6_CIDR,
                         capability::CONFIG_MANUAL_ROUTES,
                     ]);
+                    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        expected.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
+                    }
                     // The key rows: Linux native proof only.
                     if cfg!(target_os = "linux") {
                         expected.extend(KEY_ROWS);
@@ -280,6 +285,10 @@ mod tests {
                     let unlocked = platform == Platform::Linux
                         && profile == Some(&EASYTIER_2_7_1_0D9C52B)
                         && privilege == Privilege::System;
+                    assert_eq!(
+                        rows.contains(&capability::CONFIG_CONSOLE_LOG_LEVEL),
+                        unlocked && cfg!(target_arch = "x86_64")
+                    );
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }

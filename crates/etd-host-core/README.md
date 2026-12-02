@@ -182,3 +182,12 @@ and each running epoch use the same binary digest and descriptor checks.
   limits of two concurrent requests per connection and eight across connections.
   The three legacy queries without an epoch retain their separate compatibility
   path, confirmed by source inspection only.
+
+- [Console log level proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46962326566).
+  Ordinary Apply saves the requested console level; the running process keeps
+  its effective level until the next epoch. An ordinary network-secret fixture
+  produced 223 trace stream records (94,441 bytes) with zero sensitive markers.
+  A key-bearing fixture also passed. The kernel defaults file logging to Off;
+  the ordinary plan supplies only its directory and the key-bearing plan
+  explicitly requests Off. Both running processes named an enumerable epoch
+  directory with zero log-file bytes, and both installations passed cleanup.

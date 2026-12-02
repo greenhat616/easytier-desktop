@@ -30,7 +30,16 @@ pub(crate) fn eligible(mode: HostMode, entry: &CoreEntry) -> bool {
         && entry.sha256 == RELEASE_SHA256
 }
 
+pub(crate) fn restrict_console_level(mode: HostMode, entry: &mut CoreEntry) {
+    if !eligible(mode, entry) {
+        entry
+            .config_capabilities
+            .retain(|row| row != capability::CONFIG_CONSOLE_LOG_LEVEL);
+    }
+}
+
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
+    restrict_console_level(mode, &mut entry);
     if eligible(mode, &entry) {
         entry
             .operation_capabilities
@@ -50,10 +59,15 @@ mod tests {
             version: "2.7.1".into(),
             proto_revision: "0d9c52b1".into(),
             sha256: RELEASE_SHA256.into(),
+            config_capabilities: vec![capability::CONFIG_CONSOLE_LOG_LEVEL.into()],
             ..Default::default()
         };
         let service = for_entry(HostMode::Service, release.clone());
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                service.config_capabilities,
+                [capability::CONFIG_CONSOLE_LOG_LEVEL]
+            );
             let expected = [
                 capability::TOML_IMPORT,
                 capability::TOML_COMMIT,
@@ -74,6 +88,7 @@ mod tests {
                     .any(|actual| actual == *row)
             }));
         } else {
+            assert!(service.config_capabilities.is_empty());
             assert!(service.operation_capabilities.is_empty());
         }
         for mode in [
@@ -81,11 +96,9 @@ mod tests {
             HostMode::ElevatedSession,
             HostMode::Unspecified,
         ] {
-            assert!(
-                for_entry(mode, release.clone())
-                    .operation_capabilities
-                    .is_empty()
-            );
+            let entry = for_entry(mode, release.clone());
+            assert!(entry.config_capabilities.is_empty());
+            assert!(entry.operation_capabilities.is_empty());
         }
         for entry in [
             CoreEntry {
@@ -105,11 +118,9 @@ mod tests {
                 ..release
             },
         ] {
-            assert!(
-                for_entry(HostMode::Service, entry)
-                    .operation_capabilities
-                    .is_empty()
-            );
+            let entry = for_entry(HostMode::Service, entry);
+            assert!(entry.config_capabilities.is_empty());
+            assert!(entry.operation_capabilities.is_empty());
         }
     }
 }

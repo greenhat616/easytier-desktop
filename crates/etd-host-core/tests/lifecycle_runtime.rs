@@ -154,6 +154,20 @@ async fn saved_console_level_follows_the_next_launch_only() {
     world
         .driver
         .set_config_capabilities(&[etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL]);
+    let descriptor = world.driver.descriptor();
+    world
+        .store
+        .listed
+        .lock()
+        .unwrap()
+        .push(etd_contract::v1::CoreEntry {
+            version: descriptor.version,
+            proto_revision: descriptor.proto_revision,
+            sha256: sha_hex(),
+            support: etd_contract::v1::CoreSupport::Profiled as i32,
+            config_capabilities: vec![etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL.into()],
+            ..Default::default()
+        });
     let mut h = world.start();
     h.wait_serving().await;
     let mut target = spec("net");

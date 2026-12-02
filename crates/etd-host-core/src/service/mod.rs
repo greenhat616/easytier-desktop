@@ -181,6 +181,7 @@ impl ContractService {
         allow_list_sink: Arc<dyn AllowListSink>,
     ) -> Self {
         let mut capabilities = capabilities;
+        capabilities.retain(|row| row != capability::CONFIG_CONSOLE_LOG_LEVEL);
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
         portable::hide_unproved(&mut capabilities);
@@ -572,18 +573,21 @@ impl ContractService {
             };
             default.as_deref()
         };
-        let entries = self.inner.store.list().await.map_err(|_| {
+        let mut entries = self.inner.store.list().await.map_err(|_| {
             config_rejection(
                 required.iter().copied(),
                 "No verified kernel for this configuration",
             )
         })?;
         let supported = entries
-            .iter()
+            .iter_mut()
             .find(|entry| {
                 version == Some(entry.version.as_str()) && entry.support() == CoreSupport::Profiled
             })
-            .map(|entry| entry.config_capabilities.as_slice())
+            .map(|entry| {
+                operations::restrict_console_level(self.inner.mode, entry);
+                entry.config_capabilities.as_slice()
+            })
             .unwrap_or_default();
         let missing: Vec<_> = required
             .iter()
@@ -1286,6 +1290,7 @@ impl HostService for ContractService {
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
+                    operations::restrict_console_level(self.inner.mode, &mut entry);
                     portable::hide_unproved(&mut entry.config_capabilities);
                     diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
                     entry.config_capabilities.extend(
@@ -1373,15 +1378,6 @@ impl HostService for ContractService {
         // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
-                (
-                    capability::CONFIG_CONSOLE_LOG_LEVEL,
-                    spec.console_log_level.is_some()
-                        && !self
-                            .inner
-                            .capabilities
-                            .iter()
-                            .any(|row| row == capability::CONFIG_CONSOLE_LOG_LEVEL),
-                ),
                 (capability::CONFIG_DNS, spec.dns.is_some()),
                 (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
             ]
@@ -1659,6 +1655,7 @@ impl HostService for ContractService {
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
+            operations::restrict_console_level(self.inner.mode, core);
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
             portable::hide_unproved(&mut core.config_capabilities);
             let available =

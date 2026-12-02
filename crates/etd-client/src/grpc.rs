@@ -173,6 +173,50 @@ pub(crate) async fn bounded<T>(
     }
 }
 
+fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<(), CallError> {
+    if negotiated.role != Role::Admin {
+        return Err(CallError::PermissionDenied {
+            required: Role::Admin,
+        });
+    }
+    if negotiated.minor < 2
+        || !matches!(
+            negotiated.host_mode,
+            etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+        )
+    {
+        return Err(CallError::Unsupported(operation.into()));
+    }
+    negotiate::require(negotiated, capability::CONFIG_VPN_PORTAL)?;
+    negotiate::require(negotiated, operation)
+}
+
+// Opaque device-related diagnostics must not contain returned configuration,
+// including malicious or accidental values in structured detail strings.
+fn portal_error(error: CallError, operation: &'static str) -> CallError {
+    match error {
+        CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
+            code: detail.code,
+            current_revision: detail.current_revision,
+            host_major: detail.host_major,
+            host_minor: detail.host_minor,
+            message: "device operation rejected".into(),
+            ..Default::default()
+        }),
+        CallError::Unavailable(_) => {
+            CallError::Unavailable("device operation result unavailable".into())
+        }
+        CallError::Transport(_) => {
+            CallError::Transport("device operation result unavailable".into())
+        }
+        CallError::HostNotVerified(_) => {
+            CallError::HostNotVerified("background service verification failed".into())
+        }
+        CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
+        other => other,
+    }
+}
+
 /// The [`HostClient`] talking to a real host. It connects in the background
 /// and keeps reconnecting until [`close`](Self::close) or drop.
 ///
@@ -571,6 +615,92 @@ impl HostClient for GrpcHostClient {
             ConfirmedMutation::ResolveCandidates(req) => {
                 negotiate::require(&session.negotiated, capability::RECLAIM_CANDIDATES)?;
                 pinned_mutation!(self, session, "ResolveCandidates", resolve_candidates, req)
+            }
+            ConfirmedMutation::RegeneratePortalServerKey(req) => {
+                require_portal(&session.negotiated, capability::PORTAL_REGENERATE_KEY)?;
+                let id = req
+                    .header
+                    .as_ref()
+                    .map(|header| header.request_id.clone())
+                    .unwrap_or_default();
+                if id.is_empty() {
+                    return Err(CallError::Transport(
+                        "device operation requires a request id".into(),
+                    ));
+                }
+                let receipt = pinned_mutation!(
+                    self,
+                    session,
+                    "RegeneratePortalServerKey",
+                    regenerate_portal_server_key,
+                    req
+                )
+                .map_err(|err| portal_error(err, capability::PORTAL_REGENERATE_KEY))?;
+                if receipt.request_id != id {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                Ok(receipt)
+            }
+        }
+    }
+
+    async fn confirmed_claim_portal_client(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        req: ClaimPortalClientRequest,
+    ) -> Result<ClaimPortalClientResponse, CallError> {
+        let session = self.confirmed_session(&expected)?;
+        require_portal(&session.negotiated, capability::PORTAL_CLAIM_CLIENT)?;
+        let id = RequestId(
+            req.header
+                .as_ref()
+                .map(|header| header.request_id.clone())
+                .unwrap_or_default(),
+        );
+        if id.0.is_empty() {
+            return Err(CallError::Transport(
+                "device operation requires a request id".into(),
+            ));
+        }
+        let mut client = session.client.clone();
+        match bounded(
+            &self.shared,
+            &session,
+            "ClaimPortalClient",
+            client.claim_portal_client(req),
+        )
+        .await
+        {
+            Ok(mut response) => {
+                if !response
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.request_id == id.0)
+                {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                if session.lost.is_cancelled() || expected.has_changed().unwrap_or(true) {
+                    response.client_config_utf8 = Vec::new();
+                }
+                Ok(response)
+            }
+            Err(Failure::Definite(error)) => {
+                Err(portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+            }
+            Err(Failure::Ambiguous(error)) => {
+                // A receipt is metadata only. Never reissue the claim, even
+                // when the background service reports no receipt.
+                reconnect::recover_receipt(&self.shared, &id)
+                    .await
+                    .map(|receipt| ClaimPortalClientResponse {
+                        receipt: Some(receipt),
+                        client_config_utf8: Vec::new(),
+                    })
+                    .ok_or_else(|| portal_error(error, capability::PORTAL_CLAIM_CLIENT))
             }
         }
     }

@@ -32,6 +32,8 @@ impl Actor {
     pub(super) fn clear_professional_reads(&mut self) {
         self.stop_diagnostics();
         self.stop_runtime_reads();
+        self.stop_toml_reads();
+        self.stop_timeline_task();
         self.stop_logs();
         if let Some((_, cancel)) = self.cores_load.take() {
             cancel.cancel();

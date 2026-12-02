@@ -1149,8 +1149,13 @@ impl HostService for ScriptedService {
         &self,
         request: Request<CommitTomlImportRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.enter("CommitTomlImport", &request).await?;
-        Err(Status::unimplemented("Capability unavailable"))
+        self.mutate(
+            "CommitTomlImport",
+            request,
+            |body| body.header.clone(),
+            |receipt| ApplyResponse { receipt },
+        )
+        .await
     }
 
     async fn export_toml(

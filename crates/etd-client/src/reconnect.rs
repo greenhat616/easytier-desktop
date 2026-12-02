@@ -326,6 +326,16 @@ impl AsyncWrite for Tracked {
 /// host to come back for at most the recovery timeout. It only reads: the
 /// mutation is never sent again. `None` leaves the outcome unknown.
 pub(crate) async fn recover_receipt(shared: &Shared, request_id: &RequestId) -> Option<Receipt> {
+    recover_receipt_if(shared, request_id, |_| true).await
+}
+
+/// A scoped receipt lookup checks the newly verified session both before
+/// issuing GetReceipt and before handing its result to the caller.
+pub(crate) async fn recover_receipt_if(
+    shared: &Shared,
+    request_id: &RequestId,
+    permitted: impl Fn(&Arc<Session>) -> bool,
+) -> Option<Receipt> {
     if request_id.0.is_empty() {
         return None;
     }
@@ -333,12 +343,18 @@ pub(crate) async fn recover_receipt(shared: &Shared, request_id: &RequestId) -> 
         loop {
             let session = shared.live_session().await.ok()?;
             negotiate::require(&session.negotiated, capability::INSTANCES).ok()?;
+            if !permitted(&session) {
+                return None;
+            }
             let mut client = session.client.clone();
             let request = GetReceiptRequest {
                 request_id: request_id.0.clone(),
             };
             match bounded(shared, &session, "GetReceipt", client.get_receipt(request)).await {
                 Ok(reply) => {
+                    if !permitted(&session) {
+                        return None;
+                    }
                     return reply
                         .receipt
                         .filter(|receipt| receipt.request_id == request_id.0);

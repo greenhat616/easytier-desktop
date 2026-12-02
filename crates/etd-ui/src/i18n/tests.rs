@@ -257,17 +257,68 @@ fn admin_refusals_distinguish_list_policy_from_changed_session() {
         ..Default::default()
     };
     let cause = Failure::Call(CallError::Rejected(detail.clone()));
-    let list = host::operation_failure(OperationKind::SetAllowList, &cause);
+    let list = host::operation_failure(OperationKind::SetAllowList, &cause, &Default::default());
     assert_eq!(list.summary, label("UI3-admin.access.invalid_list"));
     assert_eq!(list.details, Some(detail.message));
     assert_eq!(
-        host::operation_failure(OperationKind::Apply, &cause),
+        host::operation_failure(OperationKind::Apply, &cause, &Default::default()),
         host::failure(&cause)
     );
     for kind in [OperationKind::SetAllowList, OperationKind::PurgeAllData] {
         assert_eq!(
-            host::operation_failure(kind, &Failure::Call(CallError::SessionChanged)).summary,
+            host::operation_failure(
+                kind,
+                &Failure::Call(CallError::SessionChanged),
+                &Default::default()
+            )
+            .summary,
             label("error.session_changed")
+        );
+    }
+}
+
+#[test]
+fn port_forward_conflicts_use_the_holding_network_name() {
+    let resource = "tcp-forward/127.0.0.1:80";
+    let holder = etd_contract::InstanceId("holding-id".into());
+    let mut entry = etd_app::InstanceEntry::new(holder.clone());
+    entry.desired = Some(etd_contract::v1::DesiredInstance {
+        spec: Some(etd_contract::NetworkSpec {
+            display_name: "Workshop".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut store = etd_app::StateStore::default();
+    store.instances.insert(holder.clone(), entry);
+    let expected = t!(
+        "POLISH.held",
+        feature = t!("POLISH.forward", endpoint = "127.0.0.1:80"),
+        network = "Workshop"
+    );
+    let wait = format!("waiting for {resource}, held by instance {holder}");
+    assert_eq!(
+        host::start_wait(&wait, &store).as_deref(),
+        Some(expected.as_str())
+    );
+    for (message, instance_id) in [
+        (
+            format!("{resource} is already used by instance {holder}"),
+            "requester".into(),
+        ),
+        ("Single-writer feature already in use".into(), holder.0),
+    ] {
+        let failure =
+            etd_app::Failure::Call(etd_client::CallError::Rejected(etd_contract::ErrorDetail {
+                code: etd_contract::ErrorCode::SingleWriterTaken as i32,
+                features: vec![resource.into()],
+                message,
+                instance_id,
+                ..Default::default()
+            }));
+        assert_eq!(
+            host::operation_failure(etd_app::OperationKind::Apply, &failure, &store).summary,
+            expected
         );
     }
 }

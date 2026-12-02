@@ -220,7 +220,7 @@ pub(crate) fn catalog_needed(store: &StateStore, watch: &DiagnosticWatch) -> boo
 
 /// A task is tied to this exact authorization, connection, kernel and epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DiagnosticGuard {
+pub struct DiagnosticGuard {
     pub instance: InstanceId,
     pub epoch: u64,
     pub generation: u64,
@@ -231,7 +231,7 @@ pub(crate) struct DiagnosticGuard {
 }
 
 impl DiagnosticGuard {
-    pub(crate) fn capture(store: &StateStore, watch: &DiagnosticWatch) -> Option<Self> {
+    pub fn capture(store: &StateStore, watch: &DiagnosticWatch) -> Option<Self> {
         let (status, negotiated) = running_instance(store, &watch.instance).ok()?;
         let core = running_core(store, status).ok()?;
         let kinds: Vec<_> = watch
@@ -288,6 +288,7 @@ impl fmt::Debug for DiagnosticSample {
 
 #[derive(Clone, PartialEq)]
 pub enum DiagnosticError {
+    SessionChanged,
     Request(Failure),
     InvalidResponse,
 }
@@ -297,6 +298,7 @@ impl fmt::Debug for DiagnosticError {
         match self {
             Self::Request(_) => f.write_str("Request(..)"),
             Self::InvalidResponse => f.write_str("InvalidResponse"),
+            Self::SessionChanged => f.write_str("SessionChanged"),
         }
     }
 }
@@ -352,6 +354,16 @@ pub enum DiagnosticState {
         sample: DiagnosticSample,
         error: DiagnosticError,
     },
+}
+
+impl DiagnosticState {
+    pub fn can_retry(&self) -> bool {
+        self.busy() || matches!(self, Self::Failed(DiagnosticError::SessionChanged))
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Failed(DiagnosticError::Request(e)) | Self::Stale { error: DiagnosticError::Request(e), .. } if e.code() == Some(ErrorCode::InstanceBusy))
+    }
 }
 
 /// Results for the current authorized subscription only. Missing kinds are
@@ -415,7 +427,10 @@ fn transient_failure(failure: &Failure) -> bool {
         failure,
         Failure::Local(LocalFailure::Timeout)
             | Failure::Call(CallError::Unavailable(_) | CallError::Transport(_))
-    ) || failure.code() == Some(ErrorCode::ManagementUnavailable)
+    ) || matches!(
+        failure.code(),
+        Some(ErrorCode::ManagementUnavailable | ErrorCode::InstanceBusy)
+    )
 }
 
 #[cfg(test)]
@@ -634,6 +649,15 @@ mod tests {
                 }
             );
         }
+        let busy = Failure::Call(CallError::Rejected(etd_contract::ErrorDetail {
+            code: ErrorCode::InstanceBusy as i32,
+            ..Default::default()
+        }));
+        samples.publish(kind, Err(busy));
+        assert!(samples.states[&kind].busy());
+        assert!(
+            matches!(&samples.states[&kind], DiagnosticState::Stale { sample, .. } if sample == &original)
+        );
         samples.publish(kind, Ok(reply));
         assert_eq!(samples.states[&kind], DiagnosticState::Ready(original));
         let refusal = Failure::Call(CallError::PermissionDenied {

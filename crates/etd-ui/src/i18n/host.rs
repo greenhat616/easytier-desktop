@@ -91,7 +91,10 @@ pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
         LaunchFailureKind::Other => t!("launch.other"),
     }
 }
-fn feature(name: &str) -> &str {
+fn feature(name: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(endpoint) = name.strip_prefix("tcp-forward/") {
+        return t!("POLISH.forward", endpoint = endpoint).into();
+    }
     match name {
         "no_tun" => t!("UI3-editor.no_tun"),
         "magic_dns" | "windows.magic_dns" => t!("UI3-editor.enable_magic_dns"),
@@ -105,21 +108,79 @@ fn feature(name: &str) -> &str {
         "public_ipv6_provider" => t!("UI3-detail.network.public_ipv6_provider"),
         _ => name,
     }
+    .into()
 }
 
-pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnostic {
+fn held(resource: &str, holder: &str, store: &etd_app::StateStore) -> Option<String> {
+    if !resource.starts_with("tcp-forward/") || holder.is_empty() {
+        return None;
+    }
+    let network = store
+        .instance(&etd_contract::InstanceId(holder.into()))
+        .map_or(holder, |entry| entry.display_name());
+    Some(t!(
+        "POLISH.held",
+        feature = feature(resource),
+        network = network
+    ))
+}
+
+pub(crate) fn start_wait(message: &str, store: &etd_app::StateStore) -> Option<String> {
+    let (resource, holder) = message
+        .strip_prefix("waiting for ")?
+        .split_once(", held by instance ")?;
+    held(resource, holder, store)
+}
+
+pub(crate) fn operation_failure(
+    kind: OperationKind,
+    cause: &Failure,
+    store: &etd_app::StateStore,
+) -> Diagnostic {
     if kind == OperationKind::ClaimPortalClient
         && let Failure::Call(error) = cause
     {
         return Diagnostic::new(crate::pages::pro::wireguard::claim_failure(error), "");
     }
-    let mut message = failure(cause);
+    let mut message = network_failure(cause, store);
     if kind == OperationKind::SetAllowList
         && matches!(cause, Failure::Call(CallError::Rejected(detail)) if detail.code() == ErrorCode::InvalidSpec)
     {
         message.summary = t!("UI3-admin.access.invalid_list").to_owned();
     }
     message
+}
+
+pub(crate) fn network_failure(cause: &Failure, store: &etd_app::StateStore) -> Diagnostic {
+    if let Failure::Call(CallError::Rejected(detail)) = cause
+        && detail.code() == ErrorCode::SingleWriterTaken
+        && let [resource] = detail.features.as_slice()
+    {
+        // Some responses identify the requesting instance in instance_id;
+        // the desired-claim and ledger errors name the actual holder in the message.
+        let holder = detail
+            .message
+            .split_once(" is already used by instance ")
+            .filter(|(reported, _)| reported == resource)
+            .map(|(_, id)| id)
+            .or_else(|| {
+                (detail.message == "Single-writer feature already in use")
+                    .then_some(detail.instance_id.as_str())
+            });
+        if let Some(summary) = holder.and_then(|id| held(resource, id, store)) {
+            return Diagnostic::new(summary, "");
+        }
+    }
+    failure(cause)
+}
+
+pub(crate) fn network_notice(n: &Notice, store: &etd_app::StateStore) -> Diagnostic {
+    if n.code == "start.deferred"
+        && let Some(summary) = start_wait(&n.message, store)
+    {
+        return Diagnostic::new(summary, "");
+    }
+    notice(n)
 }
 
 pub(crate) fn config_rejection(reason: &ConfigRejection) -> Diagnostic {

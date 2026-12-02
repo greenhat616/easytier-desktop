@@ -14,7 +14,7 @@ use crate::{
 use etd_app::{
     StateStore, UserCommand,
     pro::diagnostics::{
-        DiagnosticError, DiagnosticKind as Kind, DiagnosticState as State,
+        DiagnosticError, DiagnosticGuard, DiagnosticKind as Kind, DiagnosticState as State,
         DiagnosticUnavailable as Why, DiagnosticWatch, diagnostic_available,
     },
 };
@@ -182,7 +182,13 @@ fn status_line(id: &'static str, state: &'static str, text: String) -> impl Into
 
 fn failure(error: &DiagnosticError) -> String {
     match error {
+        DiagnosticError::SessionChanged => t!("POLISH.session_changed").into(),
         DiagnosticError::InvalidResponse => t!("CC-ui.invalid").to_owned(),
+        DiagnosticError::Request(err)
+            if err.code() == Some(etd_contract::ErrorCode::InstanceBusy) =>
+        {
+            t!("POLISH.busy").into()
+        }
         DiagnosticError::Request(err) => crate::i18n::host::failure(err).summary,
     }
 }
@@ -281,19 +287,51 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
         .as_ref()
         .filter(|s| &s.instance == id && Some(s.epoch) == epoch)
         .and_then(|s| s.states.get(&kind));
+    let retry = state.filter(|s| s.can_retry()).and_then(|_| {
+        let intent = watch(
+            controller.model.read(cx),
+            id,
+            controller.diagnostic_peer().as_ref(),
+        )?;
+        let guard = DiagnosticGuard::capture(store, &intent)?;
+        let ctrl = controller.clone();
+        Some(action_button(
+            (gpui_kit::ElementId::from(key), "retry"),
+            t!("CC-ui.retry"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small),
+            move |_, _, cx| {
+                let model = ctrl.model.read(cx);
+                if ctrl.pro_page_visible(crate::model::Section::Instances, cx)
+                    && model.selected_instance.as_ref() == Some(&guard.instance)
+                    && watch(model, &guard.instance, ctrl.diagnostic_peer().as_ref())
+                        .and_then(|intent| DiagnosticGuard::capture(&model.store, &intent))
+                        .as_ref()
+                        == Some(&guard)
+                {
+                    ctrl.try_send_command(UserCommand::RetryDiagnostics(
+                        Box::new(guard.clone()),
+                        kind,
+                    ));
+                }
+            },
+        ))
+    });
     let sample = match state {
         Some(State::Ready(sample)) if Some(sample.epoch) == epoch => sample,
         Some(State::Stale { sample, error }) if Some(sample.epoch) == epoch => {
-            body = body.child(status_line(
-                key,
-                "stale",
-                t!("CC-ui.stale", reason = failure(error)),
-            ));
+            body = body
+                .child(status_line(
+                    key,
+                    "stale",
+                    t!("CC-ui.stale", reason = failure(error)),
+                ))
+                .children(retry);
             sample
         }
         Some(State::Failed(error)) => {
             return body
                 .child(status_line(key, "failed", failure(error)))
+                .children(retry)
                 .into_any_element();
         }
         _ => return body.child(t!("CC-ui.loading")).into_any_element(),

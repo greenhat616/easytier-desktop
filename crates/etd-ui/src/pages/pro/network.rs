@@ -90,7 +90,8 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let mutable = can_change(model, id);
     let reclaim = model.store.has_capability(capability::RECLAIM);
     let show_nodes = vm.tabs.contains(&NetworkTab::Nodes);
-    let header = render_header(&entry, row, mutable, reclaim, show_nodes, cx);
+    let status_detail = render_card_status_detail(&entry, &model.store, cx);
+    let header = render_header(&entry, row, mutable, reclaim, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
     div()
         .id("instance-detail-pane")
@@ -276,6 +277,7 @@ fn render_header(
     mutable: bool,
     reclaim: bool,
     show_nodes: bool,
+    status_detail: Option<AnyElement>,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let id = &entry.id;
@@ -370,7 +372,7 @@ fn render_header(
                     )
                 })),
         )
-        .children(render_card_status_detail(entry, cx))
+        .children(status_detail)
         .into_any_element()
 }
 
@@ -642,16 +644,28 @@ fn editable_profile<'a>(
 }
 
 #[inline(never)]
-fn render_card_status_detail(entry: &InstanceEntry, cx: &Context<MainView>) -> Option<AnyElement> {
+fn render_card_status_detail(
+    entry: &InstanceEntry,
+    store: &StateStore,
+    cx: &Context<MainView>,
+) -> Option<AnyElement> {
     let danger = cx.theme().danger;
     let id = &entry.id;
     match entry.condition() {
         InstanceCondition::Waiting => {
-            let detail = entry
-                .notice
+            let waiting = entry
+                .status
                 .as_ref()
-                .filter(|notice| !notice.message.is_empty())
-                .map(crate::i18n::host::notice)
+                .and_then(|s| crate::i18n::host::start_wait(&s.message, store));
+            let detail = waiting
+                .map(|summary| Diagnostic::new(summary, ""))
+                .or_else(|| {
+                    entry
+                        .notice
+                        .as_ref()
+                        .filter(|notice| !notice.message.is_empty())
+                        .map(|n| crate::i18n::host::network_notice(n, store))
+                })
                 .unwrap_or_else(|| {
                     Diagnostic::new(
                         t!("UI3-detail.network.start_deferred"),

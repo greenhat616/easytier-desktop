@@ -1029,6 +1029,7 @@ fn render_operations_bar(
         .filter_map(|op| {
             render_operation_row(
                 op,
+                &view.controller,
                 retry_allowed(view.controller.model.read(cx), vm, op),
                 cx,
             )
@@ -1053,6 +1054,7 @@ fn render_operations_bar(
 #[inline(never)]
 fn render_operation_row(
     op: &Operation,
+    controller: &crate::UiController,
     retry_enabled: bool,
     cx: &mut Context<MainView>,
 ) -> Option<AnyElement> {
@@ -1087,11 +1089,20 @@ fn render_operation_row(
         );
     }
     let (diagnostic, can_retry) = match &op.status {
-        OperationStatus::Unconfirmed(failure) => {
-            (crate::i18n::host::operation_failure(op.kind, failure), true)
-        }
+        OperationStatus::Unconfirmed(failure) => (
+            crate::i18n::host::operation_failure(
+                op.kind,
+                failure,
+                &controller.model.read(cx).store,
+            ),
+            true,
+        ),
         OperationStatus::Failed(failure) => (
-            crate::i18n::host::operation_failure(op.kind, failure),
+            crate::i18n::host::operation_failure(
+                op.kind,
+                failure,
+                &controller.model.read(cx).store,
+            ),
             false,
         ),
         OperationStatus::ConfigRejected(reason) => {

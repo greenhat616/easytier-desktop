@@ -31,7 +31,9 @@ fn state_detail(store: &StateStore, instance: Option<&InstanceId>) -> String {
     let mut lines = Vec::new();
     if let Some(status) = &entry.status {
         if !status.message.is_empty() {
-            lines.push(status.message.clone());
+            lines.push(
+                host::start_wait(&status.message, store).unwrap_or_else(|| status.message.clone()),
+            );
         }
         if let Some(code) = status.last_exit.as_ref().and_then(|exit| exit.code) {
             lines.push(t!("UI1-ui.exit_code", code = code));
@@ -39,9 +41,12 @@ fn state_detail(store: &StateStore, instance: Option<&InstanceId>) -> String {
     }
     if let Some(notice) = &entry.notice
         && !notice.message.is_empty()
-        && !lines.contains(&notice.message)
     {
-        lines.push(notice.message.clone());
+        let text =
+            host::start_wait(&notice.message, store).unwrap_or_else(|| notice.message.clone());
+        if !lines.contains(&text) {
+            lines.push(text);
+        }
     }
     lines.join("\n")
 }
@@ -145,10 +150,10 @@ pub(in crate::pages::simple) fn diagnostic(
                 Diagnostic::new(summary, state_detail(store, instance)),
             )
         }
-        SimpleBanner::OperationFailed(error) => (Error, host::failure(error)),
+        SimpleBanner::OperationFailed(error) => (Error, host::network_failure(error, store)),
         SimpleBanner::ConfigRejected(reason) => (Error, host::config_rejection(reason)),
         SimpleBanner::OperationUnconfirmed(error) => {
-            let diagnostic = host::failure(error);
+            let diagnostic = host::network_failure(error, store);
             (
                 Warning,
                 Diagnostic {
@@ -240,7 +245,7 @@ pub(super) fn notice(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
     if view.simple_form.dismissed_notice.as_ref() == Some(entry) {
         return None;
     }
-    let diagnostic = host::notice(&entry.notice);
+    let diagnostic = host::network_notice(&entry.notice, &model.store);
     let severity = match entry.notice.level() {
         NoticeLevel::Error => InfoSeverity::Error,
         NoticeLevel::Warning => InfoSeverity::Warning,

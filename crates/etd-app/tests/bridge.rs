@@ -3296,8 +3296,28 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
         call,
         HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
     )));
+    app.host.set_query(
+        QueryKind::AclHits,
+        Err(CallError::Rejected(etd_contract::ErrorDetail {
+            code: etd_contract::ErrorCode::InstanceBusy as i32,
+            ..Default::default()
+        })),
+    );
     app.host.set_cores(catalog);
     app.send(UserCommand::LoadCores);
+    let busy = wait_state(&mut app, |s| {
+        s.diagnostics
+            .as_ref()
+            .and_then(|d| d.states.get(&DiagnosticKind::AclHits))
+            .is_some_and(DiagnosticState::busy)
+    })
+    .await;
+    let guard = etd_app::pro::diagnostics::DiagnosticGuard::capture(&busy, &watch).unwrap();
+    script(&app.host, 9);
+    app.send(UserCommand::RetryDiagnostics(
+        Box::new(guard),
+        DiagnosticKind::AclHits,
+    ));
     let ready_viewer = |s: &StateStore| {
         s.diagnostics.as_ref().is_some_and(|d| {
             d.states.len() == 2
@@ -3339,8 +3359,85 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     assert!(!format!("{data:?}").contains("192.0.2.1"));
     assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryEndpoints(request) if request.kind() == EndpointQueryKind::Connections && request.peer_id == Some(7) && request.expected_epoch == 9)));
 
-    // New epoch, old replies deliberately still scripted: they cannot
-    // republish the old endpoint or partial-source data.
+    let snapshots = |app: &App| {
+        app.host
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, HostCall::Snapshot))
+            .count()
+    };
+    let before = snapshots(&app);
+    app.host.fail_next_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        CallError::SessionChanged,
+    );
+    app.host.set_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        Ok(QueryResponse {
+            result: Some(Wire::LocalNode(LocalNode::default())),
+            epoch: 9,
+            at_unix_ms: 81,
+            ..Default::default()
+        }),
+    );
+    // One refused read invalidates all prior samples. The refreshed snapshot
+    // still proves epoch 9, so new observations can arrive automatically.
+    app.wait("same-epoch management session restored", |app, s| {
+        snapshots(app) > before && s.diagnostics.as_ref().is_some_and(|d| d.epoch == 9
+            && d.states.values().all(|s| matches!(s, DiagnosticState::Ready(_)))
+            && matches!(&d.states[&DiagnosticKind::LocalNode], DiagnosticState::Ready(s) if s.at_unix_ms == 81))
+    });
+    assert_eq!(snapshots(&app), before + 1);
+
+    let before = snapshots(&app);
+    app.host.set_endpoint_query(
+        EndpointQueryKind::LocalNode,
+        None,
+        Err(CallError::SessionChanged),
+    );
+    let paused = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.values().all(|state| {
+                matches!(
+                    state,
+                    DiagnosticState::Failed(
+                        etd_app::pro::diagnostics::DiagnosticError::SessionChanged
+                    )
+                )
+            })
+        })
+    })
+    .await;
+    assert_eq!(snapshots(&app), before + 1);
+    assert!(
+        paused
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .states
+            .values()
+            .all(|s| s.can_retry() && !s.busy())
+    );
+    script(&app.host, 9);
+    let guard = etd_app::pro::diagnostics::DiagnosticGuard::capture(&paused, &watch).unwrap();
+    app.send(UserCommand::RetryDiagnostics(
+        Box::new(guard),
+        DiagnosticKind::LocalNode,
+    ));
+    wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.epoch == 9
+                && d.states
+                    .values()
+                    .all(|s| matches!(s, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+    assert_eq!(snapshots(&app), before + 2);
+
+    // A newer epoch must not carry forward any previously scripted samples.
     status.epoch = 10;
     app.host
         .update_snapshot(|snapshot| snapshot.instances[0].status = Some(status.clone()));
@@ -3353,10 +3450,17 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     assert!(
         fresh
             .diagnostics
+            .as_ref()
             .unwrap()
             .states
             .values()
             .all(|state| !matches!(state, DiagnosticState::Ready(_)))
+    );
+    assert!(
+        !fresh
+            .diagnostics
+            .as_ref()
+            .is_some_and(|data| data.states.values().any(DiagnosticState::busy))
     );
     script(&app.host, 10);
     wait_state(&mut app, |s| {
@@ -3738,5 +3842,722 @@ async fn batch_d_invalid_port_forward_list_cannot_be_confirmed_with_live_fixture
             .any(|call| matches!(call, HostCall::ValidateApply(_)))
     );
     assert!(app.host.mutations().is_empty());
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_e_toml_preview_commit_and_export_are_typed_and_receipt_only() {
+    use etd_app::pro::{
+        telemetry::LoadState,
+        toml_transfer::{ExportState, ImportState, TomlFailure, TomlUnavailable},
+    };
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, ExportTomlResponse, ImportTomlResponse, ListCoresResponse,
+        StringList, TomlPatch,
+    };
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut snapshot = snapshot(
+        3,
+        0,
+        vec![view(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    snapshot.default_core_version = "selected-proof".into();
+    app.host.set_snapshot(snapshot);
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Control;
+    let caps = [
+        capability::TOML_IMPORT,
+        capability::TOML_COMMIT,
+        capability::TOML_EXPORT,
+    ];
+    negotiated.capabilities.extend(
+        caps.into_iter()
+            .chain([capability::ADMIN_CORES])
+            .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "selected-proof".into(),
+        cores: vec![CoreEntry {
+            version: "selected-proof".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: caps.map(str::to_owned).to_vec(),
+            ..Default::default()
+        }],
+    });
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    app.send(UserCommand::PreviewTomlImport {
+        instance: instance.clone(),
+        text: etd_app::pro::toml_transfer::TomlInput::new(
+            "x".repeat(etd_app::pro::toml_transfer::TOML_MAX_BYTES + 1),
+        ),
+    });
+    wait_state(&mut app, |s| {
+        matches!(
+            s.toml_import,
+            Some(ImportState::Failed(TomlFailure::TooLarge))
+        )
+    })
+    .await;
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::ImportToml { .. }))
+    );
+    let patch = TomlPatch {
+        listeners: Some(StringList { values: vec![] }),
+        mtu: Some(0),
+        disable_relay_data: Some(false),
+        ..Default::default()
+    };
+    let response = |revision| ImportTomlResponse {
+        patch: Some(patch.clone()),
+        revision,
+        changed_paths: vec![
+            "listeners".into(),
+            "flags.mtu".into(),
+            "flags.disable_relay_data".into(),
+        ],
+    };
+    let input = || UserCommand::PreviewTomlImport {
+        instance: instance.clone(),
+        text: etd_app::pro::toml_transfer::TomlInput::new(
+            r#"listeners = []
+[flags]
+mtu = 0
+disable_relay_data = false
+"#,
+        ),
+    };
+    app.host
+        .set_import_toml(Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: "fixture-parser-context".into(),
+            features: vec!["fixture-parser-context".into()],
+            ..Default::default()
+        })));
+    app.send(input());
+    let rejected = wait_state(&mut app, |s| {
+        matches!(
+            s.toml_import,
+            Some(ImportState::Failed(TomlFailure::Request(_)))
+        )
+    })
+    .await;
+    assert!(!format!("{rejected:?}").contains("fixture-parser-context"));
+    app.host
+        .set_import_toml(Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: "fixture-parser-context".into(),
+            features: vec![
+                "toml_field=peers".into(),
+                "toml_row=2".into(),
+                "fixture-parser-context".into(),
+            ],
+            ..Default::default()
+        })));
+    app.send(input());
+    let located = wait_state(&mut app, |s| {
+        matches!(
+            &s.toml_import,
+            Some(ImportState::Failed(TomlFailure::RejectedLocation {
+                field: Some(etd_app::pro::toml_transfer::TomlField::Peers),
+                row: Some(2)
+            }))
+        )
+    })
+    .await;
+    assert!(!format!("{located:?}").contains("fixture-parser-context"));
+    app.host.set_import_toml(Ok(response(3)));
+    app.send(input());
+    let initial = wait_state(&mut app, |s| {
+        matches!(s.toml_import, Some(ImportState::Ready(_)))
+    })
+    .await;
+    let Some(ImportState::Ready(preview)) = initial.toml_import.as_ref() else {
+        unreachable!()
+    };
+    assert_eq!(preview.patch, patch);
+    assert!(preview.can_commit(&initial));
+    assert!(app.host.mutations().is_empty());
+    let stale_id = preview.id;
+    app.host.update_snapshot(|s| s.revision = 4);
+    app.send(UserCommand::Refresh);
+    wait_state(&mut app, |s| s.revision == 4 && s.toml_import.is_none()).await;
+    app.send(UserCommand::ConfirmTomlImport(stale_id));
+    app.host.set_import_toml(Ok(response(4)));
+    app.send(input());
+    let current = wait_state(&mut app, |s| {
+        matches!(s.toml_import, Some(ImportState::Ready(_)))
+    })
+    .await;
+    let Some(ImportState::Ready(preview)) = current.toml_import.as_ref() else {
+        unreachable!()
+    };
+    assert_ne!(preview.id, stale_id);
+    let mut running = app.host.snapshot().await.unwrap().instances[0]
+        .status
+        .clone()
+        .unwrap();
+    running.state = InstanceState::Reclaiming as i32;
+    app.host
+        .update_snapshot(|s| s.instances[0].status = Some(running.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(
+            running.clone(),
+        ));
+    wait_state(&mut app, |s| {
+        s.instance(&instance)
+            .is_some_and(|entry| entry.condition() == InstanceCondition::Reclaiming)
+    })
+    .await;
+    app.send(UserCommand::ConfirmTomlImport(preview.id));
+    wait_state(&mut app, |s| {
+        matches!(
+            s.toml_import,
+            Some(ImportState::Unavailable(TomlUnavailable::NotStopped))
+        )
+    })
+    .await;
+    assert!(app.host.mutations().is_empty());
+    running.state = InstanceState::Stopped as i32;
+    app.host
+        .update_snapshot(|s| s.instances[0].status = Some(running.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(running));
+    wait_state(&mut app, |s| {
+        s.instance(&instance)
+            .is_some_and(|entry| entry.condition() == InstanceCondition::Stopped)
+    })
+    .await;
+    app.send(input());
+    let current = wait_state(&mut app, |s| {
+        matches!(s.toml_import, Some(ImportState::Ready(_)))
+    })
+    .await;
+    let Some(ImportState::Ready(preview)) = current.toml_import else {
+        unreachable!()
+    };
+    app.host
+        .script(MutationReply::LoseReply(CallError::Transport(
+            "fixture lost reply".into(),
+        )));
+    // Commit succeeds, but every initial metadata lookup is interrupted.
+    // A fresh verified run of the same target may recover the receipt only.
+    for _ in 0..4 {
+        app.host
+            .fail_receipt_lookup(CallError::Transport("fixture receipt unavailable".into()));
+    }
+    app.send(UserCommand::ConfirmTomlImport(preview.id));
+    wait_state(&mut app, |s| matches!(&s.toml_import, Some(ImportState::Submitted { request_id, .. })
+        if s.operation(request_id).is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_))))).await;
+    assert_eq!(app.host.mutations().len(), 1);
+    app.host.restart_host("fixture-import-restarted");
+    let committed = wait_state(&mut app, |s| matches!(&s.toml_import, Some(ImportState::Submitted { request_id, .. })
+        if s.operation(request_id).is_some_and(|op| matches!(op.status, OperationStatus::Accepted(_))))).await;
+    let Some(ImportState::Submitted { request_id, .. }) = committed.toml_import else {
+        unreachable!()
+    };
+    let calls = app.host.mutations();
+    let [HostCall::CommitTomlImport(request)] = calls.as_slice() else {
+        panic!("one typed commit")
+    };
+    assert_eq!(request.patch.as_ref(), Some(&patch));
+    assert_eq!(request.header.as_ref().unwrap().expected_revision, 4);
+    assert!(
+        app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Receipt(id) if id == &request_id))
+    );
+    assert_eq!(committed.revision, 5);
+    wait_state(&mut app, |s| {
+        s.sync == SyncState::Synced
+            && s.negotiated
+                .as_ref()
+                .is_some_and(|n| n.stream_id == "fixture-import-restarted")
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    app.host.set_export_toml(Ok(ExportTomlResponse {
+        revision: 5,
+        toml: r#"hostname = "fixture"
+# arbitrary comment
+listeners = []
+[flags]
+mtu = 0
+"#
+        .into(),
+        omitted_paths: vec!["network_secret".into()],
+    }));
+    app.send(UserCommand::ExportToml(instance.clone()));
+    let exported = wait_state(&mut app, |s| {
+        matches!(s.toml_export, Some(ExportState::Ready(_)))
+    })
+    .await;
+    let Some(ExportState::Ready(export)) = exported.toml_export else {
+        unreachable!()
+    };
+    assert!(!export.text().contains("arbitrary comment"));
+    assert_eq!(export.omitted_paths, ["network_secret"]);
+    app.host.set_export_toml(Ok(ExportTomlResponse {
+        revision: 5,
+        toml: r#"unknown = "fixture""#.into(),
+        ..Default::default()
+    }));
+    app.send(UserCommand::ExportToml(instance.clone()));
+    wait_state(&mut app, |s| {
+        matches!(
+            s.toml_export,
+            Some(ExportState::Failed(TomlFailure::InvalidResponse))
+        )
+    })
+    .await;
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.role == Role::Viewer)
+    })
+    .await;
+    app.send(input());
+    wait_state(&mut app, |s| {
+        matches!(
+            s.toml_import,
+            Some(ImportState::Unavailable(TomlUnavailable::Role))
+        )
+    })
+    .await;
+    assert_eq!(app.host.mutations().len(), 1);
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_e_import_receipts_never_cross_host_mode_or_major() {
+    use etd_app::pro::{
+        telemetry::LoadState,
+        toml_transfer::{ImportState, TomlInput},
+    };
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, ImportTomlResponse, ListCoresResponse, TomlPatch,
+    };
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut snapshot = snapshot(
+        3,
+        0,
+        vec![view(1, Desired::Stopped, InstanceState::Stopped)],
+    );
+    snapshot.default_core_version = "selected-proof".into();
+    app.host.set_snapshot(snapshot);
+    let mut original = app.host.negotiated().unwrap();
+    original.role = Role::Control;
+    let caps = [capability::TOML_IMPORT, capability::TOML_COMMIT];
+    original.capabilities.extend(
+        caps.into_iter()
+            .chain([capability::ADMIN_CORES])
+            .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original.clone())));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "selected-proof".into(),
+        cores: vec![CoreEntry {
+            version: "selected-proof".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: caps.map(str::to_owned).to_vec(),
+            ..Default::default()
+        }],
+    });
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    app.host.set_import_toml(Ok(ImportTomlResponse {
+        revision: 3,
+        patch: Some(TomlPatch {
+            mtu: Some(1400),
+            ..Default::default()
+        }),
+        changed_paths: vec!["flags.mtu".into()],
+    }));
+    app.send(UserCommand::PreviewTomlImport {
+        instance,
+        text: TomlInput::new("[flags]\nmtu = 1400"),
+    });
+    let ready = wait_state(&mut app, |s| {
+        matches!(s.toml_import, Some(ImportState::Ready(_)))
+    })
+    .await;
+    let Some(ImportState::Ready(preview)) = ready.toml_import else {
+        unreachable!()
+    };
+    let mut wrong_mode = original.clone();
+    wrong_mode.host_mode = HostMode::User;
+    wrong_mode.stream_id = "other-mode".into();
+    app.host.script(MutationReply::LoseReplyAfterHandshake(
+        CallError::Transport("fixture lost reply".into()),
+        Box::new(wrong_mode),
+    ));
+    app.send(UserCommand::ConfirmTomlImport(preview.id));
+    let unsettled = wait_state(&mut app, |s| matches!(&s.toml_import, Some(ImportState::Submitted { request_id, .. }) if s.operation(request_id).is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_)))) && s.negotiated.as_ref().is_some_and(|n| n.host_mode == HostMode::User)).await;
+    let Some(ImportState::Submitted { request_id, .. }) = unsettled.toml_import else {
+        unreachable!()
+    };
+    let no_receipt = |app: &App| {
+        assert_eq!(app.host.mutations().len(), 1);
+        assert!(
+            !app.host
+                .calls()
+                .iter()
+                .any(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+        );
+    };
+    no_receipt(&app);
+    // The explicit retry shares the background readback path. The cancel
+    // command is a state-publication barrier for the earlier retry command.
+    app.send(UserCommand::RetryOperation(request_id.clone()));
+    app.send(UserCommand::CancelTomlImport);
+    wait_state(&mut app, |s| s.toml_import.is_none()).await;
+    no_receipt(&app);
+    let mut wrong_major = original.clone();
+    wrong_major.major += 1;
+    wrong_major.stream_id = "other-major".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(wrong_major.clone())));
+    let rejected = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.major == wrong_major.major)
+    })
+    .await;
+    assert!(matches!(
+        rejected.operation(&request_id).unwrap().status,
+        OperationStatus::Unconfirmed(_)
+    ));
+    no_receipt(&app);
+    // A receipt started in the correct mode must also be rejected if the
+    // handshake changes before it is returned to the application.
+    let mut revoked = original.clone();
+    revoked.host_mode = HostMode::User;
+    revoked.stream_id = "mode-changed-on-delivery".into();
+    app.host.change_handshake_after_next_receipt(revoked);
+    original.stream_id = "original-mode-first-readback".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original.clone())));
+    let rejected = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.stream_id == "mode-changed-on-delivery")
+    })
+    .await;
+    assert!(matches!(
+        rejected.operation(&request_id).unwrap().status,
+        OperationStatus::Unconfirmed(_)
+    ));
+    assert_eq!(
+        app.host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+            .count(),
+        1
+    );
+    assert_eq!(app.host.mutations().len(), 1);
+    // A new run of the original verified mode/major may recover metadata,
+    // not the mutation. The same request id must be accepted exactly once.
+    original.stream_id = "original-mode-restarted".into();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(original)));
+    let settled = wait_state(&mut app, |s| {
+        s.operation(&request_id)
+            .is_some_and(|op| matches!(op.status, OperationStatus::Accepted(_)))
+    })
+    .await;
+    assert_eq!(settled.revision, 4);
+    assert_eq!(app.host.mutations().len(), 1);
+    assert!(
+        app.host
+            .calls()
+            .iter()
+            .any(|c| matches!(c, HostCall::Receipt(id) if id == &request_id))
+    );
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_e_timeline_resumes_epoch_and_host_gaps_resets_once_and_clears_on_downgrade() {
+    use etd_app::pro::timeline::{TimelineEntry, TimelineFailure, TimelineUnavailable};
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, GapReason, KernelCursor, KernelTimelineEvent, KernelTimelineItem,
+        ListCoresResponse, ManagementAccess, TimelineGap, TimelineKind,
+        kernel_timeline_item::Payload,
+    };
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let mut status = room.status.take().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    room.status = Some(status.clone());
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    negotiated
+        .capabilities
+        .extend([capability::EVENTS_KERNEL, capability::ADMIN_CORES].map(str::to_owned));
+    let first_stream = negotiated.stream_id.clone();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "not-running".into(),
+        cores: vec![
+            CoreEntry {
+                version: "not-running".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+            CoreEntry {
+                version: "running-proof".into(),
+                support: CoreSupport::Profiled as i32,
+                operation_capabilities: vec![capability::EVENTS_KERNEL.into()],
+                ..Default::default()
+            },
+        ],
+    });
+    let item = |stream: &str, epoch, seq, payload| KernelTimelineItem {
+        cursor: Some(KernelCursor {
+            stream_id: stream.into(),
+            instance_id: instance.0.clone(),
+            epoch,
+            seq,
+        }),
+        payload: Some(payload),
+    };
+    let event = || {
+        Payload::Event(KernelTimelineEvent {
+            kind: TimelineKind::PeerUp as i32,
+            peer_id: Some(7),
+            at_unix_ms: 40,
+        })
+    };
+    let gap = |reason: GapReason| {
+        Payload::Gap(TimelineGap {
+            reason: reason as i32,
+        })
+    };
+    app.host.script_timeline(vec![
+        Ok(item(&first_stream, 9, 1, event())),
+        Ok(item(&first_stream, 9, 2, gap(GapReason::UpstreamRollover))),
+    ]);
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::WatchKernelTimeline(Some(instance.clone())));
+    wait_state(&mut app, |s| {
+        s.kernel_timeline
+            .as_ref()
+            .and_then(|t| t.cursor.as_ref())
+            .is_some_and(|c| c.epoch == 9 && c.seq == 2)
+    })
+    .await;
+    status.epoch = 10;
+    app.host.script_timeline(vec![
+        Ok(item(&first_stream, 10, 0, gap(GapReason::NewEpoch))),
+        Ok(item(&first_stream, 10, 1, event())),
+    ]);
+    app.host
+        .update_snapshot(|s| s.instances[0].status = Some(status.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(
+            status.clone(),
+        ));
+    wait_state(&mut app, |s| {
+        s.kernel_timeline
+            .as_ref()
+            .and_then(|t| t.cursor.as_ref())
+            .is_some_and(|c| c.epoch == 10 && c.seq == 1)
+    })
+    .await;
+    assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::KernelTimeline(request) if request.expected_epoch == 10 && request.after.as_ref().is_some_and(|after| after.epoch == 9 && after.seq == 2))));
+    let second_stream = "fixture-new-stream";
+    app.host.script_timeline(vec![
+        Ok(item(second_stream, 10, 0, gap(GapReason::HostRestart))),
+        Ok(item(second_stream, 10, 1, event())),
+    ]);
+    app.host.restart_host(second_stream);
+    let restarted = wait_state(&mut app, |s| {
+        s.kernel_timeline
+            .as_ref()
+            .and_then(|t| t.cursor.as_ref())
+            .is_some_and(|c| c.stream_id == second_stream && c.seq == 1)
+    })
+    .await;
+    let history = restarted.kernel_timeline.unwrap();
+    for reason in [GapReason::NewEpoch, GapReason::HostRestart] {
+        assert!(history.entries.iter().any(|entry| matches!(entry, TimelineEntry::Item(item) if matches!(&item.payload, Some(Payload::Gap(gap)) if gap.reason() == reason))));
+    }
+    let reset = || {
+        Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::KernelCursorResetRequired as i32,
+            ..Default::default()
+        }))
+    };
+    app.host.script_timeline(vec![reset()]);
+    app.host
+        .script_timeline(vec![Ok(item(second_stream, 10, 2, event())), reset()]);
+    app.host.reconnecting(1);
+    app.host.reconnected();
+    let stopped = wait_state(&mut app, |s| s.kernel_timeline.as_ref().is_some_and(|t|
+        matches!(&t.error, Some(TimelineFailure::Request(error)) if error.code() == Some(ErrorCode::KernelCursorResetRequired))
+        && t.entries.iter().any(|entry| *entry == TimelineEntry::CursorReset))).await;
+    assert!(!stopped.kernel_timeline.unwrap().connected);
+    let calls = app.host.calls();
+    let requests: Vec<_> = calls
+        .iter()
+        .filter_map(|call| {
+            if let HostCall::KernelTimeline(request) = call {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[3].after.is_some());
+    assert!(requests[4].after.is_none());
+    // The cached Welcome still grants access, but the stream explicitly
+    // revokes it. No old history or cursor may survive until reconnect.
+    app.host.script_timeline(vec![
+        Ok(item(second_stream, 10, 3, event())),
+        Err(CallError::PermissionDenied {
+            required: Role::Viewer,
+        }),
+    ]);
+    app.send(UserCommand::RetryKernelTimeline);
+    let revoked = wait_state(&mut app, |s| s.kernel_timeline.as_ref().is_some_and(|t|
+        matches!(&t.error, Some(TimelineFailure::Request(error)) if error.code() == Some(ErrorCode::PermissionDenied)))).await;
+    let revoked = revoked.kernel_timeline.unwrap();
+    assert!(revoked.entries.is_empty());
+    assert!(revoked.cursor.is_none());
+    assert!(!revoked.connected);
+    let mut downgraded = app.host.negotiated().unwrap();
+    downgraded
+        .capabilities
+        .retain(|cap| cap != capability::EVENTS_KERNEL);
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(downgraded)));
+    wait_state(&mut app, |s| {
+        s.kernel_timeline.is_none()
+            && s.timeline_unavailable == Some(TimelineUnavailable::HostUnsupported)
+    })
+    .await;
+    assert_eq!(
+        app.host
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, HostCall::KernelTimeline(_)))
+            .count(),
+        6
+    );
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_e_timeline_revocation_does_not_wait_for_backoff() {
+    use etd_app::pro::timeline::TimelineFailure;
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, KernelCursor, KernelTimelineEvent, KernelTimelineItem,
+        ListCoresResponse, ManagementAccess, TimelineKind, kernel_timeline_item::Payload,
+    };
+    let mut settings = config();
+    settings.retry_min = Duration::from_secs(8);
+    settings.retry_max = settings.retry_min;
+    let mut app = App::with_config(
+        HostMode::Service,
+        Arc::new(FakeProfileStore::default()),
+        settings,
+    );
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 1;
+    status.core_version = "fixture-core".into();
+    status.management = ManagementAccess::Available as i32;
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    negotiated
+        .capabilities
+        .extend([capability::EVENTS_KERNEL, capability::ADMIN_CORES].map(str::to_owned));
+    let stream_id = negotiated.stream_id.clone();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fixture-core".into(),
+        cores: vec![CoreEntry {
+            version: "fixture-core".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: vec![capability::EVENTS_KERNEL.into()],
+            ..Default::default()
+        }],
+    });
+    app.host.script_timeline(vec![Ok(KernelTimelineItem {
+        cursor: Some(KernelCursor {
+            stream_id,
+            instance_id: instance.0.clone(),
+            epoch: 1,
+            seq: 1,
+        }),
+        payload: Some(Payload::Event(KernelTimelineEvent {
+            kind: TimelineKind::PeerUp as i32,
+            peer_id: Some(7),
+            at_unix_ms: 1,
+        })),
+    })]);
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::WatchKernelTimeline(Some(instance)));
+    wait_state(&mut app, |s| {
+        s.kernel_timeline
+            .as_ref()
+            .is_some_and(|t| t.cursor.is_some() && !t.entries.is_empty())
+    })
+    .await;
+    app.host
+        .script_timeline(vec![Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            ..Default::default()
+        }))]);
+    app.send(UserCommand::RetryKernelTimeline);
+    // wait_state has a 5-second deadline, far shorter than the 8s backoff.
+    let revoked = wait_state(&mut app, |s| s.kernel_timeline.as_ref().is_some_and(|t|
+        matches!(&t.error, Some(TimelineFailure::Request(error)) if error.code() == Some(ErrorCode::FeatureRejected)))).await;
+    let timeline = revoked.kernel_timeline.unwrap();
+    assert!(timeline.entries.is_empty());
+    assert!(timeline.cursor.is_none());
+    assert!(!timeline.connected);
     app.exit();
 }

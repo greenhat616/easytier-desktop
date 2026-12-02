@@ -151,6 +151,52 @@ pub trait HostClient: Send + Sync {
         ))
     }
 
+    /// Preview a bounded TOML import on the observed connection; no mutation.
+    async fn import_toml(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ImportTomlRequest,
+    ) -> Result<etd_contract::v1::ImportTomlResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::TOML_IMPORT.into(),
+        ))
+    }
+
+    /// Commit only the typed preview on its observed connection.
+    async fn commit_toml_import(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::CommitTomlImportRequest,
+    ) -> Result<Receipt, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::TOML_COMMIT.into(),
+        ))
+    }
+
+    /// Export the host-built portable allowlist at the observed revision.
+    async fn export_toml(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ExportTomlRequest,
+    ) -> Result<etd_contract::v1::ExportTomlResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::TOML_EXPORT.into(),
+        ))
+    }
+
+    /// One epoch-bound, observed-session kernel timeline subscription.
+    fn stream_kernel_events(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::StreamKernelEventsRequest,
+    ) -> BoxStream<'static, Result<etd_contract::v1::KernelTimelineItem, CallError>> {
+        Box::pin(futures_util::stream::once(async {
+            Err(CallError::Unsupported(
+                etd_contract::capability::EVENTS_KERNEL.into(),
+            ))
+        }))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

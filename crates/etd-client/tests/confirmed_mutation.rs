@@ -129,3 +129,60 @@ async fn fake_client_delegates_current_legacy_confirmations_and_rejects_stale_on
     assert_eq!(host.committed_count(), 4);
     assert_eq!(host.mutations().len(), 4);
 }
+
+#[tokio::test]
+async fn toml_commit_recovery_requires_authorized_reconnect_and_never_resends() {
+    use etd_contract::{
+        HostMode, Role, capability,
+        v1::{CommitTomlImportRequest, TomlPatch},
+    };
+    for (minor, role, mode, instances, permitted) in [
+        (2, Role::Viewer, HostMode::Service, true, true),
+        (1, Role::Admin, HostMode::Service, true, false),
+        (2, Role::Unspecified, HostMode::Service, true, false),
+        (2, Role::Admin, HostMode::User, true, false),
+        (2, Role::Admin, HostMode::Service, false, false),
+    ] {
+        let host = ScriptedHost::start();
+        host.edit_welcome(|welcome| {
+            welcome.minor = 2;
+            welcome.capabilities.push(capability::TOML_COMMIT.into());
+        });
+        // The fake's original handshake is Admin/1.2; edit only the next one.
+        let client = connected(&host).await;
+        host.edit_welcome(|welcome| {
+            welcome.minor = minor;
+            welcome.role = role as i32;
+            welcome.host_mode = mode as i32;
+            welcome.stream_id = "new-run".into();
+            if !instances {
+                welcome
+                    .capabilities
+                    .retain(|cap| cap != capability::INSTANCES);
+            }
+        });
+        host.lose_next_reply("CommitTomlImport");
+        let reply = within(client.commit_toml_import(
+            client.connection(),
+            CommitTomlImportRequest {
+                instance_id: "fixture".into(),
+                header: header("import", 0),
+                patch: Some(TomlPatch {
+                    mtu: Some(1400),
+                    ..Default::default()
+                }),
+            },
+        ))
+        .await;
+        if permitted {
+            let receipt = reply.unwrap();
+            assert_eq!(receipt.request_id, "import");
+            assert_eq!(receipt.revision, 1);
+        } else {
+            assert!(reply.is_err());
+        }
+        assert_eq!(host.count("GetReceipt"), usize::from(permitted));
+        assert_eq!(host.count("CommitTomlImport"), 1);
+        assert_eq!(host.executed(), ["import"]);
+    }
+}

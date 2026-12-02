@@ -306,6 +306,7 @@ impl Orchestrator {
             phase: HostPhase::SelfCheck,
             tickets_due: None,
             removal_revision: None,
+            pending_gone: BTreeSet::new(),
             resweep_due: None,
             lease_deadline: None,
             purge_due: None,
@@ -352,6 +353,8 @@ struct Actor {
     /// Closing a generation can itself advance the ledger. Its observed
     /// revision is safe to publish after draining any tickets it includes.
     removal_revision: Option<u64>,
+    /// Supervisors that ended while their durable desired state was unreadable.
+    pending_gone: BTreeSet<InstanceId>,
     /// The self-check's kernel sweep is retried at this time.
     resweep_due: Option<Instant>,
     /// Session-form host: no lease since; the host winds down at this time.
@@ -777,7 +780,11 @@ impl Actor {
                     self.spawn_supervisor(id.clone(), Box::new(d), init, None);
                 }
             }
-            Err(e) => self.host_log(format!("instance {id} ended; ledger unavailable: {e}")),
+            Err(e) => {
+                self.host_log(format!("instance {id} ended; ledger unavailable: {e}"));
+                self.pending_gone.insert(id.clone());
+                self.retry_tickets();
+            }
         }
     }
 
@@ -1343,6 +1350,14 @@ impl Actor {
     /// Execute every accepted ticket, oldest first.
     async fn execute_tickets(&mut self) {
         if self.phase != HostPhase::Serving {
+            return;
+        }
+        for id in std::mem::take(&mut self.pending_gone) {
+            if !self.supervisors.contains_key(&id) {
+                self.instance_gone(&id).await;
+            }
+        }
+        if !self.pending_gone.is_empty() {
             return;
         }
         let ledger = self.ctx.deps.ledger.clone();

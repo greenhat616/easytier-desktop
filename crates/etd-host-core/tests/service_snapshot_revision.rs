@@ -265,7 +265,7 @@ async fn gone_does_not_publish_the_revision_of_an_unapplied_core_selection() {
         })
         .await
         .unwrap();
-    resume.send(()).unwrap();
+    resume.send(Ok(())).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut removed = false;
         loop {

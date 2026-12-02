@@ -461,7 +461,7 @@ struct DesiredReadPause {
     after_ticket: String,
     ready: bool,
     entered: oneshot::Sender<()>,
-    resume: oneshot::Receiver<()>,
+    resume: oneshot::Receiver<Result<(), LedgerError>>,
 }
 
 /// The in-memory ledger with switchable faults and a write counter.
@@ -488,7 +488,10 @@ impl TestLedger {
     pub fn pause_desired_after_ticket(
         &self,
         ticket: String,
-    ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    ) -> (
+        oneshot::Receiver<()>,
+        oneshot::Sender<Result<(), LedgerError>>,
+    ) {
         let (entered, wait) = oneshot::channel();
         let (release, resume) = oneshot::channel();
         *self.desired_pause.lock().unwrap() = Some(DesiredReadPause {
@@ -577,7 +580,7 @@ impl Ledger for TestLedger {
         let pause = self.desired_pause.lock().unwrap().take_if(|p| p.ready);
         if let Some(pause) = pause {
             let _ = pause.entered.send(());
-            let _ = pause.resume.await;
+            pause.resume.await.unwrap()?;
         }
         if let Some(e) = self.desired_error.lock().unwrap().clone() {
             return Err(e);

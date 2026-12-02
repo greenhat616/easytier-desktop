@@ -182,6 +182,40 @@ async fn removal_stops_reclaims_and_drops_the_instance() {
     .await;
 }
 
+#[tokio::test]
+async fn a_failed_gone_read_retries_without_another_client_mutation() {
+    let world = World::new();
+    let mut h = ready(&world).await;
+    h.hold();
+    let removal = h.remove("a").await;
+    let (mut entered, resume) = world.ledger.pause_desired_after_ticket(removal.ticket);
+    h.notify().await;
+    h.until("Gone reads the closed generation", |_| {
+        entered.try_recv().is_ok()
+    })
+    .await;
+    let (closed_revision, desired) = world.ledger.inner.desired().await.unwrap();
+    assert!(desired.is_empty());
+    assert!(closed_revision > removal.revision);
+    resume
+        .send(Err(etd_sysfx::LedgerError::Unavailable(
+            etd_sysfx::StorageFault::Locked,
+        )))
+        .unwrap();
+    drop(h.logs("").await.unwrap());
+    assert!(!h.snapshot().instances.is_empty());
+    assert!(h.snapshot().revision < closed_revision);
+    h.until("retried Gone publishes removal and final revision", |h| {
+        let snapshot = h.snapshot();
+        snapshot.instances.is_empty() && snapshot.revision == closed_revision
+    })
+    .await;
+    assert_eq!(
+        world.ledger.inner.desired().await.unwrap().0,
+        closed_revision
+    );
+}
+
 /// Open generations of the ledger, as (instance, epoch).
 async fn open_generations(world: &World) -> BTreeSet<(String, u64)> {
     world

@@ -321,26 +321,47 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        // A host must understand every active row to guard a full replacement.
-        // For rows it understands, 1.1+ checks the exact profile at commit time;
-        // its earlier Welcome may be stale after core installation or recovery.
-        if let Some(spec) = &req.spec {
-            for name in etd_contract::configured_capabilities(spec) {
-                // Older writers/readers cannot preserve these rows in a full replacement.
-                if session.negotiated.minor < 2
-                    && matches!(
-                        name,
-                        capability::CONFIG_ACL
-                            | capability::CONFIG_VPN_PORTAL
-                            | capability::CONFIG_DNS
-                            | capability::CONFIG_CONSOLE_LOG_LEVEL
-                    )
+        // A host must understand every active row, including an explicit
+        // understood marker for clearing a previously active 1.2 row.
+        let active = req
+            .spec
+            .as_ref()
+            .map(etd_contract::configured_capabilities)
+            .unwrap_or_default();
+        let batch_b = [
+            capability::CONFIG_ACL,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ];
+        for name in active.iter().copied().chain(
+            req.understood_config_capabilities
+                .iter()
+                .map(String::as_str),
+        ) {
+            if session.negotiated.minor < 2
+                && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
+                return Err(CallError::Unsupported(name.to_owned()));
+            }
+            if batch_b.contains(&name) {
+                // A 1.2 host reader alone does not prove this row; require
+                // the advertised feature and an explicit understood marker.
+                negotiate::require(&session.negotiated, name)?;
+                if !req
+                    .understood_config_capabilities
+                    .iter()
+                    .any(|cap| cap == name)
+                    || (name == capability::CONFIG_VPN_PORTAL
+                        && !matches!(
+                            session.negotiated.host_mode,
+                            etd_contract::HostMode::Service
+                                | etd_contract::HostMode::ElevatedSession
+                        ))
                 {
                     return Err(CallError::Unsupported(name.to_owned()));
                 }
-                if session.negotiated.minor < 1 {
-                    negotiate::require(&session.negotiated, name)?;
-                }
+            } else if session.negotiated.minor < 1 {
+                negotiate::require(&session.negotiated, name)?;
             }
         }
         let request_id = req

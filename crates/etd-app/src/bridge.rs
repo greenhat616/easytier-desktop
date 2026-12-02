@@ -65,7 +65,7 @@ mod public_nodes;
 mod request;
 mod tasks;
 
-pub use extended_secrets::ExtendedSecretInputs;
+pub use extended_secrets::{AclSecretInput, ExtendedSecretInputs};
 use request::{Body, Intent, Job, Outcome, Request, execute, limited, unavailable};
 use tasks::{QueryScope, follow_connection, follow_events, poll_queries, spawn_cancellable};
 
@@ -79,6 +79,9 @@ impl SecretFreeSpec {
         scrub_secret(&mut spec);
         spec.network_secret_set = false;
         etd_contract::clear_secret_hints(&mut spec);
+        if let Some(portal) = &mut spec.vpn_portal {
+            portal.key_generation = 0;
+        }
         Self(Box::new(spec), Vec::new(), Vec::new())
     }
 
@@ -116,12 +119,10 @@ impl SecretFreeSpec {
     /// Record only contract capabilities represented by the editor. The actor
     /// rechecks the actual selected core and host before dispatch.
     pub fn declare_understood_capabilities(&mut self, caps: &[&str]) -> bool {
-        use crate::pro::fields::{Availability, FIELDS};
-        if !caps.iter().all(|cap| {
-            FIELDS
-                .iter()
-                .any(|row| matches!(row.availability, Availability::Core(name) if name == *cap))
-        }) {
+        if !caps
+            .iter()
+            .all(|cap| crate::pro::fields::understands_config_capability(cap))
+        {
             return false;
         }
         self.1 = caps.iter().map(|cap| (*cap).to_owned()).collect();
@@ -171,7 +172,7 @@ pub struct ApplyDraft {
     pub spec: SecretFreeSpec,
     /// The user's choice; asked on every create and edit.
     pub secret: SecretInput,
-    /// Separate write-only contract 1.1 inputs. Never persisted.
+    /// Separate write-only configuration inputs. Never persisted.
     pub extended_secrets: ExtendedSecretInputs,
     /// `Unspecified` keeps the current desired state.
     pub desired: Desired,
@@ -1414,6 +1415,32 @@ impl Actor {
             if !ready {
                 break;
             }
+            let simple_batch_b = self.queue.front().is_some_and(|job| {
+                let Body::New(Intent::SimpleApply { draft, .. }) = &job.body else {
+                    return false;
+                };
+                let has_batch_b = |spec: &NetworkSpec| {
+                    etd_contract::configured_capabilities(spec)
+                        .iter()
+                        .any(|cap| crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES.contains(cap))
+                };
+                has_batch_b(draft.spec.get())
+                    || self
+                        .store
+                        .instance(&draft.instance_id)
+                        .and_then(|entry| entry.desired.as_ref())
+                        .and_then(|desired| desired.spec.as_ref())
+                        .is_some_and(has_batch_b)
+            });
+            if simple_batch_b {
+                if matches!(self.store.cores, LoadState::Idle) {
+                    self.load_cores();
+                    self.dirty = true;
+                }
+                if matches!(self.store.cores, LoadState::Loading) {
+                    break;
+                }
+            }
             let Some(job) = self.queue.pop_front() else {
                 break;
             };
@@ -1475,6 +1502,36 @@ impl Actor {
                             self.store.simple_create = None;
                         }
                         self.record_simple_failure(draft.instance_id, reason);
+                        continue;
+                    }
+                    let current = self
+                        .store
+                        .instance(&draft.instance_id)
+                        .and_then(|entry| entry.desired.as_ref())
+                        .and_then(|desired| desired.spec.as_ref());
+                    let available = crate::pro::fields::available_config_capabilities(&self.store);
+                    let batch_b = crate::pro::fields::BATCH_B_CONFIG_CAPABILITIES;
+                    let supported = etd_contract::configured_capabilities(draft.spec.get())
+                        .into_iter()
+                        .filter(|cap| batch_b.contains(cap))
+                        .all(|cap| {
+                            available.contains(&cap) && draft.spec.1.iter().any(|name| name == cap)
+                        });
+                    if !supported
+                        || !draft.extended_secrets.valid_acl_for(
+                            draft.spec.get(),
+                            &draft.spec.1,
+                            current,
+                            &draft.secret,
+                        )
+                    {
+                        self.store.set_operation_status(
+                            &job.id,
+                            OperationStatus::Failed(Failure(CallError::Conflict {
+                                current: self.store.revision,
+                            })),
+                        );
+                        self.dirty = true;
                         continue;
                     }
                     self.save_profile(draft.instance_id.clone(), draft.spec.clone());

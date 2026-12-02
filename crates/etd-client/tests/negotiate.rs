@@ -136,6 +136,51 @@ async fn apply_refuses_present_1_2_rows_on_a_1_1_host() {
 }
 
 #[tokio::test]
+async fn batch_b_clear_marker_and_present_rows_require_1_2_and_advertised_proof() {
+    for (minor, advertised) in [(1, true), (2, false), (2, true)] {
+        let host = ScriptedHost::start();
+        host.edit_welcome(|welcome| welcome.minor = minor);
+        let mut caps = vec![capability::INSTANCES];
+        if advertised {
+            caps.push(capability::CONFIG_DNS);
+        }
+        host.set_capabilities(&caps);
+        let client = connected(&host).await;
+        let mut request = apply("batch-b-clear", 0);
+        request.understood_config_capabilities = vec![capability::CONFIG_DNS.into()];
+        let result = client.apply(request).await;
+        if minor == 2 && advertised {
+            assert!(result.is_ok());
+            assert_eq!(host.count("Apply"), 1);
+        } else {
+            assert!(
+                matches!(result, Err(CallError::Unsupported(row)) if row == capability::CONFIG_DNS)
+            );
+            assert_eq!(host.count("Apply"), 0);
+        }
+    }
+    let host = ScriptedHost::start();
+    host.set_capabilities(&[capability::INSTANCES, capability::CONFIG_DNS]);
+    let client = connected(&host).await;
+    let mut request = apply("batch-b-unmarked", 0);
+    request.spec.as_mut().unwrap().dns = Some(Default::default());
+    assert!(
+        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_DNS)
+    );
+    assert_eq!(host.count("Apply"), 0);
+    let host = ScriptedHost::start();
+    host.edit_welcome(|welcome| welcome.host_mode = HostMode::User as i32);
+    host.set_capabilities(&[capability::INSTANCES, capability::CONFIG_VPN_PORTAL]);
+    let client = connected(&host).await;
+    let mut request = apply("portal-user", 0);
+    request.understood_config_capabilities = vec![capability::CONFIG_VPN_PORTAL.into()];
+    assert!(
+        matches!(client.apply(request).await, Err(CallError::Unsupported(row)) if row == capability::CONFIG_VPN_PORTAL)
+    );
+    assert_eq!(host.count("Apply"), 0);
+}
+
+#[tokio::test]
 async fn stale_config_capabilities_do_not_block_a_guarded_host() {
     use etd_contract::v1::StringList;
     let host = ScriptedHost::start();

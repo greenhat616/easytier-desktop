@@ -2481,3 +2481,197 @@ fn extended_secret_choices_are_wire_only_and_capability_gated() {
     assert!(!format!("{:?}", app.profiles.profiles()).contains(&material));
     app.exit();
 }
+
+#[test]
+fn batch_b_apply_requires_exact_proof_and_declares_acl_secret_only_on_wire() {
+    use etd_app::{AclSecretInput, pro::telemetry::LoadState};
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            AclDeclaration, AclPolicy, CoreEntry, CoreSupport, DnsSpec, ListCoresResponse,
+            PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_ACL,
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_STUN_SERVERS,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Admin,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    app.host
+        .update_snapshot(|snapshot| snapshot.default_core_version = "fake-profile".into());
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fake-profile".into(),
+        cores: vec![CoreEntry {
+            version: "fake-profile".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: caps[2..].iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    let synthetic = etd_app::new_instance_id().0;
+    let mut draft = ApplyDraft::create(
+        NetworkSpec {
+            network_name: "mesh".into(),
+            acl: Some(AclPolicy {
+                declares: vec![AclDeclaration {
+                    name: "group".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            vpn_portal: Some(PortalSpec {
+                key_generation: 7,
+                ..Default::default()
+            }),
+            dns: Some(DnsSpec::default()),
+            stun_servers: Some(StringList::default()),
+            ..Default::default()
+        },
+        SecretInput::Clear,
+    );
+    draft.extended_secrets.acl.insert(
+        "group".into(),
+        AclSecretInput::Set(Secret::new(synthetic.clone())),
+    );
+    let understood = [
+        capability::CONFIG_ACL,
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_STUN_SERVERS,
+    ];
+    assert!(draft.spec.declare_understood_capabilities(&understood));
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().key_generation,
+        0
+    );
+    app.send(UserCommand::Apply(Box::new(draft.clone())));
+    app.wait_operation(0, "no exact inventory", failed);
+    assert!(app.host.mutations().is_empty());
+    app.send(UserCommand::LoadCores);
+    app.wait("core inventory", |_, s| {
+        matches!(s.cores, LoadState::Loaded(_))
+    });
+    assert!(etd_contract::configuration_secrets(draft.spec.get()).is_empty());
+    assert!(!format!("{draft:?}").contains(&synthetic));
+    app.send(UserCommand::Apply(Box::new(draft)));
+    app.wait_operation(1, "accepted", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one Apply");
+    };
+    let wire = request.spec.as_ref().unwrap();
+    assert_eq!(
+        wire.acl.as_ref().unwrap().declares[0].secret.as_deref(),
+        Some(synthetic.as_str())
+    );
+    assert_eq!(wire.vpn_portal.as_ref().unwrap().key_generation, 0);
+    assert!(wire.dns.is_some() && wire.stun_servers.is_some());
+    app.wait("profile saved", |app, _| !app.profiles.saved().is_empty());
+    assert!(
+        app.profiles
+            .profiles()
+            .iter()
+            .all(|p| etd_contract::configuration_secrets(&p.spec).is_empty())
+    );
+    assert!(!format!("{:?}", app.profiles.profiles()).contains(&synthetic));
+    app.exit();
+}
+
+#[test]
+fn simple_join_loads_batch_b_inventory_and_preserves_metadata_without_acl_secret() {
+    use etd_contract::{
+        HostPhase, Negotiated,
+        v1::{
+            AclDeclaration, AclPolicy, CoreEntry, CoreSupport, DnsSpec, ListCoresResponse,
+            PortalSpec,
+        },
+    };
+    let mut app = App::start(HostMode::Service);
+    let caps = [
+        capability::INSTANCES,
+        capability::ADMIN_CORES,
+        capability::CONFIG_ACL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_VPN_PORTAL,
+    ];
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(Negotiated {
+            major: 1,
+            minor: 2,
+            capabilities: caps.map(str::to_owned).to_vec(),
+            role: Role::Control,
+            host_mode: HostMode::Service,
+            host_phase: HostPhase::Serving,
+            host_build: "fake".into(),
+            stream_id: "fake-stream-1".into(),
+        })));
+    let mut existing = view(1, Desired::Stopped, InstanceState::Stopped);
+    let spec = existing.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    let form = SimpleView::from_spec(spec);
+    spec.acl = Some(AclPolicy {
+        declares: vec![AclDeclaration {
+            name: "group".into(),
+            secret_set: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    spec.vpn_portal = Some(PortalSpec {
+        key_generation: 5,
+        ..Default::default()
+    });
+    spec.dns = Some(DnsSpec::default());
+    let mut snap = snapshot(1, 0, vec![existing]);
+    snap.default_core_version = "fake-profile".into();
+    app.host.set_snapshot(snap);
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fake-profile".into(),
+        cores: vec![CoreEntry {
+            version: "fake-profile".into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: caps[2..].iter().map(|cap| (*cap).to_owned()).collect(),
+            ..Default::default()
+        }],
+    });
+    app.connect(HostMode::Service);
+    app.send(UserCommand::ConnectSimple {
+        host: HostMode::Service,
+        instance: InstanceId(id(1)),
+        view: form.clone(),
+        password: None,
+    });
+    app.wait_operation(0, "batch B preserved", accepted);
+    let calls = app.host.mutations();
+    let [HostCall::Apply(request)] = calls.as_slice() else {
+        panic!("one Apply");
+    };
+    let wire = request.spec.as_ref().unwrap();
+    assert_eq!(wire.acl.as_ref().unwrap().declares[0].secret, None);
+    assert_eq!(wire.vpn_portal.as_ref().unwrap().key_generation, 0);
+    assert!(wire.dns.is_some());
+    for cap in caps[2..].iter() {
+        assert!(
+            request
+                .understood_config_capabilities
+                .iter()
+                .any(|name| name == cap)
+        );
+    }
+    app.exit();
+}

@@ -28,19 +28,60 @@ pub fn selected_config_core(store: &StateStore) -> Option<&CoreEntry> {
     (selected.next().is_none() && core.support() == CoreSupport::Profiled).then_some(core)
 }
 
-/// The verified intersection of registry, current Welcome, and exact selected core.
+/// Batch B's app encoding is implemented before the corresponding UI packages.
+/// The existing editor registry leaves those rows locked until their controls
+/// exist; this capability list is the app-side admission and persistence table.
+pub const BATCH_B_CONFIG_CAPABILITIES: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_VPN_PORTAL,
+    capability::CONFIG_DNS,
+];
+
+pub fn understands_config_capability(name: &str) -> bool {
+    BATCH_B_CONFIG_CAPABILITIES.contains(&name)
+        || FIELDS
+            .iter()
+            .any(|row| matches!(row.availability, Availability::Core(cap) if cap == name))
+}
+
+/// The verified intersection of understood rows, current Welcome, and exact selected core.
 pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
     let core = selected_config_core(store);
     let mut available = Vec::new();
-    for row in FIELDS {
-        if let Availability::Core(cap) = row.availability
-            && !available.contains(&cap)
-            && row.state(store, core, &[]) == FieldState::Available
-        {
+    for cap in FIELDS
+        .iter()
+        .filter_map(|row| match row.availability {
+            Availability::Core(cap) => Some(cap),
+            _ => None,
+        })
+        .chain(BATCH_B_CONFIG_CAPABILITIES.iter().copied())
+    {
+        if !available.contains(&cap) && supports_config_capability(store, core, cap) {
             available.push(cap);
         }
     }
     available
+}
+
+fn supports_config_capability(store: &StateStore, core: Option<&CoreEntry>, name: &str) -> bool {
+    store.has_capability(capability::INSTANCES)
+        && store.has_capability(name)
+        && (!BATCH_B_CONFIG_CAPABILITIES.contains(&name)
+            || store
+                .negotiated
+                .as_ref()
+                .is_some_and(|welcome| welcome.minor >= 2))
+        && (name != capability::CONFIG_VPN_PORTAL
+            || store.negotiated.as_ref().is_some_and(|welcome| {
+                matches!(
+                    welcome.host_mode,
+                    etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+                )
+            }))
+        && core.is_some_and(|entry| {
+            entry.support() == CoreSupport::Profiled
+                && entry.config_capabilities.iter().any(|cap| cap == name)
+        })
 }
 
 /// Editor sections, in document order.
@@ -112,13 +153,7 @@ impl FieldRow {
         match self.availability {
             Availability::Base => S::Available,
             Availability::Host(name) if store.has_capability(name) => S::Available,
-            Availability::Core(name)
-                if store.has_capability(name)
-                    && core.is_some_and(|entry| {
-                        entry.support() == CoreSupport::Profiled
-                            && entry.config_capabilities.iter().any(|cap| cap == name)
-                    }) =>
-            {
+            Availability::Core(name) if supports_config_capability(store, core, name) => {
                 S::Available
             }
             _ => S::UnsupportedByCoreOrHost,
@@ -347,5 +382,61 @@ mod capability_tests {
         store.default_core_version = "test-profile".into();
         store.link = HostLink::Idle;
         assert!(available_config_capabilities(&store).is_empty());
+    }
+    #[test]
+    fn batch_b_requires_minor_2_and_both_proofs_and_portal_requires_privileged_host() {
+        let mut store = StateStore {
+            link: HostLink::Connected,
+            sync: SyncState::Synced,
+            default_core_version: "batch-b".into(),
+            negotiated: Some(Negotiated {
+                major: 1,
+                minor: 1,
+                role: Role::Control,
+                host_mode: HostMode::Service,
+                host_phase: HostPhase::Serving,
+                host_build: "fake".into(),
+                stream_id: "fake".into(),
+                capabilities: [
+                    capability::INSTANCES,
+                    capability::CONFIG_ACL,
+                    capability::CONFIG_VPN_PORTAL,
+                    capability::CONFIG_DNS,
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            }),
+            cores: LoadState::Loaded(ListCoresResponse {
+                default_version: "batch-b".into(),
+                cores: vec![CoreEntry {
+                    version: "batch-b".into(),
+                    support: CoreSupport::Profiled as i32,
+                    config_capabilities: [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        assert!(available_config_capabilities(&store).is_empty());
+        store.negotiated.as_mut().unwrap().minor = 2;
+        assert_eq!(
+            available_config_capabilities(&store),
+            [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+        );
+        store.negotiated.as_mut().unwrap().host_mode = HostMode::User;
+        assert_eq!(
+            available_config_capabilities(&store),
+            [capability::CONFIG_ACL]
+        );
+        store
+            .negotiated
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .retain(|cap| cap != capability::CONFIG_ACL);
+        assert!(available_config_capabilities(&store).is_empty());
+        assert!(understands_config_capability(capability::CONFIG_DNS));
     }
 }

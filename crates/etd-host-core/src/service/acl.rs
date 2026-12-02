@@ -5,9 +5,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 pub(super) fn protect_digest_fields(spec: &mut NetworkSpec, key: &InstallKey) {
-    let Some(policy) = &mut spec.acl else {
-        return;
-    };
     // Endpoint authorities may also carry userinfo. MAC every endpoint
     // in v4 so even malformed inputs have an unambiguous representation.
     for (field, endpoints) in [
@@ -19,6 +16,9 @@ pub(super) fn protect_digest_fields(spec: &mut NetworkSpec, key: &InstallKey) {
             mac_v4_value(uri, key, field, "");
         }
     }
+    let Some(policy) = &mut spec.acl else {
+        return;
+    };
     for declaration in &mut policy.declares {
         if let Some(secret) = &mut declaration.secret {
             mac_v4_value(secret, key, "acl.declares.secret", &declaration.name);
@@ -70,7 +70,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(body.digest_domain(), b"etd.v1/request/v4\0");
-        let bytes = body.digest_bytes(&key);
+        let mut clear = body.clone();
+        clear.spec.as_mut().unwrap().acl = None;
+        assert_eq!(clear.digest_domain(), body.digest_domain());
+        assert!(clear.prior_domain().is_some());
+        assert!(body.prior_domain().is_none());
+        assert!(
+            !clear
+                .digest_bytes(&key, clear.digest_domain())
+                .windows(marker.len())
+                .any(|s| s == marker.as_bytes())
+        );
+        let bytes = body.digest_bytes(&key, body.digest_domain());
         assert!(!bytes.windows(marker.len()).any(|s| s == marker.as_bytes()));
         let groups = ApplyRequest::decode(bytes.as_slice())
             .unwrap()

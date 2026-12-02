@@ -623,4 +623,92 @@ async fn redacted_extended_edit_preserves_write_only_material() {
     let mut expected = spec;
     expected.hostname = "new-computer".into();
     assert!(desired[0].spec.as_ref() == Some(&expected));
+    expected.acl = None;
+    let clear = apply("clear-acl", revision, expected);
+    let first = fixture
+        .service
+        .apply(request(clear.clone(), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    let cleared = fixture.ledger.desired().await.unwrap();
+    assert!(cleared.1[0].spec.as_ref().unwrap().acl.is_none());
+    store.set_config_capabilities("profiled", &[]);
+    let replay = fixture
+        .service
+        .apply(request(clear, Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replay, first);
+    assert!(fixture.ledger.desired().await.unwrap() == cleared);
+}
+
+#[tokio::test]
+async fn acl_marker_replays_a_pre_upgrade_v3_receipt_only_for_the_original_request() {
+    use etd_ipc::OsUserId;
+    use etd_sysfx::{ChangeSet, RequestDigest, RequestRecord};
+    use sha2::{Digest, Sha256};
+
+    let fixture = Fixture::new().await;
+    let caller = match peer(Role::Control).user {
+        OsUserId::WindowsSid(sid) => sid.to_ascii_uppercase(),
+        OsUserId::UnixUid(uid) => uid.to_string(),
+        _ => unreachable!(),
+    };
+    let mut body = ApplyRequest {
+        header: Some(MutationHeader {
+            request_id: "prior-v3".into(),
+            expected_revision: 1,
+        }),
+        instance_id: INSTANCE.into(),
+        spec: Some(NetworkSpec {
+            peers: vec!["udp://192.0.2.1:1234".into()],
+            ..Default::default()
+        }),
+        understood_config_capabilities: vec![capability::CONFIG_ACL.into()],
+        ..Default::default()
+    };
+    // Reproduce the pre-upgrade wire bytes independently. With no secrets or
+    // hints, the earlier canonical body is this single-marker protobuf verbatim.
+    let mut hash = Sha256::new();
+    hash.update(b"etd.v1/request/v3\0");
+    for field in [b"Apply".as_slice(), caller.as_bytes()] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    hash.update(1_u64.to_be_bytes());
+    let wire = body.encode_to_vec();
+    hash.update((wire.len() as u64).to_be_bytes());
+    hash.update(wire);
+    let old = fixture
+        .ledger
+        .commit(
+            1,
+            ChangeSet {
+                request: RequestRecord {
+                    request_id: "prior-v3".into(),
+                    caller,
+                    digest: RequestDigest(hash.finalize().into()),
+                },
+                changes: vec![],
+                generations: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let replay = fixture
+        .service
+        .apply(request(body.clone(), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(replay.receipt, Some(old));
+    body.spec.as_mut().unwrap().hostname = "different".into();
+    let err = fixture
+        .service
+        .apply(request(body, Role::Control))
+        .await
+        .unwrap_err();
+    assert_eq!(code(err), ErrorCode::RequestIdReused);
 }

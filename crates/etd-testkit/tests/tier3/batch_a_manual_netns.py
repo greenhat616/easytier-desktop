@@ -51,7 +51,6 @@ def run(case, namespace):
     process = None
     samples = []
     last_route_counts = None
-    debug_results = []
     stage = "initialization"
     captured = io.StringIO()
     try:
@@ -60,7 +59,7 @@ def run(case, namespace):
                 nonlocal process, stage
                 assert process is None
                 stage = "private peer preparation"
-                process = peers.enter_context(peer(configuration, None, None, [], port, (), debug_results,
+                process = peers.enter_context(peer(configuration, None, None, [], port,
                                                    namespace=namespace, address=address, proxy=proxy))
                 def listening():
                     assert process.poll() is None, "fixture exited before readiness"

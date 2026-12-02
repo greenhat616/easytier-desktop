@@ -354,14 +354,13 @@ def run(namespace=None):
                    "own_wfp_block_unscoped_app_filters": None, "own_wfp_block_unknown_app_scope_filters": None}
     phase = "install"
     capture = io.StringIO()
-    debug_results = []
     passed = False
     failure_class = None
     try:
         with redirect_stdout(capture), redirect_stderr(capture):
             with service.installed():
                 phase = "plain-peer-start"
-                with peer(configuration, None, None, [], port, (), debug_results, namespace=namespace, address=address) as process:
+                with peer(configuration, None, None, [], port, namespace=namespace, address=address) as process:
                     def listening():
                         observation["fixture_alive_during_readiness"] = process.poll() is None
                         assert observation["fixture_alive_during_readiness"], "fixture exited"

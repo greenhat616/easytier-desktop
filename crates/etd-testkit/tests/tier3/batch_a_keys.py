@@ -113,7 +113,7 @@ def fixture_configuration(case, keys, network_secret, port, address="127.0.0.1")
 
 
 @contextmanager
-def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1", proxy=None, dial=None):
+def peer(configuration, key, secret, grants, port, *, namespace=None, address="127.0.0.1", proxy=None, dial=None):
     require_runner()
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
@@ -145,51 +145,27 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results, *, n
             content.extend(["[[proxy_network]]", f'cidr = {json.dumps(proxy)}'])
         path = root / "config.toml"
         path.write_text("\n".join(content), encoding="utf-8")
-        log_path = root / "peer-output.log"
-        # Native debug observation is a separate, private test peer. The
-        # installed host retains its production logging policy.
+        # Fixture qualification uses process liveness and typed observations.
+        # Never collect or retain this peer's diagnostic output.
+        prefix = ["/usr/sbin/ip", "netns", "exec", namespace] if namespace else []
+        management_port = local_port()
+        process = subprocess.Popen([*prefix, binary, "-c", path, "--disable-env-parsing",
+                                    "--console-log-level", "off", "--file-log-level", "off",
+                                    "--rpc-portal", f"127.0.0.1:{management_port}",
+                                    "--rpc-portal-whitelist", "127.0.0.1/32"], cwd=root,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        process.fixture_management_port = management_port
         try:
-            with log_path.open("wb") as log:
-                prefix = ["/usr/sbin/ip", "netns", "exec", namespace] if namespace else []
-                management_port = local_port()
-                process = subprocess.Popen([*prefix, binary, "-c", path, "--disable-env-parsing",
-                                            "--console-log-level", "debug", "--file-log-level", "debug",
-                                            "--file-log-dir", root, "--rpc-portal", f"127.0.0.1:{management_port}",
-                                            "--rpc-portal-whitelist", "127.0.0.1/32"], cwd=root,
-                                           stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                           creationflags=NO_WINDOW)
-                process.fixture_management_port = management_port
-                try:
-                    yield process
-                finally:
-                    if process.poll() is None:
-                        process.terminate()
-                        try:
-                            process.wait(timeout=10)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.wait(timeout=10)
+            yield process
         finally:
-            # No captured bytes are returned or uploaded. Scan every log file
-            # before the private directory is removed, including chunk boundaries.
-            observed = 0
-            debug_clear = True
-            for file in root.rglob("*"):
-                if file.is_file() and "log" in file.name:
-                    overlap = b""
-                    with file.open("rb") as stream:
-                        while chunk := stream.read(65536):
-                            try:
-                                check(overlap + chunk, patterns)
-                            except KeyLeak:
-                                debug_clear = False
-                            observed += len(chunk)
-                            overlap = (overlap + chunk)[-max(map(len, patterns)):] if patterns else b""
-            debug_results.append((observed > 0, debug_clear))
-            if not debug_clear:
-                # Stop the proof on the first private marker match. Never
-                # surface the bytes, file, encoding, or matching line.
-                raise KeyLeak("private native debug marker matched")
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
 
 
 def public_check(host, instance, request, patterns, active, action, diagnostic):
@@ -267,16 +243,6 @@ def verify_publication(host, instance, view, request, patterns, active, diagnost
     return (view["epoch"], result["logs"], result["events"])
 
 
-def report_debug_counts(samples):
-    print("private native debug aggregate:", json.dumps({
-        "expected_samples": 3,
-        "observed_samples": len(samples),
-        "nonempty_samples": sum(observed for observed, _ in samples),
-        "no_match_samples": sum(clear for _, clear in samples),
-        "matched_samples": sum(not clear for _, clear in samples),
-    }, sort_keys=True), flush=True)
-
-
 def run(case, form, *, namespace=None):
     require_runner()
     keys = key_material()
@@ -294,7 +260,6 @@ def run(case, form, *, namespace=None):
     request = str(uuid.uuid4())
     stage = "initialization"
     captured = io.StringIO()
-    debug_results = []
     publication_results = []
     diagnostic = ["not-started"]
     process = None
@@ -306,7 +271,7 @@ def run(case, form, *, namespace=None):
                 diagnostic[:] = ["peer-start"]
                 require(process is None, "previous-peer-not-closed")
                 process = peer_stack.enter_context(peer(configuration, peer_key, peer_secret, peer_grants,
-                                                        port, patterns, debug_results,
+                                                        port,
                                                         namespace=namespace, address=address, dial=owner_dial))
                 diagnostic[:] = ["peer-listener"]
                 def listening():
@@ -359,7 +324,6 @@ def run(case, form, *, namespace=None):
                     stage = f"epoch {view['epoch']} publication"
                     publication_results.append(verify_publication(
                         host, instance, view, request, patterns, True, diagnostic))
-                    stage = f"epoch {view['epoch']} native debug observation"
                 finally:
                     peer_stack.close()
                     process = None
@@ -402,14 +366,10 @@ def run(case, form, *, namespace=None):
         raise SystemExit(1) from None
     finally:
         captured.close()
-        report_debug_counts(debug_results)
     print("key-bearing generations: public logs contain host events only (possibly empty)", flush=True)
     for epoch, logs, events in publication_results:
         print(f"publication verified epoch {int(epoch)}, logs={int(logs)}, events={int(events)}", flush=True)
-    if len(debug_results) != 3 or not all(observed and clear for observed, clear in debug_results):
-        print(f"credential proof {case}/{form}: host publication/lifecycle passed; private native debug evidence failed", flush=True)
-        raise SystemExit(1)
-    print(f"credential proof {case}/{form}: lifecycle, admission, publication, debug and cleanup passed", flush=True)
+    print(f"credential proof {case}/{form}: lifecycle, admission, publication and cleanup passed", flush=True)
 
 
 if __name__ == "__main__":

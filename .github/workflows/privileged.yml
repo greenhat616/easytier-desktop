@@ -4,6 +4,10 @@ on:
     - cron: '27 19 * * *'
   workflow_dispatch:
     inputs:
+      cde_proof_only:
+        description: Dispatch the CDE proof on its dedicated Linux branch
+        type: boolean
+        default: false
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -40,7 +44,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.cde_proof_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,6 +326,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
+    if: ${{ !inputs.cde_proof_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,3 +399,56 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  cde-proof:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.cde_proof_only && github.ref_name == 'wbs/CDE-proof' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        row: [diagnostics, live_changes, log_level, portable, timeline]
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: e5f3c7890e4ae24b9985b3b72bfff993b23703ad
+          path: proof-fixtures
+          persist-credentials: false
+      - name: Install Linux proof tools
+        run: |
+          bash .github/scripts/install-ubuntu-packages.sh libdbus-1-dev libssl-dev mold nftables iproute2
+          sudo systemctl start systemd-resolved
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Build the proof host and verify the bundled release
+        run: |
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          cargo build --locked -p etd-host -p etd-ctl --features etd-host/cde-proof
+      - name: Generate clients from this checkout's service contract
+        run: |
+          python -m venv "$RUNNER_TEMP/cde-venv"
+          py="$RUNNER_TEMP/cde-venv/bin/python"
+          "$py" -m pip install grpcio-tools==1.75.1 psutil==7.0.0 cryptography==46.0.3
+          mkdir "$RUNNER_TEMP/cde-proto"
+          "$py" -m grpc_tools.protoc -Icrates/etd-contract/proto --python_out="$RUNNER_TEMP/cde-proto" --grpc_python_out="$RUNNER_TEMP/cde-proto" crates/etd-contract/proto/etd/v1/{options,host}.proto
+      - name: Exercise installed service and check cleanup
+        env:
+          PROOF_ROW: ${{ matrix.row }}
+        run: |
+          fixture="$GITHUB_WORKSPACE/proof-fixtures/crates/etd-testkit/tests/tier3"
+          sudo env "PATH=$PATH" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
+            "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_REF_NAME=$GITHUB_REF_NAME" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" ETD_G2_CI=1 \
+            "PYTHONPATH=$RUNNER_TEMP/cde-proto:$fixture" "ETD_G2_BIN=$GITHUB_WORKSPACE/target/debug" \
+            "ETD_G2_CORE=$ETD_G2_CORE" "ETD_G2_SHA=$(sha256sum "$ETD_G2_CORE" | cut -d' ' -f1)" \
+            "$RUNNER_TEMP/cde-venv/bin/python" crates/etd-testkit/tests/tier3/cde_proof.py "$PROOF_ROW"

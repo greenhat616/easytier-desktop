@@ -122,12 +122,13 @@ fn plan_with_key(
         ));
     }
 
-    let command = command::command(
+    let command = command::with_console_level(
         &inputs.core.binary,
         &inputs.runtime_dir,
         inputs.management,
         inputs.guard,
         etd_contract::has_sensitive_config(&inputs.spec),
+        command::console_level(inputs.spec.console_log_level)?,
     );
     let files = if key.is_some_and(|key| key.generation == 0) {
         Vec::new()

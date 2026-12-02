@@ -479,6 +479,30 @@ fn is_shared_driver(e: &Effect) -> bool {
     e.kind == EffectKind::Driver && e.scope == EffectScope::Product
 }
 
+// Read just the typed option from the final command. An absent, ambiguous or
+// unrecognized argument cannot establish the effective level of a process.
+fn launch_console_level(command: &etd_proc::Command) -> Option<etd_contract::v1::KernelLogLevel> {
+    use etd_contract::v1::KernelLogLevel;
+    let mut args = command
+        .args
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| *arg == "--console-log-level");
+    let (position, _) = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    match command.args.get(position + 1)?.to_str()? {
+        "off" => Some(KernelLogLevel::Off),
+        "error" => Some(KernelLogLevel::Error),
+        "warn" => Some(KernelLogLevel::Warn),
+        "info" => Some(KernelLogLevel::Info),
+        "debug" => Some(KernelLogLevel::Debug),
+        "trace" => Some(KernelLogLevel::Trace),
+        _ => None,
+    }
+}
+
 impl Supervisor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -621,6 +645,9 @@ impl Supervisor {
         }
         self.status.set_state(to);
         self.status.message = self.secrets.redact(&message.into());
+        if !machine::is_live(to) || to == InstanceState::Starting {
+            self.status.effective_console_log_level = None;
+        }
         if !machine::is_live(to) {
             self.status.management = ManagementAccess::Unspecified as i32;
             if to != InstanceState::Backoff {
@@ -993,6 +1020,8 @@ impl Supervisor {
         self.status.management = management_of(stored.inputs.guard, false) as i32;
         match self.prepare_and_spawn(epoch, &stored).await {
             Ok(live) => {
+                self.status.effective_console_log_level =
+                    launch_console_level(&live.plan.command).map(|level| level as i32);
                 self.phase = Phase::Live(live);
                 self.publish();
                 Flow::Continue
@@ -1218,7 +1247,8 @@ impl Supervisor {
                     }),
                     key: Some(dir_record.key.clone()),
                     observed_at: deps.clock.wall_now(),
-                    detail: None,
+                    detail: launch_console_level(&plan.command)
+                        .map(|level| level.as_str_name().to_owned()),
                 }),
             )
             .await

@@ -405,13 +405,10 @@ impl PortableToml for PortableCodec {
         };
         let settings = super::spec::Settings::from_spec_for_plan(s, s.vpn_portal.is_some())
             .map_err(|_| problem(None, None))?;
+        let platform = Platform::current();
         let mut features =
-            super::classify::configuration_for_privilege(s, Some(profile), privilege);
-        features.extend(super::classify::classify(
-            &settings,
-            Platform::current(),
-            privilege,
-        ));
+            super::classify::configuration_for_privilege(s, Some(profile), privilege, platform);
+        features.extend(super::classify::classify(&settings, platform, privilege));
         super::classify::enforce(&features).map_err(|_| problem(None, None))?;
         if !settings.no_tun && settings.ipv4 == super::spec::Ipv4Mode::None
             || s.manual_routes.is_some() && mode != HostMode::Service

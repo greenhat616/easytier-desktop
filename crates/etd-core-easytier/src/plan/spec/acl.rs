@@ -427,14 +427,20 @@ mod tests {
 
     #[test]
     fn acl_is_unavailable_on_every_production_profile() {
-        use crate::plan::classify;
+        use crate::plan::{Platform, classify};
         use etd_core_api::Privilege;
         let input = spec(vec![chain()]);
         for profile in crate::profiles::ALL {
             for privilege in [Privilege::User, Privilege::System] {
-                let verdicts =
-                    classify::configuration_for_privilege(&input, Some(profile), privilege);
-                assert!(classify::enforce(&verdicts).is_err());
+                for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+                    let verdicts = classify::configuration_for_privilege(
+                        &input,
+                        Some(profile),
+                        privilege,
+                        platform,
+                    );
+                    assert!(classify::enforce(&verdicts).is_err());
+                }
             }
         }
     }

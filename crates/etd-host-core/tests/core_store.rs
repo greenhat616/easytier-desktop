@@ -39,6 +39,9 @@ impl CoreDriver for Driver {
             vec![
                 etd_contract::capability::CONFIG_IPV6_CIDR,
                 etd_contract::capability::CONFIG_MANUAL_ROUTES,
+                etd_contract::capability::CONFIG_SECURE_MODE,
+                etd_contract::capability::CONFIG_CREDENTIAL,
+                etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
             ]
         } else {
             vec![]
@@ -98,8 +101,9 @@ impl Drop for Root {
     }
 }
 #[tokio::test]
-async fn manual_routes_advertised_only_on_service_host() {
+async fn service_only_rows_filtered_on_list_and_portable_verification() {
     use etd_contract::capability;
+    use etd_host_core::service::PortableProfiles;
     let (root, _) = Root::new();
     for (mode, expected) in [
         (
@@ -107,6 +111,9 @@ async fn manual_routes_advertised_only_on_service_host() {
             vec![
                 capability::CONFIG_IPV6_CIDR,
                 capability::CONFIG_MANUAL_ROUTES,
+                capability::CONFIG_SECURE_MODE,
+                capability::CONFIG_CREDENTIAL,
+                capability::CONFIG_MANAGED_CREDENTIALS,
             ],
         ),
         (
@@ -124,6 +131,10 @@ async fn manual_routes_advertised_only_on_service_host() {
         )
         .unwrap();
         assert_eq!(store.list().await.unwrap()[0].config_capabilities, expected);
+        assert_eq!(
+            store.verified(None).await.unwrap().config_capabilities,
+            expected
+        );
     }
 }
 

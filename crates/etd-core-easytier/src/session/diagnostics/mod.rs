@@ -1,7 +1,7 @@
 //! Instance-scoped diagnostics. Each source has a fixed service, method and domain.
 mod rpc;
 mod wire;
-use super::{StandAloneClient, TunnelDialer, Uuid};
+use super::{State, TunnelDialer, Uuid};
 use easytier_proto::{api::instance as kernel, common};
 use etd_contract::v1::{query_response::Result as Data, *};
 use etd_core_api::CoreError;
@@ -164,7 +164,7 @@ fn append_proxy_source(
 }
 
 async fn proxies<D: TunnelDialer>(
-    c: &mut StandAloneClient<D>,
+    c: &tokio::sync::Mutex<State<D>>,
     id: Uuid,
 ) -> Result<ProxySessionList, CoreError> {
     let mut list = ProxySessionList::default();
@@ -189,7 +189,7 @@ async fn proxies<D: TunnelDialer>(
 }
 
 pub(super) async fn endpoints<D: TunnelDialer>(
-    c: &mut StandAloneClient<D>,
+    c: &tokio::sync::Mutex<State<D>>,
     id: Uuid,
     kind: EndpointQueryKind,
     peer: Option<u32>,
@@ -229,7 +229,7 @@ pub(super) async fn endpoints<D: TunnelDialer>(
 }
 
 pub(super) async fn viewer<D: TunnelDialer>(
-    c: &mut StandAloneClient<D>,
+    c: &tokio::sync::Mutex<State<D>>,
     id: Uuid,
     kind: QueryKind,
 ) -> Result<QueryResponse, CoreError> {

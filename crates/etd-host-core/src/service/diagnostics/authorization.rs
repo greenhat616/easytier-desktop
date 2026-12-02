@@ -82,13 +82,14 @@ fn req<T>(body: T, role: Role) -> Request<T> {
         VERSION_METADATA_KEY,
         version_metadata_value().parse().unwrap(),
     );
-    req.extensions_mut().insert(PeerIdentity {
-        user: OsUserId::UnixUid(role as u32),
-        groups: vec![],
-        pid: 1,
-        session: None,
-        elevated: false,
-    });
+    req.extensions_mut()
+        .insert(DiagnosticConnection::new(PeerIdentity {
+            user: OsUserId::UnixUid(role as u32),
+            groups: vec![],
+            pid: 1,
+            session: None,
+            elevated: false,
+        }));
     req
 }
 
@@ -165,4 +166,80 @@ async fn changed_epoch_before_or_during_read_discards_the_result() {
             .code(),
         ErrorCode::InstanceBusy
     );
+}
+
+#[tokio::test]
+async fn accepted_connections_have_independent_quotas_and_legacy_queries_remain_available() {
+    let (svc, mut port, _) = setup();
+    let request_for = |conn: &DiagnosticConnection| {
+        let mut r = req(connections(7), Role::Control);
+        r.extensions_mut().insert(conn.clone());
+        r
+    };
+    // All five connections have identical trusted process credentials.
+    let peer = req(connections(7), Role::Control)
+        .extensions()
+        .get::<DiagnosticConnection>()
+        .unwrap()
+        .peer
+        .clone();
+    let mut held = Vec::new();
+    for i in 0..4 {
+        let conn = DiagnosticConnection::new(peer.clone());
+        for _ in 0..2 {
+            let service = svc.clone();
+            let request = request_for(&conn);
+            let task = tokio::spawn(async move { service.query_endpoints(request).await });
+            let Command::Diagnostic { reply, .. } = port.commands.recv().await.unwrap() else {
+                panic!()
+            };
+            held.push((reply, task));
+        }
+        if i == 0 {
+            let full = svc.query_endpoints(request_for(&conn)).await.unwrap_err();
+            assert_eq!(full.code(), tonic::Code::ResourceExhausted);
+            assert_eq!(
+                ErrorDetail::decode(full.details()).unwrap().code(),
+                ErrorCode::InstanceBusy
+            );
+        }
+    }
+    let spare = DiagnosticConnection::new(peer);
+    let full = svc.query_endpoints(request_for(&spare)).await.unwrap_err();
+    assert_eq!(full.code(), tonic::Code::ResourceExhausted);
+    assert_eq!(
+        ErrorDetail::decode(full.details()).unwrap().code(),
+        ErrorCode::InstanceBusy
+    );
+    let legacy = req(
+        QueryRequest {
+            instance_id: INSTANCE.into(),
+            kind: QueryKind::Nodes as i32,
+            expected_epoch: None,
+        },
+        Role::Viewer,
+    );
+    let answer = async {
+        let Command::Query { reply, .. } = port.commands.recv().await.unwrap() else {
+            panic!()
+        };
+        reply
+            .send(Ok(QueryResponse {
+                result: Some(Data::Nodes(NodeList::default())),
+                ..Default::default()
+            }))
+            .unwrap();
+    };
+    let (legacy, ()) = tokio::join!(svc.query(legacy), answer);
+    assert!(legacy.is_ok());
+    for (reply, task) in held {
+        reply
+            .send(Ok(QueryResponse {
+                epoch: 7,
+                result: Some(Data::Connections(ConnectionList::default())),
+                ..Default::default()
+            }))
+            .unwrap();
+        assert!(task.await.unwrap().is_ok());
+    }
 }

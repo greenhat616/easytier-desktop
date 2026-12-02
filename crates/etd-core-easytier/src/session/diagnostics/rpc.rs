@@ -1,5 +1,5 @@
 //! Ask only a statically selected method and decode its allowlisted response.
-use super::super::{BaseController, StandAloneClient, TunnelDialer, Uuid};
+use super::super::{BaseController, State, TunnelDialer, Uuid};
 use bytes::Bytes;
 use easytier_proto::{
     api::instance::{InstanceIdentifier, instance_identifier::Selector},
@@ -36,7 +36,7 @@ pub(super) fn unavailable() -> CoreError {
 }
 
 pub(super) async fn read<S, R, D>(
-    client: &mut StandAloneClient<D>,
+    state: &tokio::sync::Mutex<State<D>>,
     instance: Uuid,
     domain: &'static str,
     method: S::Method,
@@ -46,7 +46,12 @@ where
     R: Message + Default,
     D: TunnelDialer,
 {
-    let rpc = client
+    // The handler owns the transport it needs. Readiness and polling can
+    // use the session as soon as this handler has been acquired.
+    let rpc = state
+        .lock()
+        .await
+        .client
         .scoped_client::<Factory<S>>(domain.into())
         .await
         .map_err(|_| unavailable())?;

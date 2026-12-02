@@ -95,7 +95,6 @@ pub(crate) enum SupCmd {
         selection: crate::api::DiagnosticSelection,
         reply: Reply<QueryResponse>,
         completed: mpsc::UnboundedSender<SupCmd>,
-        permit: tokio::sync::OwnedSemaphorePermit,
     },
     DiagnosticReady {
         epoch: Epoch,
@@ -103,10 +102,8 @@ pub(crate) enum SupCmd {
         session: Arc<dyn CoreSession>,
         result: Result<QueryResponse, ErrorDetail>,
         reply: Reply<QueryResponse>,
-        permit: tokio::sync::OwnedSemaphorePermit,
     },
     Query {
-        permit: tokio::sync::OwnedSemaphorePermit,
         kind: QueryKind,
         reply: Reply<QueryResponse>,
     },
@@ -2788,9 +2785,8 @@ impl Supervisor {
                 selection,
                 reply,
                 completed,
-                permit,
             } => {
-                self.start_diagnostic(epoch, selection, reply, completed, permit);
+                self.start_diagnostic(epoch, selection, reply, completed);
                 Flow::Continue
             }
             SupCmd::DiagnosticReady {
@@ -2799,18 +2795,12 @@ impl Supervisor {
                 session,
                 result,
                 reply,
-                permit,
             } => {
                 let result = self.finish_diagnostic(epoch, selection, &session, result);
                 let _ = reply.send(result);
-                drop(permit);
                 Flow::Continue
             }
-            SupCmd::Query {
-                kind,
-                reply,
-                permit,
-            } => {
+            SupCmd::Query { kind, reply } => {
                 let session = match &self.phase {
                     Phase::Live(l) if l.basic => l.session.clone().map(|s| (l.epoch, s)),
                     _ => None,
@@ -2824,7 +2814,6 @@ impl Supervisor {
                         let clock = self.ctx.deps.clock.clone();
                         let secrets = self.secrets.clone();
                         tokio::spawn(async move {
-                            let _permit = permit;
                             let r = session.query(kind).await.map_err(|e| {
                                 error(
                                     ErrorCode::ManagementUnavailable,

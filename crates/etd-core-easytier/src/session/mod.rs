@@ -178,12 +178,9 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
         kind: etd_contract::v1::EndpointQueryKind,
         peer_id: Option<u32>,
     ) -> Result<QueryResponse, CoreError> {
-        let mut state = timeout(RPC_TIMEOUT, self.state.lock())
-            .await
-            .map_err(|_| CoreError::Timeout)?;
         timeout(
             RPC_TIMEOUT,
-            diagnostics::endpoints(&mut state.client, self.instance, kind, peer_id),
+            diagnostics::endpoints(&self.state, self.instance, kind, peer_id),
         )
         .await
         .map_err(|_| CoreError::Timeout)?
@@ -191,10 +188,10 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
 
     async fn query(&self, kind: QueryKind) -> Result<QueryResponse, CoreError> {
         if matches!(kind, QueryKind::AclHits | QueryKind::PortalDevices) {
-            return timeout(RPC_TIMEOUT, async {
-                let mut state = self.state.lock().await;
-                diagnostics::viewer(&mut state.client, self.instance, kind).await
-            })
+            return timeout(
+                RPC_TIMEOUT,
+                diagnostics::viewer(&self.state, self.instance, kind),
+            )
             .await
             .map_err(|_| CoreError::Timeout)?;
         }

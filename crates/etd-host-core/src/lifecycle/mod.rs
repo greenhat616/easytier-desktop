@@ -94,7 +94,6 @@ impl Default for LifecycleConfig {
 /// Shared by the actor and every supervisor.
 pub(crate) struct Ctx {
     pub deps: Arc<HostDeps>,
-    diagnostic_slots: Arc<tokio::sync::Semaphore>,
     pub config: LifecycleConfig,
     /// Set while the self-check's kernel sweep has not succeeded: no
     /// instance starts (the reason is shown while waiting).
@@ -245,7 +244,6 @@ impl Orchestrator {
         Self {
             ctx: Arc::new(Ctx {
                 deps,
-                diagnostic_slots: Arc::new(tokio::sync::Semaphore::new(8)),
                 config,
                 hold: std::sync::Mutex::new(None),
                 excluded: std::sync::Mutex::new(Default::default()),
@@ -823,23 +821,6 @@ impl Actor {
         }
     }
 
-    fn query_permit(
-        &self,
-        instance: &InstanceId,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ErrorDetail> {
-        self.ctx
-            .diagnostic_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                error(
-                    ErrorCode::InstanceBusy,
-                    "Diagnostic queries are busy",
-                    instance.as_str(),
-                )
-            })
-    }
-
     async fn on_command(&mut self, cmd: Command) {
         if self.phase != HostPhase::Serving {
             return self.on_command_not_serving(cmd);
@@ -899,20 +880,12 @@ impl Actor {
                     let _ = reply.send(Err(unknown(&instance)));
                     return;
                 };
-                let permit = match self.query_permit(&instance) {
-                    Ok(permit) => permit,
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                        return;
-                    }
-                };
                 if let Err(mpsc::error::SendError(SupCmd::Diagnostic { reply, .. })) =
                     s.tx.send(SupCmd::Diagnostic {
                         epoch,
                         selection,
                         reply,
                         completed: s.tx.clone(),
-                        permit,
                     })
                 {
                     let _ = reply.send(Err(not_serving(instance.as_str())));
@@ -923,20 +896,9 @@ impl Actor {
                 kind,
                 reply,
             } => {
-                let permit = match self.query_permit(&instance) {
-                    Ok(permit) => permit,
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                        return;
-                    }
-                };
                 if let Some(s) = self.supervisors.get(&instance) {
                     if let Err(mpsc::error::SendError(SupCmd::Query { reply, .. })) =
-                        s.tx.send(SupCmd::Query {
-                            kind,
-                            reply,
-                            permit,
-                        })
+                        s.tx.send(SupCmd::Query { kind, reply })
                     {
                         let _ = reply.send(Err(not_serving(instance.as_str())));
                     }

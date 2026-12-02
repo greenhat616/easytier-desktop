@@ -7,7 +7,12 @@ use easytier_proto::rpc_types::error::Result as RpcResult;
 use etd_contract::v1::{EndpointQueryKind, ProxySide, ProxyTransport};
 
 #[derive(Clone)]
-struct Source(Uuid, TcpProxyEntryTransportType);
+struct Source {
+    instance: Uuid,
+    transport: TcpProxyEntryTransportType,
+    // Test-only gate lets the snapshot run with a confirmed RPC in flight.
+    gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+}
 
 #[async_trait::async_trait]
 impl TcpProxyRpc for Source {
@@ -19,11 +24,15 @@ impl TcpProxyRpc for Source {
     ) -> RpcResult<ListTcpProxyEntryResponse> {
         assert_eq!(
             input.instance.and_then(|i| i.selector),
-            Some(Selector::Id(self.0.into()))
+            Some(Selector::Id(self.instance.into()))
         );
-        let entries = if self.1 == TcpProxyEntryTransportType::Tcp {
+        if let Some((started, release)) = &self.gate {
+            started.notify_one();
+            release.notified().await;
+        }
+        let entries = if self.transport == TcpProxyEntryTransportType::Tcp {
             vec![TcpProxyEntry {
-                transport_type: self.1 as i32,
+                transport_type: self.transport as i32,
                 src: Some(
                     "127.0.0.1:10"
                         .parse::<std::net::SocketAddr>()
@@ -49,10 +58,14 @@ async fn proxy_query_scopes_the_real_rpc_and_keeps_available_sources() {
         ("tcp", TcpProxyEntryTransportType::Tcp),
         ("kcp_dst", TcpProxyEntryTransportType::Kcp),
     ] {
-        server
-            .rpc_server()
-            .registry()
-            .register(TcpProxyRpcServer::new(Source(id, transport)), domain);
+        server.rpc_server().registry().register(
+            TcpProxyRpcServer::new(Source {
+                instance: id,
+                transport,
+                gate: None,
+            }),
+            domain,
+        );
     }
     let session = Session::connect(dialer).await.unwrap();
     let query = session
@@ -78,4 +91,38 @@ async fn proxy_query_scopes_the_real_rpc_and_keeps_available_sources() {
             (ProxyTransport::Quic, ProxySide::Server)
         ]
     );
+}
+
+#[tokio::test]
+async fn snapshot_finishes_while_a_proxy_rpc_is_waiting() {
+    let id = Uuid::from_u128(92);
+    let (server, dialer, _) = fixture(vec![id]);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    server.rpc_server().registry().register(
+        TcpProxyRpcServer::new(Source {
+            instance: id,
+            transport: TcpProxyEntryTransportType::Tcp,
+            gate: Some((started.clone(), release.clone())),
+        }),
+        "tcp",
+    );
+    let session = Arc::new(Session::connect(dialer).await.unwrap());
+    let diagnostics = session.clone();
+    let task = tokio::spawn(async move {
+        diagnostics
+            .query_endpoints(EndpointQueryKind::ProxySessions, None)
+            .await
+    });
+    timeout(RPC_TIMEOUT, started.notified()).await.unwrap();
+    let snapshot = timeout(Duration::from_millis(750), session.query(QueryKind::Nodes))
+        .await
+        .expect("snapshot waited for the held proxy RPC")
+        .unwrap();
+    assert!(matches!(snapshot.result, Some(QueryResult::Nodes(_))));
+    release.notify_one();
+    let Some(QueryResult::ProxySessions(list)) = task.await.unwrap().unwrap().result else {
+        panic!()
+    };
+    assert_eq!(list.items.len(), 1);
 }

@@ -39,7 +39,6 @@ impl Supervisor {
         selection: DiagnosticSelection,
         reply: Reply<QueryResponse>,
         completed: mpsc::UnboundedSender<SupCmd>,
-        permit: tokio::sync::OwnedSemaphorePermit,
     ) {
         let state = self.diagnostic_live(epoch).and_then(|live| {
             Ok((
@@ -104,7 +103,6 @@ impl Supervisor {
                 session,
                 result,
                 reply,
-                permit,
             };
             if let Err(mpsc::error::SendError(SupCmd::DiagnosticReady { reply, .. })) =
                 completed.send(cmd)

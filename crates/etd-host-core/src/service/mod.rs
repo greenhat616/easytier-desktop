@@ -5,6 +5,8 @@ mod allow_list;
 pub(crate) mod diagnostics;
 mod portal;
 
+pub use diagnostics::DiagnosticConnection;
+
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
     auth::{Authorizer, allow_list::AllowListAuthorizer, role_allows},
@@ -70,6 +72,7 @@ struct Inner {
     handle: OrchestratorHandle,
     journal: EventJournal,
     mutations: Mutex<()>,
+    diagnostic_slots: Arc<tokio::sync::Semaphore>,
     presence: watch::Sender<ClientPresence>,
     /// Set once the host stops: every event and log stream ends.
     closing: watch::Sender<bool>,
@@ -188,6 +191,7 @@ impl ContractService {
                 handle,
                 journal,
                 mutations: Mutex::new(()),
+                diagnostic_slots: Arc::new(tokio::sync::Semaphore::new(8)),
                 presence,
                 closing: watch::Sender::new(false),
                 capabilities,
@@ -227,7 +231,9 @@ impl ContractService {
         check_version(request)?;
         let peer = request
             .extensions()
-            .get::<PeerIdentity>()
+            .get::<DiagnosticConnection>()
+            .map(DiagnosticConnection::peer)
+            .or_else(|| request.extensions().get::<PeerIdentity>())
             .ok_or_else(|| rejection(ErrorCode::PermissionDenied, "No trusted peer credentials"))?;
         let role = self
             .inner
@@ -1463,12 +1469,12 @@ impl HostService for ContractService {
             self.diagnostic_capability(row)?;
             let epoch = self.diagnostic_epoch(&instance, body.expected_epoch)?;
             let response = self
-                .ask(|reply| Command::Diagnostic {
-                    instance: instance.clone(),
-                    epoch: etd_sysfx::Epoch(epoch),
-                    selection: crate::api::DiagnosticSelection::Viewer(kind),
-                    reply,
-                })
+                .sample_diagnostics(
+                    &request,
+                    &instance,
+                    epoch,
+                    crate::api::DiagnosticSelection::Viewer(kind),
+                )
                 .await?;
             self.guard(&request, "Query")?;
             self.diagnostic_epoch(&instance, Some(epoch))?;
@@ -1640,15 +1646,15 @@ impl HostService for ContractService {
         let instance = instance_id(&body.instance_id)?;
         let epoch = self.diagnostic_epoch(&instance, Some(body.expected_epoch))?;
         let response = self
-            .ask(|reply| Command::Diagnostic {
-                instance: instance.clone(),
-                epoch: etd_sysfx::Epoch(epoch),
-                selection: crate::api::DiagnosticSelection::Endpoints {
+            .sample_diagnostics(
+                &request,
+                &instance,
+                epoch,
+                crate::api::DiagnosticSelection::Endpoints {
                     kind,
                     peer_id: body.peer_id,
                 },
-                reply,
-            })
+            )
             .await?;
         self.guard(&request, "QueryEndpoints")?;
         self.diagnostic_epoch(&instance, Some(epoch))?;

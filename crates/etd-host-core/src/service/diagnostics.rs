@@ -2,6 +2,39 @@
 use super::*;
 use etd_contract::v1::query_response::Result as Data;
 
+/// Shared by requests on one accepted IPC connection. Two connections from
+/// the same process receive independent quotas.
+#[derive(Clone)]
+pub struct DiagnosticConnection {
+    peer: PeerIdentity,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+impl DiagnosticConnection {
+    pub fn new(peer: PeerIdentity) -> Self {
+        Self {
+            peer,
+            slots: Arc::new(tokio::sync::Semaphore::new(2)),
+        }
+    }
+    pub(super) fn peer(&self) -> &PeerIdentity {
+        &self.peer
+    }
+}
+
+fn busy(instance: &InstanceId) -> Status {
+    let detail = ErrorDetail {
+        code: ErrorCode::InstanceBusy as i32,
+        instance_id: instance.to_string(),
+        message: "Diagnostic queries are busy".into(),
+        ..Default::default()
+    };
+    Status::with_details(
+        tonic::Code::ResourceExhausted,
+        &detail.message,
+        detail.encode_to_vec().into(),
+    )
+}
+
 pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>) {
     rows.retain(|row| {
         !matches!(
@@ -89,6 +122,52 @@ pub(super) fn check_endpoint_result(
 }
 
 impl ContractService {
+    pub(super) async fn sample_diagnostics<T>(
+        &self,
+        request: &Request<T>,
+        instance: &InstanceId,
+        epoch: u64,
+        selection: crate::api::DiagnosticSelection,
+    ) -> Result<QueryResponse, Status> {
+        let conn = request
+            .extensions()
+            .get::<DiagnosticConnection>()
+            .ok_or_else(|| {
+                rejection(
+                    ErrorCode::ManagementUnavailable,
+                    "Diagnostic connection unavailable",
+                )
+            })?;
+        let local = conn
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy(instance))?;
+        let global = self
+            .inner
+            .diagnostic_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy(instance))?;
+        let service = self.clone();
+        let instance = instance.clone();
+        // Cancelling the caller does not free its slots until the queued or
+        // in-flight operation completes.
+        tokio::spawn(async move {
+            let _slots = (local, global);
+            service
+                .ask(|reply| Command::Diagnostic {
+                    instance,
+                    epoch: etd_sysfx::Epoch(epoch),
+                    selection,
+                    reply,
+                })
+                .await
+        })
+        .await
+        .map_err(|_| host_closed())?
+    }
+
     pub(super) fn diagnostic_capability(&self, row: &str) -> Result<(), Status> {
         if self.inner.capabilities.iter().any(|c| c == row) {
             Ok(())

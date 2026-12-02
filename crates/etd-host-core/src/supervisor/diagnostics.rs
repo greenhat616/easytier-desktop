@@ -264,6 +264,8 @@ fn trim_wire(response: &mut QueryResponse) {
             Some(Data::ProxySessions(r)) => {
                 r.items.pop();
             }
+            // LocalNode contains at most three lists of 32 canonical numeric
+            // IPs or socket URLs, so even IPv6 stays well below 64 KiB.
             _ => break,
         }
     }

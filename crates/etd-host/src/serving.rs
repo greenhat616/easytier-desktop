@@ -9,7 +9,7 @@ use etd_host_core::{
     auth::allow_list::AllowListAuthorizer,
     lifecycle::Orchestrator,
     negotiate::VersionInterceptor,
-    service::{AllowListSink, ContractService},
+    service::{AllowListSink, ContractService, DiagnosticConnection},
     stub::host_service_server::HostServiceServer,
 };
 use etd_ipc::{
@@ -550,7 +550,7 @@ pub(crate) async fn serve_with_deps_and(
         service: svc.clone(),
         connections: tracked.presence.clone(),
     };
-    let incoming = tonic_io::incoming(tracked);
+    let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
     let orchestrator = Orchestrator::new(deps, port);
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();

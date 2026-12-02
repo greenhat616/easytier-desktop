@@ -11,7 +11,7 @@ on:
       macos_key_row:
         description: macOS key row or all three
         type: choice
-        options: [all, own_keys, credential, managed_credentials]
+        options: [all, own_keys, credential, managed_credentials, keyless_log]
         default: all
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells

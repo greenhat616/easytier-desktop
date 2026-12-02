@@ -316,7 +316,7 @@ def rendered_summary(service, instance, view, configuration, dial, observation):
         rendered.get("network_identity") == {"network_name": configuration["network_name"]})
 
 
-def run(namespace=None):
+def run(namespace=None, *, sample_log=None):
     require_runner()
     configuration = spec()
     port = local_port()
@@ -420,11 +420,17 @@ def run(namespace=None):
                                 linux_firewall_summary(service, port, observation)
                         except Exception:
                             pass
+                    if sample_log:
+                        sample_log("running")
                     phase = "normal-stop"
                     service.ctl("stop", instance)
                     eventually("stopped instance", lambda: service.view(instance),
                                lambda body: body.get("state") == "stopped")
+                if sample_log:
+                    sample_log("instance-stopped")
                 phase = "uninstall-cleanup"
+            if sample_log:
+                sample_log("uninstalled")
             passed = True
     except Exception as error:
         # Only fixed class labels, never arbitrary exception text or logs.

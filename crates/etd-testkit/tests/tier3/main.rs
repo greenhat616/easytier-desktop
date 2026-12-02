@@ -160,7 +160,7 @@ fn macos_key_row() {
     let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");
     assert!(matches!(
         case.as_str(),
-        "own_keys" | "credential" | "managed_credentials"
+        "own_keys" | "credential" | "managed_credentials" | "keyless_log"
     ));
     run_script("macos_key_row.py", &case);
 }

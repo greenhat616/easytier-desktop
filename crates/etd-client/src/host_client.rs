@@ -126,6 +126,18 @@ pub trait HostClient: Send + Sync {
         ))
     }
 
+    /// Submit the confirmed runtime change only on the observed connection.
+    /// The default never falls back to Apply or retries against another host.
+    async fn apply_runtime(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ApplyRuntimeRequest,
+    ) -> Result<Receipt, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::RUNTIME_APPLY.into(),
+        ))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

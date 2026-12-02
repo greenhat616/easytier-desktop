@@ -158,7 +158,13 @@ def run(row):
                                 scanner.records["trace-epoch-files"] += count
                                 scanner.sizes["trace-epoch-files"] += size
                                 return scanner.records["trace-instance-stream"] and size
-                            wait("trace-output-present", trace_output)
+                            try:
+                                wait("trace-output-present", trace_output, timeout=15)
+                            except AssertionError:
+                                for name in ("trace-instance-stream", "trace-epoch-files"):
+                                    print(f"trace-observation source={name} records={scanner.records[name]}"
+                                          f" bytes={scanner.sizes[name]}", file=sys.__stdout__, flush=True)
+                                raise
                         elif row in ("portable", "live_changes"):
                             observe = cde_rows.peer_observer(namespace, fixture, instance)
                             getattr(cde_rows, row)(instance, spec, status, service, capture, observe)

@@ -162,6 +162,17 @@ pub trait HostClient: Send + Sync {
         ))
     }
 
+    /// Commit only the typed preview on its observed connection.
+    async fn commit_toml_import(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::CommitTomlImportRequest,
+    ) -> Result<Receipt, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::TOML_COMMIT.into(),
+        ))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

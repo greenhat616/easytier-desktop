@@ -13,10 +13,10 @@ use etd_contract::{
     capability,
     v1::{
         AclChain, AclDeclaration, AclDirection, AclPolicy, AclProtocol, AclRule, AclVerdict,
-        ApplyRequest, ClaimPortalClientRequest, Desired, DnsSpec, DnsZone, ErrorDetail,
-        MutationHeader, NetworkFlags, NetworkSpec, PortRange, PortalDevice, PortalSpec,
-        RegeneratePortalServerKeyRequest, SnapshotRequest, StringList, ZoneRecord, ZoneRecordType,
-        network_spec::Ipv4,
+        AllowEntry, ApplyRequest, ClaimPortalClientRequest, Desired, DnsSpec, DnsZone, ErrorDetail,
+        GetAllowListRequest, MutationHeader, NetworkFlags, NetworkSpec, OsPrincipal, PortRange,
+        PortalDevice, PortalSpec, RegeneratePortalServerKeyRequest, Role, SetAllowListRequest,
+        SnapshotRequest, StringList, ZoneRecord, ZoneRecordType, network_spec::Ipv4, os_principal,
     },
 };
 use prost::Message;
@@ -24,6 +24,14 @@ use serde_json::{Value, json};
 use tonic::transport::Channel;
 
 type Client = HostServiceClient<Channel>;
+
+/// The allow-list entry the proof adds for its CONTROL-role caller.
+const PROOF_CONTROL: &str = "batch B control";
+
+/// Raw contract bytes for the proof to rescan once every key is known.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -260,6 +268,9 @@ fn refusal(
     check_key_bytes(sinks.1, status.details(), patterns);
     let detail = ErrorDetail::decode(status.details()).ok();
     json!({
+        // Raw, for the proof's final rescan once every key is known.
+        "message_hex": hex(status.message().as_bytes()),
+        "details_hex": hex(status.details()),
         "error_code": detail.as_ref().map_or("UNDECODED", |d| d.code().as_str_name()),
         "features": detail.map(|d| d.features).unwrap_or_default(),
         "grpc": format!("{:?}", status.code()),
@@ -332,10 +343,12 @@ pub(super) async fn operate(
                 Ok(response) => {
                     let response = response.into_inner();
                     check_key_message("apply-receipt", &response, &patterns);
+                    let raw = hex(&response.encode_to_vec());
                     let receipt = response
                         .receipt
                         .ok_or_else(|| anyhow!("apply without receipt"))?;
                     Ok(json!({
+                        "response_hex": raw,
                         "instance_id": instance,
                         "request_id": receipt.request_id,
                         "revision": receipt.revision,
@@ -382,6 +395,7 @@ pub(super) async fn operate(
                     check_key_bytes("claim-file", &response.client_config_utf8, &patterns);
                     Ok(json!({
                         "receipt": response.receipt.is_some(),
+                        "receipt_hex": response.receipt.as_ref().map(|r| hex(&r.encode_to_vec())),
                         "revision": revision,
                         "epoch": epoch,
                         "key_generation": now.key_generation,
@@ -411,6 +425,7 @@ pub(super) async fn operate(
                     let response = response.into_inner();
                     check_key_message("rotate-receipt", &response, &patterns);
                     Ok(json!({
+                        "response_hex": hex(&response.encode_to_vec()),
                         "rotated": response.receipt.is_some(),
                         "from_generation": now.key_generation,
                     }))
@@ -421,6 +436,42 @@ pub(super) async fn operate(
                     ("rotate-error-message", "rotate-error-details"),
                 )),
             }
+        }
+        "proof_cb_allow" => {
+            // Grant (uid) or withdraw (null) the proof's CONTROL entry; every
+            // other entry stays as it was.
+            let current = client
+                .get_allow_list(request(GetAllowListRequest {}))
+                .await?
+                .into_inner();
+            let mut entries: Vec<AllowEntry> = current
+                .entries
+                .into_iter()
+                .filter(|entry| entry.display_name != PROOF_CONTROL)
+                .collect();
+            if let Some(uid) = input.get("uid").and_then(Value::as_u64) {
+                entries.push(AllowEntry {
+                    principal: Some(OsPrincipal {
+                        id: Some(os_principal::Id::UnixUid(
+                            u32::try_from(uid).context("proof uid")?,
+                        )),
+                    }),
+                    role: Role::Control as i32,
+                    display_name: PROOF_CONTROL.to_owned(),
+                });
+            }
+            let count = entries.len();
+            let response = client
+                .set_allow_list(request(SetAllowListRequest {
+                    header: Some(MutationHeader {
+                        request_id: tag,
+                        expected_revision: current.revision,
+                    }),
+                    entries,
+                }))
+                .await?
+                .into_inner();
+            Ok(json!({"entries": count, "receipt": response.receipt.is_some()}))
         }
         _ => bail!("unknown batch B operation"),
     }

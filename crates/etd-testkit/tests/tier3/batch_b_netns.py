@@ -77,13 +77,24 @@ def probe_leak(output):
     return None
 
 
-def probe(action, instance, request, payload, patterns):
+def probe(action, instance, request, payload, patterns, user=None):
     """Run one contract probe operation; markers travel on stdin only. The
-    reply file is read into memory and removed at once."""
+    reply file is read into memory and removed at once. `user`: a local
+    account (pwd entry) to run it as, with no supplementary groups."""
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         desktop = Desktop(instance, request, "0", directory)
         args, env, path = desktop.args(action)
-        result = command(*args, env=env, input=json.dumps(payload), check=False, timeout=180)
+        extra = {}
+        if user is not None:
+            image = Path(directory) / "probe"
+            shutil.copy2(args[0], image)
+            image.chmod(0o755)
+            os.chown(directory, user.pw_uid, user.pw_gid)
+            args = [str(image), *args[1:]]
+            extra = {"user": user.pw_uid, "group": user.pw_gid, "extra_groups": [],
+                     "cwd": directory}
+        result = command(*args, env=env, input=json.dumps(payload), check=False, timeout=180,
+                         **extra)
         check(result.stdout.encode(), patterns, "contract-client-stdout")
         check(result.stderr.encode(), patterns, "contract-client-stderr")
         leak = probe_leak(result.stderr)
@@ -361,6 +372,34 @@ def batch_b_self_test():
                          "PersistentKeepalive = 25\n")
     require(parsed["private"] == bytes(range(32)) and parsed["endpoint"] == "10.254.73.1:51820"
             and parsed["allowed"] == ["192.0.2.32/28", "192.0.2.48/28"], "self-test-device-file")
+    # Kept replies are rescanned with keys registered later: a key misplaced in
+    # a raw receipt, or anywhere in a device file but its own PrivateKey line,
+    # is caught; the one authorized value is not.
+    sentinel = Proof("wireguard", "inert-namespace", ("198.51.100.1", "198.51.100.2"))
+    device_key, master = bytes(range(32, 64)), bytes(range(64, 96))
+    device_text = base64.b64encode(device_key).decode()
+    clean = {"config": f"[Interface]\nPrivateKey = {device_text}\n", "receipt": True}
+    sentinel.defer("claim-file", clean, exempt=device_text)
+    sentinel.add_secret(device_key)
+    sentinel.add_secret(master)
+    require(sentinel.rescan() == 1, "self-test-rescan-clean")
+    misplaced = [
+        ("receipt", {"receipt": True, "receipt_hex": (b"\x12\x20" + master).hex()}, None),
+        ("rotate", {"rotated": True, "response_hex": (b"\x0a\x20" + clamp(master)).hex()}, None),
+        ("claim-file", {"config": clean["config"] + f"# {device_key.hex()}\n"}, device_text),
+        ("claim-file", {"config": clean["config"]
+                        + f"PublicKey = {base64.b64encode(master).decode()}\n"}, device_text),
+    ]
+    for label, body, exempt in misplaced:
+        probe_case = Proof("wireguard", "inert-namespace", ("198.51.100.1", "198.51.100.2"))
+        probe_case.defer(label, body, exempt=exempt)
+        probe_case.add_secret(device_key)
+        probe_case.add_secret(master)
+        try:
+            probe_case.rescan()
+        except KeyLeak:
+            continue
+        raise ProofFailure(f"self-test-rescan-missed-{label}")
     # Refusal labels carry a validated code and a count, never host text.
     raw = {"error_code": "ERROR_CODE_CORE_UNAVAILABLE", "features": ["inert text", "more"]}
     require(refusal_label("apply", raw) == "apply-refused-ERROR_CODE_CORE_UNAVAILABLE-features=2",
@@ -429,6 +468,7 @@ class Proof:
         self.diagnostic = ["not-started"]
         self.stage = "initialization"
         self.understood_extra = []
+        self.deferred = []
 
     # -- secrets ------------------------------------------------------------
     def add_secret(self, raw, private=True):
@@ -439,6 +479,28 @@ class Proof:
     def markers(self):
         return sorted(self.patterns)
 
+    def defer(self, label, body, exempt=None):
+        """Keep a probe reply, raw contract bytes included, to scan again once
+        every key of the run is known. `exempt`: the one authorized
+        PrivateKey value of a claimed device file, removed before keeping."""
+        text = json.dumps(body)
+        if exempt is not None:
+            require(text.count(exempt) == 1, "claim-file-private-key-count")
+            text = text.replace(exempt, "")
+        chunks = [text.encode()]
+        for key, value in body.items():
+            if key.endswith("_hex") and isinstance(value, str):
+                chunks.append(bytes.fromhex(value))
+        self.deferred.append((label, chunks))
+
+    def rescan(self):
+        """Every kept reply against the final marker set. Counts only."""
+        markers = self.markers()
+        for label, chunks in self.deferred:
+            for chunk in chunks:
+                check(chunk, markers, f"rescan-{label}")
+        return len(self.deferred)
+
     # -- product operations ----------------------------------------------------
     def apply(self, configuration, instance, request, revision):
         self.instance = instance
@@ -447,16 +509,44 @@ class Proof:
                      {"spec": configuration, "desired": "running", "revision": int(revision),
                       "understood_extra": self.understood_extra, "patterns": wire(self.markers())},
                      self.markers())
+        self.defer("apply", body)
         require("error_code" not in body, refusal_label("apply", body))
         return body
 
-    def claim(self, request, original=None):
-        """`original`: the first reply, to resend that exact request."""
+    def claim(self, request, original=None, user=None):
+        """`original`: the first reply, to resend that exact request. A reply
+        with a device file is kept by the caller, with its key exempted."""
         self.diagnostic[:] = ["portal-claim"]
         pinned = {key: int(original[key]) for key in ("revision", "epoch")} if original else {}
-        return probe("proof_cb_claim", self.instance, request,
+        body = probe("proof_cb_claim", self.instance, request,
                      {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
-                     self.markers())
+                     self.markers(), user=user)
+        if not body.get("config"):
+            self.defer("claim", body)
+        return body
+
+    def control_claim(self):
+        """n1: a CONTROL-role caller (a dropped-privilege subprocess as the
+        runner account) is refused a device file."""
+        import pwd  # POSIX only; the self-test also runs elsewhere
+        self.diagnostic[:] = ["control-claim"]
+        user = pwd.getpwnam("runner")
+        require(user.pw_uid != 0, "control-user-is-root")
+        granted = probe("proof_cb_allow", self.instance, str(uuid.uuid4()),
+                        {"uid": user.pw_uid, "patterns": wire(self.markers())}, self.markers())
+        require(granted.get("receipt") is True, "control-grant")
+        try:
+            body = self.claim(str(uuid.uuid4()), user=user)
+        finally:
+            self.diagnostic[:] = ["control-withdraw"]
+            withdrawn = probe("proof_cb_allow", self.instance, str(uuid.uuid4()),
+                              {"uid": None, "patterns": wire(self.markers())}, self.markers())
+        require(withdrawn.get("receipt") is True, "control-withdraw")
+        require(not body.get("config"), "control-claim-released")
+        code = code_label(body)
+        require(code in ("ERROR_CODE_PERMISSION_DENIED", "ERROR_CODE_ELEVATION_REQUIRED"),
+                "control-claim-code")
+        return code
 
     def check_output(self, value):
         check(json.dumps(value).encode(), self.markers(), "lifecycle-output")
@@ -810,6 +900,7 @@ class Proof:
             body = self.claim(state["claim"])
             require("config" in body and body["config"], refusal_label("claim", body))
             device = device_file(body["config"])
+            self.defer("claim-file", body, exempt=device["private_text"])
             body["config"] = None
             self.add_secret(device["private"])
             derived = derive_device_key(state["master"], DEVICE) == device["private"]
@@ -830,9 +921,11 @@ class Proof:
                         ([DEVICE] if stage == "A" else []), "rendered-portal-devices")
                 if state["master"] is None:
                     state["master"] = master
+                    control = self.control_claim()
                     state["device"], derived, second = claim_new(view, stage)
-                    self.observe(view, stage, claim="released-once", replay_bytes=0,
-                                 second_claim=second, derivation_matches=derived)
+                    self.observe(view, stage, control_claim=control, claim="released-once",
+                                 replay_bytes=0, second_claim=second,
+                                 derivation_matches=derived)
                 else:
                     require(master == state["master"], "portal-master-changed")
                     again = self.claim(str(uuid.uuid4()))
@@ -853,6 +946,7 @@ class Proof:
             self.diagnostic[:] = ["portal-rotate"]
             rotated = probe("proof_cb_rotate", instance, str(uuid.uuid4()),
                             {"patterns": wire(self.markers())}, self.markers())
+            self.defer("rotate", rotated)
             require(rotated.get("rotated") is True, refusal_label("rotate", rotated))
             self.check_output(rotated)
             before = int(service.view(instance).get("epoch", 0))
@@ -967,6 +1061,8 @@ def run(case):
                 settle_link(namespace)
                 proof = Proof(case, namespace, link)
                 proof.run()
+                proof.stage = "rescan of kept replies with the final marker set"
+                rescanned = proof.rescan()
                 proof.stage = "captured host lifecycle and cleanup output"
                 check(captured.getvalue().encode(), proof.markers(), "captured-lifecycle-output")
                 proof.stage = "journald at teardown"
@@ -1005,6 +1101,8 @@ def run(case):
     for when, lines, size, found in proof.journal:
         print(f"journald {SERVICE_UNIT} {when}: lines={int(lines)} bytes={int(size)} hits={int(found)}",
               flush=True)
+    print(f"kept replies rescanned with all {len(proof.patterns)} marker forms: "
+          f"replies={int(rescanned)} hits=0", flush=True)
     print(f"batch B {case}: lifecycle, peer-side effect, publication and cleanup passed "
           f"({len(proof.patterns)} marker forms)", flush=True)
 

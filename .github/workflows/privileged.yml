@@ -28,6 +28,10 @@ on:
         description: Run only three key-free macOS manual route proofs
         type: boolean
         default: false
+      windows_capability_only:
+        description: Inspect hosted Windows isolation capabilities without product or service
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -60,7 +64,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -342,7 +346,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
-    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only }}
+    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -417,7 +421,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-proof:
-    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -504,7 +508,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-baseline:
-    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only) && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only) && !inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -582,7 +586,7 @@ jobs:
           if ($artifact.Count -ne 1) { throw 'expected one private fixture executable' }
           "ETD_G2_KEY_FIXTURE=$($artifact[0])" >> $env:GITHUB_ENV
       - name: Qualify two independent plain native peers
-        if: ${{ !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only }}
+        if: ${{ !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
         id: native_fixture
         run: cargo test --locked -p etd-core-easytier --test peer_fixture -- --ignored --exact qualify_plain_native_peer_fixture --nocapture
       - name: Native proof (administrator)
@@ -600,3 +604,51 @@ jobs:
             "ETD_G2_NATIVE_PEER_FIXTURE=${ETD_G2_NATIVE_PEER_FIXTURE:-}" \
             "ETD_G2_KEY_FIXTURE=${ETD_G2_KEY_FIXTURE:-}" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  windows-isolation-capability:
+    if: ${{ inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read hosted isolation capabilities, without changing policy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'requires disposable GitHub-hosted runner'
+          }
+          $cpu = @(Get-CimInstance Win32_Processor)
+          $features = @(Get-WindowsFeature -Name Hyper-V,Containers)
+          $services = @(Get-Service -Name hns,vmcompute,docker,vmms -ErrorAction SilentlyContinue)
+          $features | Select-Object Name,Installed | ConvertTo-Json -Compress
+          $services | Select-Object Name,Status | ConvertTo-Json -Compress
+          [ordered]@{
+            vm_monitor_extensions = @($cpu | Where-Object VMMonitorModeExtensions).Count
+            virtualization_firmware_enabled = @($cpu | Where-Object VirtualizationFirmwareEnabled).Count
+            slat = @($cpu | Where-Object SecondLevelAddressTranslationExtensions).Count
+            hypervisor_present = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+            compartment_count = @(Get-NetCompartment).Count
+            docker_present = [bool](Get-Command docker -ErrorAction SilentlyContinue)
+          } | ConvertTo-Json -Compress
+          if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $os = docker info --format '{{.OSType}}' 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Output 'Docker daemon not reachable'; return }
+          if ($os -ne 'windows') { Write-Output 'Docker daemon is not Windows'; return }
+          Write-Output 'Docker Windows daemon reachable'
+          docker info --format '{{json .Plugins.Network}}' 2>$null
+          # Do not use an existing NAT network, expose ports or configure a
+          # vSwitch. Microsoft documents --internal as unsupported on Windows.
+          # This capability probe can confirm an offline container launch only.
+          $image = 'mcr.microsoft.com/windows/servercore:ltsc2025'
+          docker image inspect $image --format '{{.OsVersion}}' 2>$null
+          if ($LASTEXITCODE -ne 0) { Write-Output 'Compatible cached image not confirmed'; return }
+          $name = 'etdqa-' + [Guid]::NewGuid().ToString('N')
+          try {
+            $result = docker run --pull never --rm --name $name --isolation process --network none $image powershell.exe -NoProfile -NonInteractive -Command 'Write-Output ETD_OFFLINE_PROCESS_ISOLATION_OK' 2>$null
+            $ok = $LASTEXITCODE -eq 0 -and $result -contains 'ETD_OFFLINE_PROCESS_ISOLATION_OK'
+            Write-Output "Offline process-isolated container launch: $ok"
+          } finally {
+            docker rm -f $name 2>$null | Out-Null
+          }
+          Write-Output 'Private peer link and mutual peer qualification: not established'

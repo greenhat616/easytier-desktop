@@ -170,7 +170,11 @@ pub(crate) fn config_capabilities_for_platform(
 ) -> &'static [&'static str] {
     if profile != Some(&EASYTIER_2_7_1_0D9C52B) || privilege != Privilege::System {
         config_capabilities(profile)
-    } else if platform == Platform::Linux {
+    } else if platform == Platform::Linux
+        || (cfg!(target_os = "macos")
+            && platform == Platform::MacOs
+            && option_env!("ETD_MACOS_KEY_PROOF") == Some("CA-macos-key-proof"))
+    {
         RELEASE_SYSTEM_LINUX_ROWS.as_slice()
     } else {
         RELEASE_SYSTEM_ROWS.as_slice()

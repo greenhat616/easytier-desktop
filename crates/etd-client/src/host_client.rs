@@ -184,6 +184,19 @@ pub trait HostClient: Send + Sync {
         ))
     }
 
+    /// One epoch-bound, observed-session kernel timeline subscription.
+    fn stream_kernel_events(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::StreamKernelEventsRequest,
+    ) -> BoxStream<'static, Result<etd_contract::v1::KernelTimelineItem, CallError>> {
+        Box::pin(futures_util::stream::once(async {
+            Err(CallError::Unsupported(
+                etd_contract::capability::EVENTS_KERNEL.into(),
+            ))
+        }))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

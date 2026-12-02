@@ -246,14 +246,23 @@ pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_SECURE_MODE,
     etd_contract::capability::CONFIG_CREDENTIAL,
     etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+    // Batch B (topic#118): proven on the Linux service host only.
+    etd_contract::capability::CONFIG_ACL,
+    etd_contract::capability::CONFIG_DNS,
+    etd_contract::capability::CONFIG_VPN_PORTAL,
 ];
 
 /// The driver's rows this host form may advertise: [`SERVICE_ONLY_ROWS`]
-/// only on the system service host. The core store and the running profile
-/// both use this, so the two lists agree.
+/// only on the system service host, and DNS zones only where the system
+/// resolver can apply them. The core store and the running profile both use
+/// this, so the two lists agree.
 pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<String> {
+    let dns = rows.contains(&etd_contract::capability::CONFIG_DNS)
+        && mode == HostMode::Service
+        && system_resolver_supports_dns();
     rows.into_iter()
         .filter(|row| !SERVICE_ONLY_ROWS.contains(row) || mode == HostMode::Service)
+        .filter(|row| *row != etd_contract::capability::CONFIG_DNS || dns)
         .map(str::to_owned)
         .collect()
 }
@@ -1000,6 +1009,76 @@ nameserver 192.0.2.1
                 assert_eq!(kept, rows);
             } else {
                 assert_eq!(kept, [capability::CONFIG_IPV6_CIDR]);
+            }
+        }
+    }
+
+    #[test]
+    fn batch_b_rows_require_the_service_host_and_dns_a_resolver() {
+        use etd_contract::{
+            capability,
+            v1::{AclPolicy, DnsSpec, PortalSpec},
+        };
+        let rows = vec![
+            capability::CONFIG_ACL,
+            capability::CONFIG_DNS,
+            capability::CONFIG_VPN_PORTAL,
+        ];
+        let resolver = super::system_resolver_supports_dns();
+        let specs = [
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    acl: Some(AclPolicy::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_ACL,
+            ),
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    dns: Some(DnsSpec::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_DNS,
+            ),
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    vpn_portal: Some(PortalSpec::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_VPN_PORTAL,
+            ),
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            let kept = host_form_rows(mode, rows.clone());
+            let expected: Vec<&str> = if mode == HostMode::Service {
+                rows.iter()
+                    .copied()
+                    .filter(|row| *row != capability::CONFIG_DNS || resolver)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(kept, expected, "{mode:?}");
+            for (spec, row) in &specs {
+                let result = check_prerequisites(mode, spec);
+                let allowed =
+                    mode == HostMode::Service && (*row != capability::CONFIG_DNS || resolver);
+                match result {
+                    Ok(()) => assert!(allowed, "{row} {mode:?}"),
+                    Err(PlanFailure::Prerequisite { feature, .. }) => {
+                        assert!(!allowed, "{row} {mode:?}");
+                        assert_eq!(feature, *row);
+                    }
+                    Err(_) => panic!("unexpected failure for {row}"),
+                }
             }
         }
     }

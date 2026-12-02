@@ -183,7 +183,7 @@ impl ContractService {
     ) -> Self {
         let mut capabilities = capabilities;
         capabilities.retain(|row| row != capability::CONFIG_CONSOLE_LOG_LEVEL);
-        portal::hide_unproved_capabilities(&mut capabilities);
+        portal::hide_unproved_capabilities(&mut capabilities, mode);
         runtime::hide_unproved_capabilities(&mut capabilities);
         portable::hide_unproved(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
@@ -559,12 +559,6 @@ impl ContractService {
     ) -> Result<(), Status> {
         if required.is_empty() {
             return Ok(());
-        }
-        if required.contains(capability::CONFIG_DNS) {
-            return Err(config_rejection(
-                [capability::CONFIG_DNS],
-                "DNS configuration awaits platform verification",
-            ));
         }
         let default;
         let version = if let Some(version) = version {
@@ -1317,9 +1311,20 @@ impl HostService for ContractService {
                 }
             }
         }
-        portal::hide_unproved_capabilities(&mut capabilities);
+        portal::hide_unproved_capabilities(&mut capabilities, self.inner.mode);
         runtime::hide_unproved_capabilities(&mut capabilities);
-        capabilities.retain(|row| row != capability::CONFIG_DNS);
+        // Claim and key rotation only alongside a kernel with the portal row.
+        if !capabilities
+            .iter()
+            .any(|row| row == capability::CONFIG_VPN_PORTAL)
+        {
+            capabilities.retain(|row| {
+                !matches!(
+                    row.as_str(),
+                    capability::PORTAL_CLAIM_CLIENT | capability::PORTAL_REGENERATE_KEY
+                )
+            });
+        }
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
             minor: VERSION_MINOR,
@@ -1385,19 +1390,6 @@ impl HostService for ContractService {
             .is_some_and(|s| s.dns.is_some() && !s.magic_dns)
         {
             return Err(invalid("dns: Magic DNS must be on"));
-        }
-        // Rows awaiting implementation or platform proof stay closed before submission.
-        if let Some(spec) = &request.get_ref().spec {
-            let mut reserved = [
-                (capability::CONFIG_DNS, spec.dns.is_some()),
-                (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
-            ]
-            .into_iter()
-            .filter_map(|(name, present)| present.then_some(name))
-            .peekable();
-            if reserved.peek().is_some() {
-                return Err(config_rejection(reserved, "Configuration is unavailable"));
-            }
         }
         normalize_config_marker(&mut request.get_mut().understood_config_capabilities)?;
         let body = request.get_ref();
@@ -1667,7 +1659,7 @@ impl HostService for ContractService {
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
             operations::restrict_console_level(self.inner.mode, core);
-            portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            portal::hide_unproved_capabilities(&mut core.config_capabilities, self.inner.mode);
             portable::hide_unproved(&mut core.config_capabilities);
             let available =
                 operations::eligible(self.inner.mode, core) && self.inner.portable_codec.is_some();
@@ -1676,7 +1668,7 @@ impl HostService for ContractService {
                     || (available && self.inner.capabilities.contains(r))
             });
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
-            portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+            portal::hide_unproved_capabilities(&mut core.operation_capabilities, self.inner.mode);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
             core.operation_capabilities.retain(|row| {
                 !matches!(
@@ -1687,14 +1679,6 @@ impl HostService for ContractService {
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
-        for entry in &mut cores {
-            entry
-                .config_capabilities
-                .retain(|row| row != capability::CONFIG_DNS);
-            entry
-                .operation_capabilities
-                .retain(|row| row != capability::CONFIG_DNS);
-        }
         let selected =
             match settings.selected_core {
                 Some(version) => Some(version),

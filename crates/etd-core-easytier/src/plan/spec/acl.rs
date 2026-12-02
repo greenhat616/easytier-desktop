@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn acl_is_unavailable_on_every_production_profile() {
+    fn acl_is_available_only_on_the_linux_system_release() {
         use crate::plan::{Platform, classify};
         use etd_core_api::Privilege;
         let input = spec(vec![chain()]);
@@ -550,7 +550,15 @@ mod tests {
                         privilege,
                         platform,
                     );
-                    assert!(classify::enforce(&verdicts).is_err());
+                    let unlocked = *profile == crate::profiles::EASYTIER_2_7_1_0D9C52B
+                        && privilege == Privilege::System
+                        && platform == Platform::Linux;
+                    assert_eq!(
+                        classify::enforce(&verdicts).is_ok(),
+                        unlocked,
+                        "{} {privilege:?} {platform:?}",
+                        profile.id
+                    );
                 }
             }
         }

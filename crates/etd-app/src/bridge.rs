@@ -71,6 +71,8 @@ mod public_nodes;
 mod request;
 mod runtime;
 mod tasks;
+mod timeline;
+mod toml_transfer;
 
 pub use extended_secrets::{AclSecretInput, ExtendedSecretInputs};
 use request::{Body, Intent, Job, Outcome, Request, execute, limited};
@@ -329,6 +331,17 @@ pub enum UserCommand {
         preview: u64,
         draft: Box<ApplyDraft>,
     },
+    /// Raw input is write-only and redacted by Secret's Debug.
+    PreviewTomlImport {
+        instance: InstanceId,
+        text: Secret,
+    },
+    ConfirmTomlImport(u64),
+    CancelTomlImport,
+    ExportToml(InstanceId),
+    CancelTomlExport,
+    WatchKernelTimeline(Option<InstanceId>),
+    RetryKernelTimeline,
     CancelRuntimePreview,
     /// Poll nodes only at three-second intervals while either simple window
     /// is visible. None cancels the poll immediately.
@@ -568,6 +581,22 @@ enum Msg {
         kind: QueryKind,
         result: Result<QueryResponse, Failure>,
     },
+    TomlImported {
+        id: u64,
+        result: Result<etd_contract::v1::ImportTomlResponse, Failure>,
+    },
+    TomlExported {
+        id: u64,
+        result: Result<etd_contract::v1::ExportTomlResponse, Failure>,
+    },
+    TimelineItem {
+        watch: u64,
+        item: etd_contract::v1::KernelTimelineItem,
+    },
+    TimelineEnded {
+        watch: u64,
+        result: Option<Failure>,
+    },
     RuntimeValidated {
         preview: u64,
         result: Result<etd_contract::v1::ValidateApplyResponse, Failure>,
@@ -658,6 +687,12 @@ struct Actor {
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
     watch_epoch: Option<u64>,
+    toml_import_task: Option<toml_transfer::TransferTask>,
+    toml_export_task: Option<toml_transfer::TransferTask>,
+    timeline_intent: Option<InstanceId>,
+    timeline_task: Option<timeline::TimelineTask>,
+    timeline_blocked: Option<crate::pro::timeline::TimelineGuard>,
+    timeline_reset: Option<crate::pro::timeline::TimelineGuard>,
     runtime_preview: Option<runtime::PreviewTask>,
     runtime_status_tasks: BTreeMap<RequestId, (u64, CancellationToken)>,
     diagnostic_intent: Option<DiagnosticWatch>,
@@ -739,6 +774,12 @@ impl Actor {
             forget_on_accept: BTreeMap::new(),
             watch: None,
             watch_epoch: None,
+            toml_import_task: None,
+            toml_export_task: None,
+            timeline_intent: None,
+            timeline_task: None,
+            timeline_blocked: None,
+            timeline_reset: None,
             runtime_preview: None,
             runtime_status_tasks: BTreeMap::new(),
             diagnostic_intent: None,
@@ -799,6 +840,8 @@ impl Actor {
             self.refresh_logs();
             self.dispatch();
             self.refresh_runtime();
+            self.refresh_toml();
+            self.refresh_timeline();
             self.publish();
         }
     }
@@ -973,6 +1016,15 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
+            UserCommand::PreviewTomlImport { instance, text } => {
+                self.preview_toml_import(instance, text)
+            }
+            UserCommand::ConfirmTomlImport(id) => self.confirm_toml_import(id),
+            UserCommand::CancelTomlImport => self.cancel_toml_import(),
+            UserCommand::ExportToml(instance) => self.export_toml(instance),
+            UserCommand::CancelTomlExport => self.cancel_toml_export(),
+            UserCommand::WatchKernelTimeline(instance) => self.watch_kernel_timeline(instance),
+            UserCommand::RetryKernelTimeline => self.retry_kernel_timeline(),
             UserCommand::PreviewRuntime(draft) => self.preview_runtime(draft),
             UserCommand::ConfirmRuntime { preview, draft } => self.confirm_runtime(preview, &draft),
             UserCommand::CancelRuntimePreview => self.stop_runtime_preview(),
@@ -2498,7 +2550,7 @@ impl Actor {
                 if self.session_is(session)
                     && unconfirmed
                     && self.retained.get(&id).is_none_or(|request| {
-                        !request.is_runtime() || self.current_connection().is_some()
+                        !request.is_typed_commit() || self.current_connection().is_some()
                     })
                     && self
                         .retained
@@ -2535,6 +2587,10 @@ impl Actor {
                     self.dirty = true;
                 }
             }
+            Msg::TomlImported { id, result } => self.on_toml_imported(id, result),
+            Msg::TomlExported { id, result } => self.on_toml_exported(id, result),
+            Msg::TimelineItem { watch, item } => self.on_timeline_item(watch, item),
+            Msg::TimelineEnded { watch, result } => self.on_timeline_ended(watch, result),
             Msg::RuntimeValidated { preview, result } => self.on_runtime_validated(preview, result),
             Msg::RuntimeStatus { watch, id, result } => self.on_runtime_status(watch, id, result),
             Msg::DiagnosticEnded { watch } => {

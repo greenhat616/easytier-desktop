@@ -29,6 +29,14 @@ pub enum HostCall {
     Apply(Box<ApplyRequest>),
     ValidateApply(Box<ValidateApplyRequest>),
     ApplyRuntime(Box<ApplyRuntimeRequest>),
+    ImportToml {
+        instance_id: String,
+        expected_revision: u64,
+        bytes: usize,
+    },
+    CommitTomlImport(Box<CommitTomlImportRequest>),
+    ExportToml(ExportTomlRequest),
+    KernelTimeline(StreamKernelEventsRequest),
     ChangeStatus(ChangeStatusRequest),
     SetDesired(SetDesiredRequest),
     RemoveInstance(RemoveInstanceRequest),
@@ -56,6 +64,7 @@ impl HostCall {
             self,
             Self::Apply(_)
                 | Self::ApplyRuntime(_)
+                | Self::CommitTomlImport(_)
                 | Self::SetDesired(_)
                 | Self::RemoveInstance(_)
                 | Self::RetryReclaim(_)
@@ -100,6 +109,9 @@ struct Inner {
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
     validation: Result<ValidateApplyResponse, CallError>,
+    import_toml: Result<ImportTomlResponse, CallError>,
+    export_toml: Result<ExportTomlResponse, CallError>,
+    timeline: VecDeque<Vec<Result<KernelTimelineItem, CallError>>>,
     changes: BTreeMap<String, Result<ChangeStatusResponse, CallError>>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
     endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
@@ -169,6 +181,9 @@ impl FakeHostClient {
                 receipt_errors: VecDeque::new(),
                 committed: BTreeMap::new(),
                 validation: Ok(ValidateApplyResponse::default()),
+                import_toml: Ok(ImportTomlResponse::default()),
+                export_toml: Ok(ExportTomlResponse::default()),
+                timeline: VecDeque::new(),
                 changes: BTreeMap::new(),
                 queries: BTreeMap::new(),
                 endpoint_queries: BTreeMap::new(),
@@ -300,6 +315,20 @@ impl FakeHostClient {
     /// The next receipt lookups fail with these errors.
     pub fn fail_receipt_lookup(&self, error: CallError) {
         self.lock().receipt_errors.push_back(error);
+    }
+
+    pub fn set_import_toml(&self, result: Result<ImportTomlResponse, CallError>) {
+        self.lock().import_toml = result;
+    }
+
+    pub fn set_export_toml(&self, result: Result<ExportTomlResponse, CallError>) {
+        self.lock().export_toml = result;
+    }
+
+    /// Each subscription consumes one finite script and then waits. A scripted
+    /// error closes the stream at the consumer, allowing a resume/reset test.
+    pub fn script_timeline(&self, items: Vec<Result<KernelTimelineItem, CallError>>) {
+        self.lock().timeline.push_back(items);
     }
 
     pub fn set_validation(&self, result: Result<ValidateApplyResponse, CallError>) {
@@ -741,6 +770,75 @@ impl HostClient for FakeHostClient {
                     ..Default::default()
                 }))
             })
+    }
+
+    async fn import_toml(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ImportTomlRequest,
+    ) -> Result<ImportTomlResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        // Never retain the raw file body in call history or Debug.
+        self.connected(HostCall::ImportToml {
+            instance_id: request.instance_id,
+            expected_revision: request.expected_revision,
+            bytes: request.toml.len(),
+        })?;
+        self.lock().import_toml.clone()
+    }
+
+    async fn commit_toml_import(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: CommitTomlImportRequest,
+    ) -> Result<Receipt, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let header = request.header.clone();
+        self.mutate(HostCall::CommitTomlImport(Box::new(request)), header)
+            .await
+    }
+
+    async fn export_toml(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ExportTomlRequest,
+    ) -> Result<ExportTomlResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.connected(HostCall::ExportToml(request))?;
+        self.lock().export_toml.clone()
+    }
+
+    fn stream_kernel_events(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: StreamKernelEventsRequest,
+    ) -> BoxStream<'static, Result<KernelTimelineItem, CallError>> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return stream::iter([Err(CallError::SessionChanged)]).boxed();
+        }
+        if let Err(error) = self.connected(HostCall::KernelTimeline(request)) {
+            return stream::iter([Err(error)]).boxed();
+        }
+        let items = self.lock().timeline.pop_front().unwrap_or_default();
+        stream::iter(items).chain(stream::pending()).boxed()
     }
 
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {

@@ -10,16 +10,17 @@ use crate::{
         reclaim::ReclaimGuard,
         runtime::{RuntimeGuard, RuntimePreview},
         telemetry::LoadState,
+        toml_transfer::{ImportPreview, TomlGuard, changed_failure, safe_failure},
         vm::{AdminGuard, PurgeConfirmation},
     },
     simple::{room::RetireSimpleRoom, vm::StopOtherGuard},
 };
 use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{
-    AllowEntry, ApplyRequest, ApplyRuntimeRequest, ClaimPortalClientRequest, MutationHeader,
-    PurgeAllDataRequest, RegeneratePortalServerKeyRequest, RemoveInstanceRequest,
-    ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
-    SetAllowListRequest, SetDesiredRequest,
+    AllowEntry, ApplyRequest, ApplyRuntimeRequest, ClaimPortalClientRequest,
+    CommitTomlImportRequest, MutationHeader, PurgeAllDataRequest, RegeneratePortalServerKeyRequest,
+    RemoveInstanceRequest, ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest,
+    SelectCoreRequest, SetAllowListRequest, SetDesiredRequest,
 };
 use etd_contract::{
     CandidateDecision, Desired, HostMode, InstanceId, Receipt, RequestId, Revision, Role,
@@ -34,6 +35,10 @@ use tokio::{
 /// What the user asked for, before it gets a request id's header.
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
+    CommitTomlImport {
+        preview: Box<ImportPreview>,
+        guard: TomlGuard,
+    },
     RuntimeApply {
         draft: Box<ApplyDraft>,
         guard: RuntimeGuard,
@@ -70,6 +75,9 @@ impl Intent {
 
     pub(super) fn admin_failure(&self, store: &StateStore) -> Option<Failure> {
         match self {
+            Self::CommitTomlImport { preview, guard } => {
+                (!preview.permits(guard, store)).then(changed_failure)
+            }
             Self::RuntimeApply { draft, guard, preview } => {
                 if preview.permits(guard, store, draft) { None }
                 else if guard.revision != store.revision {
@@ -104,6 +112,10 @@ impl Intent {
 
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
+            Self::CommitTomlImport { preview, .. } => {
+                (OperationKind::Apply, Some(preview.instance.clone()))
+            }
+
             Self::Apply(draft)
             | Self::SimpleApply { draft, .. }
             | Self::RuntimeApply { draft, .. } => {
@@ -154,6 +166,18 @@ impl Intent {
             expected_revision,
         });
         match self {
+            Self::CommitTomlImport { preview, guard } => Request::CommitTomlImport(
+                Box::new(CommitTomlImportRequest {
+                    header: Some(MutationHeader {
+                        request_id: request_id.0.clone(),
+                        expected_revision: guard.revision,
+                    }),
+                    instance_id: preview.instance.0,
+                    patch: Some(preview.patch),
+                }),
+                guard,
+            ),
+
             Self::RuntimeApply { draft, guard, .. } => {
                 let Request::Apply(proposed) =
                     Self::Apply(draft).into_request(request_id, guard.revision)
@@ -453,6 +477,7 @@ mod tests {
 pub(super) enum Request {
     Apply(Box<ApplyRequest>),
     RuntimeApply(Box<ApplyRuntimeRequest>, RuntimeGuard),
+    CommitTomlImport(Box<CommitTomlImportRequest>, TomlGuard),
     SetDesired(SetDesiredRequest),
     StartRememberedRoom(SetDesiredRequest),
     Remove(RemoveInstanceRequest),
@@ -494,8 +519,12 @@ impl Request {
         self.receipt_only() || self.confirmation_stream().is_some()
     }
 
-    pub(super) fn is_runtime(&self) -> bool {
-        matches!(self, Self::RuntimeApply(..))
+    pub(super) fn is_typed_commit(&self) -> bool {
+        matches!(self, Self::RuntimeApply(..) | Self::CommitTomlImport(..))
+    }
+
+    fn is_toml_commit(&self) -> bool {
+        matches!(self, Self::CommitTomlImport(..))
     }
 
     fn is_portal_action(&self) -> bool {
@@ -513,7 +542,7 @@ impl Request {
     }
 
     pub(super) fn receipt_only(&self) -> bool {
-        self.is_runtime() || self.is_portal_action()
+        self.is_typed_commit() || self.is_portal_action()
     }
 
     pub(super) fn claim_exposure_permitted(&self, store: &StateStore) -> bool {
@@ -531,6 +560,11 @@ impl Request {
 
     pub(super) fn receipt_matches(&self, id: &RequestId, receipt: &Receipt) -> bool {
         match self {
+            Self::CommitTomlImport(_, guard) => {
+                receipt.request_id == id.0
+                    && !receipt.ticket.is_empty()
+                    && guard.revision.checked_add(1) == Some(receipt.revision)
+            }
             Self::RuntimeApply(_, guard) => {
                 receipt.request_id == id.0
                     && !receipt.ticket.is_empty()
@@ -541,7 +575,13 @@ impl Request {
     }
 
     fn redacted_error(&self, error: CallError) -> CallError {
-        if self.is_portal_action() {
+        if self.is_toml_commit() {
+            let Failure::Call(error) = safe_failure(Failure::Call(error), capability::TOML_COMMIT)
+            else {
+                unreachable!("call failure remains a call failure")
+            };
+            error
+        } else if self.is_portal_action() {
             redact_error(
                 error,
                 self.admin_guard()
@@ -570,8 +610,24 @@ impl Request {
         })
     }
 
+    fn toml_receipt_authority(negotiated: &etd_contract::Negotiated) -> bool {
+        negotiated.minor >= 2
+            && matches!(negotiated.role, Role::Viewer | Role::Control | Role::Admin)
+            && negotiated.has_capability(capability::INSTANCES)
+    }
+
     pub(super) fn receipt_recovery_permitted(&self, store: &StateStore) -> bool {
-        if self.is_portal_action() {
+        // A confirmed import may recover its metadata receipt after a new
+        // handshake of the same client target, never its original mutation.
+        if self.is_toml_commit() {
+            store.link == crate::HostLink::Connected
+                && store.unverified_host.is_none()
+                && !store.session_host_exited
+                && store
+                    .negotiated
+                    .as_ref()
+                    .is_some_and(Self::toml_receipt_authority)
+        } else if self.is_portal_action() {
             store.link == crate::HostLink::Connected
                 && store.unverified_host.is_none()
                 && !store.session_host_exited
@@ -590,7 +646,9 @@ impl Request {
     }
 
     fn receipt_client_permitted(&self, client: &dyn HostClient) -> bool {
-        if self.is_portal_action() {
+        if self.is_toml_commit() {
+            matches!(&*client.connection().borrow(), ConnectionState::Connected(n) if Self::toml_receipt_authority(n))
+        } else if self.is_portal_action() {
             matches!(&*client.connection().borrow(), ConnectionState::Connected(n) if self.portal_receipt_authority(n))
         } else {
             self.same_admin_host(client)
@@ -598,7 +656,11 @@ impl Request {
     }
 
     fn same_admin_host(&self, client: &dyn HostClient) -> bool {
-        if self.is_runtime() {
+        if self.is_toml_commit() {
+            return matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
+                if matches!(n.role, Role::Control | Role::Admin) && n.minor >= 2 && n.has_capability(capability::TOML_COMMIT));
+        }
+        if self.is_typed_commit() {
             return matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
                 if matches!(n.role, Role::Viewer | Role::Control | Role::Admin));
         }
@@ -620,6 +682,9 @@ impl Request {
             Self::Apply(request) => client.apply(*request).await,
             Self::RuntimeApply(request, _) => {
                 client.apply_runtime(expected.clone(), *request).await
+            }
+            Self::CommitTomlImport(request, _) => {
+                client.commit_toml_import(expected.clone(), *request).await
             }
             Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
                 client.set_desired(request).await
@@ -781,7 +846,9 @@ pub(super) async fn execute(
     }
     let mut last = if resending && request.receipt_only() {
         Failure::Call(CallError::Unavailable(
-            if request.is_runtime() {
+            if request.is_toml_commit() {
+                "TOML import result not confirmed"
+            } else if request.is_typed_commit() {
                 "runtime change result not confirmed"
             } else {
                 "device operation result not confirmed"
@@ -791,9 +858,16 @@ pub(super) async fn execute(
     } else {
         match limited(config.call_timeout, request.send(client, &connection)).await {
             Ok(Outcome::Accepted(receipt))
-                if request.is_runtime() && !request.receipt_matches(id, &receipt) =>
+                if request.is_typed_commit() && !request.receipt_matches(id, &receipt) =>
             {
-                Failure::Call(CallError::Transport("invalid runtime receipt".into()))
+                Failure::Call(CallError::Transport(
+                    if request.is_toml_commit() {
+                        "invalid TOML commit receipt"
+                    } else {
+                        "invalid runtime receipt"
+                    }
+                    .into(),
+                ))
             }
             Ok(outcome) => return outcome,
             Err(error) if outcome_unknown(&error) => error,
@@ -817,12 +891,12 @@ pub(super) async fn execute(
         match limited(config.call_timeout, client.receipt(id.clone())).await {
             Ok(Some(receipt))
                 if request.receipt_matches(id, &receipt)
-                    && (!request.is_runtime() || request.same_admin_host(client)) =>
+                    && (!request.is_typed_commit() || request.receipt_client_permitted(client)) =>
             {
                 return Outcome::Accepted(receipt);
             }
-            Ok(Some(_)) if request.is_runtime() => continue,
-            Ok(None) if request.is_runtime() => continue,
+            Ok(Some(_)) if request.is_typed_commit() => continue,
+            Ok(None) if request.is_typed_commit() => continue,
             Ok(Some(_)) => {
                 return Outcome::Unconfirmed(Failure::Call(CallError::Unavailable(
                     "device operation returned no matching receipt".into(),

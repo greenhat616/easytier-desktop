@@ -93,6 +93,7 @@ impl Default for LifecycleConfig {
 
 /// Shared by the actor and every supervisor.
 pub(crate) struct Ctx {
+    pub timeline: Arc<crate::events::timeline::KernelTimeline>,
     pub deps: Arc<HostDeps>,
     pub config: LifecycleConfig,
     /// Set while the self-check's kernel sweep has not succeeded: no
@@ -243,6 +244,7 @@ impl Orchestrator {
     ) -> Self {
         Self {
             ctx: Arc::new(Ctx {
+                timeline: port.timeline.clone(),
                 deps,
                 config,
                 hold: std::sync::Mutex::new(None),
@@ -271,6 +273,7 @@ impl Orchestrator {
             commands,
             events,
             view,
+            ..
         } = self.port;
         let (reports_tx, reports_rx) = mpsc::unbounded_channel();
         let (presence, _) = watch::channel(ClientPresence::default());

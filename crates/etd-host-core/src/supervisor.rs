@@ -669,6 +669,9 @@ impl Supervisor {
             self.status.state_since_unix_ms = self.ctx.deps.clock.wall_now().as_millisecond();
         }
         self.status.set_state(to);
+        if !machine::is_live(to) {
+            self.ctx.timeline.retire(&self.id, Epoch(self.status.epoch));
+        }
         self.status.message = self.secrets.redact(&message.into());
         if !machine::is_live(to) || to == InstanceState::Starting {
             self.status.effective_console_log_level = None;
@@ -1535,6 +1538,7 @@ impl Supervisor {
                 Ok((events, cursor)) => {
                     live.cursor = cursor;
                     for e in events {
+                        self.ctx.timeline.observe(&self.id, live.epoch, &e);
                         self.on_core_event(live.epoch, e.kind);
                     }
                 }

@@ -70,6 +70,40 @@ impl Secrets {
         }
     }
 
+    pub(crate) fn include_portal_key(&mut self, key: &[u8; 32]) {
+        key_patterns(&mut self.current, *key);
+        key_patterns(
+            &mut self.current,
+            PublicKey::from(&StaticSecret::from(*key)).to_bytes(),
+        );
+    }
+    // Portable rows can contain plain URI paths and DNS labels. Cover text
+    // credentials hidden in either, including common alternate encodings.
+    pub(crate) fn include_portable_encodings(&mut self) {
+        let mut extra = Vec::new();
+        for value in &self.current {
+            for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+                extra.push(engine.encode(value).into_bytes());
+            }
+            extra.push(
+                value
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+                    .into_bytes(),
+            );
+            extra.push(
+                value
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>()
+                    .into_bytes(),
+            );
+        }
+        self.current.extend(extra);
+        self.current.sort_unstable();
+        self.current.dedup();
+    }
     pub(crate) fn patterns(&self) -> Vec<&[u8]> {
         let mut all: Vec<_> = self
             .current

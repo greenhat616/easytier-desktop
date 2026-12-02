@@ -43,10 +43,13 @@ use tokio::sync::watch;
 
 #[path = "serving.rs"]
 mod serving;
+pub(crate) use serving::LayoutLock;
 use serving::policy;
+#[cfg(test)]
+#[allow(unused_imports)] // imported by the native composition fixture
+pub(crate) use serving::serve_with_deps_and;
 #[cfg(windows)]
 use serving::valid_sid;
-pub(crate) use serving::{LayoutLock, serve_with_deps_and};
 #[path = "cleanup_result.rs"]
 pub(crate) mod cleanup_result;
 #[path = "session.rs"]
@@ -197,6 +200,7 @@ fn host_owner(mode: HostMode) -> Result<(Option<OsUserId>, Option<u32>)> {
 }
 
 struct Dependencies {
+    portable_profiles: Arc<ManifestCoreStore>,
     host: Arc<HostDeps>,
     missing: Option<String>,
     sqlite: Arc<SqliteLedger>,
@@ -333,10 +337,11 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         observer: os.observer,
         fence: if privileged { os.fence } else { None },
         core: driver,
-        core_store: store,
+        core_store: store.clone(),
         authorizer,
     });
     Ok(Dependencies {
+        portable_profiles: store,
         host,
         missing,
         sqlite,
@@ -588,11 +593,26 @@ async fn serve_locked(
 ) -> Result<HostExit> {
     let logging = logging(&layout)?;
     let Dependencies {
+        portable_profiles,
         host,
         missing,
         sqlite,
     } = dependencies(mode, &layout).await?;
-    let stopped = serve_with_deps_and(mode, guard, host, managed_stop, missing, on_serving).await?;
+    let stopped = serving::serve_configured(
+        mode,
+        guard,
+        host,
+        managed_stop,
+        missing,
+        on_serving,
+        move |s| {
+            s.with_portable_codec(
+                Arc::new(etd_core_easytier::plan::portable::PortableCodec),
+                portable_profiles,
+            )
+        },
+    )
+    .await?;
     // The ledger's writer thread is joined before the lock can go: no
     // queued transition lands after another process owns the ledger.
     let closed = tokio::time::timeout(serving::LEDGER_CLOSE, async {

@@ -1282,24 +1282,18 @@ impl HostService for ContractService {
         portable::hide_unproved(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
         if let Ok(entries) = self.inner.store.list().await {
-            if entries
-                .iter()
-                .any(|e| operations::eligible(self.inner.mode, e))
-            {
-                capabilities.extend(
-                    self.inner
-                        .capabilities
-                        .iter()
-                        .filter(|row| operations::ROWS.contains(&row.as_str()))
-                        .cloned(),
-                );
-            }
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
                     portable::hide_unproved(&mut entry.config_capabilities);
                     diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
+                    entry.config_capabilities.extend(
+                        entry.operation_capabilities.into_iter().filter(|row| {
+                            operations::ROWS.contains(&row.as_str())
+                                && self.inner.capabilities.contains(row)
+                        }),
+                    );
                     entry.config_capabilities
                 })
                 .collect();

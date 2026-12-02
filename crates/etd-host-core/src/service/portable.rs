@@ -282,14 +282,10 @@ impl ContractService {
         request: Request<CommitTomlImportRequest>,
     ) -> Result<ApplyResponse, Status> {
         self.guard(&request, "CommitTomlImport")?;
-        self.portable_cap(capability::TOML_COMMIT)?;
         let service = self.clone();
         tokio::spawn(async move {
             let _guard = service.inner.mutations.lock().await;
             let (peer, _) = service.guard(&request, "CommitTomlImport")?;
-            let entry = service
-                .selected_portable_profile(capability::TOML_COMMIT)
-                .await?;
             let caller = canonical_caller(&peer)?;
             let body = request.get_ref();
             let header = body
@@ -334,6 +330,9 @@ impl ContractService {
             {
                 return Err(host_closed());
             }
+            let entry = service
+                .selected_portable_profile(capability::TOML_COMMIT)
+                .await?;
             let target = service.portable_target(&id, expected).await?;
             if target.desired() != Desired::Stopped {
                 return Err(portable_error(PortableLedgerError::Busy));

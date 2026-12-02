@@ -15,9 +15,12 @@ struct Profile;
 impl PortableProfiles for Profile {
     async fn verified(
         &self,
-        _: Option<String>,
+        selected: Option<String>,
     ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), StoreError> {
         let (core, mut entry) = fixture_profile(false);
+        if selected.as_deref() == Some("unproved") {
+            return Ok((core, entry));
+        }
         entry.operation_capabilities = [
             capability::TOML_IMPORT,
             capability::TOML_COMMIT,
@@ -58,7 +61,7 @@ fn fixture_profile(events: bool) -> (crate::core_store::VerifiedCore, CoreEntry)
 #[async_trait::async_trait]
 impl CoreStore for Profile {
     async fn list(&self) -> Result<Vec<CoreEntry>, StoreError> {
-        Ok(vec![])
+        Ok(vec![fixture_profile(true).1])
     }
     async fn resolve(
         &self,
@@ -310,6 +313,17 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         .await
         .unwrap()
         .into_inner();
+    db.commit(
+        2,
+        changes(
+            "switch",
+            2,
+            vec![Change::SelectCore(Some("unproved".into()))],
+            vec![],
+        ),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         first,
         svc.commit_toml_import(request(body.clone(), Role::Control))
@@ -318,7 +332,7 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
             .into_inner()
     );
     let (rev, stored) = db.desired().await.unwrap();
-    assert_eq!(rev, 2);
+    assert_eq!(rev, 3);
     let mut expected = original;
     expected.hostname = "desk".into();
     assert_eq!(
@@ -329,10 +343,54 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
             .spec,
         Some(expected)
     );
+    // A fresh service has no enabled codec or verified core but shares the durable ledger.
+    let restarted = ContractService::new(
+        HostMode::Service,
+        db.clone(),
+        InstallKey([1; 32]),
+        auth.clone(),
+        Arc::new(Profile),
+        handle.clone(),
+        vec![],
+        8,
+    );
+    assert_eq!(
+        first,
+        restarted
+            .commit_toml_import(request(body.clone(), Role::Control))
+            .await
+            .unwrap()
+            .into_inner()
+    );
+    let mut fresh = body.clone();
+    fresh.header = Some(MutationHeader {
+        expected_revision: 3,
+        request_id: "new-edit".into(),
+    });
+    for host in [&svc, &restarted] {
+        assert_eq!(
+            error(
+                host.commit_toml_import(request(fresh.clone(), Role::Control))
+                    .await
+                    .unwrap_err()
+            ),
+            ErrorCode::FeatureRejected
+        );
+    }
     body.patch = Some(TomlPatch::default());
     assert_eq!(
         error(
-            svc.commit_toml_import(request(body, Role::Control))
+            svc.commit_toml_import(request(body.clone(), Role::Control))
+                .await
+                .unwrap_err()
+        ),
+        ErrorCode::RequestIdReused
+    );
+
+    assert_eq!(
+        error(
+            restarted
+                .commit_toml_import(request(body, Role::Control))
                 .await
                 .unwrap_err()
         ),
@@ -384,9 +442,8 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         .await
         .unwrap()
         .into_inner();
-    // The synthetic core does not advertise bundled-release evidence.
     assert!(
-        !welcome
+        welcome
             .capabilities
             .iter()
             .any(|cap| cap == capability::EVENTS_KERNEL)

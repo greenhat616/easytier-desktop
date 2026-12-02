@@ -84,7 +84,7 @@ impl Review {
     }
 }
 
-fn draft(view: &MainView, cx: &App) -> Result<ApplyDraft, String> {
+fn draft(view: &mut MainView, cx: &App) -> Result<ApplyDraft, String> {
     let store = &view.controller.model.read(cx).store;
     let spec = view
         .editor
@@ -168,12 +168,12 @@ fn confirm(view: &mut MainView, key: u64, w: &mut Window, cx: &mut Context<MainV
         return;
     }
     view.editor.reconcile_secret_capabilities(&model.store);
-    let model = view.controller.model.read(cx);
-    let store = &model.store;
-    let Some(review) = &view.editor.live_review else {
-        return;
-    };
-    let current = draft(view, cx).ok().filter(|d| {
+    let proposed = draft(view, cx).ok();
+    let store = &view.controller.model.read(cx).store;
+    let current = proposed.filter(|d| {
+        let Some(review) = &view.editor.live_review else {
+            return false;
+        };
         let Some(RuntimePreviewState::Ready(preview)) = review.state(store, &d.instance_id) else {
             return false;
         };

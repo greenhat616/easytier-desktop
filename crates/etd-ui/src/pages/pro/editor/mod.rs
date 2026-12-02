@@ -734,7 +734,7 @@ impl NetworkEditorState {
     }
 
     fn collect_draft(
-        &self,
+        &mut self,
         desired: Desired,
         host_spec: Option<&NetworkSpec>,
         tun_available: bool,

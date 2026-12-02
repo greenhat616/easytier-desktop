@@ -37,6 +37,13 @@ impl CoreDriver for EasyTierDriver {
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         plan::plan_launch(ctx)
     }
+    fn plan_launch_with_portal(
+        &self,
+        ctx: &LaunchContext,
+        key: &etd_sysfx::PortalServerKey,
+    ) -> Result<LaunchPlan, CoreError> {
+        plan::plan_launch_with_portal(ctx, key)
+    }
     async fn attach(
         &self,
         ep: &CoreEndpoint,

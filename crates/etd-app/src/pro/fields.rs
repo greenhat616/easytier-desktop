@@ -38,7 +38,8 @@ pub const BATCH_B_CONFIG_CAPABILITIES: &[&str] = &[
 ];
 
 pub fn understands_config_capability(name: &str) -> bool {
-    BATCH_B_CONFIG_CAPABILITIES.contains(&name)
+    name == capability::CONFIG_CONSOLE_LOG_LEVEL
+        || BATCH_B_CONFIG_CAPABILITIES.contains(&name)
         || FIELDS
             .iter()
             .any(|row| matches!(row.availability, Availability::Core(cap) if cap == name))
@@ -59,6 +60,18 @@ pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
         if !available.contains(&cap) && supports_config_capability(store, core, cap) {
             available.push(cap);
         }
+    }
+    // This saved-only row is owned by the log controls. It need not be
+    // rendered in the general field registry to be understood by the app.
+    if !available.contains(&capability::CONFIG_CONSOLE_LOG_LEVEL)
+        && store.has_capability(capability::CONFIG_CONSOLE_LOG_LEVEL)
+        && core.is_some_and(|core| {
+            core.config_capabilities
+                .iter()
+                .any(|cap| cap == capability::CONFIG_CONSOLE_LOG_LEVEL)
+        })
+    {
+        available.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
     }
     available
 }

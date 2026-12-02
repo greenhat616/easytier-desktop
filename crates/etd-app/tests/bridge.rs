@@ -3345,3 +3345,350 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     wait_state(&mut app, |s| s.diagnostics.is_none()).await;
     app.exit();
 }
+
+#[tokio::test]
+async fn batch_d_preview_confirmation_and_lost_receipt_readback_are_distinct() {
+    use etd_app::pro::runtime::{
+        RuntimeChangeState, RuntimeField, RuntimePreviewState, console_log_levels,
+    };
+    use etd_app::pro::telemetry::LoadState;
+    use etd_contract::v1::{
+        ChangeMode, ChangeStatusResponse, CoreEntry, CoreSupport, KernelLogLevel,
+        ListCoresResponse, ManagementAccess, Realization, ValidateApplyResponse,
+    };
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let current = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    current.hostname = "old-host".into();
+    current.console_log_level = Some(KernelLogLevel::Debug as i32);
+    let mut proposed = current.clone();
+    proposed.hostname = "new-host".into();
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    status.effective_console_log_level = Some(KernelLogLevel::Info as i32);
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Control;
+    negotiated.capabilities.extend(
+        [
+            capability::RUNTIME_VALIDATE,
+            capability::RUNTIME_APPLY,
+            capability::RUNTIME_STATUS,
+            capability::RUNTIME_HOSTNAME,
+            capability::ADMIN_CORES,
+            capability::CONFIG_CONSOLE_LOG_LEVEL,
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "other-core".into(),
+        cores: vec![
+            CoreEntry {
+                version: "other-core".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+            CoreEntry {
+                version: "running-proof".into(),
+                support: CoreSupport::Profiled as i32,
+                operation_capabilities: vec![capability::RUNTIME_HOSTNAME.into()],
+                ..Default::default()
+            },
+        ],
+    });
+    app.send(UserCommand::Connect(HostMode::Service));
+    let store = wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    let levels = console_log_levels(&store, &instance).unwrap();
+    assert_eq!(levels.saved, Some(KernelLogLevel::Debug));
+    assert_eq!(levels.effective, Some(KernelLogLevel::Info));
+    assert!(levels.next_start_differs);
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    let mut draft = ApplyDraft {
+        instance_id: instance.clone(),
+        spec: SecretFreeSpec::new(proposed),
+        secret: SecretInput::Keep,
+        extended_secrets: Default::default(),
+        desired: Desired::Unspecified,
+    };
+    assert!(
+        draft
+            .spec
+            .declare_understood_capabilities(&[capability::CONFIG_CONSOLE_LOG_LEVEL])
+    );
+    let mut non_live = draft.clone();
+    non_live.secret = SecretInput::Clear;
+    app.send(UserCommand::PreviewRuntime(Box::new(non_live.clone())));
+    let local = wait_state(&mut app, |s| matches!(&s.runtime_preview, Some(RuntimePreviewState::Ready(preview)) if !preview.validated_by_host)).await;
+    let Some(RuntimePreviewState::Ready(local)) = local.runtime_preview else {
+        unreachable!()
+    };
+    assert_eq!(local.mode, ChangeMode::Restart);
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::ValidateApply(_)))
+    );
+    app.send(UserCommand::ConfirmRuntime {
+        preview: local.id,
+        draft: Box::new(non_live),
+    });
+    app.send(UserCommand::CancelRuntimePreview);
+    wait_state(&mut app, |s| s.runtime_preview.is_none()).await;
+    assert!(app.host.mutations().is_empty());
+    let validate = |revision| ValidateApplyResponse {
+        revision,
+        epoch: 9,
+        mode: ChangeMode::Live as i32,
+        changed_paths: vec!["hostname".into()],
+    };
+    app.host.set_validation(Ok(validate(3)));
+    app.send(UserCommand::PreviewRuntime(Box::new(draft.clone())));
+    let preview_store = wait_state(&mut app, |s| {
+        matches!(s.runtime_preview, Some(RuntimePreviewState::Ready(_)))
+    })
+    .await;
+    let Some(RuntimePreviewState::Ready(preview)) = preview_store.runtime_preview else {
+        unreachable!()
+    };
+    assert_eq!(preview.live_field, Some(RuntimeField::Hostname));
+    assert!(app.host.mutations().is_empty());
+    let mut changed = draft.clone();
+    let mut changed_spec = changed.spec.get().clone();
+    changed_spec.hostname = "different-host".into();
+    changed.spec = SecretFreeSpec::new(changed_spec);
+    assert!(
+        changed
+            .spec
+            .declare_understood_capabilities(&[capability::CONFIG_CONSOLE_LOG_LEVEL])
+    );
+    app.send(UserCommand::ConfirmRuntime {
+        preview: preview.id,
+        draft: Box::new(changed),
+    });
+    wait_state(&mut app, |s| s.runtime_preview.is_none()).await;
+    assert!(app.host.mutations().is_empty());
+    app.send(UserCommand::PreviewRuntime(Box::new(draft.clone())));
+    let repeated = wait_state(&mut app, |s| {
+        matches!(s.runtime_preview, Some(RuntimePreviewState::Ready(_)))
+    })
+    .await;
+    let Some(RuntimePreviewState::Ready(preview)) = repeated.runtime_preview else {
+        unreachable!()
+    };
+    // A stale confirmation after the revision changes must not send anything.
+    app.host.update_snapshot(|s| s.revision = 4);
+    app.send(UserCommand::Refresh);
+    wait_state(&mut app, |s| s.revision == 4 && s.runtime_preview.is_none()).await;
+    app.send(UserCommand::ConfirmRuntime {
+        preview: preview.id,
+        draft: Box::new(draft.clone()),
+    });
+    app.host.set_validation(Ok(validate(4)));
+    app.send(UserCommand::PreviewRuntime(Box::new(draft.clone())));
+    let next = wait_state(&mut app, |s| {
+        matches!(s.runtime_preview, Some(RuntimePreviewState::Ready(_)))
+    })
+    .await;
+    let Some(RuntimePreviewState::Ready(preview)) = next.runtime_preview else {
+        unreachable!()
+    };
+    assert_eq!(preview.revision, 4);
+    assert!(app.host.mutations().is_empty());
+    app.host
+        .script(MutationReply::LoseReply(CallError::Transport(
+            "fixture lost reply".into(),
+        )));
+    let reply = |state, epoch| ChangeStatusResponse {
+        state: state as i32,
+        instance_id: instance.0.clone(),
+        epoch,
+        revision: 5,
+        ..Default::default()
+    };
+    app.host
+        .set_change_status("ticket-1", Ok(reply(Realization::Pending, 9)));
+    app.send(UserCommand::ConfirmRuntime {
+        preview: preview.id,
+        draft: Box::new(draft),
+    });
+    let pending = wait_state(&mut app, |s| {
+        s.runtime_changes.values().any(|change| {
+            matches!(
+                &change.state,
+                RuntimeChangeState::PendingCheck { error: None, .. }
+            )
+        })
+    })
+    .await;
+    let change = pending.runtime_changes.values().next().unwrap();
+    assert_eq!(change.epoch, 9);
+    let calls = app.host.calls();
+    let mutation = app.host.mutations();
+    let [HostCall::ApplyRuntime(request)] = mutation.as_slice() else {
+        panic!("one runtime mutation")
+    };
+    assert_eq!(request.expected_epoch, 9);
+    let proposed = request.proposed.as_ref().unwrap();
+    assert_eq!(proposed.header.as_ref().unwrap().expected_revision, 4);
+    assert_eq!(proposed.desired(), Desired::Unspecified);
+    assert!(
+        calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Receipt(id) if id == &change.request_id))
+    );
+    // A VERIFIED from the wrong epoch cannot become Applied.
+    app.host
+        .set_change_status("ticket-1", Ok(reply(Realization::Verified, 10)));
+    wait_state(&mut app, |s| {
+        s.runtime_changes.values().any(|change| {
+            matches!(
+                &change.state,
+                RuntimeChangeState::PendingCheck { error: Some(_), .. }
+            )
+        })
+    })
+    .await;
+    // The same verified target may restart its host/kernel. A status read
+    // after that handshake can settle the old ticket, never the new epoch.
+    app.host.update_snapshot(|s| {
+        s.instances[0].status.as_mut().unwrap().epoch = 10;
+    });
+    app.host.restart_host("fixture-restarted");
+    app.host
+        .set_change_status("ticket-1", Ok(reply(Realization::Superseded, 9)));
+    let settled = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.stream_id == "fixture-restarted")
+            && s.runtime_changes
+                .values()
+                .any(|change| matches!(&change.state, RuntimeChangeState::Superseded(_)))
+    })
+    .await;
+    assert_eq!(settled.runtime_changes.values().next().unwrap().epoch, 9);
+    assert_eq!(app.host.mutations().len(), 1);
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_d_invalid_port_forward_list_cannot_be_confirmed_with_live_fixture() {
+    use etd_app::pro::{runtime::RuntimePreviewState, telemetry::LoadState};
+    use etd_contract::v1::{
+        ChangeMode, CoreEntry, CoreSupport, ListCoresResponse, ManagementAccess, PortForward,
+        TransportProtocol, ValidateApplyResponse,
+    };
+    let rule = |port: u16| PortForward {
+        protocol: TransportProtocol::Tcp as i32,
+        bind: format!("127.0.0.1:{port}"),
+        destination: format!("192.0.2.1:{port}"),
+    };
+    let a = rule(1000);
+    let b = rule(1001);
+    let c = rule(1002);
+    let d = rule(1003);
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let current = room.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    current.port_forwards = vec![a.clone(), b.clone()];
+    let current = current.clone();
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Control;
+    negotiated.capabilities.extend(
+        [
+            capability::RUNTIME_VALIDATE,
+            capability::RUNTIME_APPLY,
+            capability::RUNTIME_STATUS,
+            capability::RUNTIME_PORT_FORWARDS,
+            capability::ADMIN_CORES,
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "running-proof".into(),
+        cores: vec![CoreEntry {
+            version: "running-proof".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: vec![capability::RUNTIME_PORT_FORWARDS.into()],
+            ..Default::default()
+        }],
+    });
+    app.host.set_validation(Ok(ValidateApplyResponse {
+        revision: 3,
+        epoch: 9,
+        mode: ChangeMode::Live as i32,
+        changed_paths: vec!["port_forwards".into()],
+    }));
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::LoadCores);
+    wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
+    let edited = PortForward {
+        destination: "192.0.2.2:1000".into(),
+        ..a.clone()
+    };
+    for rules in [
+        vec![a.clone(), b.clone(), c.clone(), d],
+        vec![edited, b],
+        vec![a, c],
+    ] {
+        let spec = NetworkSpec {
+            port_forwards: rules,
+            ..current.clone()
+        };
+        let draft = ApplyDraft {
+            instance_id: instance.clone(),
+            spec: SecretFreeSpec::new(spec),
+            secret: SecretInput::Keep,
+            extended_secrets: Default::default(),
+            desired: Desired::Unspecified,
+        };
+        app.send(UserCommand::PreviewRuntime(Box::new(draft.clone())));
+        let result = wait_state(&mut app, |s| {
+            matches!(s.runtime_preview, Some(RuntimePreviewState::Ready(_)))
+        })
+        .await;
+        let Some(RuntimePreviewState::Ready(preview)) = result.runtime_preview else {
+            unreachable!()
+        };
+        assert_eq!(preview.mode, ChangeMode::Restart);
+        assert!(!preview.validated_by_host);
+        assert!(preview.live_field.is_none());
+        app.send(UserCommand::ConfirmRuntime {
+            preview: preview.id,
+            draft: Box::new(draft),
+        });
+        app.send(UserCommand::CancelRuntimePreview);
+        wait_state(&mut app, |s| s.runtime_preview.is_none()).await;
+    }
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::ValidateApply(_)))
+    );
+    assert!(app.host.mutations().is_empty());
+    app.exit();
+}

@@ -8,6 +8,7 @@ use crate::{
             PortalRotationGuard, redact_error,
         },
         reclaim::ReclaimGuard,
+        runtime::{RuntimeGuard, RuntimePreview},
         telemetry::LoadState,
         vm::{AdminGuard, PurgeConfirmation},
     },
@@ -15,10 +16,10 @@ use crate::{
 };
 use etd_client::{CallError, ConfirmedMutation, ConnectionState, HostClient};
 use etd_contract::v1::{
-    AllowEntry, ApplyRequest, ClaimPortalClientRequest, MutationHeader, PurgeAllDataRequest,
-    RegeneratePortalServerKeyRequest, RemoveInstanceRequest, ResolveCandidatesRequest,
-    RetryReclaimRequest, RetryStartRequest, SelectCoreRequest, SetAllowListRequest,
-    SetDesiredRequest,
+    AllowEntry, ApplyRequest, ApplyRuntimeRequest, ClaimPortalClientRequest, MutationHeader,
+    PurgeAllDataRequest, RegeneratePortalServerKeyRequest, RemoveInstanceRequest,
+    ResolveCandidatesRequest, RetryReclaimRequest, RetryStartRequest, SelectCoreRequest,
+    SetAllowListRequest, SetDesiredRequest,
 };
 use etd_contract::{
     CandidateDecision, Desired, HostMode, InstanceId, Receipt, RequestId, Revision, Role,
@@ -33,6 +34,11 @@ use tokio::{
 /// What the user asked for, before it gets a request id's header.
 pub(super) enum Intent {
     Apply(Box<ApplyDraft>),
+    RuntimeApply {
+        draft: Box<ApplyDraft>,
+        guard: RuntimeGuard,
+        preview: RuntimePreview,
+    },
     /// A simple join prepared from a snapshot; re-check the identity before
     /// dispatch, as another mutation may have changed it while queued.
     SimpleApply {
@@ -64,6 +70,12 @@ impl Intent {
 
     pub(super) fn admin_failure(&self, store: &StateStore) -> Option<Failure> {
         match self {
+            Self::RuntimeApply { draft, guard, preview } => {
+                if preview.permits(guard, store, draft) { None }
+                else if guard.revision != store.revision {
+                    Some(Failure::Call(CallError::Conflict { current: store.revision }))
+                } else { Some(Failure::Call(CallError::SessionChanged)) }
+            }
             Self::SelectCore(_, guard) => guard.failure(store, capability::ADMIN_CORES),
             Self::SetAllowList(_, guard) => {
                 guard.failure(store, capability::ADMIN_ALLOW_LIST).or_else(|| {
@@ -92,7 +104,9 @@ impl Intent {
 
     pub(super) fn describe(&self) -> (OperationKind, Option<InstanceId>) {
         match self {
-            Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
+            Self::Apply(draft)
+            | Self::SimpleApply { draft, .. }
+            | Self::RuntimeApply { draft, .. } => {
                 (OperationKind::Apply, Some(draft.instance_id.clone()))
             }
             Self::SetDesired(id, Desired::Stopped) | Self::StopOther(id, _) => {
@@ -140,6 +154,20 @@ impl Intent {
             expected_revision,
         });
         match self {
+            Self::RuntimeApply { draft, guard, .. } => {
+                let Request::Apply(proposed) =
+                    Self::Apply(draft).into_request(request_id, guard.revision)
+                else {
+                    unreachable!("Apply draft produces Apply request");
+                };
+                Request::RuntimeApply(
+                    Box::new(ApplyRuntimeRequest {
+                        proposed: Some(*proposed),
+                        expected_epoch: guard.epoch,
+                    }),
+                    guard,
+                )
+            }
             Self::Apply(draft) | Self::SimpleApply { draft, .. } => {
                 let mut spec = draft.spec.get().clone();
                 for uri in &mut spec.peers {
@@ -326,6 +354,63 @@ mod tests {
         assert_eq!(host.committed_count(), 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn runtime_receipt_recovery_never_resends_when_receipt_is_missing() {
+        use etd_testkit::fakes::host::{FakeHostClient, HostCall, MutationReply};
+        let host = FakeHostClient::new(HostMode::Service);
+        let negotiated = host.negotiated().unwrap();
+        let id = RequestId("fixture-request".into());
+        let guard = RuntimeGuard {
+            instance: InstanceId("fixture-instance".into()),
+            revision: 0,
+            epoch: 8,
+            generation: 1,
+            stream_id: negotiated.stream_id,
+            role: negotiated.role,
+            core_version: "fixture".into(),
+            running: true,
+        };
+        let request = Request::RuntimeApply(
+            Box::new(ApplyRuntimeRequest {
+                proposed: Some(ApplyRequest {
+                    header: Some(MutationHeader {
+                        request_id: id.0.clone(),
+                        expected_revision: 0,
+                    }),
+                    instance_id: guard.instance.0.clone(),
+                    spec: Some(Default::default()),
+                    desired: Desired::Unspecified as i32,
+                    ..Default::default()
+                }),
+                expected_epoch: guard.epoch,
+            }),
+            guard,
+        );
+        host.script(MutationReply::Reject(CallError::Transport(
+            "fixture ambiguous failure".into(),
+        )));
+        let result = execute(
+            &host,
+            &request,
+            &id,
+            BridgeConfig::default(),
+            host.connection(),
+            false,
+        )
+        .await;
+        assert!(matches!(result, Outcome::Unconfirmed(_)));
+        assert!(matches!(
+            host.mutations().as_slice(),
+            [HostCall::ApplyRuntime(_)]
+        ));
+        assert!(
+            host.calls()
+                .iter()
+                .any(|call| matches!(call, HostCall::Receipt(request) if request == &id))
+        );
+        assert_eq!(host.committed_count(), 0);
+    }
+
     #[test]
     fn simple_apply_declares_only_carried_through_rows() {
         let view = SimpleView::new_room("room".into(), "computer".into());
@@ -367,6 +452,7 @@ mod tests {
 #[derive(Clone)]
 pub(super) enum Request {
     Apply(Box<ApplyRequest>),
+    RuntimeApply(Box<ApplyRuntimeRequest>, RuntimeGuard),
     SetDesired(SetDesiredRequest),
     StartRememberedRoom(SetDesiredRequest),
     Remove(RemoveInstanceRequest),
@@ -395,6 +481,30 @@ impl Request {
         }
     }
 
+    pub(super) fn confirmation_stream(&self) -> Option<&str> {
+        match self {
+            Self::RuntimeApply(_, guard) => Some(&guard.stream_id),
+            _ => self
+                .admin_guard()
+                .map(|(guard, _)| guard.stream_id.as_str()),
+        }
+    }
+
+    pub(super) fn pinned(&self) -> bool {
+        self.receipt_only() || self.confirmation_stream().is_some()
+    }
+
+    pub(super) fn is_runtime(&self) -> bool {
+        matches!(self, Self::RuntimeApply(..))
+    }
+
+    fn is_portal_action(&self) -> bool {
+        matches!(
+            self,
+            Self::ClaimPortalClient(..) | Self::RegeneratePortalServerKey(..)
+        )
+    }
+
     pub(super) fn claim_delivery(&self) -> Option<&PortalClaimDelivery> {
         match self {
             Self::ClaimPortalClient(_, _, delivery) => Some(delivery),
@@ -403,10 +513,7 @@ impl Request {
     }
 
     pub(super) fn receipt_only(&self) -> bool {
-        matches!(
-            self,
-            Self::ClaimPortalClient(..) | Self::RegeneratePortalServerKey(..)
-        )
+        self.is_runtime() || self.is_portal_action()
     }
 
     pub(super) fn claim_exposure_permitted(&self, store: &StateStore) -> bool {
@@ -423,11 +530,18 @@ impl Request {
     }
 
     pub(super) fn receipt_matches(&self, id: &RequestId, receipt: &Receipt) -> bool {
-        !self.receipt_only() || (!id.0.is_empty() && receipt.request_id == id.0)
+        match self {
+            Self::RuntimeApply(_, guard) => {
+                receipt.request_id == id.0
+                    && !receipt.ticket.is_empty()
+                    && guard.revision.checked_add(1) == Some(receipt.revision)
+            }
+            _ => !self.is_portal_action() || (!id.0.is_empty() && receipt.request_id == id.0),
+        }
     }
 
     fn redacted_error(&self, error: CallError) -> CallError {
-        if self.receipt_only() {
+        if self.is_portal_action() {
             redact_error(
                 error,
                 self.admin_guard()
@@ -457,7 +571,7 @@ impl Request {
     }
 
     pub(super) fn receipt_recovery_permitted(&self, store: &StateStore) -> bool {
-        if self.receipt_only() {
+        if self.is_portal_action() {
             store.link == crate::HostLink::Connected
                 && store.unverified_host.is_none()
                 && !store.session_host_exited
@@ -466,17 +580,17 @@ impl Request {
                     .as_ref()
                     .is_some_and(|n| self.portal_receipt_authority(n))
         } else {
-            self.admin_guard().is_none_or(|(guard, _)| {
+            self.confirmation_stream().is_none_or(|stream| {
                 store
                     .negotiated
                     .as_ref()
-                    .is_some_and(|n| n.stream_id == guard.stream_id)
+                    .is_some_and(|n| n.stream_id == stream)
             })
         }
     }
 
     fn receipt_client_permitted(&self, client: &dyn HostClient) -> bool {
-        if self.receipt_only() {
+        if self.is_portal_action() {
             matches!(&*client.connection().borrow(), ConnectionState::Connected(n) if self.portal_receipt_authority(n))
         } else {
             self.same_admin_host(client)
@@ -484,10 +598,14 @@ impl Request {
     }
 
     fn same_admin_host(&self, client: &dyn HostClient) -> bool {
+        if self.is_runtime() {
+            return matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
+                if matches!(n.role, Role::Viewer | Role::Control | Role::Admin));
+        }
         self.admin_guard().is_none_or(|(guard, cap)| {
             matches!(&*client.connection().borrow(), ConnectionState::Connected(n)
                 if n.stream_id == guard.stream_id && n.role == Role::Admin && n.has_capability(cap)
-                    && (!self.receipt_only() || (n.minor >= 2
+                    && (!self.is_portal_action() || (n.minor >= 2
                         && matches!(n.host_mode, HostMode::Service | HostMode::ElevatedSession)
                         && n.has_capability(capability::CONFIG_VPN_PORTAL))))
         })
@@ -500,6 +618,9 @@ impl Request {
     ) -> Result<Outcome, CallError> {
         let receipt = match self.clone() {
             Self::Apply(request) => client.apply(*request).await,
+            Self::RuntimeApply(request, _) => {
+                client.apply_runtime(expected.clone(), *request).await
+            }
             Self::SetDesired(request) | Self::StartRememberedRoom(request) => {
                 client.set_desired(request).await
             }
@@ -646,7 +767,7 @@ pub(super) async fn execute(
     resending: bool,
 ) -> Outcome {
     if !request.same_admin_host(client)
-        || (request.admin_guard().is_some() && connection.has_changed().unwrap_or(true))
+        || (request.pinned() && connection.has_changed().unwrap_or(true))
     {
         if matches!(request, Request::Resolve(..)) {
             return Outcome::ReportChanged;
@@ -660,10 +781,20 @@ pub(super) async fn execute(
     }
     let mut last = if resending && request.receipt_only() {
         Failure::Call(CallError::Unavailable(
-            "device operation result not confirmed".into(),
+            if request.is_runtime() {
+                "runtime change result not confirmed"
+            } else {
+                "device operation result not confirmed"
+            }
+            .into(),
         ))
     } else {
         match limited(config.call_timeout, request.send(client, &connection)).await {
+            Ok(Outcome::Accepted(receipt))
+                if request.is_runtime() && !request.receipt_matches(id, &receipt) =>
+            {
+                Failure::Call(CallError::Transport("invalid runtime receipt".into()))
+            }
             Ok(outcome) => return outcome,
             Err(error) if outcome_unknown(&error) => error,
             Err(error @ Failure::Call(CallError::SessionChanged)) if resending => {
@@ -684,9 +815,14 @@ pub(super) async fn execute(
             continue;
         }
         match limited(config.call_timeout, client.receipt(id.clone())).await {
-            Ok(Some(receipt)) if request.receipt_matches(id, &receipt) => {
+            Ok(Some(receipt))
+                if request.receipt_matches(id, &receipt)
+                    && (!request.is_runtime() || request.same_admin_host(client)) =>
+            {
                 return Outcome::Accepted(receipt);
             }
+            Ok(Some(_)) if request.is_runtime() => continue,
+            Ok(None) if request.is_runtime() => continue,
             Ok(Some(_)) => {
                 return Outcome::Unconfirmed(Failure::Call(CallError::Unavailable(
                     "device operation returned no matching receipt".into(),

@@ -117,6 +117,40 @@ pub trait HostClient: Send + Sync {
         Err(CallError::Unsupported("query.endpoints".into()))
     }
 
+    /// Read-only configuration classification on the observed connection.
+    async fn validate_apply(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ValidateApplyRequest,
+    ) -> Result<etd_contract::v1::ValidateApplyResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::RUNTIME_VALIDATE.into(),
+        ))
+    }
+
+    /// Submit the confirmed runtime change only on the observed connection.
+    /// The default never falls back to Apply or retries against another host.
+    async fn apply_runtime(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ApplyRuntimeRequest,
+    ) -> Result<Receipt, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::RUNTIME_APPLY.into(),
+        ))
+    }
+
+    /// Inspect the realization ticket on the observed connection.
+    async fn change_status(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ChangeStatusRequest,
+    ) -> Result<etd_contract::v1::ChangeStatusResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::RUNTIME_STATUS.into(),
+        ))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

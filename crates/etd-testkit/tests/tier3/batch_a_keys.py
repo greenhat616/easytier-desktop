@@ -186,6 +186,10 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results, *, n
                             observed += len(chunk)
                             overlap = (overlap + chunk)[-max(map(len, patterns)):] if patterns else b""
             debug_results.append((observed > 0, debug_clear))
+            if not debug_clear:
+                # Stop the proof on the first private marker match. Never
+                # surface the bytes, file, encoding, or matching line.
+                raise KeyLeak("private native debug marker matched")
 
 
 def public_check(host, instance, request, patterns, active, action, diagnostic):
@@ -261,6 +265,16 @@ def verify_publication(host, instance, view, request, patterns, active, diagnost
     result = public_check(host, instance, request, patterns, active, "proof_key_publication", diagnostic)
     require(result is not None, "contract-publication")
     return (view["epoch"], result["logs"], result["events"])
+
+
+def report_debug_counts(samples):
+    print("private native debug aggregate:", json.dumps({
+        "expected_samples": 3,
+        "observed_samples": len(samples),
+        "nonempty_samples": sum(observed for observed, _ in samples),
+        "no_match_samples": sum(clear for _, clear in samples),
+        "matched_samples": sum(not clear for _, clear in samples),
+    }, sort_keys=True), flush=True)
 
 
 def run(case, form, *, namespace=None):
@@ -388,6 +402,7 @@ def run(case, form, *, namespace=None):
         raise SystemExit(1) from None
     finally:
         captured.close()
+        report_debug_counts(debug_results)
     print("key-bearing generations: public logs contain host events only (possibly empty)", flush=True)
     for epoch, logs, events in publication_results:
         print(f"publication verified epoch {int(epoch)}, logs={int(logs)}, events={int(events)}", flush=True)

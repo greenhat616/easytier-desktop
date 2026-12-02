@@ -15,6 +15,11 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
+// Reuse the production loopback framing without changing any adapter API.
+#[cfg(target_os = "linux")]
+#[path = "../src/session/transport.rs"]
+mod fixture_transport;
+
 fn runner_temp() -> PathBuf {
     for (name, expected) in [
         ("ETD_G2_CI", "1"),
@@ -191,6 +196,55 @@ fn staged_binary() -> PathBuf {
     binary
 }
 
+#[cfg(target_os = "linux")]
+async fn local_proxy_count(endpoint: &CoreEndpoint) -> Option<(usize, bool)> {
+    use easytier_core::rpc::standalone::StandAloneClient;
+    use easytier_proto::{
+        api::instance::{
+            InstanceIdentifier, PeerManageRpc, PeerManageRpcClientFactory, ShowNodeInfoRequest,
+            instance_identifier,
+        },
+        rpc_types::controller::BaseController,
+    };
+    assert!(endpoint.0.ip().is_loopback());
+    // This is called only after the observer has verified the exact owned,
+    // key-free fixture process/config and its namespace-local endpoint.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut client = StandAloneClient::new(fixture_transport::LoopbackDialer(endpoint.0));
+        let rpc = client
+            .scoped_client::<PeerManageRpcClientFactory<BaseController>>(String::new())
+            .await
+            .ok()?;
+        let id = uuid::Uuid::parse_str("3f9a1c2e-5b7d-4e21-9c4a-7d2f8e1b6a90").ok()?;
+        let response = rpc
+            .show_node_info(
+                BaseController::default(),
+                ShowNodeInfoRequest {
+                    instance: Some(InstanceIdentifier {
+                        selector: Some(instance_identifier::Selector::Id(id.into())),
+                    }),
+                },
+            )
+            .await
+            .ok()?;
+        let node = response.node_info?;
+        // The upstream message also carries opaque config text. It is never
+        // inspected, formatted or published by the fixture.
+        if node.proxy_cidrs.len() > 16 {
+            return None;
+        }
+        Some((
+            node.proxy_cidrs.len(),
+            node.proxy_cidrs
+                .iter()
+                .any(|prefix| prefix == "203.0.113.73/32"),
+        ))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 // The listener's management stays on its own namespace loopback. This
 // helper verifies the exact disposable process/config before observing it.
 #[cfg(target_os = "linux")]
@@ -241,6 +295,29 @@ async fn observe_private_namespace_listener() {
         assert!(Instant::now() < deadline, "fixture attach timed out");
         tokio::time::sleep(Duration::from_millis(200)).await;
     };
+    if env::var("ETD_G2_ROUTE_QUALIFICATION").as_deref() == Ok("1") {
+        use easytier_core::config::toml::{ConfigLoader, TomlConfigLoader};
+        let text = fs::read_to_string(&config).expect("private fixture config");
+        let parsed = TomlConfigLoader::new_from_str(&text).ok().map(|loaded| {
+            let proxies = loaded.get_proxy_cidrs();
+            (
+                proxies.len(),
+                proxies.len() == 1 && proxies[0].cidr.to_string() == "203.0.113.73/32",
+            )
+        });
+        let local = local_proxy_count(&endpoint).await;
+        fs::write(
+            root.join("listener-proxy-summary"),
+            serde_json::to_vec(&serde_json::json!({
+                "parser_count": parsed.map(|v| v.0),
+                "parser_expected": parsed.map(|v| v.1),
+                "native_local_count": local.map(|v| v.0),
+                "native_local_expected": local.map(|v| v.1),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
     fs::write(root.join("listener-ready"), b"ready").unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     while !root.join("listener-done").exists() && Instant::now() < deadline {
@@ -356,6 +433,18 @@ async fn qualify_plain_native_peer_fixture() {
     } else {
         None
     };
+    let local_proxy_ok = if route_required {
+        let value: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.path().join("listener-proxy-summary")).expect("local proxy summary"),
+        )
+        .expect("typed local proxy summary");
+        println!("native local proxy aggregate: {value}");
+        value["parser_expected"] == true
+            && value["native_local_expected"] == true
+            && value["native_local_count"] == 1
+    } else {
+        true
+    };
     let listener_session = if observer.is_none() {
         Some(listener.ready(&driver, &descriptor).await)
     } else {
@@ -394,7 +483,8 @@ async fn qualify_plain_native_peer_fixture() {
         };
         let qualified = a.is_some_and(|v| v.2)
             && b.is_some_and(|v| v.2)
-            && (!route_required || routes.is_some_and(|v| v.3));
+            && (!route_required || routes.is_some_and(|v| v.3))
+            && local_proxy_ok;
         if qualified || Instant::now() >= deadline {
             break (a, b, routes);
         }
@@ -438,6 +528,10 @@ async fn qualify_plain_native_peer_fixture() {
     assert!(
         a.is_some_and(|v| v.2) && b.is_some_and(|v| v.2),
         "mutual plain peer not observed"
+    );
+    assert!(
+        local_proxy_ok,
+        "fixture local proxy readback did not qualify"
     );
     assert!(
         !route_required || routes.is_some_and(|v| v.3),

@@ -68,7 +68,8 @@ def qualify_native(namespace, route_required=False):
     result = command(os.environ["ETD_G2_NATIVE_PEER_FIXTURE"], "--ignored", "--exact",
                      "qualify_plain_native_peer_fixture", "--nocapture",
                      env=env, check=False, timeout=180)
-    prefixes = ("native plain fixture aggregate: ", "native plain fixture route aggregate: ")
+    prefixes = ("native plain fixture aggregate: ", "native plain fixture route aggregate: ",
+                "native local proxy aggregate: ")
     for line in result.stdout.splitlines():
         for prefix in prefixes:
             if prefix in line:
@@ -77,7 +78,8 @@ def qualify_native(namespace, route_required=False):
     if result.returncode != 0:
         known = ("fixture listener observer exited", "fixture listener observer timed out",
                  "fixture exited", "fixture readiness", "fixture attach timed out",
-                 "mutual plain peer not observed", "test-only proxy advertisement not observed")
+                 "mutual plain peer not observed", "fixture local proxy readback did not qualify",
+                 "test-only proxy advertisement not observed")
         code = next((reason for reason in known if reason in result.stdout + result.stderr),
                     "qualification did not complete")
         kind = "route" if route_required else "plain"

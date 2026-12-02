@@ -116,6 +116,26 @@ pub struct FirewallGated<D> {
     /// `Err(reason)` when firewall cleanup is unavailable on this host.
     pub supported: fn() -> Result<(), String>,
 }
+impl<D> FirewallGated<D> {
+    /// Every launch path, the private portal launch included, passes the
+    /// same firewall-effect check.
+    fn gate(&self, plan: LaunchPlan) -> Result<LaunchPlan, CoreError> {
+        if plan
+            .effects
+            .iter()
+            .any(|e| e.kind == EffectKind::WinFirewallRule)
+            && let Err(reason) = (self.supported)()
+        {
+            return Err(CoreError::FeatureRejected {
+                feature: "firewall".into(),
+                reason,
+            });
+        }
+        Ok(plan)
+    }
+}
+// A CoreDriver method with a default body compiles without a forward here.
+// Forward every new method and add it to forwards_every_driver_method.
 #[async_trait::async_trait]
 impl<D: CoreDriver> CoreDriver for FirewallGated<D> {
     async fn identify(&self, binary: &Path) -> Result<CoreDescriptor, CoreError> {
@@ -134,19 +154,16 @@ impl<D: CoreDriver> CoreDriver for FirewallGated<D> {
         self.inner.config_capabilities(descriptor, privilege)
     }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
-        let plan = self.inner.plan_launch(ctx)?;
-        if plan
-            .effects
-            .iter()
-            .any(|e| e.kind == EffectKind::WinFirewallRule)
-            && let Err(reason) = (self.supported)()
-        {
-            return Err(CoreError::FeatureRejected {
-                feature: "firewall".into(),
-                reason,
-            });
-        }
-        Ok(plan)
+        self.gate(self.inner.plan_launch(ctx)?)
+    }
+    // Without this the trait default refuses every portal launch on a
+    // privileged host (topic#118 msg#3981).
+    fn plan_launch_with_portal(
+        &self,
+        ctx: &LaunchContext,
+        key: &PortalServerKey,
+    ) -> Result<LaunchPlan, CoreError> {
+        self.gate(self.inner.plan_launch_with_portal(ctx, key)?)
     }
     async fn attach(
         &self,
@@ -276,6 +293,161 @@ mod tests {
             );
             assert!(blocked.config_capabilities(&release, privilege).is_empty());
         }
+    }
+
+    /// Delegates to the fake driver, marks each launch path it served, and
+    /// can add a firewall rule effect to any plan.
+    struct Recording {
+        inner: etd_testkit::fakes::core::FakeCoreDriver,
+        firewall: bool,
+    }
+    impl Recording {
+        fn marked(&self, ctx: &LaunchContext, mark: String) -> Result<LaunchPlan, CoreError> {
+            let mut plan = self.inner.plan_launch(ctx)?;
+            plan.exclusive.push(mark);
+            if self.firewall {
+                let mut rule = plan.effects[0].clone();
+                rule.kind = EffectKind::WinFirewallRule;
+                plan.effects.push(rule);
+            }
+            Ok(plan)
+        }
+    }
+    #[async_trait::async_trait]
+    impl CoreDriver for Recording {
+        async fn identify(&self, binary: &Path) -> Result<CoreDescriptor, CoreError> {
+            self.inner.identify(binary).await
+        }
+        fn profile(&self, descriptor: &CoreDescriptor) -> Option<AdapterProfile> {
+            self.inner.profile(descriptor)
+        }
+        fn config_capabilities(
+            &self,
+            descriptor: &CoreDescriptor,
+            privilege: Privilege,
+        ) -> Vec<&'static str> {
+            self.inner.config_capabilities(descriptor, privilege)
+        }
+        fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
+            self.marked(ctx, "plan_launch".into())
+        }
+        fn plan_launch_with_portal(
+            &self,
+            ctx: &LaunchContext,
+            key: &PortalServerKey,
+        ) -> Result<LaunchPlan, CoreError> {
+            self.marked(ctx, format!("plan_launch_with_portal:{}", key.generation))
+        }
+        async fn attach(
+            &self,
+            _: &CoreEndpoint,
+            _: &CoreDescriptor,
+        ) -> Result<Box<dyn CoreSession>, CoreError> {
+            Err(CoreError::Rpc("recorded attach".into()))
+        }
+    }
+
+    fn recording(firewall: bool) -> Recording {
+        let inner = etd_testkit::fakes::core::FakeCoreDriver::new();
+        inner.set_config_capabilities(&[etd_contract::capability::CONFIG_STUN_SERVERS]);
+        Recording { inner, firewall }
+    }
+
+    // A TUN spec, so the fake plan has an interface effect to copy.
+    fn launch(driver: &Recording) -> LaunchContext {
+        let descriptor = driver.inner.descriptor();
+        LaunchContext {
+            instance: InstanceId("gated".into()),
+            epoch: Epoch(1),
+            inputs: LaunchInputs {
+                spec: etd_contract::NetworkSpec {
+                    network_name: "gated".into(),
+                    ..Default::default()
+                },
+                spec_revision: 1,
+                runtime_dir: std::env::temp_dir().join("etd-gated-plan"),
+                interface_name: "etd-gated".into(),
+                management: SocketAddr::from(([127, 0, 0, 1], 15888)),
+                privilege: Privilege::System,
+                guard: ManagementGuard::Fence,
+                core: CoreRef {
+                    version: descriptor.version,
+                    proto_revision: descriptor.proto_revision,
+                    sha256: [0; 32],
+                    binary: "kernel".into(),
+                    profile: Some("fake".into()),
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn firewall_gated_forwards_portal_planning_through_the_same_check() {
+        let key = PortalServerKey::from_bytes(7, [9; 32]);
+        let open = FirewallGated {
+            inner: recording(false),
+            supported: || Ok(()),
+        };
+        let ctx = launch(&open.inner);
+        let plan = open.plan_launch_with_portal(&ctx, &key).unwrap();
+        assert!(
+            plan.exclusive
+                .contains(&"plan_launch_with_portal:7".to_owned())
+        );
+        // A firewall effect without cleanup is refused on both launch paths.
+        let refused = FirewallGated {
+            inner: recording(true),
+            supported: || Err("cleanup unavailable".into()),
+        };
+        for result in [
+            refused.plan_launch(&ctx),
+            refused.plan_launch_with_portal(&ctx, &key),
+        ] {
+            assert!(matches!(
+                result,
+                Err(CoreError::FeatureRejected { feature, .. }) if feature == "firewall"
+            ));
+        }
+        let allowed = FirewallGated {
+            inner: recording(true),
+            supported: || Ok(()),
+        };
+        assert!(allowed.plan_launch_with_portal(&ctx, &key).is_ok());
+    }
+
+    #[tokio::test]
+    async fn firewall_gated_forwards_every_driver_method() {
+        let gated = FirewallGated {
+            inner: recording(false),
+            supported: || Ok(()),
+        };
+        let descriptor = gated.inner.inner.descriptor();
+        let ctx = launch(&gated.inner);
+        assert_eq!(
+            gated.identify(Path::new("kernel")).await.unwrap(),
+            descriptor
+        );
+        assert!(gated.profile(&descriptor).is_some());
+        assert_eq!(gated.profile(&descriptor), gated.inner.profile(&descriptor));
+        for privilege in [Privilege::System, Privilege::User] {
+            assert_eq!(
+                gated.config_capabilities(&descriptor, privilege),
+                [etd_contract::capability::CONFIG_STUN_SERVERS]
+            );
+        }
+        let plan = gated.plan_launch(&ctx).unwrap();
+        assert!(plan.exclusive.contains(&"plan_launch".to_owned()));
+        let key = PortalServerKey::from_bytes(3, [1; 32]);
+        let plan = gated.plan_launch_with_portal(&ctx, &key).unwrap();
+        assert!(
+            plan.exclusive
+                .contains(&"plan_launch_with_portal:3".to_owned())
+        );
+        let endpoint = CoreEndpoint(SocketAddr::from(([127, 0, 0, 1], 15888)));
+        assert!(matches!(
+            gated.attach(&endpoint, &descriptor).await,
+            Err(CoreError::Rpc(message)) if message == "recorded attach"
+        ));
     }
 
     #[tokio::test]

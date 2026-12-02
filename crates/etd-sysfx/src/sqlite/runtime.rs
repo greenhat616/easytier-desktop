@@ -66,9 +66,9 @@ impl LedgerState {
         request: RequestRecord,
         change: RuntimeCommit,
         boot: &BootId,
-    ) -> Result<Receipt, RuntimeError> {
+    ) -> Result<RuntimeReceipt, RuntimeError> {
         match self.request_status(&request) {
-            RequestStatus::Done(receipt) => return Ok(receipt),
+            RequestStatus::Done(receipt) => return Ok(RuntimeReceipt::Replay(receipt)),
             RequestStatus::Reused => {
                 return Err(LedgerError::RequestReused(request.request_id).into());
             }
@@ -151,7 +151,7 @@ impl LedgerState {
             jiff::Timestamp::now(),
         )?;
         self.runtime.insert(receipt.ticket.clone(), entry);
-        Ok(receipt)
+        Ok(RuntimeReceipt::Committed(receipt))
     }
 
     pub fn settle_runtime(

@@ -79,6 +79,12 @@ pub struct RuntimeCommit {
     pub target: RuntimeTarget,
 }
 
+/// Whether the caller owns the single dispatch for this receipt.
+pub enum RuntimeReceipt {
+    Committed(Receipt),
+    Replay(Receipt),
+}
+
 /// A durable step. A TCP reservation belongs to the original process epoch
 /// until proven removal or complete generation reclamation.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -392,7 +398,7 @@ pub trait Ledger: Send + Sync {
         _expected: Revision,
         _request: RequestRecord,
         _change: RuntimeCommit,
-    ) -> Result<Receipt, RuntimeError> {
+    ) -> Result<RuntimeReceipt, RuntimeError> {
         Err(RuntimeError::Unsupported)
     }
 

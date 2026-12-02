@@ -255,7 +255,7 @@ impl Ledger for SqliteLedger {
         expected: Revision,
         request: RequestRecord,
         change: RuntimeCommit,
-    ) -> Result<Receipt, RuntimeError> {
+    ) -> Result<RuntimeReceipt, RuntimeError> {
         self.call(move |worker| {
             Ok(worker
                 .write(move |state, boot| state.commit_runtime(expected, request, change, boot)))

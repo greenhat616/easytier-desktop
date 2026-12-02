@@ -63,7 +63,7 @@ impl Ledger for MemoryLedger {
         expected: Revision,
         request: RequestRecord,
         change: RuntimeCommit,
-    ) -> Result<Receipt, RuntimeError> {
+    ) -> Result<RuntimeReceipt, RuntimeError> {
         self.lock()?
             .commit_runtime(expected, request, change, &self.boot())
     }

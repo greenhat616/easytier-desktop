@@ -3744,7 +3744,9 @@ async fn batch_e_toml_preview_commit_and_export_are_typed_and_receipt_only() {
     wait_state(&mut app, |s| matches!(s.cores, LoadState::Loaded(_))).await;
     app.send(UserCommand::PreviewTomlImport {
         instance: instance.clone(),
-        text: Secret::new("x".repeat(etd_app::pro::toml_transfer::TOML_MAX_BYTES + 1)),
+        text: etd_app::pro::toml_transfer::TomlInput::new(
+            "x".repeat(etd_app::pro::toml_transfer::TOML_MAX_BYTES + 1),
+        ),
     });
     wait_state(&mut app, |s| {
         matches!(
@@ -3776,7 +3778,7 @@ async fn batch_e_toml_preview_commit_and_export_are_typed_and_receipt_only() {
     };
     let input = || UserCommand::PreviewTomlImport {
         instance: instance.clone(),
-        text: Secret::new(
+        text: etd_app::pro::toml_transfer::TomlInput::new(
             r#"listeners = []
 [flags]
 mtu = 0
@@ -3800,6 +3802,29 @@ disable_relay_data = false
     })
     .await;
     assert!(!format!("{rejected:?}").contains("fixture-parser-context"));
+    app.host
+        .set_import_toml(Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: "fixture-parser-context".into(),
+            features: vec![
+                "toml_field=peers".into(),
+                "toml_row=2".into(),
+                "fixture-parser-context".into(),
+            ],
+            ..Default::default()
+        })));
+    app.send(input());
+    let located = wait_state(&mut app, |s| {
+        matches!(
+            &s.toml_import,
+            Some(ImportState::Failed(TomlFailure::RejectedLocation {
+                field: Some(etd_app::pro::toml_transfer::TomlField::Peers),
+                row: Some(2)
+            }))
+        )
+    })
+    .await;
+    assert!(!format!("{located:?}").contains("fixture-parser-context"));
     app.host.set_import_toml(Ok(response(3)));
     app.send(input());
     let initial = wait_state(&mut app, |s| {
@@ -4112,6 +4137,21 @@ async fn batch_e_timeline_resumes_epoch_and_host_gaps_resets_once_and_clears_on_
     assert_eq!(requests.len(), 5);
     assert!(requests[3].after.is_some());
     assert!(requests[4].after.is_none());
+    // The cached Welcome still grants access, but the stream explicitly
+    // revokes it. No old history or cursor may survive until reconnect.
+    app.host.script_timeline(vec![
+        Ok(item(second_stream, 10, 3, event())),
+        Err(CallError::PermissionDenied {
+            required: Role::Viewer,
+        }),
+    ]);
+    app.send(UserCommand::RetryKernelTimeline);
+    let revoked = wait_state(&mut app, |s| s.kernel_timeline.as_ref().is_some_and(|t|
+        matches!(&t.error, Some(TimelineFailure::Request(error)) if error.code() == Some(ErrorCode::PermissionDenied)))).await;
+    let revoked = revoked.kernel_timeline.unwrap();
+    assert!(revoked.entries.is_empty());
+    assert!(revoked.cursor.is_none());
+    assert!(!revoked.connected);
     let mut downgraded = app.host.negotiated().unwrap();
     downgraded
         .capabilities
@@ -4129,7 +4169,87 @@ async fn batch_e_timeline_resumes_epoch_and_host_gaps_resets_once_and_clears_on_
             .iter()
             .filter(|call| matches!(call, HostCall::KernelTimeline(_)))
             .count(),
-        5
+        6
     );
+    app.exit();
+}
+
+#[tokio::test]
+async fn batch_e_timeline_revocation_does_not_wait_for_backoff() {
+    use etd_app::pro::timeline::TimelineFailure;
+    use etd_contract::v1::{
+        CoreEntry, CoreSupport, KernelCursor, KernelTimelineEvent, KernelTimelineItem,
+        ListCoresResponse, ManagementAccess, TimelineKind, kernel_timeline_item::Payload,
+    };
+    let mut settings = config();
+    settings.retry_min = Duration::from_secs(8);
+    settings.retry_max = settings.retry_min;
+    let mut app = App::with_config(
+        HostMode::Service,
+        Arc::new(FakeProfileStore::default()),
+        settings,
+    );
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 1;
+    status.core_version = "fixture-core".into();
+    status.management = ManagementAccess::Available as i32;
+    app.host.set_snapshot(snapshot(3, 0, vec![room]));
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    negotiated
+        .capabilities
+        .extend([capability::EVENTS_KERNEL, capability::ADMIN_CORES].map(str::to_owned));
+    let stream_id = negotiated.stream_id.clone();
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.host.set_cores(ListCoresResponse {
+        default_version: "fixture-core".into(),
+        cores: vec![CoreEntry {
+            version: "fixture-core".into(),
+            support: CoreSupport::Profiled as i32,
+            operation_capabilities: vec![capability::EVENTS_KERNEL.into()],
+            ..Default::default()
+        }],
+    });
+    app.host.script_timeline(vec![Ok(KernelTimelineItem {
+        cursor: Some(KernelCursor {
+            stream_id,
+            instance_id: instance.0.clone(),
+            epoch: 1,
+            seq: 1,
+        }),
+        payload: Some(Payload::Event(KernelTimelineEvent {
+            kind: TimelineKind::PeerUp as i32,
+            peer_id: Some(7),
+            at_unix_ms: 1,
+        })),
+    })]);
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::WatchKernelTimeline(Some(instance)));
+    wait_state(&mut app, |s| {
+        s.kernel_timeline
+            .as_ref()
+            .is_some_and(|t| t.cursor.is_some() && !t.entries.is_empty())
+    })
+    .await;
+    app.host
+        .script_timeline(vec![Err(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            ..Default::default()
+        }))]);
+    app.send(UserCommand::RetryKernelTimeline);
+    // wait_state has a 5-second deadline, far shorter than the 8s backoff.
+    let revoked = wait_state(&mut app, |s| s.kernel_timeline.as_ref().is_some_and(|t|
+        matches!(&t.error, Some(TimelineFailure::Request(error)) if error.code() == Some(ErrorCode::FeatureRejected)))).await;
+    let timeline = revoked.kernel_timeline.unwrap();
+    assert!(timeline.entries.is_empty());
+    assert!(timeline.cursor.is_none());
+    assert!(!timeline.connected);
     app.exit();
 }

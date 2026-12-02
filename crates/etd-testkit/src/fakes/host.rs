@@ -777,6 +777,10 @@ impl HostClient for FakeHostClient {
         expected: watch::Receiver<ConnectionState>,
         request: ImportTomlRequest,
     ) -> Result<ImportTomlResponse, CallError> {
+        let mut raw = request.toml.into_bytes();
+        let bytes = raw.len();
+        raw.fill(0);
+        std::hint::black_box(&raw);
         if !expected.same_channel(&self.connection())
             || expected.has_changed().unwrap_or(true)
             || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
@@ -787,7 +791,7 @@ impl HostClient for FakeHostClient {
         self.connected(HostCall::ImportToml {
             instance_id: request.instance_id,
             expected_revision: request.expected_revision,
-            bytes: request.toml.len(),
+            bytes,
         })?;
         self.lock().import_toml.clone()
     }

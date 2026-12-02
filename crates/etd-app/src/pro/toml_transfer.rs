@@ -21,6 +21,32 @@ use std::{
 };
 use url::Url;
 
+/// Owned transient file contents. Never shown in Debug or retained as a preview.
+/// Clear initialized bytes on drop; external file buffers and transport copies
+/// are not owned here and cannot be guaranteed overwritten.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TomlInput(String);
+impl TomlInput {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl fmt::Debug for TomlInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TomlInput(***)")
+    }
+}
+impl Drop for TomlInput {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+    }
+}
+
 pub const TOML_MAX_BYTES: usize = 1024 * 1024;
 const MAX_ITEMS: usize = 1024;
 
@@ -194,7 +220,8 @@ impl TomlField {
     fn present(self, patch: &TomlPatch) -> bool {
         match self {
             Self::Hostname => patch.hostname.is_some(),
-            Self::Ipv4 | Self::Dhcp => patch.ipv4_mode.is_some(),
+            Self::Ipv4 => matches!(patch.ipv4_mode, Some(toml_patch::Ipv4Mode::Ipv4Cidr(_))),
+            Self::Dhcp => matches!(patch.ipv4_mode, Some(toml_patch::Ipv4Mode::Dhcp(true))),
             Self::Ipv6 => patch.ipv6_cidr.is_some(),
             Self::Peers => patch.peers.is_some(),
             Self::Listeners => patch.listeners.is_some(),
@@ -241,6 +268,26 @@ fn safe_uri(value: &str) -> bool {
     {
         return false;
     }
+    // Validate the original path, not a URL-normalized path that may
+    // silently remove dot segments containing unsupported characters.
+    let Some((_, address)) = value.split_once("://") else {
+        return false;
+    };
+    let authority = address.split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return false;
+    }
+    if address.split_once('/').is_some_and(|(_, path)| {
+        !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'/' | b'-'))
+    }) {
+        return false;
+    }
     let Ok(uri) = Url::parse(value) else {
         return false;
     };
@@ -258,7 +305,6 @@ fn safe_uri(value: &str) -> bool {
         && uri.port_or_known_default().is_some_and(|port| port != 0)
         && uri.username().is_empty()
         && uri.password().is_none()
-        && matches!(uri.path(), "" | "/")
         && uri.query().is_none()
         && uri.fragment().is_none()
 }
@@ -277,11 +323,59 @@ fn forward(rule: &PortForward) -> bool {
         && socket(&rule.destination)
 }
 
-fn list<T>(items: &[T], check: impl Fn(&T) -> bool) -> bool {
-    items.len() <= MAX_ITEMS && items.iter().all(check)
+// Keep the same zero/default or 576..=65535 range as the kernel adapter.
+fn valid_mtu(mtu: u32) -> bool {
+    mtu == 0 || (576..=65535).contains(&mtu)
+}
+
+fn check_addresses<T>(
+    items: &[T],
+    field: TomlField,
+    check: impl Fn(&T) -> bool,
+) -> Result<(), TomlFailure> {
+    if items.len() > MAX_ITEMS {
+        return Err(TomlFailure::InvalidResponse);
+    }
+    for (index, item) in items.iter().enumerate() {
+        if !check(item) {
+            return Err(TomlFailure::UnsupportedAddress {
+                field,
+                row: index + 1,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_patch(patch: &TomlPatch) -> Result<(), TomlFailure> {
+    if let Some(peers) = &patch.peers {
+        check_addresses(&peers.values, TomlField::Peers, |uri| safe_uri(uri))?;
+    }
+    if let Some(listeners) = &patch.listeners {
+        check_addresses(&listeners.values, TomlField::Listeners, |uri| safe_uri(uri))?;
+    }
+    if let Some(proxies) = &patch.proxy_cidrs {
+        check_addresses(&proxies.values, TomlField::ProxyCidrs, |cidr_value| {
+            cidr(cidr_value, None)
+        })?;
+    }
+    if let Some(forwards) = &patch.port_forwards {
+        check_addresses(&forwards.rules, TomlField::PortForwards, forward)?;
+    }
+    if patch.mtu.is_some_and(|mtu| !valid_mtu(mtu)) {
+        return Err(TomlFailure::InvalidMtu);
+    }
+    if !safe_patch_scalars(patch) {
+        return Err(TomlFailure::InvalidResponse);
+    }
+    Ok(())
 }
 
 pub(crate) fn safe_patch(patch: &TomlPatch) -> bool {
+    check_patch(patch).is_ok()
+}
+
+fn safe_patch_scalars(patch: &TomlPatch) -> bool {
     patch
         .hostname
         .as_deref()
@@ -295,22 +389,6 @@ pub(crate) fn safe_patch(patch: &TomlPatch) -> bool {
             .ipv6_cidr
             .as_deref()
             .is_none_or(|s| s.is_empty() || cidr(s, Some(true)))
-        && patch
-            .peers
-            .as_ref()
-            .is_none_or(|items| list(&items.values, |s| safe_uri(s)))
-        && patch
-            .listeners
-            .as_ref()
-            .is_none_or(|items| list(&items.values, |s| safe_uri(s)))
-        && patch
-            .proxy_cidrs
-            .as_ref()
-            .is_none_or(|items| list(&items.values, |s| cidr(s, None)))
-        && patch
-            .port_forwards
-            .as_ref()
-            .is_none_or(|items| list(&items.rules, forward))
 }
 
 #[derive(Clone, PartialEq)]
@@ -340,12 +418,10 @@ impl ImportPreview {
         response: ImportTomlResponse,
     ) -> Result<Self, TomlFailure> {
         let patch = response.patch.ok_or(TomlFailure::InvalidResponse)?;
-        if response.revision != guard.revision
-            || !safe_patch(&patch)
-            || response.changed_paths.len() > 12
-        {
+        if response.revision != guard.revision || response.changed_paths.len() > 12 {
             return Err(TomlFailure::InvalidResponse);
         }
+        check_patch(&patch)?;
         let mut seen = BTreeSet::new();
         let mut changed = Vec::new();
         for path in response.changed_paths {
@@ -441,9 +517,7 @@ impl ExportPreview {
         }
         let document: PortableDocument =
             toml::from_str(&response.toml).map_err(|_| TomlFailure::InvalidResponse)?;
-        if !document.safe() {
-            return Err(TomlFailure::InvalidResponse);
-        }
+        document.validate()?;
         let mut omitted = BTreeSet::new();
         for path in response.omitted_paths {
             if !known_omission(&path) {
@@ -552,36 +626,49 @@ struct Flags {
     prefer_peer_relay: Option<bool>,
 }
 impl PortableDocument {
-    fn safe(&self) -> bool {
-        self.hostname.as_deref().is_none_or(dns_name)
-            && self
+    fn validate(&self) -> Result<(), TomlFailure> {
+        // The host must omit the entire unrepresentable row; never silently
+        // manufacture a partial list if the exported document violates that.
+        if let Some(peers) = &self.peer {
+            check_addresses(peers, TomlField::Peers, |peer| safe_uri(&peer.uri))?;
+        }
+        if let Some(listeners) = &self.listeners {
+            check_addresses(listeners, TomlField::Listeners, |uri| safe_uri(uri))?;
+        }
+        if let Some(proxies) = &self.proxy_network {
+            check_addresses(proxies, TomlField::ProxyCidrs, |proxy| {
+                cidr(&proxy.cidr, None)
+            })?;
+        }
+        if let Some(forwards) = &self.port_forward {
+            check_addresses(forwards, TomlField::PortForwards, |f| {
+                matches!(f.proto.as_str(), "tcp" | "udp")
+                    && socket(&f.bind_addr)
+                    && socket(&f.dst_addr)
+            })?;
+        }
+        if self
+            .flags
+            .as_ref()
+            .and_then(|flags| flags.mtu)
+            .is_some_and(|mtu| !valid_mtu(mtu))
+        {
+            return Err(TomlFailure::InvalidMtu);
+        }
+        if !self.hostname.as_deref().is_none_or(dns_name)
+            || !self
                 .ipv4
                 .as_deref()
                 .is_none_or(|s| cidr(s, Some(false)) || s.parse::<std::net::Ipv4Addr>().is_ok())
-            && self
+            || !self
                 .ipv6
                 .as_deref()
                 .is_none_or(|s| cidr(s, Some(true)) || s.parse::<std::net::Ipv6Addr>().is_ok())
-            && self.dhcp.is_none_or(|dhcp| dhcp && self.ipv4.is_none())
-            && self
-                .peer
-                .as_ref()
-                .is_none_or(|peers| list(peers, |p| safe_uri(&p.uri)))
-            && self
-                .listeners
-                .as_ref()
-                .is_none_or(|listeners| list(listeners, |uri| safe_uri(uri)))
-            && self
-                .proxy_network
-                .as_ref()
-                .is_none_or(|proxies| list(proxies, |p| cidr(&p.cidr, None)))
-            && self.port_forward.as_ref().is_none_or(|forwards| {
-                list(forwards, |f| {
-                    matches!(f.proto.as_str(), "tcp" | "udp")
-                        && socket(&f.bind_addr)
-                        && socket(&f.dst_addr)
-                })
-            })
+            || !self.dhcp.is_none_or(|dhcp| dhcp && self.ipv4.is_none())
+        {
+            return Err(TomlFailure::InvalidResponse);
+        }
+        Ok(())
     }
 }
 
@@ -589,7 +676,62 @@ impl PortableDocument {
 pub enum TomlFailure {
     TooLarge,
     InvalidResponse,
+    /// One-based position in a typed address row; never the address text.
+    UnsupportedAddress {
+        field: TomlField,
+        row: usize,
+    },
+    InvalidMtu,
+    /// Safe optional coordinates supplied with a host InvalidSpec rejection.
+    RejectedLocation {
+        field: Option<TomlField>,
+        row: Option<usize>,
+    },
     Request(Failure),
+}
+
+fn error_coordinates(features: &[String]) -> (Option<(&str, TomlField)>, Option<usize>) {
+    let mut fields = features.iter().filter_map(|feature| {
+        let path = feature.strip_prefix("toml_field=")?;
+        Some((path, TomlField::parse(path)?))
+    });
+    let mut rows = features.iter().filter_map(|feature| {
+        let row = feature.strip_prefix("toml_row=")?;
+        let number: usize = row.parse().ok()?;
+        ((1..=4096).contains(&number) && number.to_string() == row).then_some(number)
+    });
+    let field = fields.next().filter(|_| fields.next().is_none());
+    let row = rows.next().filter(|_| rows.next().is_none());
+    (field, row)
+}
+
+fn safe_error_features(features: &[String]) -> Vec<String> {
+    let (field, row) = error_coordinates(features);
+    let mut result = Vec::new();
+    if let Some((path, _)) = field {
+        result.push(format!("toml_field={path}"));
+    }
+    if let Some(row) = row {
+        result.push(format!("toml_row={row}"));
+    }
+    result
+}
+
+impl TomlFailure {
+    pub(crate) fn from_request(failure: Failure) -> Self {
+        if let Failure::Call(CallError::Rejected(detail)) = &failure
+            && detail.code() == ErrorCode::InvalidSpec
+        {
+            let (field, row) = error_coordinates(&detail.features);
+            if field.is_some() || row.is_some() {
+                return Self::RejectedLocation {
+                    field: field.map(|(_, field)| field),
+                    row,
+                };
+            }
+        }
+        Self::Request(failure)
+    }
 }
 
 // Also sanitize failures from injected clients; never put opaque parser
@@ -603,6 +745,13 @@ pub(crate) fn safe_failure(failure: Failure, operation: &'static str) -> Failure
                 host_major: detail.host_major,
                 host_minor: detail.host_minor,
                 message: "portable configuration or timeline request rejected".into(),
+                features: if matches!(operation, capability::TOML_IMPORT | capability::TOML_EXPORT)
+                    && detail.code() == ErrorCode::InvalidSpec
+                {
+                    safe_error_features(&detail.features)
+                } else {
+                    Vec::new()
+                },
                 ..Default::default()
             }),
             CallError::Unavailable(_) => CallError::Unavailable(
@@ -763,6 +912,48 @@ mod tests {
     }
 
     #[test]
+    fn toml_preview_changed_paths_match_the_ipv4_mode() {
+        let store = fixture();
+        let guard =
+            TomlGuard::capture(&store, &InstanceId("fixture".into()), TomlOperation::Import)
+                .unwrap();
+        for (mode, correct, wrong) in [
+            (
+                toml_patch::Ipv4Mode::Ipv4Cidr("192.0.2.1/24".into()),
+                "ipv4",
+                "dhcp",
+            ),
+            (toml_patch::Ipv4Mode::Dhcp(true), "dhcp", "ipv4_cidr"),
+        ] {
+            for paths in [vec![], vec![correct.into()]] {
+                let response = ImportTomlResponse {
+                    revision: guard.revision,
+                    patch: Some(TomlPatch {
+                        ipv4_mode: Some(mode.clone()),
+                        ..Default::default()
+                    }),
+                    changed_paths: paths,
+                };
+                assert!(ImportPreview::from_response(1, &guard, response).is_ok());
+            }
+            for paths in [vec![wrong.into()], vec![correct.into(), wrong.into()]] {
+                let response = ImportTomlResponse {
+                    revision: guard.revision,
+                    patch: Some(TomlPatch {
+                        ipv4_mode: Some(mode.clone()),
+                        ..Default::default()
+                    }),
+                    changed_paths: paths,
+                };
+                assert_eq!(
+                    ImportPreview::from_response(1, &guard, response),
+                    Err(TomlFailure::InvalidResponse)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn toml_preview_rejects_unsafe_typed_values_and_opaque_proxy_replacement() {
         let mut store = fixture();
         let id = InstanceId("fixture".into());
@@ -780,7 +971,49 @@ mod tests {
         };
         assert_eq!(
             ImportPreview::from_response(1, &guard, response(unsafe_patch)),
-            Err(TomlFailure::InvalidResponse)
+            Err(TomlFailure::UnsupportedAddress {
+                field: TomlField::Peers,
+                row: 1
+            })
+        );
+        for invalid in [
+            "wss://example.test:443/unsupported:segment/../ws",
+            "wss:////example.test:443/ws",
+        ] {
+            let patch = TomlPatch {
+                peers: Some(StringList {
+                    values: vec![invalid.into()],
+                }),
+                ..Default::default()
+            };
+            assert_eq!(
+                ImportPreview::from_response(1, &guard, response(patch)),
+                Err(TomlFailure::UnsupportedAddress {
+                    field: TomlField::Peers,
+                    row: 1
+                })
+            );
+        }
+        assert!(safe_patch(&TomlPatch {
+            peers: Some(StringList {
+                values: vec!["wss://relay.example.test:443/ws".into()]
+            }),
+            mtu: Some(65535),
+            ..Default::default()
+        }));
+        assert_eq!(
+            check_patch(&TomlPatch {
+                mtu: Some(575),
+                ..Default::default()
+            }),
+            Err(TomlFailure::InvalidMtu)
+        );
+        assert_eq!(
+            check_patch(&TomlPatch {
+                mtu: Some(65536),
+                ..Default::default()
+            }),
+            Err(TomlFailure::InvalidMtu)
         );
         assert!(!safe_patch(&TomlPatch {
             ipv4_mode: Some(toml_patch::Ipv4Mode::Dhcp(false)),
@@ -849,9 +1082,6 @@ disable_relay_data = false
         assert!(!format!("{export:?}").contains("hostname ="));
         for invalid in [
             r#"unexpected = "fixture""#,
-            r#"listeners = ["tcp://example.test:1234?query=1"]"#,
-            r#"[[peer]]
-uri = "tcp://example.test:1234/path""#,
             "[flags]
 unknown = false",
         ] {
@@ -860,6 +1090,38 @@ unknown = false",
                 Err(TomlFailure::InvalidResponse)
             );
         }
+        for invalid in [
+            r#"listeners = ["tcp://example.test:1234?query=1"]"#,
+            r#"listeners = ["tcp://[fe80::1%25zone]:1234"]"#,
+            r#"listeners = ["faketcp://example.test:1234"]"#,
+            r#"listeners = ["wss://example.test:443/unsupported:segment/../ws"]"#,
+            r#"listeners = ["wss:////example.test:443/ws"]"#,
+        ] {
+            assert_eq!(
+                ExportPreview::from_response(1, &guard, response(invalid, &[])),
+                Err(TomlFailure::UnsupportedAddress {
+                    field: TomlField::Listeners,
+                    row: 1
+                })
+            );
+        }
+        let plain_path = r#"[[peer]]
+uri = "wss://relay.example.test:443/ws""#;
+        assert!(
+            ExportPreview::from_response(1, &guard, response(plain_path, &["listeners"])).is_ok()
+        );
+        assert_eq!(
+            ExportPreview::from_response(
+                1,
+                &guard,
+                response(
+                    "[flags]
+mtu = 65536",
+                    &[]
+                )
+            ),
+            Err(TomlFailure::InvalidMtu)
+        );
         assert_eq!(
             ExportPreview::from_response(1, &guard, response(text, &["unknown-field"])),
             Err(TomlFailure::InvalidResponse)

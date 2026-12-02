@@ -193,8 +193,14 @@ impl Actor {
                 if connection.has_changed().unwrap_or(true) {
                     return;
                 }
-                // Avoid a tight retry loop for a server that repeatedly closes.
-                tokio::time::sleep(delay).await;
+                // Explicit refusals and cursor resets are actionable now.
+                // Only retryable stream loss backs off; never delay revocation.
+                if result.as_ref().is_none_or(|failure| {
+                    failure.code().is_none()
+                        && !matches!(failure, Failure::Call(CallError::Unsupported(_)))
+                }) {
+                    tokio::time::sleep(delay).await;
+                }
                 let _ = inbox.send(Msg::TimelineEnded { watch, result }).await;
             }));
     }

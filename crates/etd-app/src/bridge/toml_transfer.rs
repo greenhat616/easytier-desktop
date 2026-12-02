@@ -1,10 +1,10 @@
 //! Bounded transient TOML input, typed previews and one-shot commit.
 use super::{Actor, Intent, Msg, limited, spawn_cancellable};
 use crate::{
-    Failure, Secret,
+    Failure,
     pro::toml_transfer::{
         ExportPreview, ExportState, ImportPreview, ImportState, TOML_MAX_BYTES, TomlFailure,
-        TomlGuard, TomlOperation, TomlUnavailable, safe_failure,
+        TomlGuard, TomlInput, TomlOperation, TomlUnavailable, safe_failure,
     },
 };
 use etd_contract::{
@@ -52,9 +52,9 @@ impl Actor {
         self.cancel_toml_export();
     }
 
-    pub(super) fn preview_toml_import(&mut self, instance: InstanceId, text: Secret) {
+    pub(super) fn preview_toml_import(&mut self, instance: InstanceId, text: TomlInput) {
         self.cancel_toml_import();
-        if text.expose().len() > TOML_MAX_BYTES {
+        if text.as_str().len() > TOML_MAX_BYTES {
             self.store.toml_import = Some(ImportState::Failed(TomlFailure::TooLarge));
             self.dirty = true;
             return;
@@ -78,7 +78,7 @@ impl Actor {
         let request = ImportTomlRequest {
             instance_id: instance.0.clone(),
             expected_revision: guard.revision,
-            toml: text.expose().to_owned(),
+            toml: text.as_str().to_owned(),
         };
         self.store.toml_import = Some(ImportState::Loading { id, instance });
         self.toml_import_task = Some(TransferTask {
@@ -118,7 +118,7 @@ impl Actor {
         }
         self.store.toml_import = Some(
             match result
-                .map_err(TomlFailure::Request)
+                .map_err(TomlFailure::from_request)
                 .and_then(|response| ImportPreview::from_response(id, &task.guard, response))
             {
                 Ok(preview) => ImportState::Ready(Box::new(preview)),
@@ -223,7 +223,7 @@ impl Actor {
         }
         self.store.toml_export = Some(
             match result
-                .map_err(TomlFailure::Request)
+                .map_err(TomlFailure::from_request)
                 .and_then(|response| ExportPreview::from_response(id, &task.guard, response))
             {
                 Ok(preview) => ExportState::Ready(preview),

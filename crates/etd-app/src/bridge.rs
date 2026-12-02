@@ -331,10 +331,10 @@ pub enum UserCommand {
         preview: u64,
         draft: Box<ApplyDraft>,
     },
-    /// Raw input is write-only and redacted by Secret's Debug.
+    /// Raw input is write-only; the buffer clears its own bytes on drop.
     PreviewTomlImport {
         instance: InstanceId,
-        text: Secret,
+        text: crate::pro::toml_transfer::TomlInput,
     },
     ConfirmTomlImport(u64),
     CancelTomlImport,

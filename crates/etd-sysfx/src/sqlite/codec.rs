@@ -1,6 +1,28 @@
 //! Versioned on-disk representations. Kept separate from the frozen public
 //! interfaces and protobuf messages; exhaustive conversions catch model drift.
+// The two representations have the same field names. Converting nested lists
+// is the only difference. Destructure exhaustively in both directions so
+// adding a wire field cannot silently drop it from the private ledger.
+macro_rules! convert_fields {
+    ($from:path => $to:path, [$($field:ident),*], [$($list:ident),*]) => {
+        impl From<$from> for $to {
+            fn from(value: $from) -> Self {
+                let $from { $($field,)* $($list,)* } = value;
+                Self { $($field,)* $($list: $list.into_iter().map(Into::into).collect(),)* }
+            }
+        }
+    };
+}
+
+macro_rules! convert_record {
+    ($wire:ident, $stored:ident, $fields:tt, $lists:tt) => {
+        convert_fields!(v1::$wire => $stored, $fields, $lists);
+        convert_fields!($stored => v1::$wire, $fields, $lists);
+    };
+}
+
 mod acl;
+mod dns;
 use self::acl::StoredAcl;
 use super::state::GenerationEntry;
 use crate::*;
@@ -61,6 +83,8 @@ pub(super) struct Spec {
     managed_credentials: Option<Vec<ManagedCredential>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     acl: Option<StoredAcl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dns: Option<dns::StoredDns>,
 }
 impl From<NetworkSpec> for Spec {
     fn from(value: NetworkSpec) -> Self {
@@ -99,7 +123,7 @@ impl From<NetworkSpec> for Spec {
             managed_credentials,
             acl,
             vpn_portal: _,
-            dns: _,
+            dns,
             console_log_level: _,
         } = value;
         Self {
@@ -124,6 +148,7 @@ impl From<NetworkSpec> for Spec {
             ipv4: ipv4.map(Into::into),
             secure_mode: secure_mode.map(Into::into),
             acl: acl.map(Into::into),
+            dns: dns.map(Into::into),
             dhcp_ipv4_cidr,
             ipv6_cidr,
             mapped_listeners,
@@ -179,6 +204,7 @@ impl From<Spec> for NetworkSpec {
             udp_whitelist,
             managed_credentials,
             acl,
+            dns,
         } = value;
         Self {
             display_name,
@@ -217,7 +243,7 @@ impl From<Spec> for NetworkSpec {
             udp_whitelist,
             acl: acl.map(Into::into),
             vpn_portal: None,
-            dns: None,
+            dns: dns.map(Into::into),
             console_log_level: None,
             managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {
                 values: values.into_iter().map(Into::into).collect(),

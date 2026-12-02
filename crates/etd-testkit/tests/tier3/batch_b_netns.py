@@ -436,10 +436,13 @@ class Proof:
         require("error_code" not in body, refusal_label("apply", body))
         return body
 
-    def claim(self, request):
+    def claim(self, request, original=None):
+        """`original`: the first reply, to resend that exact request."""
         self.diagnostic[:] = ["portal-claim"]
+        pinned = {key: int(original[key]) for key in ("revision", "epoch")} if original else {}
         return probe("proof_cb_claim", self.instance, request,
-                     {"device": DEVICE, "patterns": wire(self.markers())}, self.markers())
+                     {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
+                     self.markers())
 
     def check_output(self, value):
         check(json.dumps(value).encode(), self.markers(), "lifecycle-output")
@@ -791,7 +794,8 @@ class Proof:
             self.add_secret(device["private"])
             derived = derive_device_key(state["master"], DEVICE) == device["private"]
             # Same request id again: the durable receipt, never the bytes.
-            replay = self.claim(state["claim"])
+            replay = self.claim(state["claim"], original=body)
+            require("error_code" not in replay, refusal_label("claim-replay", replay))
             require(replay.get("receipt") is True and replay.get("config") == "", "claim-replay")
             again = self.claim(str(uuid.uuid4()))
             require("error_code" in again, "claim-not-one-time")

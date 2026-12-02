@@ -352,13 +352,23 @@ pub(super) async fn operate(
         }
         "proof_cb_claim" => {
             let now = current(client, instance).await?;
+            // A replay resends the original request exactly: its revision
+            // and epoch are part of the request digest.
+            let revision = input
+                .get("revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(now.revision);
+            let epoch = input
+                .get("epoch")
+                .and_then(Value::as_u64)
+                .unwrap_or(now.epoch);
             let claim = ClaimPortalClientRequest {
                 header: Some(MutationHeader {
                     request_id: tag,
-                    expected_revision: now.revision,
+                    expected_revision: revision,
                 }),
                 instance_id: instance.to_owned(),
-                expected_epoch: now.epoch,
+                expected_epoch: epoch,
                 device_name: text(input, "device").context("proof device name")?,
             };
             match client.claim_portal_client(request(claim)).await {
@@ -372,7 +382,8 @@ pub(super) async fn operate(
                     check_key_bytes("claim-file", &response.client_config_utf8, &patterns);
                     Ok(json!({
                         "receipt": response.receipt.is_some(),
-                        "epoch": now.epoch,
+                        "revision": revision,
+                        "epoch": epoch,
                         "key_generation": now.key_generation,
                         "config": String::from_utf8(response.client_config_utf8)
                             .map_err(|_| anyhow!("device file is not UTF-8"))?,

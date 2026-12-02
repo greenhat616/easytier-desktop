@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 mod acl;
 mod extended;
-mod portal;
+pub(super) mod portal;
 use extended::{DhcpValue, ExtraFlags, ExtraSettings, Proxy};
 
 /// Listener port upstream's CLI expands by default (tcp/udp 11010, then
@@ -181,9 +181,16 @@ pub struct Settings {
 
 impl Settings {
     pub fn from_spec(spec: &NetworkSpec) -> Result<Self, CoreError> {
+        Self::from_spec_for_plan(spec, false)
+    }
+
+    pub(super) fn from_spec_for_plan(
+        spec: &NetworkSpec,
+        private_portal: bool,
+    ) -> Result<Self, CoreError> {
         if let Some(portal) = &spec.vpn_portal {
             portal::validate(portal)?;
-            if portal.enabled {
+            if portal.enabled && !private_portal {
                 // This entry point has no private key from the host ledger.
                 // Rendering without it would let the kernel choose another key.
                 return Err(CoreError::FeatureRejected {

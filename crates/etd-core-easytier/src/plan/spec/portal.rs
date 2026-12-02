@@ -68,6 +68,61 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Serialize public fields first, then append the private scalar directly to the
+/// header in the final allocation. The generic serializer never sees the key.
+pub(crate) fn append_config(
+    out: &mut String,
+    portal: &PortalSpec,
+    key: &etd_sysfx::PortalServerKey,
+) -> Result<(), CoreError> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use easytier_core::config::toml::{VpnPortalClientConfig, VpnPortalConfig};
+    #[derive(serde::Serialize)]
+    struct Section {
+        vpn_portal_config: VpnPortalConfig,
+    }
+    let clients = portal
+        .devices
+        .iter()
+        .map(|d| {
+            Ok(VpnPortalClientConfig {
+                name: d.name.clone(),
+                virtual_ip: d
+                    .virtual_ipv4_cidr
+                    .parse()
+                    .map_err(|_| CoreError::InvalidSpec("invalid portal address".into()))?,
+                groups: d.groups.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, CoreError>>()?;
+    let section = Section {
+        vpn_portal_config: VpnPortalConfig {
+            enabled: Some(true),
+            wireguard_listen: portal
+                .listen_socket
+                .parse()
+                .map_err(|_| CoreError::InvalidSpec("invalid portal listen address".into()))?,
+            wireguard_private_key: None,
+            clients,
+        },
+    };
+    let public = toml::to_string(&section)
+        .map_err(|_| CoreError::InvalidSpec("invalid portal devices".into()))?;
+    let header = "[vpn_portal_config]\n";
+    let body = public
+        .strip_prefix(header)
+        .ok_or_else(|| CoreError::InvalidSpec("invalid portal section".into()))?;
+    let field = "wireguard_private_key = \"";
+    out.reserve_exact(1 + public.len() + field.len() + 44 + 2);
+    out.push('\n');
+    out.push_str(header);
+    out.push_str(field);
+    STANDARD.encode_string(key.expose(), out);
+    out.push_str("\"\n");
+    out.push_str(body);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

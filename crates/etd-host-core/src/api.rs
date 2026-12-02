@@ -74,6 +74,16 @@ pub struct ClientPresence {
     pub lease_holders: usize,
 }
 
+/// Viewer-safe queries and CONTROL-only endpoints use distinct selectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSelection {
+    Viewer(QueryKind),
+    Endpoints {
+        kind: etd_contract::v1::EndpointQueryKind,
+        peer_id: Option<u32>,
+    },
+}
+
 /// H2 -> H1.
 #[non_exhaustive]
 pub enum Command {
@@ -115,6 +125,13 @@ pub enum Command {
         epoch: etd_sysfx::Epoch,
         device: String,
         reply: Reply<(u64, etd_core_api::PortalClientFile)>,
+    },
+    /// Read diagnostics for the specified active generation only.
+    Diagnostic {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        selection: DiagnosticSelection,
+        reply: Reply<QueryResponse>,
     },
     Query {
         instance: InstanceId,

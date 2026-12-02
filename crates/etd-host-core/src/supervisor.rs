@@ -31,6 +31,8 @@
 //!   before the spawn, else the start is refused; after basic readiness
 //!   their credential is refreshed only from a single confirmed rule, else
 //!   they become conflicts. Such starts run one at a time.
+mod diagnostics;
+
 use crate::api::{ClientPresence, LogStream, Reply};
 use crate::fence_seq::{self, FenceCheck};
 use crate::lifecycle::logs::{self, LineBuffer, LogBook};
@@ -87,6 +89,19 @@ pub(crate) enum SupCmd {
         epoch: Epoch,
         device: String,
         reply: Reply<(u64, etd_core_api::PortalClientFile)>,
+    },
+    Diagnostic {
+        epoch: Epoch,
+        selection: crate::api::DiagnosticSelection,
+        reply: Reply<QueryResponse>,
+        completed: mpsc::UnboundedSender<SupCmd>,
+    },
+    DiagnosticReady {
+        epoch: Epoch,
+        selection: crate::api::DiagnosticSelection,
+        session: Arc<dyn CoreSession>,
+        result: Result<QueryResponse, ErrorDetail>,
+        reply: Reply<QueryResponse>,
     },
     Query {
         kind: QueryKind,
@@ -1633,6 +1648,7 @@ impl Supervisor {
                         return Err(abandoned());
                     }
                     Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                         let _ = reply.send(Err(unavailable(&self.id)));
                     }
@@ -2546,6 +2562,7 @@ impl Supervisor {
                             break None;
                         }
                         Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                             let _ = reply.send(Err(unavailable(&self.id)));
                         }
@@ -2793,16 +2810,36 @@ impl Supervisor {
                 let _ = reply.send(result);
                 Flow::Continue
             }
+            SupCmd::Diagnostic {
+                epoch,
+                selection,
+                reply,
+                completed,
+            } => {
+                self.start_diagnostic(epoch, selection, reply, completed);
+                Flow::Continue
+            }
+            SupCmd::DiagnosticReady {
+                epoch,
+                selection,
+                session,
+                result,
+                reply,
+            } => {
+                let result = self.finish_diagnostic(epoch, selection, &session, result);
+                let _ = reply.send(result);
+                Flow::Continue
+            }
             SupCmd::Query { kind, reply } => {
                 let session = match &self.phase {
-                    Phase::Live(l) if l.basic => l.session.clone(),
+                    Phase::Live(l) if l.basic => l.session.clone().map(|s| (l.epoch, s)),
                     _ => None,
                 };
                 match session {
                     None => {
                         let _ = reply.send(Err(unavailable(&self.id)));
                     }
-                    Some(session) => {
+                    Some((epoch, session)) => {
                         let id = self.id.clone();
                         let clock = self.ctx.deps.clock.clone();
                         let secrets = self.secrets.clone();
@@ -2816,6 +2853,7 @@ impl Supervisor {
                             });
                             let r = r.map(|mut q| {
                                 secrets.redact_query(&mut q);
+                                q.epoch = epoch.0;
                                 if q.at_unix_ms == 0 {
                                     q.at_unix_ms = clock.wall_now().as_millisecond();
                                 }

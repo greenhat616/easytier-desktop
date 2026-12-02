@@ -131,3 +131,12 @@ ledger, observer, fence, kernel driver, clock):
 
 See [docs/testing/README.md](../../docs/testing/README.md) and
 [docs/architecture/host.md](../../docs/architecture/host.md).
+
+### Enabling a diagnostic capability
+
+After real-machine proof for an operation, expose its capability in the host
+and remove that row from the diagnostic publication filter. Register it in
+the verified kernel entry's `operation_capabilities` for the proven platform
+and host form. Check both Welcome and ListCores, then query the same running
+generation. The host checks the kernel version, protocol revision and binary
+hash again before sampling.

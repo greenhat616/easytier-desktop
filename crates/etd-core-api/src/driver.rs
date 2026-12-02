@@ -128,6 +128,15 @@ pub trait CoreSession: Send + Sync {
     /// system observation and never goes through here.
     async fn wait_ready(&self, deadline: Instant) -> Result<CoreRuntimeInfo, CoreError>;
     async fn query(&self, kind: QueryKind) -> Result<QueryResponse, CoreError>;
+    /// CONTROL-only endpoint diagnostics. Older drivers reject every selector.
+    async fn query_endpoints(
+        &self,
+        _kind: etd_contract::v1::EndpointQueryKind,
+        _peer_id: Option<u32>,
+    ) -> Result<QueryResponse, CoreError> {
+        Err(CoreError::Unsupported("endpoint diagnostics".into()))
+    }
+
     /// Kernel events after `since` (from the start when `None`). The kernel
     /// has no streaming RPC; the host polls (about 1 s with subscribers,
     /// 30 s health checks without).

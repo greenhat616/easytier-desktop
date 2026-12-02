@@ -1,4 +1,6 @@
 //! Exercise upstream's in-process ring tunnel with generated RPC stubs.
+mod diagnostics;
+
 use super::*;
 use easytier_core::{
     rpc::bidirect::BidirectRpcManager,

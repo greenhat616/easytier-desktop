@@ -2,7 +2,10 @@
 //! the same version and role guard; identities come from IPC connect info.
 mod acl;
 mod allow_list;
+pub(crate) mod diagnostics;
 mod portal;
+
+pub use diagnostics::DiagnosticConnection;
 
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
@@ -69,6 +72,7 @@ struct Inner {
     handle: OrchestratorHandle,
     journal: EventJournal,
     mutations: Mutex<()>,
+    diagnostic_slots: Arc<tokio::sync::Semaphore>,
     presence: watch::Sender<ClientPresence>,
     /// Set once the host stops: every event and log stream ends.
     closing: watch::Sender<bool>,
@@ -163,6 +167,7 @@ impl ContractService {
     ) -> Self {
         let mut capabilities = capabilities;
         portal::hide_unproved_capabilities(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
         let publisher = handle.clone();
@@ -186,6 +191,7 @@ impl ContractService {
                 handle,
                 journal,
                 mutations: Mutex::new(()),
+                diagnostic_slots: Arc::new(tokio::sync::Semaphore::new(8)),
                 presence,
                 closing: watch::Sender::new(false),
                 capabilities,
@@ -225,7 +231,9 @@ impl ContractService {
         check_version(request)?;
         let peer = request
             .extensions()
-            .get::<PeerIdentity>()
+            .get::<DiagnosticConnection>()
+            .map(DiagnosticConnection::peer)
+            .or_else(|| request.extensions().get::<PeerIdentity>())
             .ok_or_else(|| rejection(ErrorCode::PermissionDenied, "No trusted peer credentials"))?;
         let role = self
             .inner
@@ -1221,6 +1229,7 @@ impl HostService for ContractService {
             capabilities.extend(configuration);
         }
         portal::hide_unproved_capabilities(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1447,28 +1456,48 @@ impl HostService for ContractService {
         request: Request<QueryRequest>,
     ) -> Result<Response<QueryResponse>, Status> {
         self.guard(&request, "Query")?;
-        let body = request.into_inner();
+        let body = request.get_ref();
         let instance = instance_id(&body.instance_id)?;
-        if body.expected_epoch.is_some()
-            || matches!(body.kind(), QueryKind::AclHits | QueryKind::PortalDevices)
-        {
-            return Err(rejection(
-                ErrorCode::FeatureRejected,
-                "Capability unavailable",
-            ));
-        }
-        if body.kind() == QueryKind::Unspecified {
-            return Err(invalid("Unknown query kind"));
-        }
         let kind = body.kind();
-        Ok(Response::new(
-            self.ask(|reply| Command::Query {
-                instance,
-                kind,
-                reply,
-            })
-            .await?,
-        ))
+        let row =
+            diagnostics::viewer_capability(kind).ok_or_else(|| invalid("Unknown query kind"))?;
+        if body.expected_epoch == Some(0) {
+            return Err(invalid("Invalid diagnostic epoch"));
+        }
+        let extended = matches!(kind, QueryKind::AclHits | QueryKind::PortalDevices);
+        let response = if extended || body.expected_epoch.is_some() {
+            self.diagnostic_capability(row)?;
+            let epoch = self.diagnostic_epoch(&instance, body.expected_epoch)?;
+            let response = self
+                .sample_diagnostics(
+                    &request,
+                    &instance,
+                    epoch,
+                    crate::api::DiagnosticSelection::Viewer(kind),
+                )
+                .await?;
+            self.guard(&request, "Query")?;
+            self.diagnostic_epoch(&instance, Some(epoch))?;
+            if response.epoch != epoch {
+                return Err(rejection(
+                    ErrorCode::InstanceBusy,
+                    "Diagnostic epoch changed",
+                ));
+            }
+            response
+        } else {
+            let response = self
+                .ask(|reply| Command::Query {
+                    instance,
+                    kind,
+                    reply,
+                })
+                .await?;
+            self.guard(&request, "Query")?;
+            response
+        };
+        diagnostics::check_viewer_result(kind, &response)?;
+        Ok(Response::new(response))
     }
     type StreamLogsStream = BoxStream<'static, Result<LogLine, Status>>;
     async fn stream_logs(
@@ -1554,6 +1583,8 @@ impl HostService for ContractService {
         for core in &mut cores {
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+            diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
+            diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         for entry in &mut cores {
@@ -1607,10 +1638,34 @@ impl HostService for ContractService {
         request: Request<EndpointQueryRequest>,
     ) -> Result<Response<QueryResponse>, Status> {
         self.guard(&request, "QueryEndpoints")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        let body = request.get_ref();
+        let kind = diagnostics::validate_endpoints(body)?;
+        let row = diagnostics::endpoint_capability(kind)
+            .ok_or_else(|| invalid("Unknown endpoint query"))?;
+        self.diagnostic_capability(row)?;
+        let instance = instance_id(&body.instance_id)?;
+        let epoch = self.diagnostic_epoch(&instance, Some(body.expected_epoch))?;
+        let response = self
+            .sample_diagnostics(
+                &request,
+                &instance,
+                epoch,
+                crate::api::DiagnosticSelection::Endpoints {
+                    kind,
+                    peer_id: body.peer_id,
+                },
+            )
+            .await?;
+        self.guard(&request, "QueryEndpoints")?;
+        self.diagnostic_epoch(&instance, Some(epoch))?;
+        if response.epoch != epoch {
+            return Err(rejection(
+                ErrorCode::InstanceBusy,
+                "Diagnostic epoch changed",
+            ));
+        }
+        diagnostics::check_endpoint_result(kind, &response)?;
+        Ok(Response::new(response))
     }
 
     async fn validate_apply(

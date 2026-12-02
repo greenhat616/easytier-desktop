@@ -93,6 +93,7 @@ pub struct TestCoreStore {
     pub mode: HostMode,
     /// The stored hash no longer matches (replay must refuse).
     pub tampered: AtomicBool,
+    pub listed: Mutex<Vec<etd_contract::v1::CoreEntry>>,
 }
 
 #[async_trait]
@@ -120,7 +121,7 @@ impl CoreStore for TestCoreStore {
         })
     }
     async fn list(&self) -> Result<Vec<etd_contract::v1::CoreEntry>, StoreError> {
-        Ok(Vec::new())
+        Ok(self.listed.lock().unwrap().clone())
     }
     async fn remove(&self, _version: &str) -> Result<(), StoreError> {
         Ok(())
@@ -671,6 +672,7 @@ impl World {
             driver: driver.clone(),
             mode,
             tampered: AtomicBool::new(false),
+            listed: Mutex::default(),
         });
         let config = LifecycleConfig {
             stop_grace: Duration::from_secs(2),

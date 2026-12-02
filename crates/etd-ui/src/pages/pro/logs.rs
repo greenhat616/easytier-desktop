@@ -262,6 +262,34 @@ impl Render for LivePage {
                     .child(toggle),
             )
             .children(levels(&self.page.target, &self.page.model.read(cx).store))
+            .children(match &self.page.target {
+                LogTarget::Instance(id) => self
+                    .page
+                    .model
+                    .read(cx)
+                    .store
+                    .instance(id)
+                    .and_then(|e| {
+                        e.desired
+                            .as_ref()?
+                            .spec
+                            .as_ref()?
+                            .secure_mode
+                            .as_ref()?
+                            .key_source
+                            .as_ref()
+                    })
+                    .map(|_| {
+                        FluentInfoBar::new(
+                            "logs-key-network",
+                            InfoSeverity::Informational,
+                            t!("POLISH.key_logs"),
+                        )
+                        .status()
+                        .render(cx)
+                    }),
+                LogTarget::Host => None,
+            })
             .children(err.map(|diag| {
                 FluentInfoBar::new("logs-error", InfoSeverity::Error, diag.summary)
                     .title(t!("UI3-logs.error"))

@@ -1,0 +1,5 @@
+POLISH.busy: "Diagnostics are busy, try again shortly"
+POLISH.key_logs: "Only background service events are shown for networks with keys."
+POLISH.forward: "Port forward %{endpoint}"
+POLISH.held: "%{feature} is in use by %{network}."
+POLISH.session_changed: "The connection to the running network changed. Retry to load diagnostics."

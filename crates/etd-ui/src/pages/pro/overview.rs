@@ -382,7 +382,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx,
         ));
     if let Some(notice) = &entry.notice {
-        let diagnostic = crate::i18n::host::notice(notice);
+        let diagnostic = crate::i18n::host::network_notice(notice, store);
         let severity = match notice.level() {
             NoticeLevel::Error => InfoSeverity::Error,
             NoticeLevel::Warning => InfoSeverity::Warning,

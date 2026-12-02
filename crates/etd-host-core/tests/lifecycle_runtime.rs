@@ -258,8 +258,7 @@ async fn saved_console_level_requires_the_current_verified_catalog_row_before_la
         let error = h
             .plan("a", None, true)
             .await
-            .err()
-            .expect("launch must be refused");
+            .expect_err("launch must be refused");
         assert_eq!(error.code(), ErrorCode::FeatureRejected);
         assert_eq!(error.features, [row]);
         assert!(world.spawned().is_empty());

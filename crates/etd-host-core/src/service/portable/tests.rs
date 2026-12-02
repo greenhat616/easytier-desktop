@@ -13,12 +13,39 @@ const LIVE: &str = "296dd8c8-03c1-4cb9-953b-e740b45747af";
 struct Profile;
 #[async_trait::async_trait]
 impl PortableProfiles for Profile {
-    async fn verified(&self, _: Option<String>) -> Result<CoreEntry, StoreError> {
-        Ok(CoreEntry {
-            support: CoreSupport::Profiled as i32,
-            ..Default::default()
-        })
+    async fn verified(
+        &self,
+        _: Option<String>,
+    ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), StoreError> {
+        Ok(fixture_profile(false))
     }
+}
+fn fixture_profile(events: bool) -> (crate::core_store::VerifiedCore, CoreEntry) {
+    let descriptor = etd_core_api::CoreDescriptor {
+        version: "fixture".into(),
+        proto_revision: "r1".into(),
+    };
+    let entry = CoreEntry {
+        version: descriptor.version.clone(),
+        proto_revision: descriptor.proto_revision.clone(),
+        support: CoreSupport::Profiled as i32,
+        operation_capabilities: if events {
+            vec![capability::EVENTS_KERNEL.into()]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    };
+    let core = crate::core_store::VerifiedCore {
+        binary: "inert".into(),
+        descriptor,
+        sha256: [0; 32],
+        usage: crate::core_store::CoreUsage::Profiled(etd_core_api::AdapterProfile {
+            id: "fixture".into(),
+            deny_all_verified: false,
+        }),
+    };
+    (core, entry)
 }
 #[async_trait::async_trait]
 impl CoreStore for Profile {
@@ -316,31 +343,7 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
             {
                 assert_eq!(instance.as_str(), LIVE);
                 assert_eq!(epoch, Epoch(1));
-                let descriptor = etd_core_api::CoreDescriptor {
-                    version: "fixture".into(),
-                    proto_revision: "r1".into(),
-                };
-                let entry = CoreEntry {
-                    version: descriptor.version.clone(),
-                    proto_revision: descriptor.proto_revision.clone(),
-                    support: CoreSupport::Profiled as i32,
-                    operation_capabilities: if proof.load(Ordering::Acquire) {
-                        vec![capability::EVENTS_KERNEL.into()]
-                    } else {
-                        vec![]
-                    },
-                    ..Default::default()
-                };
-                let core = crate::core_store::VerifiedCore {
-                    binary: "inert".into(),
-                    descriptor,
-                    sha256: [0; 32],
-                    usage: crate::core_store::CoreUsage::Profiled(etd_core_api::AdapterProfile {
-                        id: "fixture".into(),
-                        deny_all_verified: false,
-                    }),
-                };
-                let _ = reply.send(Ok((core, entry)));
+                let _ = reply.send(Ok(fixture_profile(proof.load(Ordering::Acquire))));
             }
         }
     });

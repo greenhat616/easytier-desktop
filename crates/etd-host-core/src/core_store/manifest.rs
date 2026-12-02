@@ -117,7 +117,16 @@ struct OpenCore {
 struct CachedCore {
     stamps: BTreeMap<String, Arc<FileStamp>>,
     descriptor: CoreDescriptor,
-    support: CoreSupport,
+    core: Option<VerifiedCore>,
+}
+impl CachedCore {
+    fn support(&self) -> CoreSupport {
+        match self.core.as_ref().map(|core| &core.usage) {
+            Some(CoreUsage::Profiled(_)) => CoreSupport::Profiled,
+            Some(CoreUsage::LifecycleOnly) => CoreSupport::LifecycleOnly,
+            None => CoreSupport::Rejected,
+        }
+    }
 }
 
 pub struct ManifestCoreStore {
@@ -270,58 +279,53 @@ impl ManifestCoreStore {
             .unwrap()
             .get(&entry.sha256)
             .filter(|cached| cached.stamps == open.stamps && cached.descriptor == descriptor)
-            .map(|cached| cached.support)
+            .map(CachedCore::support)
         {
             return support;
         }
         let stamps = open.stamps.clone();
-        let support = match self.verify(entry, open).await {
-            Ok(VerifiedCore {
-                usage: CoreUsage::Profiled(_),
-                ..
-            }) => CoreSupport::Profiled,
-            Ok(VerifiedCore {
-                usage: CoreUsage::LifecycleOnly,
-                ..
-            }) => CoreSupport::LifecycleOnly,
-            _ => CoreSupport::Rejected,
+        let cached = CachedCore {
+            stamps,
+            descriptor,
+            core: self.verify(entry, open).await.ok(),
         };
-        self.cache.lock().unwrap().insert(
-            entry.sha256.clone(),
-            CachedCore {
-                stamps,
-                descriptor,
-                support,
-            },
-        );
+        let support = cached.support();
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(entry.sha256.clone(), cached);
         support
     }
 }
 #[async_trait::async_trait]
 impl crate::service::PortableProfiles for ManifestCoreStore {
-    async fn verified(&self, version: Option<String>) -> Result<CoreEntry, StoreError> {
+    async fn verified(
+        &self,
+        version: Option<String>,
+    ) -> Result<(VerifiedCore, CoreEntry), StoreError> {
         let entry = self
             .manifest()
             .await?
             .select(&CoreSelector { version })?
             .clone();
         let open = self.open(&entry).await?;
-        let profiled = self
+        let core = self
             .cache
             .lock()
             .unwrap()
             .get(&entry.sha256)
-            .is_some_and(|cached| {
-                cached.support == CoreSupport::Profiled
-                    && cached.stamps == open.stamps
-                    && cached.descriptor == entry.descriptor()
-            });
-        if !profiled {
-            return Err(StoreError::NoProfile {
-                version: entry.version,
-            });
-        }
-        Ok(self.entry_with_support(entry, CoreSupport::Profiled))
+            .filter(|cached| {
+                cached.stamps == open.stamps && cached.descriptor == entry.descriptor()
+            })
+            .and_then(|cached| cached.core.as_ref())
+            .filter(|core| {
+                core.binary == open.binary && matches!(core.usage, CoreUsage::Profiled(_))
+            })
+            .cloned()
+            .ok_or_else(|| StoreError::NoProfile {
+                version: entry.version.clone(),
+            })?;
+        Ok((core, self.entry_with_support(entry, CoreSupport::Profiled)))
     }
 }
 impl ManifestEntry {

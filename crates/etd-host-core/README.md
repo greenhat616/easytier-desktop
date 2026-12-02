@@ -145,8 +145,9 @@ hash again before sampling.
 
 Preview runs the launch parser against an in-memory proposal and checks current
 claims for the running generation using its authenticated launch profile.
-Stopped-instance previews return a restart classification without consulting
-the core store. Preview returns field names, revision and epoch.
+For a stopped instance, preview uses the selected or default core's cached profile
+while the bundle still matches its verified identity. An unavailable profile yields
+a restart classification. Preview returns field names, revision and epoch.
 
 A runtime receipt reserves the proposed configuration and any TCP listener in
 the same transaction as its ticket. Only the caller that commits may dispatch

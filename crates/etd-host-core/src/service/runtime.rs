@@ -151,11 +151,22 @@ impl ContractService {
                 return Err(busy());
             }
             Some((core, entry))
+        } else if let Some(profiles) = &self.inner.portable_profiles {
+            let selected = self
+                .inner
+                .ledger
+                .settings()
+                .await
+                .map_err(ledger_error)?
+                .selected_core;
+            // Missing or changed verification leaves the conservative restart classification.
+            profiles.verified(selected).await.ok()
         } else {
             None
         };
         let supported = |row: &str| {
-            self.inner.capabilities.iter().any(|c| c == row)
+            running
+                && self.inner.capabilities.iter().any(|c| c == row)
                 && profile
                     .as_ref()
                     .is_some_and(|(_, entry)| entry.operation_capabilities.iter().any(|c| c == row))

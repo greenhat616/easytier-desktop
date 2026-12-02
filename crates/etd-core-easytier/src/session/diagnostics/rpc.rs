@@ -35,7 +35,7 @@ pub(super) fn unavailable() -> CoreError {
     CoreError::Rpc("diagnostic source unavailable".into())
 }
 
-pub(super) async fn read<S, R, D>(
+pub(in crate::session) async fn read<S, R, D>(
     state: &tokio::sync::Mutex<State<D>>,
     instance: Uuid,
     domain: &'static str,

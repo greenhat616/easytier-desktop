@@ -107,6 +107,30 @@ pub enum Command {
         start: bool,
         reply: Reply<Planned>,
     },
+    /// Recover the running profile from the authenticated launch record.
+    RunningRuntimeProfile {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        reply: Reply<(crate::core_store::VerifiedCore, etd_contract::v1::CoreEntry)>,
+    },
+    /// Validate a merged target against a previously authenticated profile
+    /// without opening a listener or acquiring a generation.
+    PreviewRuntime {
+        instance: InstanceId,
+        epoch: Option<etd_sysfx::Epoch>,
+        core: Box<crate::core_store::VerifiedCore>,
+        probe: Option<Arc<etd_core_api::RuntimeEdit>>,
+        spec: Box<NetworkSpec>,
+        reply: Reply<()>,
+    },
+    /// Apply and read back one durable ticket only in its original session.
+    RealizeRuntime {
+        instance: InstanceId,
+        epoch: etd_sysfx::Epoch,
+        ticket: String,
+        edit: Arc<etd_core_api::RuntimeEdit>,
+        reply: Reply<()>,
+    },
     /// A mutation is durable; its ticket is pending in the ledger.
     Committed {
         receipt: Receipt,

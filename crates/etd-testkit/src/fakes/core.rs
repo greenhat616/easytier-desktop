@@ -42,6 +42,9 @@ struct State {
     attach_calls: u32,
     polls: u32,
     queries: u32,
+    runtime_reads: VecDeque<Result<bool, CoreError>>,
+    runtime_patches: u32,
+    stall_runtime_patch: bool,
     query_reply: Option<Result<QueryResponse, CoreError>>,
     events: VecDeque<CoreEvent>,
     next_cursor: u64,
@@ -83,6 +86,9 @@ impl FakeCoreDriver {
                 attach_calls: 0,
                 polls: 0,
                 queries: 0,
+                runtime_reads: VecDeque::new(),
+                runtime_patches: 0,
+                stall_runtime_patch: false,
                 query_reply: None,
                 events: VecDeque::new(),
                 next_cursor: 1,
@@ -93,6 +99,17 @@ impl FakeCoreDriver {
 
     fn st(&self) -> MutexGuard<'_, State> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Script independent observations before and after a simulated partial RPC.
+    pub fn runtime_reads(&self, observations: impl IntoIterator<Item = Result<bool, CoreError>>) {
+        self.st().runtime_reads = observations.into_iter().collect();
+    }
+    pub fn stall_runtime_patch(&self) {
+        self.st().stall_runtime_patch = true;
+    }
+    pub fn runtime_patches(&self) -> u32 {
+        self.st().runtime_patches
     }
 
     pub fn descriptor(&self) -> CoreDescriptor {
@@ -323,6 +340,32 @@ pub struct FakeCoreSession {
 
 #[async_trait]
 impl CoreSession for FakeCoreSession {
+    async fn patch_runtime(
+        &self,
+        _: &etd_contract::InstanceId,
+        _: &etd_core_api::RuntimeEdit,
+    ) -> Result<(), CoreError> {
+        let stall = {
+            let mut state = self.driver.st();
+            state.runtime_patches += 1;
+            state.stall_runtime_patch
+        };
+        if stall {
+            std::future::pending::<()>().await;
+        }
+        Err(CoreError::Rpc("simulated partial response".into()))
+    }
+    async fn observe_runtime(
+        &self,
+        _: &etd_contract::InstanceId,
+        _: &etd_core_api::RuntimeEdit,
+    ) -> Result<bool, CoreError> {
+        self.driver
+            .st()
+            .runtime_reads
+            .pop_front()
+            .unwrap_or_else(|| Err(CoreError::Unsupported("runtime evidence".into())))
+    }
     async fn wait_ready(&self, _deadline: Instant) -> Result<CoreRuntimeInfo, CoreError> {
         let st = self.driver.st();
         if let Some(e) = &st.ready_error {

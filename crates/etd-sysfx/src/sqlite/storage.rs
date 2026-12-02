@@ -6,7 +6,7 @@ use rusqlite::{Connection, Error, ErrorCode, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-pub(super) const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 3;
 const BASELINE: &str = include_str!("../../migrations/000_baseline.sql");
 const SETTINGS: &str = include_str!("../../migrations/001_settings.sql");
 
@@ -112,7 +112,11 @@ pub(super) fn open(
         if version == 0 {
             tx.execute_batch(SETTINGS).map_err(storage_error)?;
         }
-        tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
+        if version < 2 {
+            tx.execute_batch(include_str!("../../migrations/002_portals.sql"))
+                .map_err(storage_error)?;
+        }
+        tx.execute_batch(include_str!("../../migrations/003_runtime.sql"))
             .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
     }
@@ -122,7 +126,8 @@ pub(super) fn open(
     }
     let original = load(&conn, VERSION)?;
     let mut state = original.clone();
-    if state.scrub_completed() {
+    let scrubbed = state.scrub_completed();
+    if state.interrupt_runtime() || scrubbed {
         // Old completed tickets may contain historical config secrets.
         // Remove them durably on a writable open, not just from the cache.
         persist(&mut conn, &original, &state, &|_| {})?;
@@ -162,6 +167,9 @@ fn validate_schema(conn: &Connection, version: u32) -> Result<bool, LedgerError>
             "portal_generations",
             &["id", "generation", "master", "metadata"],
         ));
+    }
+    if version >= 3 {
+        expected.push(("runtime_changes", &["id", "payload"]));
     }
     expected.sort_by_key(|(name, _)| *name);
     if objects.len() != expected.len() {
@@ -344,6 +352,15 @@ fn load(conn: &Connection, version: u32) -> Result<LedgerState, LedgerError> {
     if version >= 2 {
         load_portals(conn, &mut state)?;
     }
+    if version >= 3 {
+        for (ticket, raw) in payload_rows(conn, "runtime_changes")? {
+            let entry: super::runtime::Entry = decode(&raw)?;
+            if !entry.valid(&ticket, state.revision) {
+                return Err(unreadable());
+            }
+            state.runtime.insert(ticket, entry);
+        }
+    }
     Ok(state)
 }
 
@@ -445,6 +462,18 @@ pub(super) fn persist(
                 &id.0,
                 &encode(&StoredRequest::from_pair(request.clone(), ticket.clone()))?,
             )?;
+        }
+    }
+    for ticket in old
+        .runtime
+        .keys()
+        .filter(|id| !new.runtime.contains_key(*id))
+    {
+        delete_payload(&tx, "runtime_changes", ticket)?;
+    }
+    for (ticket, entry) in &new.runtime {
+        if old.runtime.get(ticket) != Some(entry) {
+            upsert_payload(&tx, "runtime_changes", ticket, &encode(entry)?)?;
         }
     }
     observer(Requests);

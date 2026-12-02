@@ -12,6 +12,7 @@ pub struct LedgerState {
     pub(super) spec_revisions: BTreeMap<InstanceId, Revision>,
     pub(super) removal_pending: BTreeSet<InstanceId>,
     pub(super) settings: HostSettings,
+    pub(super) runtime: BTreeMap<String, super::runtime::Entry>,
     pub(super) portals: BTreeMap<InstanceId, super::portal::PrivateGeneration>,
     pub(super) requests: BTreeMap<RequestId, (RequestRecord, Ticket)>,
     pub(super) high_water: BTreeMap<InstanceId, Epoch>,
@@ -71,6 +72,7 @@ impl LedgerState {
         }
         if self.is_purge_ticket(ticket) {
             self.portals.clear();
+            self.runtime.clear();
         }
         let (_, t) = self
             .requests
@@ -142,7 +144,7 @@ impl LedgerState {
     }
 
     pub fn claims(&self) -> Vec<ClaimHold> {
-        let mut claims = Vec::new();
+        let mut claims = self.forward_claims();
         for (instance, (desired, resources)) in &self.instances {
             if desired.desired() == Desired::Running {
                 claims.extend(resources.iter().map(|resource| ClaimHold {
@@ -239,17 +241,21 @@ impl LedgerState {
                 if instance
                     .spec
                     .as_ref()
-                    .is_some_and(|spec| spec.console_log_level.is_some())
+                    .and_then(|spec| spec.console_log_level)
+                    .is_some_and(|level| !super::codec::valid_console_level(level))
                 {
                     return Err(LedgerError::InvalidPlan {
                         instance: InstanceId(instance.instance_id.clone()),
-                        reason: "ledger cannot persist this configuration row".into(),
+                        reason: "invalid console log level".into(),
                     });
                 }
                 self.reject_pending_removal(&InstanceId(instance.instance_id.clone()))?;
                 let mut claims = claims.clone();
                 claims.sort();
                 claims.dedup();
+                if let Some(spec) = &instance.spec {
+                    self.carry_runtime_baseline(&InstanceId(instance.instance_id.clone()), spec);
+                }
                 self.instances.insert(
                     InstanceId(instance.instance_id.clone()),
                     (*instance.clone(), claims),
@@ -328,6 +334,22 @@ impl LedgerState {
                 )?;
             }
             staged.apply_change(item)?;
+        }
+        for item in &change.changes {
+            let id = match item {
+                Change::PutInstance { instance, .. } => InstanceId(instance.instance_id.clone()),
+                Change::SetDesired {
+                    instance,
+                    desired: Desired::Running,
+                } => instance.clone(),
+                _ => continue,
+            };
+            if let Some((desired, _)) = staged.instances.get(&id)
+                && desired.desired() == Desired::Running
+                && let Some(spec) = &desired.spec
+            {
+                staged.check_forwards(&id, spec)?;
+            }
         }
         for (id, (instance, resources)) in &staged.instances {
             if instance.desired() == Desired::Running {
@@ -429,6 +451,7 @@ impl LedgerState {
                 reason: "planned spec differs from committed config".into(),
             });
         }
+        self.check_forwards(&plan.instance, &plan.inputs.spec)?;
         self.check_claims(&plan.instance, &plan.claims, false)?;
         if !plan.effects.iter().any(|e| {
             e.kind == EffectKind::Process

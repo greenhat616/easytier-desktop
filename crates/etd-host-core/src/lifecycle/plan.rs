@@ -280,6 +280,30 @@ pub(crate) async fn plan_generation(
         .await
         .map_err(PlanFailure::Ledger)?;
     let core = resolve_core(ctx, settings.selected_core).await?;
+    generation_with_core(
+        ctx,
+        instance,
+        spec,
+        spec_revision,
+        epoch,
+        fence_failed,
+        &core,
+        management_address()?,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn generation_with_core(
+    ctx: &Ctx,
+    instance: &InstanceId,
+    spec: &NetworkSpec,
+    spec_revision: Revision,
+    epoch: Epoch,
+    fence_failed: bool,
+    core: &VerifiedCore,
+    management: SocketAddr,
+) -> Result<PlannedGeneration, PlanFailure> {
     let guard = choose_guard(
         ctx.deps.mode,
         &core.usage,
@@ -303,7 +327,7 @@ pub(crate) async fn plan_generation(
         spec_revision,
         runtime_dir: runtime_dir(ctx, instance, epoch),
         interface_name: naming::interface_name(&ctx.deps.install_key, instance),
-        management: management_address()?,
+        management,
         privilege: privilege(ctx.deps.mode),
         guard,
         core: CoreRef {
@@ -319,7 +343,7 @@ pub(crate) async fn plan_generation(
         epoch,
         inputs,
     };
-    let launch = launch_for(ctx, &lctx, &core, false).await?;
+    let launch = launch_for(ctx, &lctx, core, false).await?;
     let effects = generation_effects(ctx, &lctx, &launch)?;
     Ok(PlannedGeneration {
         generation: GenerationPlan {
@@ -330,6 +354,152 @@ pub(crate) async fn plan_generation(
             effects,
         },
     })
+}
+
+/// Derive the profile from the original launch, without consulting or executing
+/// a binary in the current store. A profile registered under a different id
+/// cannot stand in for the one authenticated at launch.
+pub(super) async fn running_runtime_profile(
+    ctx: &Ctx,
+    id: &InstanceId,
+    epoch: Epoch,
+) -> Result<(VerifiedCore, etd_contract::v1::CoreEntry), ErrorDetail> {
+    use etd_contract::v1::{CoreEntry, CoreSupport};
+    let unavailable = || {
+        error(
+            ErrorCode::CoreUnavailable,
+            "Running profile unavailable",
+            id.as_str(),
+        )
+    };
+    let generation = ctx
+        .deps
+        .ledger
+        .generation(id, epoch)
+        .await
+        .map_err(|_| unavailable())?
+        .filter(|g| {
+            !g.closed
+                && g.effects.iter().any(|e| {
+                    e.kind == EffectKind::Process
+                        && e.state == etd_sysfx::EffectState::Applied
+                        && matches!(
+                            e.observation.as_ref().and_then(|o| o.credential.as_ref()),
+                            Some(etd_sysfx::Credential::Process { .. })
+                        )
+                })
+        })
+        .ok_or_else(unavailable)?;
+    let core = generation.inputs.core;
+    let descriptor = etd_core_api::CoreDescriptor {
+        version: core.version,
+        proto_revision: core.proto_revision,
+    };
+    let profile = ctx
+        .deps
+        .core
+        .profile(&descriptor)
+        .filter(|p| Some(&p.id) == core.profile.as_ref())
+        .ok_or_else(unavailable)?;
+    let config_capabilities = ctx
+        .deps
+        .core
+        .config_capabilities(&descriptor, generation.inputs.privilege)
+        .into_iter()
+        .filter(|cap| {
+            *cap != etd_contract::capability::CONFIG_MANUAL_ROUTES
+                || ctx.deps.mode == HostMode::Service
+        })
+        .map(str::to_owned)
+        .collect();
+    let entry = CoreEntry {
+        version: descriptor.version.clone(),
+        proto_revision: descriptor.proto_revision.clone(),
+        sha256: core.sha256.iter().map(|b| format!("{b:02x}")).collect(),
+        support: CoreSupport::Profiled as i32,
+        config_capabilities,
+        // Enable each runtime row only after this profile and host form have field evidence.
+        operation_capabilities: Vec::new(),
+    };
+    Ok((
+        VerifiedCore {
+            descriptor,
+            binary: core.binary,
+            sha256: core.sha256,
+            usage: CoreUsage::Profiled(profile),
+        },
+        entry,
+    ))
+}
+
+/// Run the launch parser and claim checks without opening a socket or resolving
+/// a kernel. The address in the stopped plan is an inert parser input.
+pub(super) async fn preview_runtime(
+    ctx: &Ctx,
+    instance: &InstanceId,
+    epoch: Option<Epoch>,
+    spec: &NetworkSpec,
+    core: &VerifiedCore,
+) -> Result<(), ErrorDetail> {
+    let failed = || {
+        super::error(
+            ErrorCode::InvalidSpec,
+            "Invalid runtime configuration",
+            instance.as_str(),
+        )
+    };
+    check_prerequisites(ctx.deps.mode, spec).map_err(|_| failed())?;
+    let ledger = &ctx.deps.ledger;
+    let (planning_epoch, management) = if let Some(epoch) = epoch {
+        let generation = ledger
+            .generation(instance, epoch)
+            .await
+            .map_err(|_| failed())?
+            .filter(|g| {
+                !g.closed
+                    && g.inputs.core.version == core.descriptor.version
+                    && g.inputs.core.sha256 == core.sha256
+                    && g.inputs.core.proto_revision == core.descriptor.proto_revision
+            })
+            .ok_or_else(|| {
+                super::error(
+                    ErrorCode::InstanceBusy,
+                    "Runtime generation changed",
+                    instance.as_str(),
+                )
+            })?;
+        (epoch, generation.inputs.management)
+    } else {
+        (
+            ledger.next_epoch(instance).await.map_err(|_| failed())?,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 1)),
+        )
+    };
+    let planned = generation_with_core(
+        ctx,
+        instance,
+        spec,
+        0,
+        planning_epoch,
+        false,
+        core,
+        management,
+    )
+    .await
+    .map_err(|_| failed())?;
+    let claims = ledger.claims().await.map_err(|_| failed())?;
+    if etd_sysfx::sqlite::forward_claims::conflict(instance, spec, &claims).is_some()
+        || claims.iter().any(|hold| {
+            hold.instance != *instance && planned.generation.claims.contains(&hold.resource)
+        })
+    {
+        return Err(super::error(
+            ErrorCode::SingleWriterTaken,
+            "Resource already claimed",
+            instance.as_str(),
+        ));
+    }
+    Ok(())
 }
 
 /// Replay a committed generation: re-verify the kernel hash, re-run the

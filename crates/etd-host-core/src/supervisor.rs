@@ -32,6 +32,7 @@
 //!   their credential is refreshed only from a single confirmed rule, else
 //!   they become conflicts. Such starts run one at a time.
 mod diagnostics;
+mod runtime;
 
 use crate::api::{ClientPresence, LogStream, Reply};
 use crate::fence_seq::{self, FenceCheck};
@@ -83,6 +84,12 @@ pub(crate) enum SupCmd {
         reason: String,
     },
     Cut {
+        reply: Reply<()>,
+    },
+    RealizeRuntime {
+        epoch: Epoch,
+        ticket: Option<String>,
+        edit: Arc<etd_core_api::RuntimeEdit>,
         reply: Reply<()>,
     },
     PortalClient {
@@ -175,6 +182,8 @@ enum LaunchFail {
 }
 
 struct Live {
+    applied_spec: Option<etd_contract::NetworkSpec>,
+    recheck_desired: bool,
     epoch: Epoch,
     inputs: LaunchInputs,
     plan: LaunchPlan,
@@ -494,6 +503,30 @@ fn is_shared_driver(e: &Effect) -> bool {
     e.kind == EffectKind::Driver && e.scope == EffectScope::Product
 }
 
+// Read just the typed option from the final command. An absent, ambiguous or
+// unrecognized argument cannot establish the effective level of a process.
+fn launch_console_level(command: &etd_proc::Command) -> Option<etd_contract::v1::KernelLogLevel> {
+    use etd_contract::v1::KernelLogLevel;
+    let mut args = command
+        .args
+        .iter()
+        .enumerate()
+        .filter(|(_, arg)| *arg == "--console-log-level");
+    let (position, _) = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    match command.args.get(position + 1)?.to_str()? {
+        "off" => Some(KernelLogLevel::Off),
+        "error" => Some(KernelLogLevel::Error),
+        "warn" => Some(KernelLogLevel::Warn),
+        "info" => Some(KernelLogLevel::Info),
+        "debug" => Some(KernelLogLevel::Debug),
+        "trace" => Some(KernelLogLevel::Trace),
+        _ => None,
+    }
+}
+
 impl Supervisor {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -636,6 +669,9 @@ impl Supervisor {
         }
         self.status.set_state(to);
         self.status.message = self.secrets.redact(&message.into());
+        if !machine::is_live(to) || to == InstanceState::Starting {
+            self.status.effective_console_log_level = None;
+        }
         if !machine::is_live(to) {
             self.status.management = ManagementAccess::Unspecified as i32;
             if to != InstanceState::Backoff {
@@ -1008,6 +1044,8 @@ impl Supervisor {
         self.status.management = management_of(stored.inputs.guard, false) as i32;
         match self.prepare_and_spawn(epoch, &stored).await {
             Ok(live) => {
+                self.status.effective_console_log_level =
+                    launch_console_level(&live.plan.command).map(|level| level as i32);
                 self.phase = Phase::Live(live);
                 self.publish();
                 Flow::Continue
@@ -1233,7 +1271,8 @@ impl Supervisor {
                     }),
                     key: Some(dir_record.key.clone()),
                     observed_at: deps.clock.wall_now(),
-                    detail: None,
+                    detail: launch_console_level(&plan.command)
+                        .map(|level| level.as_str_name().to_owned()),
                 }),
             )
             .await
@@ -1284,6 +1323,8 @@ impl Supervisor {
         let now = self.now();
 
         Ok(Box::new(Live {
+            applied_spec: None,
+            recheck_desired: false,
             epoch,
             inputs,
             plan,
@@ -1325,6 +1366,9 @@ impl Supervisor {
         let Phase::Live(mut live) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             unreachable!()
         };
+        if live.recheck_desired && self.desired_requires_restart(&mut live).await {
+            return self.stop_live(live, Then::Settle).await;
+        }
         match self.live_tick(&mut live).await {
             Ok(()) => {
                 self.phase = Phase::Live(live);
@@ -1617,6 +1661,7 @@ impl Supervisor {
                         self.stopping_for_exit = true;
                         return Err(abandoned());
                     }
+                    Some(SupCmd::RealizeRuntime { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
@@ -2531,7 +2576,8 @@ impl Supervisor {
                             cut = Some(reply);
                             break None;
                         }
-                        Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                        Some(SupCmd::RealizeRuntime { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::DiagnosticReady {reply,..} | SupCmd::Diagnostic {reply,..}) => { let _=reply.send(Err(error(ErrorCode::InstanceBusy,"Diagnostic epoch changed",self.id.as_str()))); }
                     Some(SupCmd::Query { reply, .. }) => {
                             let _ = reply.send(Err(unavailable(&self.id)));
@@ -2766,6 +2812,15 @@ impl Supervisor {
                 Flow::Continue
             }
             SupCmd::Cut { reply } => self.on_cut(reply).await,
+            SupCmd::RealizeRuntime {
+                epoch,
+                ticket,
+                edit,
+                reply,
+            } => {
+                let _ = reply.send(self.realize_runtime(epoch, ticket.as_deref(), &edit).await);
+                Flow::Continue
+            }
             SupCmd::PortalClient {
                 epoch,
                 device,
@@ -2941,13 +2996,6 @@ impl Supervisor {
         launch: Option<Epoch>,
         retry_start: bool,
     ) -> Flow {
-        let spec_changed = match (&self.desired, &desired) {
-            (Some(old), Some(new)) => match (&old.spec, &new.spec) {
-                (Some(a), Some(b)) => !plan::same_kernel_spec(a, b),
-                _ => false,
-            },
-            _ => false,
-        };
         self.desired = desired;
         self.waiting = false;
         if retry_start {
@@ -2984,16 +3032,11 @@ impl Supervisor {
                 }
                 Flow::Continue
             }
-            Phase::Live(live) => {
-                let current_spec_changed = match self.desired.as_ref().and_then(|d| d.spec.as_ref())
-                {
-                    Some(spec) => !plan::same_kernel_spec(spec, &live.inputs.spec),
-                    None => spec_changed,
-                };
+            Phase::Live(mut live) => {
                 if self.desired.is_none() {
                     return self.stop_live(live, Then::Exit).await;
                 }
-                if !running || current_spec_changed {
+                if !running || self.desired_requires_restart(&mut live).await {
                     return self.stop_live(live, Then::Settle).await;
                 }
                 self.phase = Phase::Live(live);

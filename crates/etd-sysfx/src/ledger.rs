@@ -70,6 +70,49 @@ use etd_contract::{
     Revision,
 };
 
+/// One change to an already running instance. The runtime ledger stores only
+/// the field, reservation and status alongside the normal desired-state commit.
+pub struct RuntimeCommit {
+    pub instance: InstanceId,
+    pub epoch: Epoch,
+    pub spec: etd_contract::NetworkSpec,
+    pub target: RuntimeTarget,
+}
+
+/// Whether the caller owns the single dispatch for this receipt.
+pub enum RuntimeReceipt {
+    Committed(Receipt),
+    Replay(Receipt),
+}
+
+/// A durable step. A TCP reservation belongs to the original process epoch
+/// until proven removal or complete generation reclamation.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RuntimeTarget {
+    NoChange,
+    DisplayName,
+    Hostname,
+    Acl,
+    PortForward {
+        bind: std::net::SocketAddr,
+        present: bool,
+    },
+    PortalDevice {
+        name: String,
+        present: bool,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error("runtime change unavailable")]
+    Unsupported,
+    #[error("runtime generation changed or has an unsettled change")]
+    Busy,
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
+}
+
 /// Content digest of a request (SHA-256 over its canonical encoding, all
 /// fields included). Same request id + same digest = idempotent retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -338,6 +381,48 @@ pub enum LedgerError {
 
 #[async_trait]
 pub trait Ledger: Send + Sync {
+    /// Identify desired revisions accepted for this running epoch. Lifecycle
+    /// replay must not convert an accepted live change into an implicit restart.
+    async fn runtime_epoch_for_spec(
+        &self,
+        _id: &InstanceId,
+        _revision: Revision,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        Ok(None)
+    }
+
+    /// Check idempotency, revision, applied process identity, resource ownership
+    /// and unsettled work inside the transaction that stores the new target.
+    async fn commit_runtime(
+        &self,
+        _expected: Revision,
+        _request: RequestRecord,
+        _change: RuntimeCommit,
+    ) -> Result<RuntimeReceipt, RuntimeError> {
+        Err(RuntimeError::Unsupported)
+    }
+
+    /// Only matching evidence from the original still-live epoch can verify
+    /// an outstanding ticket. An uncertain result blocks subsequent changes.
+    async fn settle_runtime(
+        &self,
+        _ticket: &str,
+        _epoch: Epoch,
+        _verified: bool,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::Unsupported)
+    }
+
+    /// Caller-scoped status. Unknown tickets and tickets outside the caller's
+    /// permitted scope have the same result.
+    async fn runtime_status(
+        &self,
+        _ticket: &str,
+        _caller: Option<&str>,
+    ) -> Result<Option<etd_contract::v1::ChangeStatusResponse>, RuntimeError> {
+        Err(RuntimeError::Unsupported)
+    }
+
     /// Read the active private generation for launch or verified replay only.
     async fn portal_key(
         &self,

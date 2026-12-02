@@ -241,6 +241,20 @@ impl CoreDriver for TestDriver {
     }
     fn plan_launch(&self, ctx: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         let mut plan = self.inner.plan_launch(ctx)?;
+        use etd_contract::v1::KernelLogLevel;
+        let level = ctx
+            .inputs
+            .spec
+            .console_log_level
+            .and_then(|value| KernelLogLevel::try_from(value).ok())
+            .unwrap_or(KernelLogLevel::Info);
+        let name = level
+            .as_str_name()
+            .trim_start_matches("KERNEL_LOG_LEVEL_")
+            .to_ascii_lowercase();
+        plan.command
+            .args
+            .extend(["--console-log-level".into(), name.into()]);
         let extras = *self.extras.lock().unwrap();
         if !ctx.inputs.spec.no_tun {
             if extras.assigned_name {
@@ -455,6 +469,7 @@ pub struct TestLedger {
     /// The next N `generation()` reads of this instance fail.
     pub fail_generation: Mutex<Option<(InstanceId, usize)>>,
     pub writes: AtomicU64,
+    pub fail_runtime_lookup_once: AtomicBool,
 }
 
 impl TestLedger {
@@ -469,6 +484,41 @@ impl TestLedger {
 
 #[async_trait]
 impl Ledger for TestLedger {
+    async fn runtime_epoch_for_spec(
+        &self,
+        id: &InstanceId,
+        revision: u64,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        if self.fail_runtime_lookup_once.swap(false, Ordering::SeqCst) {
+            return Err(LedgerError::Unavailable(StorageFault::Locked));
+        }
+        self.inner.runtime_epoch_for_spec(id, revision).await
+    }
+    async fn commit_runtime(
+        &self,
+        expected: u64,
+        request: RequestRecord,
+        change: RuntimeCommit,
+    ) -> Result<RuntimeReceipt, RuntimeError> {
+        self.write()?;
+        self.inner.commit_runtime(expected, request, change).await
+    }
+    async fn settle_runtime(
+        &self,
+        ticket: &str,
+        epoch: Epoch,
+        verified: bool,
+    ) -> Result<(), RuntimeError> {
+        self.write()?;
+        self.inner.settle_runtime(ticket, epoch, verified).await
+    }
+    async fn runtime_status(
+        &self,
+        ticket: &str,
+        caller: Option<&str>,
+    ) -> Result<Option<etd_contract::v1::ChangeStatusResponse>, RuntimeError> {
+        self.inner.runtime_status(ticket, caller).await
+    }
     async fn commit(
         &self,
         expected: etd_contract::Revision,
@@ -666,6 +716,7 @@ impl World {
             fail_generation: Mutex::new(None),
             writes_fail: AtomicBool::new(false),
             writes: AtomicU64::new(0),
+            fail_runtime_lookup_once: AtomicBool::new(false),
         });
         let store = Arc::new(TestCoreStore {
             binary,

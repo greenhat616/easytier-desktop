@@ -51,6 +51,37 @@ impl MemoryLedger {
 }
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn runtime_epoch_for_spec(
+        &self,
+        id: &InstanceId,
+        revision: Revision,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        Ok(self.lock()?.runtime_epoch_for_spec(id, revision))
+    }
+    async fn commit_runtime(
+        &self,
+        expected: Revision,
+        request: RequestRecord,
+        change: RuntimeCommit,
+    ) -> Result<RuntimeReceipt, RuntimeError> {
+        self.lock()?
+            .commit_runtime(expected, request, change, &self.boot())
+    }
+    async fn settle_runtime(
+        &self,
+        ticket: &str,
+        epoch: Epoch,
+        verified: bool,
+    ) -> Result<(), RuntimeError> {
+        self.lock()?.settle_runtime(ticket, epoch, verified)
+    }
+    async fn runtime_status(
+        &self,
+        ticket: &str,
+        caller: Option<&str>,
+    ) -> Result<Option<etd_contract::v1::ChangeStatusResponse>, RuntimeError> {
+        Ok(self.lock()?.runtime_status(ticket, caller))
+    }
     async fn commit(&self, expected: Revision, change: ChangeSet) -> Result<Receipt, LedgerError> {
         self.write(|s| s.commit(expected, change, &self.boot(), jiff::Timestamp::now()))
     }

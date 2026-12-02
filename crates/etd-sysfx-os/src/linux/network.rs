@@ -115,6 +115,28 @@ fn endpoint(raw: &str) -> io::Result<SocketAddr> {
     ))
 }
 
+fn listener_matches(
+    bound: SocketAddr,
+    requested: SocketAddr,
+    include_wildcard: bool,
+) -> io::Result<bool> {
+    if bound.port() != requested.port() {
+        return Ok(false);
+    }
+    let bound_ip = bound.ip().to_canonical();
+    let requested_ip = requested.ip().to_canonical();
+    if bound_ip == requested_ip {
+        return Ok(true);
+    }
+    if bound_ip.is_unspecified() && (bound.is_ipv6() || requested_ip.is_ipv4()) {
+        if !include_wildcard {
+            return Err(other("wildcard listener on management port"));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn sockets(address: SocketAddr, include_wildcard: bool) -> io::Result<BTreeSet<u64>> {
     let mut inodes = BTreeSet::new();
     for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -131,16 +153,7 @@ fn sockets(address: SocketAddr, include_wildcard: bool) -> io::Result<BTreeSet<u
                 continue;
             }
             let bound = endpoint(cols[1])?;
-            if bound.port() != address.port() {
-                continue;
-            }
-            let bound_ip = bound.ip().to_canonical();
-            if bound_ip == address.ip() {
-                inodes.insert(cols[9].parse().map_err(other)?);
-            } else if bound_ip.is_unspecified() && (bound.is_ipv6() || address.is_ipv4()) {
-                if !include_wildcard {
-                    return Err(other("wildcard listener on management port"));
-                }
+            if listener_matches(bound, address, include_wildcard)? {
                 inodes.insert(cols[9].parse().map_err(other)?);
             }
         }
@@ -315,4 +328,22 @@ pub(super) fn tun_names(pid: u32) -> io::Result<Vec<String>> {
         );
     }
     Ok(names.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn listener_lookup_matches_both_spellings_and_rejects_ambiguous_wildcards() {
+        let native = "127.0.0.1:9842".parse().unwrap();
+        let mapped = "[::ffff:127.0.0.1]:9842".parse().unwrap();
+        assert!(listener_matches(native, mapped, false).unwrap());
+        assert!(listener_matches(mapped, native, false).unwrap());
+        assert!(
+            !listener_matches(native, "[::ffff:127.0.0.1]:9843".parse().unwrap(), false).unwrap()
+        );
+        let wildcard = "0.0.0.0:9842".parse().unwrap();
+        assert!(listener_matches(wildcard, mapped, false).is_err());
+        assert!(listener_matches(wildcard, mapped, true).unwrap());
+    }
 }

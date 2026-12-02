@@ -14,7 +14,7 @@ use etd_core_api::CoreError;
 use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-mod acl;
+pub(crate) mod acl;
 mod dns;
 mod extended;
 pub(crate) mod portal;

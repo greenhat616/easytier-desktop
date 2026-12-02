@@ -27,6 +27,23 @@ impl std::fmt::Debug for PortalClientFile {
     }
 }
 
+/// A single instance-scoped runtime target. The host verifies authorization,
+/// epoch, claims and the durable ticket before granting a session this edit.
+/// Never format the ACL or use a raw configuration as an error.
+#[non_exhaustive]
+pub enum RuntimeEdit {
+    Hostname(String),
+    Acl(etd_contract::v1::AclPolicy),
+    PortForward {
+        rule: etd_contract::v1::PortForward,
+        present: bool,
+    },
+    PortalDevice {
+        device: etd_contract::v1::PortalDevice,
+        present: bool,
+    },
+}
+
 #[async_trait]
 pub trait CoreDriver: Send + Sync {
     /// Ask a binary what it is (version, proto revision).
@@ -83,6 +100,27 @@ pub trait CoreSession: Send + Sync {
         Err(CoreError::Unsupported(
             "private portal client configuration".into(),
         ))
+    }
+
+    /// Apply exactly one already-committed edit to the named instance.
+    /// RPC success alone is never an observation of the effective state.
+    async fn patch_runtime(
+        &self,
+        _instance: &etd_contract::InstanceId,
+        _edit: &RuntimeEdit,
+    ) -> Result<(), CoreError> {
+        Err(CoreError::Unsupported("runtime patch".into()))
+    }
+
+    /// Compare the effective state of the named instance with the target.
+    /// Return an error when the kernel cannot supply conclusive evidence.
+    /// Listener ownership is additionally verified by the host.
+    async fn observe_runtime(
+        &self,
+        _instance: &etd_contract::InstanceId,
+        _edit: &RuntimeEdit,
+    ) -> Result<bool, CoreError> {
+        Err(CoreError::Unsupported("runtime readback".into()))
     }
 
     /// Full readiness (management RPC answers, node info read back). Basic

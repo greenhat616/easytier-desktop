@@ -23,7 +23,7 @@ impl PortableProfiles for Profile {
 #[async_trait::async_trait]
 impl CoreStore for Profile {
     async fn list(&self) -> Result<Vec<CoreEntry>, StoreError> {
-        panic!("unexpected identification")
+        Ok(vec![])
     }
     async fn resolve(
         &self,
@@ -113,19 +113,25 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
     .await
     .unwrap();
     let auth = Arc::new(AllowListAuthorizer::new(HostMode::Service, None));
-    auth.replace(
-        [Role::Viewer, Role::Control]
-            .into_iter()
-            .map(|r| AllowEntry {
-                principal: Some(OsPrincipal {
-                    id: Some(os_principal::Id::UnixUid(r as u32)),
-                }),
-                role: r as i32,
-                ..Default::default()
-            })
-            .collect(),
-    );
-    let (handle, _port) = orchestrator_channel(
+    let mut entries = [Role::Viewer, Role::Control]
+        .into_iter()
+        .map(|r| AllowEntry {
+            principal: Some(OsPrincipal {
+                id: Some(os_principal::Id::UnixUid(r as u32)),
+            }),
+            role: r as i32,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    entries.push(AllowEntry {
+        principal: Some(OsPrincipal {
+            id: Some(os_principal::Id::UnixUid(1000)),
+        }),
+        role: Role::Viewer as i32,
+        ..Default::default()
+    });
+    auth.replace(entries);
+    let (handle, mut port) = orchestrator_channel(
         32,
         HostView {
             seq: 1,
@@ -135,6 +141,7 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
                     status: Some(InstanceStatus {
                         instance_id: LIVE.into(),
                         epoch: 1,
+                        core_version: "fixture".into(),
                         state: InstanceState::ReadyFull as i32,
                         management: ManagementAccess::Available as i32,
                         ..Default::default()
@@ -297,6 +304,81 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         ErrorCode::RequestIdReused
     );
 
+    let proved = Arc::new(AtomicBool::new(false));
+    let proof = proved.clone();
+    tokio::spawn(async move {
+        while let Some(command) = port.commands.recv().await {
+            if let Command::RunningRuntimeProfile {
+                instance,
+                epoch,
+                reply,
+            } = command
+            {
+                assert_eq!(instance.as_str(), LIVE);
+                assert_eq!(epoch, Epoch(1));
+                let descriptor = etd_core_api::CoreDescriptor {
+                    version: "fixture".into(),
+                    proto_revision: "r1".into(),
+                };
+                let entry = CoreEntry {
+                    version: descriptor.version.clone(),
+                    proto_revision: descriptor.proto_revision.clone(),
+                    support: CoreSupport::Profiled as i32,
+                    operation_capabilities: if proof.load(Ordering::Acquire) {
+                        vec![capability::EVENTS_KERNEL.into()]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                };
+                let core = crate::core_store::VerifiedCore {
+                    binary: "inert".into(),
+                    descriptor,
+                    sha256: [0; 32],
+                    usage: crate::core_store::CoreUsage::Profiled(etd_core_api::AdapterProfile {
+                        id: "fixture".into(),
+                        deny_all_verified: false,
+                    }),
+                };
+                let _ = reply.send(Ok((core, entry)));
+            }
+        }
+    });
+    let input = StreamKernelEventsRequest {
+        instance_id: LIVE.into(),
+        expected_epoch: 1,
+        after: None,
+    };
+    let unproved = svc
+        .stream_kernel_events(request(input, Role::Viewer))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error(unproved), ErrorCode::FeatureRejected);
+    assert!(
+        handle
+            .timeline
+            .ring(&InstanceId(LIVE.into()), Epoch(1))
+            .is_none()
+    );
+    proved.store(true, Ordering::Release);
+    handle.timeline.activate(&InstanceId(LIVE.into()), Epoch(1));
+    let hello = Hello {
+        major: VERSION_MAJOR,
+        minor: VERSION_MINOR,
+        ..Default::default()
+    };
+    let welcome = svc
+        .handshake(request(hello, Role::Viewer))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        welcome
+            .capabilities
+            .iter()
+            .any(|cap| cap == capability::EVENTS_KERNEL)
+    );
     let event = CoreEvent {
         cursor: CoreEventCursor(1),
         at: std::time::UNIX_EPOCH,
@@ -317,6 +399,7 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         .into_inner();
     let first = stream.next().await.unwrap().unwrap().cursor.unwrap();
     assert_eq!(first.seq, 1);
+    assert_eq!(first.stream_id, welcome.stream_id);
     for (cursor, code) in [
         (
             KernelCursor {
@@ -401,5 +484,45 @@ fn export_and_reapply_preserve_each_listener_and_proxy_state() {
         );
         assert!(patch.proxy_cidrs.is_none() && omitted.iter().any(|p| p == "proxy_networks"));
         assert_eq!(apply_patch(&saved, &patch).unwrap().0, saved);
+    }
+}
+
+#[test]
+fn clamped_portal_scalar_is_omitted_and_rejected_with_fixed_details() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let raw = [0x19u8; 32];
+    let mut canonical = [0x19u8; 32];
+    canonical[0] = 0x18;
+    canonical[31] = 0x59;
+    let mut secrets = crate::lifecycle::logs::Secrets::default();
+    secrets.include_portal_key(&raw);
+    for encoded in [
+        canonical
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect::<String>(),
+        URL_SAFE_NO_PAD.encode(canonical),
+    ] {
+        let peers = vec![
+            "udp://127.0.0.1:9".to_owned(),
+            format!("wss://example.test/{encoded}"),
+        ];
+        let saved = NetworkSpec {
+            peers: peers.clone(),
+            ..Default::default()
+        };
+        let (safe, omitted) = projection::project(&saved, &Codec, &secrets);
+        assert!(safe.peers.is_none());
+        assert_eq!(omitted, ["peers"]);
+        let incoming = TomlPatch {
+            peers: Some(StringList { values: peers }),
+            ..Default::default()
+        };
+        let rejection =
+            projection::check_edit(&NetworkSpec::default(), &incoming, &Codec, &secrets)
+                .unwrap_err();
+        let detail = ErrorDetail::decode(rejection.details()).unwrap();
+        assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+        assert!(detail.features.is_empty() && detail.message.is_empty());
     }
 }

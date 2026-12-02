@@ -36,6 +36,48 @@ pub(super) fn validate_index(entries: &[Namespace]) -> Result<(), LedgerError> {
     Ok(())
 }
 
+/// Own the submitted buffer throughout preflight, including early returns and cancellation.
+pub struct ImportSource(zeroize::Zeroizing<String>);
+impl ImportSource {
+    pub fn new(source: String) -> Self {
+        Self(zeroize::Zeroizing::new(source))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Parsed text is still private until the host checks it against stored credentials.
+#[derive(Default)]
+pub struct ImportDraft(pub TomlPatch);
+impl ImportDraft {
+    pub fn take(mut self) -> TomlPatch {
+        std::mem::take(&mut self.0)
+    }
+}
+impl Drop for ImportDraft {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        let p = &mut self.0;
+        p.hostname.zeroize();
+        p.ipv6_cidr.zeroize();
+        if let Some(toml_patch::Ipv4Mode::Ipv4Cidr(ip)) = &mut p.ipv4_mode {
+            ip.zeroize();
+        }
+        for l in [&mut p.peers, &mut p.listeners, &mut p.proxy_cidrs]
+            .into_iter()
+            .flatten()
+        {
+            l.values.zeroize();
+        }
+        if let Some(l) = &mut p.port_forwards {
+            for r in &mut l.rules {
+                r.bind.zeroize();
+                r.destination.zeroize();
+            }
+        }
+    }
+}
 /// Apply only fields explicitly present. The patch has already passed the
 /// portable type checker. Unexposed host-owned fields are copied verbatim.
 pub fn apply_patch(

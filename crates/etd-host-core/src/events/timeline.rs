@@ -83,25 +83,27 @@ pub(crate) fn gap(base: &KernelCursor, seq: u64, reason: GapReason) -> KernelTim
         }),
     )
 }
+#[derive(Default)]
 pub(crate) struct KernelTimeline {
-    pub(crate) stream_id: String,
     enabled: AtomicBool,
     rings: Mutex<BTreeMap<InstanceId, (Epoch, Arc<Ring>)>>,
-}
-impl Default for KernelTimeline {
-    fn default() -> Self {
-        Self {
-            stream_id: uuid::Uuid::new_v4().to_string(),
-            enabled: AtomicBool::new(false),
-            rings: Mutex::default(),
-        }
-    }
 }
 impl KernelTimeline {
     pub fn enable(&self) {
         self.enabled.store(true, Ordering::Release);
     }
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
     pub fn ring(&self, id: &InstanceId, epoch: Epoch) -> Option<Arc<Ring>> {
+        let all = self.rings.lock().unwrap();
+        all.get(id)
+            .filter(|(e, _)| *e == epoch)
+            .map(|(_, r)| r.clone())
+    }
+    // Only the epoch's supervisor opens its history. Readers never recreate
+    // a retired epoch, even if its last published view still says Ready.
+    pub fn activate(&self, id: &InstanceId, epoch: Epoch) -> Option<Arc<Ring>> {
         if !self.enabled.load(Ordering::Acquire) {
             return None;
         }
@@ -124,6 +126,13 @@ impl KernelTimeline {
         let mut all = self.rings.lock().unwrap();
         if all.get(id).is_some_and(|(e, _)| *e == epoch) {
             all.remove(id);
+        }
+    }
+    pub fn session_gap(&self, id: &InstanceId, epoch: Epoch) {
+        if let Some(ring) = self.ring(id, epoch) {
+            ring.push(Payload::Gap(TimelineGap {
+                reason: GapReason::UpstreamRollover as i32,
+            }));
         }
     }
     pub fn observe(&self, id: &InstanceId, epoch: Epoch, e: &CoreEvent) {
@@ -196,7 +205,7 @@ mod tests {
         let epoch = Epoch(1);
         assert!(timeline.ring(&id, epoch).is_none());
         timeline.enable();
-        let ring = timeline.ring(&id, epoch).unwrap();
+        let ring = timeline.activate(&id, epoch).unwrap();
         let base = KernelCursor {
             instance_id: id.to_string(),
             stream_id: uuid::Uuid::new_v4().to_string(),
@@ -246,6 +255,7 @@ mod tests {
         );
         assert!(ring.next(&base, 1025).is_none() && ring.next(&base, 1026).is_none());
         timeline.retire(&id, epoch);
-        assert_eq!(timeline.ring(&id, Epoch(2)).unwrap().bounds(), (0, 0));
+        assert!(timeline.ring(&id, epoch).is_none());
+        assert_eq!(timeline.activate(&id, Epoch(2)).unwrap().bounds(), (0, 0));
     }
 }

@@ -37,7 +37,7 @@ impl Secrets {
                 if let Ok(bytes) = engine.decode(key.trim())
                     && let Ok(raw) = <[u8; 32]>::try_from(bytes)
                 {
-                    key_patterns(&mut next, raw);
+                    private_key_patterns(&mut next, raw);
                     // Applying this to a supplied public key as well is conservative:
                     // the private/credential sources are all 32-byte X25519 material.
                     key_patterns(
@@ -71,7 +71,7 @@ impl Secrets {
     }
 
     pub(crate) fn include_portal_key(&mut self, key: &[u8; 32]) {
-        key_patterns(&mut self.current, *key);
+        private_key_patterns(&mut self.current, *key);
         key_patterns(
             &mut self.current,
             PublicKey::from(&StaticSecret::from(*key)).to_bytes(),
@@ -236,6 +236,14 @@ fn decode_percent(value: &[u8]) -> Option<Vec<u8>> {
         });
     }
     Some(out)
+}
+fn private_key_patterns(patterns: &mut Vec<Vec<u8>>, mut raw: [u8; 32]) {
+    key_patterns(patterns, raw);
+    // X25519 decodes a scalar by clearing three low bits and setting bit 254.
+    raw[0] &= 248;
+    raw[31] &= 127;
+    raw[31] |= 64;
+    key_patterns(patterns, raw);
 }
 fn key_patterns(patterns: &mut Vec<Vec<u8>>, raw: [u8; 32]) {
     patterns.push(raw.to_vec());

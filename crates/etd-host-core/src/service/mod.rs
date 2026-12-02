@@ -1259,13 +1259,15 @@ impl HostService for ContractService {
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
-                .flat_map(|entry| entry.config_capabilities)
+                .flat_map(|mut entry| {
+                    portable::hide_unproved(&mut entry.config_capabilities);
+                    entry.config_capabilities
+                })
                 .collect();
             capabilities.extend(configuration);
         }
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
-        portable::hide_unproved(&mut capabilities);
         diagnostics::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {

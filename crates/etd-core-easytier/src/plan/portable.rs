@@ -12,6 +12,42 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ITEMS: usize = 1024;
 
 pub struct PortableCodec;
+use etd_sysfx::sqlite::portable::ImportDraft;
+use zeroize::Zeroize;
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct InputText(String);
+impl InputText {
+    fn take(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+impl Drop for InputText {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+struct InputTree(toml::Value);
+impl Drop for InputTree {
+    fn drop(&mut self) {
+        fn scrub(value: &mut toml::Value) {
+            match value {
+                toml::Value::String(s) => s.zeroize(),
+                toml::Value::Array(a) => a.iter_mut().for_each(scrub),
+                toml::Value::Table(t) => {
+                    for (mut key, mut v) in std::mem::take(t) {
+                        key.zeroize();
+                        scrub(&mut v);
+                    }
+                }
+                _ => {}
+            }
+        }
+        scrub(&mut self.0);
+    }
+}
 fn problem(field: Option<&'static str>, row: Option<usize>) -> PortableProblem {
     PortableProblem {
         field,
@@ -115,33 +151,33 @@ fn valid_mtu(mtu: u32) -> bool {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortableDocument {
-    hostname: Option<String>,
-    ipv4: Option<String>,
-    ipv6: Option<String>,
+struct PortableDocument<S = String> {
+    hostname: Option<S>,
+    ipv4: Option<S>,
+    ipv6: Option<S>,
     dhcp: Option<bool>,
-    peer: Option<Vec<Peer>>,
-    listeners: Option<Vec<String>>,
-    proxy_network: Option<Vec<Proxy>>,
-    port_forward: Option<Vec<Forward>>,
+    peer: Option<Vec<Peer<S>>>,
+    listeners: Option<Vec<S>>,
+    proxy_network: Option<Vec<Proxy<S>>>,
+    port_forward: Option<Vec<Forward<S>>>,
     flags: Option<Flags>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Peer {
-    uri: String,
+struct Peer<S = String> {
+    uri: S,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Proxy {
-    cidr: String,
+struct Proxy<S = String> {
+    cidr: S,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Forward {
-    bind_addr: String,
-    dst_addr: String,
-    proto: String,
+struct Forward<S = String> {
+    bind_addr: S,
+    dst_addr: S,
+    proto: S,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,7 +232,9 @@ fn valid_patch(p: &TomlPatch) -> Result<(), PortableProblem> {
         list("listeners", &x.values, |v| safe_uri(v, true))?;
     }
     if let Some(x) = &p.proxy_cidrs {
-        list("proxy_cidrs", &x.values, |v| cidr(v, None))?;
+        list("proxy_cidrs", &x.values, |v| {
+            super::spec::parse_ipv4_net("proxy_cidrs", v).is_ok()
+        })?;
     }
     if let Some(x) = &p.port_forwards {
         list("port_forwards", &x.rules, forward)?;
@@ -215,11 +253,12 @@ fn bounded(v: &toml::Value, depth: usize) -> bool {
             _ => true,
         }
 }
-fn inet(value: String, v6: bool) -> String {
-    if value.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6() == v6) {
-        format!("{value}/{}", if v6 { 128 } else { 32 })
+fn inet(value: InputText, v6: bool) -> String {
+    let text = &value.0;
+    if text.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6() == v6) {
+        format!("{text}/{}", if v6 { 128 } else { 32 })
     } else {
-        value
+        value.take()
     }
 }
 impl PortableToml for PortableCodec {
@@ -240,10 +279,12 @@ impl PortableToml for PortableCodec {
             )
         };
         let ast: toml::Table = toml::from_str(source).map_err(fail)?;
-        if !bounded(&toml::Value::Table(ast), 1) {
+        let ast = InputTree(toml::Value::Table(ast));
+        if !bounded(&ast.0, 1) {
             return Err(problem(None, None));
         }
-        let doc: PortableDocument = toml::from_str(source).map_err(fail)?;
+        drop(ast);
+        let doc: PortableDocument<InputText> = toml::from_str(source).map_err(fail)?;
         if doc.ipv4.is_some() && doc.dhcp.is_some() || doc.dhcp == Some(false) {
             return Err(problem(Some("dhcp"), None));
         }
@@ -252,43 +293,48 @@ impl PortableToml for PortableCodec {
             disable_relay_data: None,
             prefer_peer_relay: None,
         });
-        let mut p = TomlPatch {
-            hostname: doc.hostname,
+        let mut draft = ImportDraft(TomlPatch {
+            hostname: doc.hostname.map(InputText::take),
             ipv4_mode: doc
                 .ipv4
                 .map(|s| Ipv4Mode::Ipv4Cidr(inet(s, false)))
                 .or_else(|| doc.dhcp.map(Ipv4Mode::Dhcp)),
             ipv6_cidr: doc.ipv6.map(|s| inet(s, true)),
             peers: doc.peer.map(|v| StringList {
-                values: v.into_iter().map(|x| x.uri).collect(),
+                values: v.into_iter().map(|x| x.uri.take()).collect(),
             }),
-            listeners: doc.listeners.map(|values| StringList { values }),
+            listeners: doc.listeners.map(|v| StringList {
+                values: v.into_iter().map(InputText::take).collect(),
+            }),
             proxy_cidrs: doc.proxy_network.map(|v| StringList {
-                values: v.into_iter().map(|x| x.cidr).collect(),
+                values: v.into_iter().map(|x| x.cidr.take()).collect(),
             }),
             mtu: flags.mtu,
             disable_relay_data: flags.disable_relay_data,
             prefer_peer_relay: flags.prefer_peer_relay,
             ..Default::default()
-        };
+        });
         if let Some(rows) = doc.port_forward {
-            let mut rules = Vec::new();
+            let rules = &mut draft
+                .0
+                .port_forwards
+                .get_or_insert_with(Default::default)
+                .rules;
             for (i, r) in rows.into_iter().enumerate() {
-                let proto = match r.proto.as_str() {
+                let proto = match r.proto.0.as_str() {
                     "tcp" => TransportProtocol::Tcp,
                     "udp" => TransportProtocol::Udp,
                     _ => return Err(problem(Some("port_forwards"), Some(i + 1))),
                 };
                 rules.push(PortForward {
-                    bind: r.bind_addr,
-                    destination: r.dst_addr,
+                    bind: r.bind_addr.take(),
+                    destination: r.dst_addr.take(),
                     protocol: proto as i32,
                 });
             }
-            p.port_forwards = Some(TomlForwardList { rules });
         }
-        valid_patch(&p)?;
-        Ok(p)
+        valid_patch(&draft.0)?;
+        Ok(draft.take())
     }
     fn validate(&self, p: &TomlPatch) -> Result<(), PortableProblem> {
         valid_patch(p)
@@ -430,6 +476,22 @@ prefer_peer_relay=true
                 .ipv4_mode,
             Some(Ipv4Mode::Dhcp(true))
         ));
+    }
+    #[test]
+    fn proxy_rows_round_trip_only_as_ipv4_networks() {
+        for unsafe_cidr in ["192.0.2.17/24", "2001:db8::/32"] {
+            let source =
+                format!("proxy_network=[{{cidr='192.0.2.0/24'}},{{cidr='{unsafe_cidr}'}}]");
+            let e = PortableCodec.parse(&source).err().unwrap();
+            assert_eq!((e.field, e.row), (Some("proxy_cidrs"), Some(2)));
+            let p = TomlPatch {
+                proxy_cidrs: Some(StringList {
+                    values: vec!["192.0.2.0/24".into(), unsafe_cidr.into()],
+                }),
+                ..Default::default()
+            };
+            assert!(PortableCodec.render(&p).is_err());
+        }
     }
     #[test]
     fn bounded_parse_fails_without_reflecting_untrusted_values() {

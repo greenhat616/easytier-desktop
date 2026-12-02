@@ -359,7 +359,7 @@ async fn generation_with_core(
 /// Derive the profile from the original launch, without consulting or executing
 /// a binary in the current store. A profile registered under a different id
 /// cannot stand in for the one authenticated at launch.
-pub(super) async fn running_runtime_profile(
+pub(crate) async fn running_runtime_profile(
     ctx: &Ctx,
     id: &InstanceId,
     epoch: Epoch,

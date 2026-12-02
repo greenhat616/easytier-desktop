@@ -129,7 +129,7 @@ fn parse_ipv4_inet(field: &str, text: &str) -> Result<(Ipv4Addr, u8), CoreError>
     Ok((addr, len))
 }
 
-fn parse_ipv4_net(field: &str, text: &str) -> Result<Ipv4Net, CoreError> {
+pub(super) fn parse_ipv4_net(field: &str, text: &str) -> Result<Ipv4Net, CoreError> {
     let (addr, len) = parse_ipv4_inet(field, text)?;
     let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
     if u32::from(addr) & !mask != 0 {

@@ -5,7 +5,10 @@ mod tests;
 mod timeline;
 use super::*;
 use etd_core_api::{PortableProblem, PortableToml};
-use etd_sysfx::{PortableLedgerError, sqlite::portable::apply_patch};
+use etd_sysfx::{
+    PortableLedgerError,
+    sqlite::portable::{ImportDraft, ImportSource, apply_patch},
+};
 
 pub(super) fn hide_unproved(rows: &mut Vec<String>) {
     rows.retain(|r| {
@@ -194,22 +197,18 @@ impl ContractService {
         &self,
         mut request: Request<ImportTomlRequest>,
     ) -> Result<ImportTomlResponse, Status> {
+        let source = ImportSource::new(std::mem::take(&mut request.get_mut().toml));
         self.guard(&request, "ImportToml")?;
         self.portable_cap(capability::TOML_IMPORT)?;
         let id = instance_id(&request.get_ref().instance_id)?;
         let revision = request.get_ref().expected_revision;
         let target = self.portable_target(&id, revision).await?;
-        let source = std::mem::take(&mut request.get_mut().toml);
-        let result = if source.len() <= 1024 * 1024 {
-            self.codec()?.parse(&source).map_err(invalid_portable)
-        } else {
-            Err(invalid_portable(PortableProblem::default()))
-        };
-        let mut bytes = source.into_bytes();
-        bytes.fill(0);
-        std::hint::black_box(&bytes);
-        drop(bytes);
-        let patch = result?;
+        let codec = self.codec()?;
+        if source.as_str().len() > 1024 * 1024 {
+            return Err(invalid_portable(PortableProblem::default()));
+        }
+        let patch = ImportDraft(codec.parse(source.as_str()).map_err(invalid_portable)?);
+        drop(source);
         let paths = self
             .checked_import(
                 &id,
@@ -217,13 +216,13 @@ impl ContractService {
                     .spec
                     .as_ref()
                     .ok_or_else(|| invalid("Missing saved configuration"))?,
-                &patch,
+                &patch.0,
             )
             .await?;
         self.portable_target(&id, revision).await?;
         self.guard(&request, "ImportToml")?;
         Ok(ImportTomlResponse {
-            patch: Some(patch),
+            patch: Some(patch.take()),
             changed_paths: paths,
             revision,
         })

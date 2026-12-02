@@ -181,6 +181,24 @@ enum LaunchFail {
     Cut(Reply<()>),
 }
 
+#[derive(Default)]
+struct SessionCursor {
+    after: Option<CoreEventCursor>,
+    attached: bool,
+}
+impl SessionCursor {
+    fn attach(
+        &mut self,
+        timeline: &crate::events::timeline::KernelTimeline,
+        id: &InstanceId,
+        epoch: Epoch,
+    ) {
+        self.after = None;
+        if std::mem::replace(&mut self.attached, true) {
+            timeline.session_gap(id, epoch);
+        }
+    }
+}
 struct Live {
     applied_spec: Option<etd_contract::NetworkSpec>,
     recheck_desired: bool,
@@ -207,7 +225,7 @@ struct Live {
     session: Option<Arc<dyn CoreSession>>,
     attach_after: Instant,
     poller: Option<Poller>,
-    cursor: Option<CoreEventCursor>,
+    cursor: SessionCursor,
     /// Kernel records still `Planned` (enumerated until they appear).
     pending: Vec<Effect>,
     /// Program firewall rule records (core-binary scope) this start may
@@ -1348,7 +1366,7 @@ impl Supervisor {
             session: None,
             attach_after: now,
             poller: None,
-            cursor: None,
+            cursor: SessionCursor::default(),
             pending,
             rules,
             rule_gate,
@@ -1534,9 +1552,9 @@ impl Supervisor {
         if let (Some(session), Some(poller)) = (live.session.clone(), live.poller.as_mut())
             && poller.due(self.now())
         {
-            match poller::poll_round(session.as_ref(), live.cursor).await {
+            match poller::poll_round(session.as_ref(), live.cursor.after).await {
                 Ok((events, cursor)) => {
-                    live.cursor = cursor;
+                    live.cursor.after = cursor;
                     for e in events {
                         self.ctx.timeline.observe(&self.id, live.epoch, &e);
                         self.on_core_event(live.epoch, e.kind);
@@ -2235,6 +2253,17 @@ impl Supervisor {
                 if let Some(cidr) = info.ipv4_cidr {
                     self.status.addresses = self.secrets.address(&cidr).into_iter().collect();
                 }
+                if self.ctx.timeline.enabled()
+                    && let Ok((_, entry)) =
+                        plan::running_runtime_profile(&self.ctx, &self.id, live.epoch).await
+                    && entry
+                        .operation_capabilities
+                        .iter()
+                        .any(|cap| cap == etd_contract::capability::EVENTS_KERNEL)
+                {
+                    self.ctx.timeline.activate(&self.id, live.epoch);
+                }
+                live.cursor.attach(&self.ctx.timeline, &self.id, live.epoch);
                 live.session = Some(session);
                 let presence = *self.presence.borrow();
                 live.poller = Some(Poller::new(self.now(), &presence));
@@ -3139,4 +3168,47 @@ enum KillFor {
 /// The log stream of one instance.
 pub(crate) fn instance_logs(logs: &LogBook, tail: u32, follow: bool) -> LogStream {
     logs.stream(tail as usize, follow)
+}
+
+#[cfg(test)]
+mod session_cursor_tests {
+    use super::*;
+    use etd_contract::v1::{GapReason, KernelCursor, kernel_timeline_item::Payload};
+    use etd_core_api::{CoreEvent, CoreEventKind};
+    #[test]
+    fn second_attach_uses_the_new_journal_without_resetting_external_history() {
+        let timeline = crate::events::timeline::KernelTimeline::default();
+        timeline.enable();
+        let id = InstanceId(uuid::Uuid::new_v4().to_string());
+        let epoch = Epoch(1);
+        let ring = timeline.activate(&id, epoch).unwrap();
+        let mut cursor = SessionCursor::default();
+        let poll = |cursor: &mut SessionCursor, local: u64| {
+            assert!(
+                cursor.after.is_none(),
+                "new session must start at its own history"
+            );
+            let event = CoreEvent {
+                cursor: CoreEventCursor(local),
+                at: std::time::UNIX_EPOCH,
+                kind: CoreEventKind::PeerAdded { peer_id: 7 },
+            };
+            cursor.after = Some(event.cursor);
+            timeline.observe(&id, epoch, &event);
+        };
+        cursor.attach(&timeline, &id, epoch);
+        poll(&mut cursor, 87);
+        cursor.attach(&timeline, &id, epoch);
+        poll(&mut cursor, 1);
+        let base = KernelCursor {
+            instance_id: id.to_string(),
+            epoch: 1,
+            ..Default::default()
+        };
+        assert_eq!(ring.bounds(), (0, 3));
+        assert!(
+            matches!(ring.next(&base,1).unwrap().payload,Some(Payload::Gap(g)) if g.reason()==GapReason::UpstreamRollover)
+        );
+        assert_eq!(ring.next(&base, 2).unwrap().cursor.unwrap().seq, 3);
+    }
 }

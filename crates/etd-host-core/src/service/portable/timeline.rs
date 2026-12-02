@@ -14,7 +14,7 @@ impl ContractService {
         let epoch = self.diagnostic_epoch(&id, Some(b.expected_epoch))?;
         let base = KernelCursor {
             instance_id: id.to_string(),
-            stream_id: self.inner.handle.timeline.stream_id.clone(),
+            stream_id: self.inner.journal.stream_id().to_owned(),
             epoch,
             seq: 0,
         };
@@ -26,6 +26,40 @@ impl ContractService {
                     .is_none_or(|u| u.is_nil() || u.to_string() != c.stream_id))
         {
             return Err(invalid("Invalid kernel cursor"));
+        }
+        let (core, entry) = self
+            .ask(|reply| Command::RunningRuntimeProfile {
+                instance: id.clone(),
+                epoch: Epoch(epoch),
+                reply,
+            })
+            .await?;
+        let view = self.inner.handle.view();
+        let matches_launch = view
+            .snapshot
+            .instances
+            .iter()
+            .filter_map(|i| i.status.as_ref())
+            .any(|s| {
+                s.instance_id == id.as_str()
+                    && s.epoch == epoch
+                    && !s.core_version.is_empty()
+                    && s.core_version == core.descriptor.version
+            });
+        if !matches_launch
+            || entry.support() != CoreSupport::Profiled
+            || !matches!(core.usage, crate::core_store::CoreUsage::Profiled(_))
+            || entry.version != core.descriptor.version
+            || entry.proto_revision != core.descriptor.proto_revision
+            || !entry
+                .operation_capabilities
+                .iter()
+                .any(|c| c == capability::EVENTS_KERNEL)
+        {
+            return Err(rejection(
+                ErrorCode::FeatureRejected,
+                "Running core does not support kernel events",
+            ));
         }
         let ring = self
             .inner

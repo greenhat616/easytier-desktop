@@ -25,19 +25,49 @@ fn request<T>(body: T) -> tonic::Request<T> {
     request
 }
 
-fn check_key_bytes(data: &[u8], patterns: &[Vec<u8>]) {
+/// Occurrences of any private marker in `data`.
+fn key_hits(data: &[u8], patterns: &[Vec<u8>]) -> usize {
     assert!(
-        patterns.iter().all(|pattern| !pattern.is_empty()
-            && !data
-                .windows(pattern.len())
-                .any(|part| part == pattern.as_slice())),
-        "KEY_PUBLICATION_LEAK"
+        patterns.iter().all(|pattern| !pattern.is_empty()),
+        "empty secret marker"
     );
+    patterns
+        .iter()
+        .map(|pattern| {
+            data.windows(pattern.len())
+                .filter(|part| *part == pattern.as_slice())
+                .count()
+        })
+        .sum()
 }
 
-fn check_key_message<T: Message + std::fmt::Debug>(value: &T, patterns: &[Vec<u8>]) {
-    check_key_bytes(&value.encode_to_vec(), patterns);
-    check_key_bytes(format!("{value:?}").as_bytes(), patterns);
+/// The only leak report: a fixed output category and a count, never the
+/// matched bytes. `batch_a_keys.py` parses exactly this form.
+fn leak_report(sink: &'static str, hits: usize) -> String {
+    format!("KEY_LEAK sink={sink} hits={hits}")
+}
+
+fn fail_on_hits(sink: &'static str, hits: usize) {
+    if hits > 0 {
+        eprintln!("{}", leak_report(sink, hits));
+        panic!("KEY_PUBLICATION_LEAK");
+    }
+}
+
+fn check_key_bytes(sink: &'static str, data: &[u8], patterns: &[Vec<u8>]) {
+    fail_on_hits(sink, key_hits(data, patterns));
+}
+
+fn check_key_message<T: Message + std::fmt::Debug>(
+    sink: &'static str,
+    value: &T,
+    patterns: &[Vec<u8>],
+) {
+    fail_on_hits(
+        sink,
+        key_hits(&value.encode_to_vec(), patterns)
+            + key_hits(format!("{value:?}").as_bytes(), patterns),
+    );
 }
 
 fn is_fixture_host_prefix(value: &str) -> bool {
@@ -229,13 +259,13 @@ async fn peer() -> anyhow::Result<()> {
                 serde_json::from_str(&input)
                     .map_err(|_| anyhow::anyhow!("invalid private fixture"))?;
             assert!(!patterns.is_empty(), "empty secret markers");
-            check_key_message(&hello, &patterns);
+            check_key_message("hello", &hello, &patterns);
             eprintln!("KEY_PROOF_STAGE=snapshot");
             let snapshot = client
                 .snapshot(request(SnapshotRequest {}))
                 .await?
                 .into_inner();
-            check_key_message(&snapshot, &patterns);
+            check_key_message("snapshot", &snapshot, &patterns);
             eprintln!("KEY_PROOF_STAGE=nodes");
             let nodes = client
                 .query(request(QueryRequest {
@@ -244,7 +274,7 @@ async fn peer() -> anyhow::Result<()> {
                 }))
                 .await?
                 .into_inner();
-            check_key_message(&nodes, &patterns);
+            check_key_message("query-nodes", &nodes, &patterns);
             let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
                 anyhow::bail!("expected node query response");
             };
@@ -274,14 +304,18 @@ async fn peer() -> anyhow::Result<()> {
                 .as_ref()
                 .and_then(|desired| desired.spec.as_ref())
                 .expect("test instance spec");
-            assert!(
-                etd_contract::configuration_secrets(spec).is_empty()
-                    && spec.network_secret.is_none(),
-                "KEY_PUBLICATION_LEAK"
+            // Secret-bearing fields published in the redacted spec.
+            fail_on_hits(
+                "redacted-spec",
+                etd_contract::configuration_secrets(spec).len()
+                    + usize::from(spec.network_secret.is_some()),
             );
             assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
-            eprintln!("KEY_PROOF_STAGE=routes-traffic");
-            for kind in [QueryKind::Routes, QueryKind::Traffic] {
+            for (kind, stage, sink) in [
+                (QueryKind::Routes, "routes", "query-routes"),
+                (QueryKind::Traffic, "traffic", "query-traffic"),
+            ] {
+                eprintln!("KEY_PROOF_STAGE={stage}");
                 let response = client
                     .query(request(QueryRequest {
                         instance_id: instance.clone(),
@@ -289,7 +323,7 @@ async fn peer() -> anyhow::Result<()> {
                     }))
                     .await?
                     .into_inner();
-                check_key_message(&response, &patterns);
+                check_key_message(sink, &response, &patterns);
             }
             eprintln!("KEY_PROOF_STAGE=receipt");
             let receipt = client
@@ -297,13 +331,13 @@ async fn peer() -> anyhow::Result<()> {
                 .await?
                 .into_inner();
             assert!(receipt.receipt.is_some(), "expected durable receipt");
-            check_key_message(&receipt, &patterns);
+            check_key_message("receipt", &receipt, &patterns);
             eprintln!("KEY_PROOF_STAGE=reclaim");
             let report = client
                 .get_reclaim_report(request(GetReclaimReportRequest {}))
                 .await?
                 .into_inner();
-            check_key_message(&report, &patterns);
+            check_key_message("reclaim-report", &report, &patterns);
             eprintln!("KEY_PROOF_STAGE=typed-error");
             let error = client
                 .query(request(QueryRequest {
@@ -314,8 +348,8 @@ async fn peer() -> anyhow::Result<()> {
             let Err(error) = error else {
                 anyhow::bail!("expected typed invalid query");
             };
-            check_key_bytes(error.message().as_bytes(), &patterns);
-            check_key_bytes(error.details(), &patterns);
+            check_key_bytes("typed-error-message", error.message().as_bytes(), &patterns);
+            check_key_bytes("typed-error-details", error.details(), &patterns);
             eprintln!("KEY_PROOF_STAGE=log-stream-open");
             let mut logs = client
                 .stream_logs(request(StreamLogsRequest {
@@ -329,7 +363,7 @@ async fn peer() -> anyhow::Result<()> {
             let mut log_count = 0;
             let mut non_key_sample = false;
             while let Some(line) = logs.message().await? {
-                check_key_message(&line, &patterns);
+                check_key_message("stream-logs", &line, &patterns);
                 if expected_active {
                     // Key-bearing publication contains host records only;
                     // a successfully empty finite stream is valid.
@@ -374,7 +408,7 @@ async fn peer() -> anyhow::Result<()> {
                     tokio::time::timeout(std::time::Duration::from_secs(15), events.message())
                         .await??
                         .expect("event before snapshot cursor");
-                check_key_message(&event, &patterns);
+                check_key_message("events", &event, &patterns);
                 observed = event.cursor.expect("event cursor").seq;
                 event_count += 1;
             }
@@ -446,4 +480,25 @@ async fn peer() -> anyhow::Result<()> {
         }))?,
     )?;
     Ok(())
+}
+
+/// Inert sentinels only: a hit is counted per fixed output category and
+/// fails with that category and the count, never the matched bytes.
+#[test]
+fn key_leak_reports_category_and_count_only() {
+    let patterns = vec![b"etd-inert-sentinel".to_vec(), b"696e657274".to_vec()];
+    let data: &[u8] = b"a etd-inert-sentinel b etd-inert-sentinel c 696e657274";
+    assert_eq!(key_hits(data, &patterns), 3);
+    assert_eq!(key_hits(b"nothing private", &patterns), 0);
+    assert_eq!(
+        leak_report("query-routes", 3),
+        "KEY_LEAK sink=query-routes hits=3"
+    );
+    check_key_bytes("query-traffic", b"nothing private", &patterns);
+    let failure = std::panic::catch_unwind(|| check_key_bytes("query-traffic", data, &patterns))
+        .expect_err("a hit must fail");
+    assert_eq!(
+        failure.downcast_ref::<&str>(),
+        Some(&"KEY_PUBLICATION_LEAK")
+    );
 }

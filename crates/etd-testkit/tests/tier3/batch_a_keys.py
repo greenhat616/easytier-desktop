@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -28,10 +29,10 @@ class KeyLeak(AssertionError):
     """A private marker in a named sink. Carries only the fixed sink name
     and a hit count, never the matched bytes."""
 
-    def __init__(self, sink, hits=None):
+    def __init__(self, sink, hits):
         super().__init__(sink)
         self.sink = sink
-        self.hits = hits
+        self.hits = int(hits)
 
 
 class ProofFailure(AssertionError):
@@ -40,9 +41,18 @@ class ProofFailure(AssertionError):
 
 RPC_STAGES = (
     "transport", "handshake", "markers", "snapshot", "nodes", "redacted-spec",
-    "routes-traffic", "receipt", "reclaim", "typed-error", "log-stream-open",
+    "routes", "traffic", "receipt", "reclaim", "typed-error", "log-stream-open",
     "log-stream-read", "log-stream-empty", "event-stream",
 )
+
+# Fixed output categories the contract probe (desktop.rs) reports a hit count
+# for. Its only leak report is `KEY_LEAK sink=<category> hits=<count>`.
+CONTRACT_SINKS = (
+    "hello", "snapshot", "query-nodes", "redacted-spec", "query-routes", "query-traffic",
+    "receipt", "reclaim-report", "typed-error-message", "typed-error-details",
+    "stream-logs", "events",
+)
+CONTRACT_LEAK = re.compile(r"KEY_LEAK sink=([a-z-]+) hits=([0-9]+)")
 
 
 def require(condition, code):
@@ -60,17 +70,106 @@ def check(data, patterns, sink):
         raise KeyLeak(sink, found)
 
 
+def encodings(raw):
+    """Every agreed representation of one secret byte string."""
+    return {raw, raw.hex().encode(), raw.hex().upper().encode(),
+            base64.b64encode(raw), base64.urlsafe_b64encode(raw),
+            base64.b64encode(raw).rstrip(b"="), base64.urlsafe_b64encode(raw).rstrip(b"="),
+            str(list(raw)).encode(), json.dumps(list(raw), separators=(",", ":")).encode()}
+
+
+def clamp(raw):
+    """The X25519 scalar the kernel derives from a private key (RFC 7748)."""
+    scalar = bytearray(raw)
+    scalar[0] &= 248
+    scalar[31] &= 127
+    scalar[31] |= 64
+    return bytes(scalar)
+
+
 def representations(keys, network_secret):
-    patterns = {network_secret.encode()}
+    # The network secret is text: its UTF-8 bytes in every representation.
+    patterns = encodings(network_secret.encode())
     for key in keys:
-        for value in key.values():
+        for name, value in key.items():
             raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
             assert len(raw) == 32, "invalid ephemeral key length"
-            patterns.update((raw, value.encode(), raw.hex().encode(), raw.hex().upper().encode(),
-                             base64.b64encode(raw), base64.urlsafe_b64encode(raw),
-                             base64.b64encode(raw).rstrip(b"="), base64.urlsafe_b64encode(raw).rstrip(b"="),
-                             str(list(raw)).encode(), json.dumps(list(raw), separators=(",", ":")).encode()))
+            patterns.add(value.encode())
+            patterns.update(encodings(raw))
+            if name == "private":
+                patterns.update(encodings(clamp(raw)))
     return sorted(patterns)
+
+
+def contract_leak(output):
+    """The contract probe's own counted leak report, or None. A leak marker
+    without a well-formed report is a failure in its own right."""
+    for line in output.splitlines():
+        found = CONTRACT_LEAK.fullmatch(line.strip())
+        if found and found[1] in CONTRACT_SINKS:
+            return KeyLeak(f"contract:{found[1]}", int(found[2]))
+    if "KEY_PUBLICATION_LEAK" in output:
+        raise ProofFailure("contract-leak-unreported")
+    return None
+
+
+def sentinel_self_test():
+    """Inert, test-owned values: the marker set covers every agreed form, and
+    a hit fails with its sink and a count only. Nothing here is a secret."""
+    secret = "etd-inert-sentinel~?"
+    private = base64.urlsafe_b64encode(bytes([0xfb, 0xff, *range(3, 33)])).rstrip(b"=").decode()
+    public = base64.urlsafe_b64encode(bytes(range(64, 96))).rstrip(b"=").decode()
+    patterns = set(representations([{"private": private, "public": public}], secret))
+    expected = {
+        # network secret: raw, hex, HEX, base64 (padded, unpadded, both alphabets), byte lists
+        b"etd-inert-sentinel~?", b"6574642d696e6572742d73656e74696e656c7e3f",
+        b"6574642D696E6572742D73656E74696E656C7E3F", b"ZXRkLWluZXJ0LXNlbnRpbmVsfj8=",
+        b"ZXRkLWluZXJ0LXNlbnRpbmVsfj8",
+        b"[101,116,100,45,105,110,101,114,116,45,115,101,110,116,105,110,101,108,126,63]",
+        b"[101, 116, 100, 45, 105, 110, 101, 114, 116, 45, 115, 101, 110, 116, 105, 110, 101, "
+        b"108, 126, 63]",
+        # private key as given, and its raw forms
+        b"-_8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        b"+/8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", b"+/8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+        b"-_8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+        b"fbff030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        b"FBFF030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F20",
+        bytes([0xfb, 0xff, *range(3, 33)]),
+        # clamped private scalar
+        bytes([0xf8, 0xff, *range(3, 32), 0x60]),
+        b"f8ff030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f60",
+        b"F8FF030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F60",
+        b"+P8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH2A=", b"+P8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH2A",
+        b"-P8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH2A=", b"-P8DBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eH2A",
+        b"[248,255,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,96]",
+        # public key as given and raw
+        public.encode(), bytes(range(64, 96)),
+    }
+    missing = sum(form not in patterns for form in expected)
+    require(missing == 0, f"sentinel-marker-set-missing-{missing}")
+    # A hit fails with sink and count only, never content.
+    for form in expected:
+        try:
+            check(b"prefix " + form + b" middle " + form, sorted(patterns), "sentinel-sink")
+        except KeyLeak as leak:
+            require(leak.sink == "sentinel-sink" and leak.hits >= 2, "sentinel-leak-count")
+            require(str(leak) == "sentinel-sink" and leak.args == ("sentinel-sink",),
+                    "sentinel-leak-content")
+        else:
+            raise ProofFailure("sentinel-leak-not-detected")
+    check(b"nothing private here", sorted(patterns), "sentinel-sink")
+    # Contract probe failure path: a fixed category and a count.
+    leak = contract_leak("KEY_PROOF_STAGE=routes\nKEY_LEAK sink=query-routes hits=3\n")
+    require(leak is not None and leak.sink == "contract:query-routes" and leak.hits == 3,
+            "sentinel-contract-report")
+    require(contract_leak("KEY_PROOF_STAGE=traffic\n") is None, "sentinel-contract-clean")
+    for malformed in ("KEY_PUBLICATION_LEAK\n", "KEY_LEAK sink=unlisted hits=1\nKEY_PUBLICATION_LEAK\n"):
+        try:
+            contract_leak(malformed)
+        except ProofFailure as error:
+            require(str(error) == "contract-leak-unreported", "sentinel-contract-malformed")
+        else:
+            raise ProofFailure("sentinel-contract-malformed-accepted")
 
 
 def key_material():
@@ -194,10 +293,10 @@ def public_check(host, instance, request, patterns, active, action, diagnostic):
         stages = [name for line in result.stderr.splitlines() for name in RPC_STAGES
                   if line.strip() == f"KEY_PROOF_STAGE={name}"]
         diagnostic[:] = [stages[-1] if stages else "unmarked-probe"]
-        if "KEY_PUBLICATION_LEAK" in result.stdout + result.stderr:
-            # The contract client asserts zero matches per sink; the last
-            # stage marker names the sink it was reading.
-            raise KeyLeak(f"contract:{diagnostic[0]}")
+        # The contract probe counts matches per fixed output category.
+        leak = contract_leak(result.stderr)
+        if leak is not None:
+            raise leak
         if result.returncode or not path.is_file():
             return None
         data = path.read_bytes()
@@ -278,6 +377,8 @@ def verify_publication(host, instance, view, request, patterns, active, diagnost
 
 def run(case, form, *, namespace=None):
     require_runner()
+    sentinel_self_test()
+    print("sentinel self-test passed: marker set and counted failure paths", flush=True)
     keys = key_material()
     network_secret = uuid.uuid4().hex + uuid.uuid4().hex
     patterns = representations(keys, network_secret)
@@ -389,8 +490,7 @@ def run(case, form, *, namespace=None):
             scan_journal(patterns, "teardown", journal)
     except KeyLeak as leak:
         # Fixed sink name and a count only; no matched bytes.
-        found = "unknown" if leak.hits is None else int(leak.hits)
-        print(f"key non-disclosure failed at {stage}: sink={leak.sink} hits={found}", flush=True)
+        print(f"key non-disclosure failed at {stage}: sink={leak.sink} hits={int(leak.hits)}", flush=True)
         raise SystemExit(1) from None
     except ProofFailure as error:
         # ProofFailure is created only by fixed-code require() calls above.
@@ -408,8 +508,8 @@ def run(case, form, *, namespace=None):
         captured.close()
     print("key-bearing generations: public logs contain host events only (possibly empty)", flush=True)
     for epoch, logs, events, files, size in publication_results:
-        print(f"publication verified epoch {int(epoch)}: contract hello/snapshot/Query(nodes,routes,traffic)/"
-              f"receipt/reclaim/typed-error hits=0, StreamLogs lines={int(logs)} hits=0, "
+        print(f"publication verified epoch {int(epoch)}: contract {'/'.join(CONTRACT_SINKS[:-2])} "
+              f"hits=0, StreamLogs lines={int(logs)} hits=0, "
               f"events={int(events)} hits=0, ctl status/reclaim-report hits=0, "
               f"host.log* files={int(files)} bytes={int(size)} hits=0", flush=True)
     for when, lines, size, found in journal:

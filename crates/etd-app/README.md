@@ -13,7 +13,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `HostLauncher`, `HostTarget`, `LaunchError` (`launcher.rs`, frozen) | Find (`probe`) or start (`ensure`) a host of one form. |
 | `Profile`, `ProfileStore`, `ProfileError` (`profiles.rs`, frozen) | The user's saved network configurations. |
 | `TrayBackend`, `TrayMenu`, `TrayEvent`, `TrayIndicator`, `TrayError` (`tray.rs`, frozen) | Minimal tray surface; implemented in `etd-ui`. Not `Send`. |
-| `StateStore`, `HostLink`, `InstanceCondition`, `Operation`, `AppServices` (`state.rs`) | The whole read model of the UI and its injected services. |
+| `StateStore`, `HostLink`, `InstanceCondition`, `Operation`, `Failure`, `AppServices` (`state.rs`) | The whole read model of the UI and its injected services. Failure preserves client errors or typed local causes for presentation. |
 | `AppRuntime`, `AppBridge`, `UserCommand`, `BridgeConfig` (`bridge.rs`) | Background runtime and the UI's two channel ends. |
 | `ExitGate`, `ExitSteps`, `ExitDeadlines`, `ExitReport` (`exit_gate.rs`) | The single exit path. |
 | `window_tray::{WindowTray, TrayDriver, tray_counts}` | Window/tray state machine, tray driver and unlocalized tray counts. |
@@ -125,8 +125,9 @@ told to quit. The order is fixed and runs once:
 1. **Settle instances**: apply commands already queued, wait for pending requests and
    profile writes, then give the lease back to a session-form host (user or elevated
    session) with the requested `LeaseRelease`. For a simple room on a service,
-   `DisconnectSimpleOnExit` orders the selected room's stop after any pending
-   Apply when disconnect-on-exit is enabled; other service rooms are untouched.
+   `DisconnectSimpleOnExit` orders the selected simple-owned room's stop after
+   any pending Apply when disconnect-on-exit is enabled. A pre-existing
+   professional room is not stopped just because it is selected in Simple mode.
 2. **Stop subscriptions**: cancel the event stream and query polling tasks.
 3. **Stop the tokio runtime** and join its thread without blocking the caller.
 4. **Quit the UI** (the caller's closure removes the tray icon and quits).

@@ -6,9 +6,9 @@ use common::*;
 use etd_app::bridge::{ApplyDraft, SecretFreeSpec};
 use etd_app::{
     AppBridge, AppRuntime, AppServices, BridgeConfig, ExitDeadlines, ExitGate, ExitPhase,
-    ExitReport, HostClientFactory, HostLink, HostTarget, InstanceCondition, LaunchError,
-    LaunchFailureKind, OperationKind, OperationStatus, Profile, ProfileError, Secret, SecretInput,
-    StateStore, SyncState, UserCommand,
+    ExitReport, Failure, HostClientFactory, HostLink, HostTarget, InstanceCondition, LaunchError,
+    LaunchFailureKind, LocalFailure, OperationKind, OperationStatus, Profile, ProfileError, Secret,
+    SecretInput, StateStore, SyncState, UserCommand,
     simple::{
         SimpleView, online_preset,
         room::{RoomDraft, RoomSwitch},
@@ -735,13 +735,23 @@ fn room_retirement_refuses_stale_snapshot_or_previous_connection() {
         .fail_streams(CallError::Transport("lost events".into()));
     app.wait("snapshot stale", |_, s| s.sync == SyncState::Stale);
     app.send(command.clone());
-    app.wait_operation(1, "stale retirement refused", failed);
+    app.wait_operation(1, "stale retirement refused", |status| {
+        matches!(
+            status,
+            OperationStatus::Failed(Failure::Local(LocalFailure::PreviousRoomChanged))
+        )
+    });
     app.host.reconnected();
     app.wait("fresh snapshot", |_, s| {
         s.link == HostLink::Connected && s.sync == SyncState::Synced
     });
     app.send(command);
-    app.wait_operation(2, "previous session retirement refused", failed);
+    app.wait_operation(2, "previous session retirement refused", |status| {
+        matches!(
+            status,
+            OperationStatus::Failed(Failure::Local(LocalFailure::PreviousRoomChanged))
+        )
+    });
     assert!(matches!(
         app.host.mutations().as_slice(),
         [HostCall::Apply(_)]
@@ -774,7 +784,12 @@ fn queued_room_retirement_rechecks_that_the_old_room_is_still_stopped() {
             InstanceState::ReadyFull,
         )));
     app.wait_condition(1, InstanceCondition::Running);
-    app.wait_operation(2, "retirement refused after room restarted", failed);
+    app.wait_operation(2, "retirement refused after room restarted", |status| {
+        matches!(
+            status,
+            OperationStatus::Failed(Failure::Local(LocalFailure::PreviousRoomChanged))
+        )
+    });
     assert!(
         !app.host
             .mutations()
@@ -1058,13 +1073,23 @@ fn stop_other_networks_refuses_a_stale_snapshot_and_a_reconnected_session() {
         .fail_streams(CallError::Transport("lost events".into()));
     app.wait("snapshot stale", |_, s| s.sync == SyncState::Stale);
     app.send(UserCommand::StopOtherNetworks(plan.clone()));
-    app.wait_operation(0, "rejected stale confirmation", failed);
+    app.wait_operation(0, "rejected stale confirmation", |status| {
+        matches!(
+            status,
+            OperationStatus::Failed(Failure::Local(LocalFailure::OtherNetworkChanged))
+        )
+    });
     app.host.reconnected();
     app.wait("back with fresh snapshot", |_, s| {
         s.link == HostLink::Connected && s.sync == SyncState::Synced
     });
     app.send(UserCommand::StopOtherNetworks(plan));
-    app.wait_operation(1, "rejected previous session confirmation", failed);
+    app.wait_operation(1, "rejected previous session confirmation", |status| {
+        matches!(
+            status,
+            OperationStatus::Failed(Failure::Local(LocalFailure::OtherNetworkChanged))
+        )
+    });
     assert!(app.host.mutations().is_empty());
     app.exit();
 }
@@ -1885,12 +1910,12 @@ fn session_refusals_and_elevation_required_read_as_actions() {
         });
     }
     app.exit();
-    let failure = etd_app::Failure(CallError::ElevationRequired);
+    let failure = etd_app::Failure::Call(CallError::ElevationRequired);
     assert_eq!(
         failure.guidance(),
         Some(etd_app::ELEVATION_REQUIRED_GUIDANCE)
     );
-    assert_eq!(etd_app::Failure(lost()).guidance(), None);
+    assert_eq!(etd_app::Failure::Call(lost()).guidance(), None);
 }
 
 async fn wait_state(app: &mut App, predicate: impl Fn(&StateStore) -> bool) -> StateStore {
@@ -2251,7 +2276,12 @@ async fn pro_admin_loads_and_mutates_using_receipts_and_confirmed_revision() {
         guard: guard.clone(),
     });
     wait_state(&mut app, |s| {
-        s.operations.get(2).is_some_and(|op| failed(&op.status))
+        s.operations.get(2).is_some_and(|op| {
+            matches!(
+                op.status,
+                OperationStatus::Failed(Failure::Local(LocalFailure::AllowListChanged))
+            )
+        })
     })
     .await;
     app.send(UserCommand::LoadAllowList);
@@ -2304,7 +2334,7 @@ async fn pro_purge_confirmation_is_refused_after_reconnect_even_at_same_revision
     .await;
     assert!(matches!(
         &stale.operations[0].status,
-        OperationStatus::Failed(etd_app::Failure(CallError::SessionChanged))
+        OperationStatus::Failed(etd_app::Failure::Call(CallError::SessionChanged))
     ));
     assert!(app.host.mutations().is_empty());
     app.exit();
@@ -2375,7 +2405,7 @@ async fn pro_ambiguous_admin_mutation_does_not_resend_after_reconnect() {
     wait_state(&mut app, |s| {
         matches!(
             &s.operations[0].status,
-            OperationStatus::Unconfirmed(etd_app::Failure(CallError::SessionChanged))
+            OperationStatus::Unconfirmed(etd_app::Failure::Call(CallError::SessionChanged))
         )
     })
     .await;

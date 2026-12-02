@@ -1,7 +1,7 @@
 //! Professional read tasks and admission of guarded administrative intents.
-use super::{Actor, Intent, Msg, limited, spawn_cancellable, unavailable};
+use super::{Actor, Intent, Msg, limited, spawn_cancellable};
 use crate::{
-    Failure, HostLink, Operation, OperationStatus,
+    Failure, HostLink, LocalFailure, Operation, OperationStatus,
     pro::telemetry::{LOG_LIMIT, LoadState, LogBuffer, LogTarget},
 };
 use etd_client::{CallError, ConnectionState, HostClient, new_request_id};
@@ -80,14 +80,22 @@ impl Actor {
                 let mut logs = client.logs(request);
                 while let Some(result) = logs.next().await {
                     let failed = result.is_err();
-                    if inbox.send(Msg::Log { watch, result }).await.is_err() || failed {
+                    if inbox
+                        .send(Msg::Log {
+                            watch,
+                            result: result.map_err(Failure::Call),
+                        })
+                        .await
+                        .is_err()
+                        || failed
+                    {
                         return;
                     }
                 }
                 let _ = inbox
                     .send(Msg::Log {
                         watch,
-                        result: Err(unavailable("the log stream ended")),
+                        result: Err(Failure::Local(LocalFailure::LogsEnded)),
                     })
                     .await;
             }));
@@ -97,20 +105,20 @@ impl Actor {
     fn read_client(
         &self,
         capability: &str,
-    ) -> Result<(Arc<dyn HostClient>, CancellationToken), CallError> {
+    ) -> Result<(Arc<dyn HostClient>, CancellationToken), Failure> {
         if self.store.link != HostLink::Connected
             || self.store.unverified_host.is_some()
             || self.current_connection().is_none()
         {
-            return Err(unavailable("not connected to a verified host"));
+            return Err(Failure::Local(LocalFailure::NotConnected));
         }
         if !self.store.has_capability(capability) {
-            return Err(CallError::Unsupported(capability.into()));
+            return Err(Failure::Call(CallError::Unsupported(capability.into())));
         }
         let session = self
             .session
             .as_ref()
-            .ok_or_else(|| unavailable("not connected to a host"))?;
+            .ok_or(Failure::Local(LocalFailure::NotConnected))?;
         Ok((session.client.clone(), session.cancel.child_token()))
     }
 
@@ -121,7 +129,7 @@ impl Actor {
         let (client, cancel) = match self.read_client(capability::ADMIN_CORES) {
             Ok(value) => value,
             Err(error) => {
-                self.store.cores = LoadState::Failed(Failure(error));
+                self.store.cores = LoadState::Failed(error);
                 return;
             }
         };
@@ -147,7 +155,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|n| n.role == Role::Admin)
         {
-            self.store.allow_list = LoadState::Failed(Failure(CallError::PermissionDenied {
+            self.store.allow_list = LoadState::Failed(Failure::Call(CallError::PermissionDenied {
                 required: Role::Admin,
             }));
             return;
@@ -158,7 +166,7 @@ impl Actor {
             .as_ref()
             .is_some_and(|n| n.host_mode == HostMode::Service)
         {
-            self.store.allow_list = LoadState::Failed(Failure(CallError::Unsupported(
+            self.store.allow_list = LoadState::Failed(Failure::Call(CallError::Unsupported(
                 capability::ADMIN_ALLOW_LIST.into(),
             )));
             return;
@@ -166,7 +174,7 @@ impl Actor {
         let (client, cancel) = match self.read_client(capability::ADMIN_ALLOW_LIST) {
             Ok(value) => value,
             Err(error) => {
-                self.store.allow_list = LoadState::Failed(Failure(error));
+                self.store.allow_list = LoadState::Failed(error);
                 return;
             }
         };
@@ -186,7 +194,7 @@ impl Actor {
         let failure = intent.admin_failure(&self.store).or_else(|| {
             self.current_connection()
                 .is_none()
-                .then_some(CallError::SessionChanged)
+                .then_some(Failure::Call(CallError::SessionChanged))
         });
         if let Some(error) = failure {
             let (kind, instance) = intent.describe();
@@ -194,7 +202,7 @@ impl Actor {
                 request_id: new_request_id(),
                 kind,
                 instance,
-                status: OperationStatus::Failed(Failure(error)),
+                status: OperationStatus::Failed(error),
             });
         } else {
             self.enqueue(intent);

@@ -347,7 +347,9 @@ fn member_window_tracks_live_rows_and_stops_watching_when_the_last_view_closes(
 }
 
 #[gpui_kit::test]
-fn tray_actions_and_exit_target_only_the_simple_room(cx: &mut TestAppContext) {
+fn manual_tray_disconnect_targets_the_selected_room_but_exit_does_not_adopt_it(
+    cx: &mut TestAppContext,
+) {
     use etd_app::simple::tray_model::{COPY_IP_ID, DISCONNECT_ID};
     let (tray, _, _) = FakeTray::available();
     let menu = tray.menu.clone();
@@ -413,7 +415,7 @@ fn tray_actions_and_exit_target_only_the_simple_room(cx: &mut TestAppContext) {
             _ => None,
         })
         .collect();
-    assert_eq!(stops, [room]);
+    assert!(stops.is_empty());
 }
 
 #[gpui_kit::test]
@@ -902,4 +904,65 @@ fn empty_members_hint_waits_for_fifteen_seconds_and_resets_when_a_friend_joins(
         assert!(w.find("simple-members-waiting").visible())
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn professional_running_network_is_not_adopted_on_simple_handoff(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let h = TestHarness::new(cx, Box::new(tray), installer, false);
+    let room = etd_app::new_instance_id();
+    let mut store = connected_store(&[capability::INSTANCES, capability::TUN]);
+    store.instances.insert(
+        room.clone(),
+        make_entry(
+            room.as_str(),
+            "Office",
+            InstanceState::ReadyFull,
+            ManagementAccess::Available,
+            true,
+        ),
+    );
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        h.controller.model.update(cx, |m, cx| {
+            m.mode = Some(UiMode::Pro);
+            m.service_installed = true;
+            m.disconnect_on_exit = true;
+            cx.notify();
+        });
+    });
+    h.push_store(store.clone(), cx);
+    h.drain_commands();
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("pro-settings", cx);
+        w.click("pro-simple-mode", cx);
+        assert!(w.find("simple-lobby").visible());
+        assert!(w.find("simple-room-not-owned").visible());
+        w.click("simple-room-not-owned-dismiss", cx);
+        assert!(w.try_find("simple-room-not-owned").is_none());
+    })
+    .unwrap();
+    h.push_store(store, cx);
+    cx.update_window(h.window, |_, w, _| {
+        assert!(w.try_find("simple-room-not-owned").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(
+            h.controller.model.read(cx).simple_instance.as_ref(),
+            Some(&room)
+        );
+        h.controller
+            .request_exit(etd_app::window_tray::ExitReason::AppMenu, cx);
+        h.controller.end_session(cx);
+    });
+    assert!(!h.drain_commands().iter().any(|cmd| matches!(
+        cmd,
+        UserCommand::DisconnectSimpleOnExit(_)
+            | UserCommand::SetDesired {
+                desired: Desired::Stopped,
+                ..
+            }
+    )));
 }

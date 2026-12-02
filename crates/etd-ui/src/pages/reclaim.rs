@@ -213,19 +213,9 @@ impl ReportView {
                 .controller
                 .queue_command(UserCommand::ResolveCandidates { guard, decisions });
             self.page.controller.model.update(cx, |m, cx| {
-                match result {
-                    Ok(()) => {
-                        m.candidate_decisions.clear();
-                        m.reclaim_notice = None;
-                    }
-                    Err(error) => {
-                        let notice = if error.is_full() {
-                            ReclaimNotice::QueueFull
-                        } else {
-                            ReclaimNotice::QueueClosed
-                        };
-                        m.reclaim_notice = Some((m.store.reclaim_generation, notice));
-                    }
+                if result {
+                    m.candidate_decisions.clear();
+                    m.reclaim_notice = None;
                 }
                 cx.notify();
             });
@@ -392,13 +382,6 @@ impl Render for ReportView {
                 ReclaimNotice::Disconnected => (
                     "cleanup-disconnected",
                     t!("UI3-reclaim.reclaim.disconnected"),
-                ),
-                ReclaimNotice::QueueFull => {
-                    ("cleanup-send-failed", t!("UI3-reclaim.reclaim.queue_full"))
-                }
-                ReclaimNotice::QueueClosed => (
-                    "cleanup-send-failed",
-                    t!("UI3-reclaim.reclaim.queue_closed"),
                 ),
             };
             page = page.child(FluentInfoBar::new(id, InfoSeverity::Warning, message).render(cx));

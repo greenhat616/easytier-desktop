@@ -43,8 +43,6 @@ UI3-reclaim.reclaim.no_creation_credential: "The background service has no proof
 UI3-reclaim.reclaim.notes: "Notes"
 UI3-reclaim.reclaim.prefix_match_only: "Only the beginning of the name matches."
 UI3-reclaim.reclaim.quarantined: "Cleanup paused"
-UI3-reclaim.reclaim.queue_closed: "The connection manager has stopped. Your choices were not sent. Reopen EasyTier Desktop to try again."
-UI3-reclaim.reclaim.queue_full: "Your choices are still selected. The app is busy sending earlier requests. Wait a moment, then confirm again."
 UI3-reclaim.reclaim.refresh_snapshot: "Refresh"
 UI3-reclaim.reclaim.residue: "%{kind} · %{identity} · %{failures} failed cleanup attempts"
 UI3-reclaim.reclaim.retry_reclaim: "Retry cleanup"

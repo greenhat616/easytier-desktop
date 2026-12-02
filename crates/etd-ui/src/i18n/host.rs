@@ -1,6 +1,6 @@
 //! Translate stable contract and application states at the presentation boundary.
 use super::{Diagnostic, t};
-use etd_app::{Failure, LaunchFailure, LaunchFailureKind, OperationKind};
+use etd_app::{Failure, LaunchFailure, LaunchFailureKind, LocalFailure, OperationKind};
 use etd_client::CallError;
 use etd_contract::{ErrorCode, HostMode, v1::Notice};
 
@@ -106,7 +106,7 @@ fn feature(name: &str) -> &str {
 pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnostic {
     let mut message = failure(cause);
     if kind == OperationKind::SetAllowList
-        && matches!(&cause.0, CallError::Rejected(detail) if detail.code() == ErrorCode::InvalidSpec)
+        && matches!(cause, Failure::Call(CallError::Rejected(detail)) if detail.code() == ErrorCode::InvalidSpec)
     {
         message.summary = t!("UI3-admin.access.invalid_list").to_owned();
     }
@@ -114,8 +114,24 @@ pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnos
 }
 
 pub(crate) fn failure(failure: &Failure) -> Diagnostic {
-    let error = &failure.0;
+    let error = match failure {
+        Failure::Call(error) => error,
+        Failure::Local(reason) => {
+            let summary = match reason {
+                LocalFailure::HostNotReady => t!("error.host_not_ready"),
+                LocalFailure::AllowListChanged => t!("error.allow_list_changed"),
+                LocalFailure::OtherNetworkChanged => t!("error.other_network_changed"),
+                LocalFailure::PreviousRoomChanged => t!("error.previous_room_changed"),
+                LocalFailure::NotConnected => t!("error.not_connected"),
+                LocalFailure::LogsEnded => t!("error.logs_ended"),
+                LocalFailure::ReceiptHostChanged => t!("error.receipt_host_changed"),
+                LocalFailure::Timeout => t!("error.timeout"),
+            };
+            return Diagnostic::new(summary, "");
+        }
+    };
     let summary = match error {
+        error if etd_client::grpc::is_deadline(error) => t!("error.timeout"),
         CallError::Rejected(detail) => {
             let details = if detail.features.is_empty() {
                 detail.message.clone()
@@ -143,23 +159,6 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
             }
             return Diagnostic::new(error_summary(detail.code()), details);
         }
-        // Both the app bridge and client currently report local deadlines as Unavailable.
-        CallError::Unavailable(reason)
-            if reason == "the host did not answer in time" || reason.ends_with(" timed out") =>
-        {
-            t!("error.timeout")
-        }
-        CallError::Unavailable(reason)
-            if matches!(
-                reason.as_str(),
-                "the host is not connected; confirm again after connecting"
-                    | "the host connection or its state changed; review the current state and confirm again"
-                    | "the host reconnected since confirmation; review the current state and confirm again"
-                    | "the host is not currently synchronized and serving; review and confirm again when it is ready"
-            ) =>
-        {
-            t!("UI3-admin.session_changed")
-        }
         CallError::Unavailable(_) => t!("error.unreachable"),
         CallError::SessionChanged => t!("error.session_changed"),
         CallError::HostNotVerified(_) => t!("host.unverified_endpoint"),
@@ -170,10 +169,6 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
         CallError::Conflict { .. } => t!("error.revision_conflict"),
         CallError::RequestIdReused => t!("error.request_id_reused"),
         CallError::Cancelled => t!("error.cancelled"),
-        // etd-client retains the gRPC code as the prefix of unstructured transport errors.
-        CallError::Transport(reason) if reason.starts_with("DeadlineExceeded:") => {
-            t!("error.timeout")
-        }
         CallError::Transport(_) => t!("error.transport"),
         _ => t!("error.unknown"),
     };

@@ -147,7 +147,7 @@ fn missing_failed_or_mismatched_node_list_is_not_an_empty_room() {
             2 => store.watched.as_mut().unwrap().nodes = None,
             3 => store.watched.as_mut().unwrap().errors.push((
                 QueryKind::Nodes,
-                Failure(CallError::Unavailable("not available".into())),
+                Failure::Call(CallError::Unavailable("not available".into())),
             )),
             4 => {
                 store

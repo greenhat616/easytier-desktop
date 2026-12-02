@@ -66,8 +66,6 @@ pub enum SettingsPage {
 pub(crate) enum ReclaimNotice {
     Changed,
     Disconnected,
-    QueueFull,
-    QueueClosed,
 }
 
 /// Typed result of the session cleanup, localized when displayed.
@@ -96,6 +94,7 @@ pub struct UiModel {
     pub recent_rooms: Vec<String>,
     pub first_connect_tip: bool,
     pub simple_instance: Option<InstanceId>,
+    pub(crate) unowned_room_notice: Option<InstanceId>,
     /// First consecutive successful members sample with no other peers, shared by both views.
     pub(crate) empty_members_since: Option<(InstanceId, std::time::Instant)>,
     /// Resolve the initial simple-mode choice against one synchronized snapshot.
@@ -115,7 +114,7 @@ pub struct UiModel {
     pub is_elevated: bool,
     pub tray_available: bool,
     pub keep_window_notice: bool,
-    pub(crate) tray_command_error: Option<async_channel::TrySendError<()>>,
+    pub(crate) background_stopped: bool,
     pub active_section: Section,
     pub selected_instance: Option<InstanceId>,
     pub detail_tab: DetailTab,
@@ -154,6 +153,7 @@ impl UiModel {
             recent_rooms: Vec::new(),
             first_connect_tip: false,
             simple_instance: None,
+            unowned_room_notice: None,
             empty_members_since: None,
             pick_on_entry: true,
             service_installed: false,
@@ -170,7 +170,7 @@ impl UiModel {
             is_elevated,
             tray_available: false,
             keep_window_notice: false,
-            tray_command_error: None,
+            background_stopped: false,
             active_section: Section::Instances,
             selected_instance: None,
             detail_tab: DetailTab::Overview,
@@ -214,25 +214,22 @@ impl UiModel {
                 }
             }
             let rejection = match &operation.status {
-                OperationStatus::Failed(failure) => match &failure.0 {
-                    CallError::Rejected(detail) => {
-                        let fields = etd_app::pro::fields::FIELDS
-                            .iter()
-                            .filter(|row| {
-                                detail
-                                    .features
-                                    .iter()
-                                    .any(|feature| row.matches_rejection(feature))
-                            })
-                            .map(|row| row.id.to_owned())
-                            .collect::<Vec<_>>();
-                        (!fields.is_empty()).then_some(ApplyFieldRejection {
-                            fields,
-                            code: detail.code(),
+                OperationStatus::Failed(etd_app::Failure::Call(CallError::Rejected(detail))) => {
+                    let fields = etd_app::pro::fields::FIELDS
+                        .iter()
+                        .filter(|row| {
+                            detail
+                                .features
+                                .iter()
+                                .any(|feature| row.matches_rejection(feature))
                         })
-                    }
-                    _ => None,
-                },
+                        .map(|row| row.id.to_owned())
+                        .collect::<Vec<_>>();
+                    (!fields.is_empty()).then_some(ApplyFieldRejection {
+                        fields,
+                        code: detail.code(),
+                    })
+                }
                 _ => None,
             };
             if let Some(rejection) = rejection {
@@ -343,7 +340,7 @@ mod tests {
             request_id: RequestId("rejected-apply".into()),
             kind: OperationKind::Apply,
             instance: Some(id.clone()),
-            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+            status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
                 code: ErrorCode::FeatureRejected as i32,
                 features: vec![
                     "windows.magic_dns".into(),
@@ -371,7 +368,7 @@ mod tests {
             request_id: RequestId("new-apply".into()),
             kind: OperationKind::Apply,
             instance: Some(id.clone()),
-            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+            status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
                 code: ErrorCode::FeatureRejected as i32,
                 features: vec!["ipv6_cidr".into()],
                 ..Default::default()
@@ -398,13 +395,13 @@ mod tests {
             request_id: RequestId("older-apply".into()),
             kind: OperationKind::Apply,
             instance: Some(id.clone()),
-            status: OperationStatus::Failed(Failure(CallError::Unavailable("test".into()))),
+            status: OperationStatus::Failed(Failure::Call(CallError::Unavailable("test".into()))),
         });
         store.operations.push(Operation {
             request_id: previous,
             kind: OperationKind::Apply,
             instance: Some(id.clone()),
-            status: OperationStatus::Failed(Failure(CallError::Rejected(ErrorDetail {
+            status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
                 code: ErrorCode::FeatureRejected as i32,
                 features: vec!["ipv6_cidr".into()],
                 ..Default::default()
@@ -448,7 +445,9 @@ mod tests {
             request_id: request.clone(),
             kind: OperationKind::Apply,
             instance: Some(id.clone()),
-            status: OperationStatus::Unconfirmed(Failure(CallError::Unavailable("test".into()))),
+            status: OperationStatus::Unconfirmed(Failure::Call(CallError::Unavailable(
+                "test".into(),
+            ))),
         });
         model.apply_store(store.clone());
         assert!(

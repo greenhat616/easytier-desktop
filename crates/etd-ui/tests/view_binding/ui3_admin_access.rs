@@ -218,9 +218,9 @@ fn access_loading_failure_and_empty_are_distinct(cx: &mut TestAppContext) {
         assert!(w.find("access-loading").visible());
     })
     .unwrap();
-    store.allow_list = LoadState::Failed(etd_app::Failure(etd_client::CallError::Unsupported(
-        capability::ADMIN_ALLOW_LIST.into(),
-    )));
+    store.allow_list = LoadState::Failed(etd_app::Failure::Call(
+        etd_client::CallError::Unsupported(capability::ADMIN_ALLOW_LIST.into()),
+    ));
     harness.push_store(store.clone(), cx);
     cx.update_window(harness.window, |_, w, _| {
         assert!(w.find("access-error").visible());

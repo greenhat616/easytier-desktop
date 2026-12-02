@@ -1,7 +1,8 @@
 //! Professional navigation, host permissions and confirmation guards.
 use super::telemetry::SessionExitHistory;
 use crate::{
-    HostLink, InstanceCondition, InstanceEntry, StateStore, SyncState, ui_prefs::UiPreferences,
+    Failure, HostLink, InstanceCondition, InstanceEntry, LocalFailure, StateStore, SyncState,
+    ui_prefs::UiPreferences,
 };
 use etd_client::CallError;
 use etd_contract::{
@@ -88,30 +89,30 @@ impl AdminGuard {
         self.failure(store, capability).is_none()
     }
 
-    pub(crate) fn failure(&self, store: &StateStore, capability: &str) -> Option<CallError> {
+    pub(crate) fn failure(&self, store: &StateStore, capability: &str) -> Option<Failure> {
         let Some(negotiated) = store.negotiated.as_ref() else {
-            return Some(CallError::SessionChanged);
+            return Some(Failure::Call(CallError::SessionChanged));
         };
         if store.connection_generation != Some(self.generation)
             || negotiated.stream_id != self.stream_id
         {
-            return Some(CallError::SessionChanged);
+            return Some(Failure::Call(CallError::SessionChanged));
         }
         if negotiated.role != Role::Admin {
-            return Some(CallError::PermissionDenied {
+            return Some(Failure::Call(CallError::PermissionDenied {
                 required: Role::Admin,
-            });
+            }));
         }
         if !store.has_capability(capability) {
-            return Some(CallError::Unsupported(capability.into()));
+            return Some(Failure::Call(CallError::Unsupported(capability.into())));
         }
         if store.revision != self.revision {
-            return Some(CallError::Conflict {
+            return Some(Failure::Call(CallError::Conflict {
                 current: store.revision,
-            });
+            }));
         }
         if Self::capture(store).is_none() {
-            return Some(CallError::Unavailable("the host is not currently synchronized and serving; review and confirm again when it is ready".into()));
+            return Some(Failure::Local(LocalFailure::HostNotReady));
         }
         None
     }

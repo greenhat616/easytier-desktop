@@ -13,5 +13,3 @@ UI2-nodes.too_large: "The public list is too large to load safely. Try again or 
 UI2-nodes.unavailable: "Could not reach the public directory. Try again or enter a server manually."
 UI2-nodes.no_relay: "No relay"
 UI2-nodes.not_loaded: "Public servers have not been loaded. Refresh to try again."
-UI2-nodes.queue_full: "The app is busy. Try again shortly."
-UI2-nodes.queue_closed: "The background runtime has stopped. Reopen the app to try again."

@@ -43,8 +43,6 @@ UI3-reclaim.reclaim.no_creation_credential: "后台服务缺少创建记录，�
 UI3-reclaim.reclaim.notes: "备注"
 UI3-reclaim.reclaim.prefix_match_only: "只有名称前缀相符。"
 UI3-reclaim.reclaim.quarantined: "清理已暂停"
-UI3-reclaim.reclaim.queue_closed: "连接管理器已停止，清理决定未提交。请重新打开 EasyTier Desktop 再试。"
-UI3-reclaim.reclaim.queue_full: "已保留你的选择。应用正在发送之前的请求，请稍后再次确认。"
 UI3-reclaim.reclaim.refresh_snapshot: "刷新"
 UI3-reclaim.reclaim.residue: "%{kind} · %{identity} · 清理失败 %{failures} 次"
 UI3-reclaim.reclaim.retry_reclaim: "重试清理"

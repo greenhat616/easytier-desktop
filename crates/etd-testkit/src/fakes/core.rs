@@ -180,6 +180,13 @@ impl FakeCoreDriver {
         self.st().query_reply = Some(reply);
     }
 
+    /// Simulate attaching a fresh management session with its own journal.
+    pub fn reset_event_history(&self) {
+        let mut st = self.st();
+        st.events.clear();
+        st.next_cursor = 1;
+    }
+
     /// Queue a kernel event for the next poll.
     pub fn push_event(&self, kind: etd_core_api::CoreEventKind) {
         let mut st = self.st();

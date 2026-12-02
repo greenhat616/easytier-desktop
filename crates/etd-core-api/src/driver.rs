@@ -145,3 +145,33 @@ pub trait CoreSession: Send + Sync {
         since: Option<CoreEventCursor>,
     ) -> Result<Vec<CoreEvent>, CoreError>;
 }
+
+/// Coordinates are drawn only from the portable registry. Parser text and
+/// source fragments never cross the adapter boundary.
+#[derive(Clone, Copy, Default)]
+pub struct PortableProblem {
+    pub field: Option<&'static str>,
+    pub row: Option<u32>,
+}
+
+/// A composition root may supply a pure portable file adapter. Each operation
+/// defaults to refusal. Export receives only an allowlisted patch.
+pub trait PortableToml: Send + Sync {
+    fn parse(&self, _source: &str) -> Result<etd_contract::v1::TomlPatch, PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn validate(&self, _patch: &etd_contract::v1::TomlPatch) -> Result<(), PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn render(&self, _patch: &etd_contract::v1::TomlPatch) -> Result<String, PortableProblem> {
+        Err(PortableProblem::default())
+    }
+    fn validate_target(
+        &self,
+        _entry: &etd_contract::v1::CoreEntry,
+        _spec: &etd_contract::NetworkSpec,
+        _mode: etd_contract::HostMode,
+    ) -> Result<(), PortableProblem> {
+        Err(PortableProblem::default())
+    }
+}

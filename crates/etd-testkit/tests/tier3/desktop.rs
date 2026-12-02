@@ -184,19 +184,19 @@ async fn peer() -> anyhow::Result<()> {
                 anyhow::bail!("expected routes");
             };
             // Only the known test peer and documentation prefix, no raw routes.
-            let published = routes.routes.iter().any(|route| {
+            let peer = |route: &etd_contract::v1::Route| {
                 route.ipv4_cidr.split('/').next() == Some("192.0.2.42")
-                    && route
-                        .proxy_cidrs
-                        .iter()
-                        .any(|prefix| prefix == "203.0.113.73/32")
-            });
-            fs::write(
-                reply,
-                serde_json::to_vec(&json!({
-                    "published": published, "route_count": routes.routes.len(),
-                }))?,
-            )?;
+            };
+            let prefix = |route: &etd_contract::v1::Route| {
+                route.proxy_cidrs.iter().any(|prefix| prefix == "203.0.113.73/32")
+            };
+            let published = routes.routes.iter().any(|route| peer(route) && prefix(route));
+            fs::write(reply, serde_json::to_vec(&json!({
+                "published": published,
+                "route_count": routes.routes.len(),
+                "matching_peer_count": routes.routes.iter().filter(|route| peer(route)).count(),
+                "matching_prefix_count": routes.routes.iter().filter(|route| prefix(route)).count(),
+            }))?)?;
             return Ok(());
         }
         "proof_baseline_nodes" => {
@@ -253,11 +253,19 @@ async fn peer() -> anyhow::Result<()> {
                 assert!(admitted, "admission not observed");
             }
             eprintln!("KEY_PROOF_STAGE=redacted-spec");
-            let spec = snapshot
+            let view = snapshot
                 .instances
                 .iter()
-                .filter_map(|view| view.desired.as_ref())
-                .find(|desired| desired.instance_id == instance)
+                .find(|view| {
+                    view.desired
+                        .as_ref()
+                        .is_some_and(|desired| desired.instance_id == instance)
+                })
+                .expect("test instance view");
+            let epoch = view.status.as_ref().expect("test instance status").epoch;
+            let spec = view
+                .desired
+                .as_ref()
                 .and_then(|desired| desired.spec.as_ref())
                 .expect("test instance spec");
             assert!(
@@ -313,14 +321,35 @@ async fn peer() -> anyhow::Result<()> {
                 .into_inner();
             eprintln!("KEY_PROOF_STAGE=log-stream-read");
             let mut log_count = 0;
+            let mut non_key_sample = false;
             while let Some(line) = logs.message().await? {
                 check_key_message(&line, &patterns);
+                if expected_active {
+                    // Key-bearing publication contains host records only;
+                    // a successfully empty finite stream is valid.
+                    assert_eq!(
+                        line.source(),
+                        etd_contract::v1::LogSource::Host,
+                        "raw kernel output published for key-bearing configuration"
+                    );
+                } else if line.epoch == epoch
+                    && matches!(
+                        line.source(),
+                        etd_contract::v1::LogSource::CoreStdout
+                            | etd_contract::v1::LogSource::CoreStderr
+                    )
+                {
+                    non_key_sample = true;
+                }
                 log_count += 1;
             }
-            if log_count == 0 {
+            if !expected_active && !non_key_sample {
                 eprintln!("KEY_PROOF_STAGE=log-stream-empty");
             }
-            assert!(log_count > 0, "empty publication log sample");
+            assert!(
+                expected_active || non_key_sample,
+                "empty non-key publication log sample"
+            );
             eprintln!("KEY_PROOF_STAGE=event-stream");
             let cursor = snapshot.cursor.expect("snapshot cursor");
             let mut events = client

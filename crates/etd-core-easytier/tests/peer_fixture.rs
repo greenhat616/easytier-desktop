@@ -133,6 +133,38 @@ async fn sample(session: &dyn CoreSession, expected: &str) -> Option<(usize, usi
     ))
 }
 
+async fn sample_routes(session: &dyn CoreSession) -> Option<(usize, usize, usize, bool)> {
+    let response = session.query(QueryKind::Routes).await.ok()?;
+    let QueryResult::Routes(routes) = response.result? else {
+        return None;
+    };
+    let matching_peer =
+        |route: &etd_contract::v1::Route| route.ipv4_cidr.split('/').next() == Some("192.0.2.42");
+    let matching_prefix = |route: &etd_contract::v1::Route| {
+        route
+            .proxy_cidrs
+            .iter()
+            .any(|prefix| prefix == "203.0.113.73/32")
+    };
+    Some((
+        routes.routes.len(),
+        routes
+            .routes
+            .iter()
+            .filter(|route| matching_peer(route))
+            .count(),
+        routes
+            .routes
+            .iter()
+            .filter(|route| matching_prefix(route))
+            .count(),
+        routes
+            .routes
+            .iter()
+            .any(|route| matching_peer(route) && matching_prefix(route)),
+    ))
+}
+
 fn staged_binary() -> PathBuf {
     let workspace = PathBuf::from(env::var_os("GITHUB_WORKSPACE").unwrap())
         .canonicalize()
@@ -246,6 +278,11 @@ async fn qualify_plain_native_peer_fixture() {
             "invalid fixture namespace"
         );
     }
+    let route_required = env::var("ETD_G2_ROUTE_QUALIFICATION").as_deref() == Ok("1");
+    assert!(
+        !route_required || namespace.is_some(),
+        "route control requires local isolated link"
+    );
     let listener_port = reserve();
     let dial = format!(
         "tcp://{}:{}",
@@ -262,9 +299,12 @@ async fn qualify_plain_native_peer_fixture() {
     // Same plain local topology as the installed-host fixture; both peers
     // deliberately use no-TUN so this standalone control owns no OS adapter.
     let flags = "[flags]\nno_tun = true\nuse_smoltcp = true\nenable_ipv6 = false\ndisable_udp_hole_punching = true\ndisable_upnp = true\n";
-    let listener_config = format!(
+    let mut listener_config = format!(
         "instance_name = \"fixture-a\"\ninstance_id = \"3f9a1c2e-5b7d-4e21-9c4a-7d2f8e1b6a90\"\nipv4 = \"192.0.2.42/28\"\nlisteners = [\"{dial}\"]\nstun_servers = []\nstun_servers_v6 = []\ntcp_stun_servers = []\n[network_identity]\nnetwork_name = \"{network}\"\n{flags}"
     );
+    if route_required {
+        listener_config.push_str("[[proxy_network]]\ncidr = \"203.0.113.73/32\"\n");
+    }
     let dialer_config = format!(
         "instance_name = \"fixture-b\"\ninstance_id = \"3f9a1c2e-5b7d-4e21-9c4a-7d2f8e1b6a91\"\nipv4 = \"192.0.2.41/28\"\nlisteners = []\nstun_servers = []\nstun_servers_v6 = []\ntcp_stun_servers = []\n[network_identity]\nnetwork_name = \"{network}\"\n[[peer]]\nuri = \"{dial}\"\n{flags}"
     );
@@ -330,7 +370,7 @@ async fn qualify_plain_native_peer_fixture() {
     );
     let dialer_session = dialer.ready(&driver, &descriptor).await;
     let deadline = Instant::now() + Duration::from_secs(75);
-    let (a, b) = loop {
+    let (a, b, routes) = loop {
         assert!(
             listener.child.try_wait().unwrap().is_none()
                 && dialer.child.try_wait().unwrap().is_none(),
@@ -347,8 +387,16 @@ async fn qualify_plain_native_peer_fixture() {
                 .flatten()
         };
         let b = sample(dialer_session.as_ref(), "192.0.2.42").await;
-        if a.is_some_and(|v| v.2) && b.is_some_and(|v| v.2) || Instant::now() >= deadline {
-            break (a, b);
+        let routes = if route_required {
+            sample_routes(dialer_session.as_ref()).await
+        } else {
+            None
+        };
+        let qualified = a.is_some_and(|v| v.2)
+            && b.is_some_and(|v| v.2)
+            && (!route_required || routes.is_some_and(|v| v.3));
+        if qualified || Instant::now() >= deadline {
+            break (a, b, routes);
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     };
@@ -359,6 +407,18 @@ async fn qualify_plain_native_peer_fixture() {
             "dialer_nodes_remote_seen": b
         })
     );
+    if route_required {
+        let value = routes.map(|(total, peer, prefix, published)| {
+            serde_json::json!({
+                "remote_route_count": total, "matching_peer_count": peer,
+                "matching_prefix_count": prefix, "published": published
+            })
+        });
+        println!(
+            "native plain fixture route aggregate: {}",
+            serde_json::json!(value)
+        );
+    }
     drop(listener_session);
     drop(dialer_session);
     if let Some(child) = &mut observer {
@@ -378,5 +438,9 @@ async fn qualify_plain_native_peer_fixture() {
     assert!(
         a.is_some_and(|v| v.2) && b.is_some_and(|v| v.2),
         "mutual plain peer not observed"
+    );
+    assert!(
+        !route_required || routes.is_some_and(|v| v.3),
+        "test-only proxy advertisement not observed"
     );
 }

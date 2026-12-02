@@ -26,7 +26,9 @@ def published_route(instance, request):
         if result.returncode or not path.is_file():
             return None
         body = json.loads(path.read_bytes())
-        return {"published": body["published"] is True, "route_count": int(body["route_count"])}
+        return {"published": body["published"] is True, **{
+            key: int(body[key]) for key in ("route_count", "matching_peer_count", "matching_prefix_count")
+        }}
 
 
 def run(case, namespace):
@@ -45,6 +47,7 @@ def run(case, namespace):
     request = str(uuid.uuid4())
     process = None
     samples = []
+    last_route_counts = None
     debug_results = []
     stage = "initialization"
     captured = io.StringIO()
@@ -82,10 +85,10 @@ def run(case, namespace):
                     assert process is not None and process.poll() is None, "fixture exited"
                     return query_nodes(instance, request)
                 eventually("expected authorized peer", read,
-                           lambda result: result is not None and result["peer_seen"])
+                           lambda result: result is not None and result["peer_seen"] and result["remote_nodes"] == 1)
 
             def verify(host, instance, view, snapshot):
-                nonlocal stage
+                nonlocal stage, last_route_counts
                 try:
                     name = owned_interface(view, snapshot)
                     stage = "initial native wrapper and ownership"
@@ -99,12 +102,20 @@ def run(case, namespace):
                     if expected is None or expected == []:
                         before = host.inventory()
                         close()
+                        stage = "old peer disappearance"
+                        eventually("old plain peer disappeared", lambda: query_nodes(instance, request),
+                                   lambda result: result is not None and result["remote_nodes"] == 0)
                         start(ROUTE)
                         stage = "advertising peer admission"
                         positive(instance)
                         stage = "peer route publication"
-                        publication = eventually("expected documentation proxy publication",
-                                                 lambda: published_route(instance, request),
+                        def route_read():
+                            nonlocal last_route_counts
+                            result = published_route(instance, request)
+                            if result is not None:
+                                last_route_counts = result
+                            return result
+                        publication = eventually("expected documentation proxy publication", route_read,
                                                  lambda result: result is not None and result["published"])
                         stage = "native route ownership"
                         if expected is None:
@@ -140,6 +151,7 @@ def run(case, namespace):
                      verify_replacement=cleared, request_id=request)
     except Exception:
         print(f"manual-route fixture failed at {stage}", flush=True)
+        print("manual-route last publication aggregate:", json.dumps(last_route_counts, sort_keys=True), flush=True)
         raise SystemExit(1) from None
     finally:
         captured.close()

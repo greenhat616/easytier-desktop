@@ -113,7 +113,7 @@ def fixture_configuration(case, keys, network_secret, port, address="127.0.0.1")
 
 
 @contextmanager
-def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1", proxy=None):
+def peer(configuration, key, secret, grants, port, patterns, debug_results, *, namespace=None, address="127.0.0.1", proxy=None, dial=None):
     require_runner()
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
@@ -122,12 +122,15 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results, *, n
         binary = bundle / ("easytier-core.exe" if os.name == "nt" else "easytier-core")
         assert digest(binary) == os.environ["ETD_G2_SHA"], "fixture kernel digest differs"
         # Only test-owned materials/configuration and a loopback listener.
+        listeners = 'listeners = []' if dial is not None else f'listeners = ["tcp://{address}:{port}"]'
         content = [f'instance_name = "{uuid.uuid4()}"', f'instance_id = "{uuid.uuid4()}"',
-                   f'ipv4 = "{PEER_IP}/28"', f'listeners = ["tcp://{address}:{port}"]',
+                   f'ipv4 = "{PEER_IP}/28"', listeners,
                    'stun_servers = []', 'stun_servers_v6 = []', 'tcp_stun_servers = []',
                    '[network_identity]', f'network_name = {json.dumps(configuration["network_name"])}']
         if secret is not None:
             content.append(f'network_secret = {json.dumps(secret)}')
+        if dial is not None:
+            content.extend(["[[peer]]", f"uri = {json.dumps(dial)}"])
         if key is not None:
             content.extend(['[secure_mode]', 'enabled = true',
                             f'local_private_key = {json.dumps(key["private"])}',
@@ -148,12 +151,14 @@ def peer(configuration, key, secret, grants, port, patterns, debug_results, *, n
         try:
             with log_path.open("wb") as log:
                 prefix = ["/usr/sbin/ip", "netns", "exec", namespace] if namespace else []
+                management_port = local_port()
                 process = subprocess.Popen([*prefix, binary, "-c", path, "--disable-env-parsing",
                                             "--console-log-level", "debug", "--file-log-level", "debug",
-                                            "--file-log-dir", root, "--rpc-portal", f"127.0.0.1:{local_port()}",
+                                            "--file-log-dir", root, "--rpc-portal", f"127.0.0.1:{management_port}",
                                             "--rpc-portal-whitelist", "127.0.0.1/32"], cwd=root,
                                            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                            creationflags=NO_WINDOW)
+                process.fixture_management_port = management_port
                 try:
                     yield process
                 finally:
@@ -217,7 +222,7 @@ def scan_log_files(paths, patterns):
                 overlap = (overlap + chunk)[-max(map(len, patterns)):]
 
 
-def verify_configuration(host, instance, view, snapshot, request, patterns, configuration, expected_key, active, diagnostic):
+def verify_rendered(host, instance, view, configuration, expected_key, active, diagnostic):
     # Inspect only the protected test generation's logging state; never
     # print its configuration or raw logs.
     diagnostic[:] = ["protected-configuration"]
@@ -225,6 +230,14 @@ def verify_configuration(host, instance, view, snapshot, request, patterns, conf
     with (epoch / "config.toml").open("rb") as stream:
         rendered = tomllib.load(stream)
     require(bool(rendered.get("secure_mode")) == active, "secure-mode-presence")
+    identity = {"network_name": configuration["network_name"]}
+    if configuration.get("network_secret"):
+        identity["network_secret"] = configuration["network_secret"]
+    require(rendered.get("network_identity") == identity, "protected-identity")
+    require([item["uri"] for item in rendered.get("peer", [])] == configuration.get("peers", []),
+            "protected-peer-list")
+    require(rendered.get("listeners", []) == configuration.get("listeners", []),
+            "protected-listener-list")
     if active:
         require(rendered["secure_mode"].get("local_private_key") == expected_key["private"], "protected-private-key")
         require(rendered["secure_mode"].get("local_public_key") == expected_key["public"], "protected-public-key")
@@ -236,6 +249,9 @@ def verify_configuration(host, instance, view, snapshot, request, patterns, conf
     for file in epoch.iterdir():
         if file.is_file() and "easytier.log" in file.name and active:
             require(file.stat().st_size == 0, "production-file-logger")
+
+
+def verify_publication(host, instance, view, request, patterns, active, diagnostic):
     scan_log_files(host.state.glob("host.log*"), patterns)
     if hasattr(host, "log"):
         scan_log_files([host.log], patterns)
@@ -257,6 +273,10 @@ def run(case, form, *, namespace=None):
     if namespace:
         assert sys.platform == "linux" and form == "service"
     configuration, peer_key, peer_secret, peer_grants = fixture_configuration(case, keys, network_secret, port, address)
+    owner_listens = namespace is not None and case == "managed_credentials"
+    owner_dial = f"tcp://198.51.100.1:{port}" if owner_listens else None
+    if owner_listens:
+        configuration.update(peers=[], no_listener=False, listeners=[owner_dial])
     request = str(uuid.uuid4())
     stage = "initialization"
     captured = io.StringIO()
@@ -266,20 +286,22 @@ def run(case, form, *, namespace=None):
     process = None
     try:
         with redirect_stdout(captured), redirect_stderr(captured), ExitStack() as peer_stack:
-            def prepare():
+            def start_peer():
                 nonlocal stage, process
                 stage = "private peer preparation"
                 diagnostic[:] = ["peer-start"]
                 require(process is None, "previous-peer-not-closed")
                 process = peer_stack.enter_context(peer(configuration, peer_key, peer_secret, peer_grants,
                                                         port, patterns, debug_results,
-                                                        namespace=namespace, address=address))
+                                                        namespace=namespace, address=address, dial=owner_dial))
                 diagnostic[:] = ["peer-listener"]
                 def listening():
                     require(process.poll() is None, "peer-exited-before-listener")
                     if namespace:
                         from batch_a_key_baseline import peer_sockets
-                        listener, _ = peer_sockets(process, port, address, namespace)
+                        readiness_address = "127.0.0.1" if owner_listens else address
+                        readiness_port = process.fixture_management_port if owner_listens else port
+                        listener, _ = peer_sockets(process, readiness_port, readiness_address, namespace)
                         return listener is True
                     try:
                         with socket.create_connection(("127.0.0.1", port), timeout=0.5):
@@ -288,10 +310,22 @@ def run(case, form, *, namespace=None):
                         return False
                 eventually("private fixture listener", listening, bool)
                 diagnostic[:] = ["host-generation-start"]
+            def prepare():
+                nonlocal stage
+                if owner_listens:
+                    stage = "owner generation start"
+                else:
+                    start_peer()
+
             def verify(host, instance, view, snapshot):
                 nonlocal stage, process
-                stage = f"epoch {view['epoch']} admission"
+                stage = f"epoch {view['epoch']} protected configuration"
                 try:
+                    verify_rendered(host, instance, view, configuration,
+                                    keys[2] if case == "credential" else keys[0], True, diagnostic)
+                    if owner_listens:
+                        start_peer()
+                    stage = f"epoch {view['epoch']} admission"
                     require(process is not None, "peer-not-prepared")
                     def admitted():
                         require(process.poll() is None, "peer-exited-before-admission")
@@ -309,9 +343,8 @@ def run(case, form, *, namespace=None):
                     eventually("authorized test peer admission", admitted, lambda value: value is True)
                     require(process.poll() is None, "peer-exited-after-admission")
                     stage = f"epoch {view['epoch']} publication"
-                    publication_results.append(verify_configuration(
-                        host, instance, view, snapshot, request, patterns, configuration,
-                        keys[2] if case == "credential" else keys[0], True, diagnostic))
+                    publication_results.append(verify_publication(
+                        host, instance, view, request, patterns, True, diagnostic))
                     stage = f"epoch {view['epoch']} native debug observation"
                 finally:
                     peer_stack.close()
@@ -319,10 +352,11 @@ def run(case, form, *, namespace=None):
             def cleared(host, instance, view, snapshot):
                 nonlocal stage
                 stage = "cleared generation publication"
-                publication_results.append(verify_configuration(
-                    host, instance, view, snapshot, request, patterns, replacement, None, False, diagnostic))
+                verify_rendered(host, instance, view, replacement, None, False, diagnostic)
+                publication_results.append(verify_publication(
+                    host, instance, view, request, patterns, False, diagnostic))
             replacement = {**configuration, "secure_mode": None, "managed_credentials": [],
-                           "network_secret": "", "peers": []}
+                           "network_secret": "", "peers": [], "listeners": [], "no_listener": True}
             args = dict(configuration=configuration, verify_configuration=verify,
                         replacement=replacement, verify_replacement=cleared, request_id=request,
                         prepare_generation=prepare,
@@ -354,6 +388,7 @@ def run(case, form, *, namespace=None):
         raise SystemExit(1) from None
     finally:
         captured.close()
+    print("key-bearing generations: public logs contain host events only (possibly empty)", flush=True)
     for epoch, logs, events in publication_results:
         print(f"publication verified epoch {int(epoch)}, logs={int(logs)}, events={int(events)}", flush=True)
     if len(debug_results) != 3 or not all(observed and clear for observed, clear in debug_results):

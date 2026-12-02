@@ -157,6 +157,11 @@ fn dns_rows_require_welcome_and_exact_profile_and_clear_without_proof(cx: &mut T
         assert!(w.try_find("editor-dns-domain").is_none());
         click_scrolled(w, "network-editor-scroll", "editor-dns-clear", cx);
         assert!(w.try_find("editor-dns-clear-pending").is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-dns-undo-clear", cx);
+        assert!(w.try_find("editor-dns-clear-pending").is_none());
+        assert!(w.try_find("editor-dns-clear").is_some());
+        assert!(w.try_find("editor-dns-domain").is_none());
+        click_scrolled(w, "network-editor-scroll", "editor-dns-clear", cx);
         w.click("editor-submit-save", cx);
     })
     .unwrap();
@@ -181,6 +186,8 @@ fn dns_roundtrip_ttl_and_add_remove_preserve_typed_records(cx: &mut TestAppConte
     let mut expected = sample_dns();
     let h = harness(cx, store(true, true, Some(expected.clone())));
     cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "editor-dns-clear", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-dns-undo-clear", cx);
         click_scrolled(w, "network-editor-scroll", "editor-dns-zone-0-ttl-300", cx);
         click_scrolled(
             w,

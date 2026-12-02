@@ -408,6 +408,11 @@ pub(crate) fn host_problem(detail: &ErrorDetail) -> Option<Problem> {
     if let Some(path) = message.strip_suffix(" exceeds 2147483647") {
         return host_location(path).map(|location| Problem::new(location, Reason::Ttl));
     }
+    if let Some(path) = message.strip_suffix(" must be A, AAAA or CNAME")
+        && let Some(location @ Location::Type(..)) = host_location(path)
+    {
+        return Some(Problem::new(location, Reason::Type));
+    }
     let (path, reason) = message.split_once(": ")?;
     let location = match host_location(path) {
         Some(location) => location,
@@ -579,7 +584,7 @@ fn render_domain(
                 }
             }),
         ))
-    } else if !dns.present && can_write(view, cx) {
+    } else if !dns.present && !dns.cleared && can_write(view, cx) {
         Some(action_button(
             "editor-dns-configure",
             t!("CB-dns-ui.configure"),
@@ -603,12 +608,27 @@ fn render_domain(
         .child(control)
         .children(action)
         .children(dns.cleared.then(|| {
-            note(
+            let mut pending = div().flex().flex_wrap().items_center().gap_2().child(note(
                 "editor-dns-clear-pending",
                 t!("CB-dns-ui.clear_pending"),
                 false,
                 cx,
-            )
+            ));
+            if can_edit(view, cx) {
+                pending = pending.child(action_button(
+                    "editor-dns-undo-clear",
+                    t!("CB-dns-ui.undo_clear"),
+                    BtnStyle::new(ButtonVariant::Default, Size::Small),
+                    cx.listener(|this, _, window, cx| {
+                        if can_edit(this, cx) && this.editor.dns.cleared {
+                            this.editor.dns =
+                                DnsEditor::load(this.editor.original.dns.as_ref(), window, cx);
+                            cx.notify();
+                        }
+                    }),
+                ));
+            }
+            pending.into_any_element()
         }))
         .children((dns.present || locked.is_none()).then(|| {
             note(
@@ -1027,6 +1047,12 @@ mod tests {
                 "invalid network spec: dns.zones[0].records[1].value: expected one IPv6 address"
             )),
             Some(Problem::new(Location::Value(0, 1), Reason::Ipv6))
+        );
+        assert_eq!(
+            host_problem(&detail(
+                "invalid network spec: dns.zones[0].records[1].type must be A, AAAA or CNAME"
+            )),
+            Some(Problem::new(Location::Type(0, 1), Reason::Type))
         );
         let problem = host_problem(&detail(
             "invalid network spec: dns.zones[1].records[2].value: opaque unrecognized text",

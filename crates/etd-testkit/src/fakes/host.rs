@@ -27,6 +27,9 @@ pub enum HostCall {
     Snapshot,
     Subscribe(Option<EventCursor>),
     Apply(Box<ApplyRequest>),
+    ValidateApply(Box<ValidateApplyRequest>),
+    ApplyRuntime(Box<ApplyRuntimeRequest>),
+    ChangeStatus(ChangeStatusRequest),
     SetDesired(SetDesiredRequest),
     RemoveInstance(RemoveInstanceRequest),
     RetryReclaim(RetryReclaimRequest),
@@ -50,6 +53,7 @@ impl HostCall {
         matches!(
             self,
             Self::Apply(_)
+                | Self::ApplyRuntime(_)
                 | Self::SetDesired(_)
                 | Self::RemoveInstance(_)
                 | Self::RetryReclaim(_)
@@ -91,6 +95,8 @@ struct Inner {
     receipt_errors: VecDeque<CallError>,
     /// Request id to the encoded request and its receipt.
     committed: BTreeMap<String, (String, Receipt)>,
+    validation: Result<ValidateApplyResponse, CallError>,
+    changes: BTreeMap<String, Result<ChangeStatusResponse, CallError>>,
     queries: BTreeMap<i32, Result<QueryResponse, CallError>>,
     endpoint_queries: BTreeMap<(i32, Option<u32>), Result<QueryResponse, CallError>>,
     release: Result<bool, CallError>,
@@ -155,6 +161,8 @@ impl FakeHostClient {
                 replies: VecDeque::new(),
                 receipt_errors: VecDeque::new(),
                 committed: BTreeMap::new(),
+                validation: Ok(ValidateApplyResponse::default()),
+                changes: BTreeMap::new(),
                 queries: BTreeMap::new(),
                 endpoint_queries: BTreeMap::new(),
                 release: Ok(true),
@@ -283,6 +291,14 @@ impl FakeHostClient {
     /// The next receipt lookups fail with these errors.
     pub fn fail_receipt_lookup(&self, error: CallError) {
         self.lock().receipt_errors.push_back(error);
+    }
+
+    pub fn set_validation(&self, result: Result<ValidateApplyResponse, CallError>) {
+        self.lock().validation = result;
+    }
+
+    pub fn set_change_status(&self, ticket: &str, result: Result<ChangeStatusResponse, CallError>) {
+        self.lock().changes.insert(ticket.into(), result);
     }
 
     pub fn set_query(&self, kind: QueryKind, reply: Result<QueryResponse, CallError>) {
@@ -566,6 +582,65 @@ impl HostClient for FakeHostClient {
             .get(&key)
             .cloned()
             .unwrap_or_else(|| Ok(QueryResponse::default()))
+    }
+
+    async fn validate_apply(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ValidateApplyRequest,
+    ) -> Result<ValidateApplyResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        self.connected(HostCall::ValidateApply(Box::new(request)))?;
+        self.lock().validation.clone()
+    }
+
+    async fn apply_runtime(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ApplyRuntimeRequest,
+    ) -> Result<Receipt, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let header = request
+            .proposed
+            .as_ref()
+            .and_then(|proposed| proposed.header.clone());
+        self.mutate(HostCall::ApplyRuntime(Box::new(request)), header)
+            .await
+    }
+
+    async fn change_status(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ChangeStatusRequest,
+    ) -> Result<ChangeStatusResponse, CallError> {
+        if !expected.same_channel(&self.connection())
+            || expected.has_changed().unwrap_or(true)
+            || !matches!(&*expected.borrow(), ConnectionState::Connected(_))
+        {
+            return Err(CallError::SessionChanged);
+        }
+        let ticket = request.ticket.clone();
+        self.connected(HostCall::ChangeStatus(request))?;
+        self.lock()
+            .changes
+            .get(&ticket)
+            .cloned()
+            .unwrap_or_else(|| {
+                Err(CallError::Rejected(ErrorDetail {
+                    code: ErrorCode::UnknownChangeTicket as i32,
+                    ..Default::default()
+                }))
+            })
     }
 
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>> {

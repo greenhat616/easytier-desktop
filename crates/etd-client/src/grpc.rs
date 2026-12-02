@@ -172,16 +172,24 @@ fn invalid_diagnostic_request() -> CallError {
     })
 }
 
-fn check_diagnostic_capability(
+fn invalid_runtime_request() -> CallError {
+    CallError::Rejected(ErrorDetail {
+        code: ErrorCode::InvalidSpec as i32,
+        message: "invalid runtime change request".into(),
+        ..Default::default()
+    })
+}
+
+fn check_v12_capability(
     negotiated: &Negotiated,
     capability: &str,
-    endpoints: bool,
+    control_only: bool,
 ) -> Result<(), CallError> {
     if !(matches!(negotiated.role, Role::Control | Role::Admin)
-        || (!endpoints && negotiated.role == Role::Viewer))
+        || (!control_only && negotiated.role == Role::Viewer))
     {
         return Err(CallError::PermissionDenied {
-            required: if endpoints {
+            required: if control_only {
                 Role::Control
             } else {
                 Role::Viewer
@@ -518,7 +526,7 @@ impl HostClient for GrpcHostClient {
             return Err(invalid_diagnostic_request());
         }
         let session = self.confirmed_session(&expected)?;
-        check_diagnostic_capability(&session.negotiated, capability, false)?;
+        check_v12_capability(&session.negotiated, capability, false)?;
         let mut client = session.client.clone();
         let result = bounded(
             &self.shared,
@@ -558,7 +566,7 @@ impl HostClient for GrpcHostClient {
             return Err(invalid_diagnostic_request());
         }
         let session = self.confirmed_session(&expected)?;
-        check_diagnostic_capability(&session.negotiated, capability, true)?;
+        check_v12_capability(&session.negotiated, capability, true)?;
         let mut client = session.client.clone();
         let result = bounded(
             &self.shared,
@@ -571,6 +579,115 @@ impl HostClient for GrpcHostClient {
             return Err(CallError::SessionChanged);
         }
         validate_endpoint_query(kind, peer_id, epoch, result?)
+    }
+
+    async fn validate_apply(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ValidateApplyRequest,
+    ) -> Result<ValidateApplyResponse, CallError> {
+        if request.instance_id.is_empty() || request.spec.is_none() {
+            return Err(invalid_runtime_request());
+        }
+        let revision = request.expected_revision;
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::RUNTIME_VALIDATE, true)?;
+        let mut client = session.client.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "ValidateApply",
+            client.validate_apply(request),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        let reply = reply?;
+        if reply.revision != revision || reply.mode() == ChangeMode::Unspecified {
+            return Err(CallError::Transport("invalid validation response".into()));
+        }
+        Ok(reply)
+    }
+
+    async fn apply_runtime(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ApplyRuntimeRequest,
+    ) -> Result<Receipt, CallError> {
+        let proposed = request
+            .proposed
+            .as_ref()
+            .ok_or_else(invalid_runtime_request)?;
+        let header = proposed
+            .header
+            .as_ref()
+            .ok_or_else(invalid_runtime_request)?;
+        if request.expected_epoch == 0
+            || proposed.instance_id.is_empty()
+            || proposed.spec.is_none()
+            || proposed.desired != Desired::Unspecified as i32
+            || header.request_id.is_empty()
+        {
+            return Err(invalid_runtime_request());
+        }
+        let id = RequestId(header.request_id.clone());
+        let revision = header.expected_revision;
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::RUNTIME_APPLY, true)?;
+        let mut client = session.client.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "ApplyRuntime",
+            client.apply_runtime(request),
+        )
+        .await;
+        // Reuse the receipt recovery path, never resend a live patch.
+        let receipt = self
+            .settle(id.clone(), reply.map(|reply| reply.receipt))
+            .await?;
+        if receipt.request_id != id.0
+            || receipt.ticket.is_empty()
+            || revision.checked_add(1) != Some(receipt.revision)
+        {
+            return Err(CallError::Transport("invalid runtime receipt".into()));
+        }
+        Ok(receipt)
+    }
+
+    async fn change_status(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        request: ChangeStatusRequest,
+    ) -> Result<ChangeStatusResponse, CallError> {
+        if request.ticket.is_empty() {
+            return Err(invalid_runtime_request());
+        }
+        let session = self.confirmed_session(&expected)?;
+        check_v12_capability(&session.negotiated, capability::RUNTIME_STATUS, false)?;
+        let mut client = session.client.clone();
+        let reply = bounded(
+            &self.shared,
+            &session,
+            "ChangeStatus",
+            client.change_status(request),
+        )
+        .await;
+        if expected.has_changed().unwrap_or(true) || session.lost.is_cancelled() {
+            return Err(CallError::SessionChanged);
+        }
+        let reply = reply?;
+        if reply.state() == Realization::Unspecified
+            || reply.instance_id.is_empty()
+            || reply.epoch == 0
+            || reply.revision == 0
+        {
+            return Err(CallError::Transport(
+                "invalid change status response".into(),
+            ));
+        }
+        Ok(reply)
     }
 
     // Log lines have no cursor, so a broken stream is reported instead of
@@ -786,26 +903,22 @@ mod tests {
             host_build: String::new(),
             stream_id: "fixture".into(),
         };
-        assert!(
-            check_diagnostic_capability(&negotiated, capability::QUERY_ACL_HITS, false).is_ok()
-        );
+        assert!(check_v12_capability(&negotiated, capability::QUERY_ACL_HITS, false).is_ok());
         assert!(matches!(
-            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            check_v12_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
             Err(CallError::PermissionDenied {
                 required: Role::Control
             })
         ));
         negotiated.role = Role::Control;
-        assert!(
-            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true).is_ok()
-        );
+        assert!(check_v12_capability(&negotiated, capability::QUERY_LOCAL_NODE, true).is_ok());
         assert!(matches!(
-            check_diagnostic_capability(&negotiated, capability::QUERY_CONNECTIONS, true),
+            check_v12_capability(&negotiated, capability::QUERY_CONNECTIONS, true),
             Err(CallError::Unsupported(_))
         ));
         negotiated.minor = 1;
         assert!(matches!(
-            check_diagnostic_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
+            check_v12_capability(&negotiated, capability::QUERY_LOCAL_NODE, true),
             Err(CallError::Unsupported(_))
         ));
 

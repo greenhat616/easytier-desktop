@@ -65,6 +65,7 @@ mod extended_secrets;
 mod professional;
 mod public_nodes;
 mod request;
+mod runtime;
 mod tasks;
 
 pub use extended_secrets::ExtendedSecretInputs;
@@ -109,6 +110,17 @@ impl SecretFreeSpec {
         true
     }
 
+    pub(crate) fn understands_config_rows(&self, current: &NetworkSpec) -> bool {
+        etd_contract::configured_capabilities(current)
+            .into_iter()
+            .chain(etd_contract::configured_capabilities(self.get()))
+            .all(|cap| self.1.iter().any(|understood| understood == cap))
+    }
+
+    pub(crate) fn has_peer_credential_clears(&self) -> bool {
+        !self.2.is_empty()
+    }
+
     fn clears_match_host(&self, host: Option<&NetworkSpec>) -> bool {
         self.2.iter().all(|peer| {
             host.is_some_and(|spec| spec.peers.iter().filter(|uri| *uri == peer).count() == 1)
@@ -120,9 +132,10 @@ impl SecretFreeSpec {
     pub fn declare_understood_capabilities(&mut self, caps: &[&str]) -> bool {
         use crate::pro::fields::{Availability, FIELDS};
         if !caps.iter().all(|cap| {
-            FIELDS
-                .iter()
-                .any(|row| matches!(row.availability, Availability::Core(name) if name == *cap))
+            *cap == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL
+                || FIELDS
+                    .iter()
+                    .any(|row| matches!(row.availability, Availability::Core(name) if name == *cap))
         }) {
             return false;
         }
@@ -246,6 +259,14 @@ pub enum UserCommand {
     Watch(Option<InstanceId>),
     /// Watch only the selected Batch C diagnostic kinds on one instance.
     WatchDiagnostics(Option<DiagnosticWatch>),
+    /// Read-only classification of this exact draft.
+    PreviewRuntime(Box<ApplyDraft>),
+    /// Confirm the most recent live preview once; never falls back to Apply.
+    ConfirmRuntime {
+        preview: u64,
+        draft: Box<ApplyDraft>,
+    },
+    CancelRuntimePreview,
     /// Poll nodes only at three-second intervals while either simple window
     /// is visible. None cancels the poll immediately.
     WatchMembers(Option<InstanceId>),
@@ -477,6 +498,15 @@ enum Msg {
         kind: QueryKind,
         result: Result<QueryResponse, Failure>,
     },
+    RuntimeValidated {
+        preview: u64,
+        result: Result<etd_contract::v1::ValidateApplyResponse, Failure>,
+    },
+    RuntimeStatus {
+        watch: u64,
+        id: RequestId,
+        result: Result<etd_contract::v1::ChangeStatusResponse, Failure>,
+    },
     DiagnosticEnded {
         watch: u64,
     },
@@ -558,6 +588,8 @@ struct Actor {
     forget_on_accept: BTreeMap<RequestId, InstanceId>,
     watch: Option<(u64, InstanceId, QueryScope, CancellationToken)>,
     watch_epoch: Option<u64>,
+    runtime_preview: Option<runtime::PreviewTask>,
+    runtime_status_tasks: BTreeMap<RequestId, (u64, CancellationToken)>,
     diagnostic_intent: Option<DiagnosticWatch>,
     diagnostic_task: Option<(u64, DiagnosticGuard, CancellationToken, AbortHandle)>,
     pro_watch: Option<InstanceId>,
@@ -637,6 +669,8 @@ impl Actor {
             forget_on_accept: BTreeMap::new(),
             watch: None,
             watch_epoch: None,
+            runtime_preview: None,
+            runtime_status_tasks: BTreeMap::new(),
             diagnostic_intent: None,
             diagnostic_task: None,
             pro_watch: None,
@@ -694,6 +728,7 @@ impl Actor {
             self.refresh_diagnostics();
             self.refresh_logs();
             self.dispatch();
+            self.refresh_runtime();
             self.publish();
         }
     }
@@ -868,6 +903,9 @@ impl Actor {
             }
             UserCommand::RetryOperation(id) => self.retry_operation(id),
             UserCommand::DismissOperation(id) => self.dismiss(&id),
+            UserCommand::PreviewRuntime(draft) => self.preview_runtime(draft),
+            UserCommand::ConfirmRuntime { preview, draft } => self.confirm_runtime(preview, &draft),
+            UserCommand::CancelRuntimePreview => self.stop_runtime_preview(),
             UserCommand::WatchDiagnostics(watch) => {
                 if self.diagnostic_intent != watch {
                     self.stop_diagnostics();
@@ -1265,6 +1303,10 @@ impl Actor {
         let Some(request) = self.retained.get(&id).cloned() else {
             return;
         };
+        if request.receipt_only() {
+            self.look_up_unconfirmed();
+            return;
+        }
         self.store.put_operation(Operation {
             request_id: id.clone(),
             kind,
@@ -1302,7 +1344,9 @@ impl Actor {
             return;
         };
         if matches!(op.status, OperationStatus::Unconfirmed(_)) && !self.pending(&id) {
-            if op.kind == OperationKind::ResolveCandidates {
+            if op.kind == OperationKind::ResolveCandidates
+                || self.retained.get(&id).is_some_and(Request::receipt_only)
+            {
                 self.look_up_unconfirmed();
                 return;
             }
@@ -1510,7 +1554,7 @@ impl Actor {
                 Body::New(intent) => intent.into_request(&job.id, self.store.revision),
                 Body::Resend(request) => request,
             };
-            let connection = if request.admin_guard().is_some() {
+            let connection = if request.pinned() {
                 let Some(connection) = self.current_connection() else {
                     if matches!(request, Request::Resolve(..)) {
                         self.report_changed(job.id);
@@ -1643,7 +1687,7 @@ impl Actor {
                 }
             }
             Outcome::Unconfirmed(error) => {
-                let admin = request.admin_guard().is_some();
+                let admin = request.pinned();
                 self.store
                     .set_operation_status(&id, OperationStatus::Unconfirmed(error));
                 match stop_of {
@@ -1692,12 +1736,12 @@ impl Actor {
             .filter(|op| {
                 self.retained
                     .get(&op.request_id)
-                    .and_then(Request::admin_guard)
-                    .is_none_or(|(guard, _)| {
+                    .and_then(Request::confirmation_stream)
+                    .is_none_or(|stream| {
                         self.store
                             .negotiated
                             .as_ref()
-                            .is_some_and(|n| n.stream_id == guard.stream_id)
+                            .is_some_and(|n| n.stream_id == stream)
                     })
             })
             .map(|op| op.request_id.clone())
@@ -2236,11 +2280,11 @@ impl Actor {
                     self.in_flight = None;
                 }
                 let outcome = if matches!(&outcome, Outcome::Accepted(_))
-                    && request.admin_guard().is_some_and(|(guard, _)| {
+                    && request.confirmation_stream().is_some_and(|stream| {
                         self.store
                             .negotiated
                             .as_ref()
-                            .is_none_or(|n| n.stream_id != guard.stream_id)
+                            .is_none_or(|n| n.stream_id != stream)
                     }) {
                     Outcome::Unconfirmed(Failure::Local(LocalFailure::ReceiptHostChanged))
                 } else {
@@ -2260,15 +2304,19 @@ impl Actor {
                     .is_some_and(|op| matches!(op.status, OperationStatus::Unconfirmed(_)));
                 if self.session_is(session)
                     && unconfirmed
+                    && self.retained.get(&id).is_none_or(|request| {
+                        request.valid_runtime_receipt(&id, &receipt)
+                            && (!request.receipt_only() || self.current_connection().is_some())
+                    })
                     && self
                         .retained
                         .get(&id)
-                        .and_then(Request::admin_guard)
-                        .is_none_or(|(guard, _)| {
+                        .and_then(Request::confirmation_stream)
+                        .is_none_or(|stream| {
                             self.store
                                 .negotiated
                                 .as_ref()
-                                .is_some_and(|n| n.stream_id == guard.stream_id)
+                                .is_some_and(|n| n.stream_id == stream)
                         })
                 {
                     self.accept(&id, receipt);
@@ -2297,6 +2345,8 @@ impl Actor {
                     self.dirty = true;
                 }
             }
+            Msg::RuntimeValidated { preview, result } => self.on_runtime_validated(preview, result),
+            Msg::RuntimeStatus { watch, id, result } => self.on_runtime_status(watch, id, result),
             Msg::DiagnosticEnded { watch } => {
                 if let Some((id, _, cancel, _)) = &self.diagnostic_task
                     && *id == watch

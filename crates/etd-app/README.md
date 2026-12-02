@@ -29,6 +29,7 @@ It has no `gpui` and no OS binding crates; `etd-ui` supplies those.
 | `pro::vm::{ProVm, AdminGuard, PurgeConfirmation}` | Professional navigation, state and capability-driven actions; confirmations bound to the current verified host connection and revision; the bridge forwards its observed connection to the client for transport-pinned administrative sends. |
 | `pro::fields::{FIELDS, FieldRow, FieldState}` | Eleven-group configuration registry, with stable field labels, contract locks, host/core capabilities and rejection mapping. |
 | `pro::telemetry` / `pro::tray_model::ProTrayModel` | Bounded log and throughput buffers, admin read states, and professional tray rows. |
+| `pro::runtime` | Read-only Batch D previews, one-shot live confirmation bound to revision/epoch/session and exact running-core proof, receipt-only recovery and realization readback; saved/effective console levels. |
 | `pro::diagnostics::{DiagnosticWatch, DiagnosticKind, diagnostic_available}` | Explicit Batch C query subscriptions tied to the verified connection, role, exact running core and epoch. Typed availability reasons explain why a view cannot query; retry a failed inventory with LoadCores. Per-kind results retain partial-source metadata and mark the last good sample stale after a transient failure; refusals pause that kind and clear the sample. |
 | `notify::node_list_diff` | Member arrivals and departures between successful queries. |
 

@@ -502,6 +502,8 @@ pub struct StateStore {
     pub watched: Option<WatchedInstance>,
     /// Only currently authorized batch C query results.
     pub diagnostics: Option<crate::pro::diagnostics::DiagnosticSnapshot>,
+    pub runtime_preview: Option<crate::pro::runtime::RuntimePreviewState>,
+    pub runtime_changes: BTreeMap<RequestId, crate::pro::runtime::RuntimeChange>,
     /// Only the currently visible log target; never persisted.
     pub logs: Option<LogBuffer>,
     /// Most recent inventory read on the current host connection.

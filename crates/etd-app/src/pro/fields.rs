@@ -40,6 +40,18 @@ pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
             available.push(cap);
         }
     }
+    // This saved-only row is owned by the log controls. It need not be
+    // rendered in the general field registry to be understood by the app.
+    if !available.contains(&capability::CONFIG_CONSOLE_LOG_LEVEL)
+        && store.has_capability(capability::CONFIG_CONSOLE_LOG_LEVEL)
+        && core.is_some_and(|core| {
+            core.config_capabilities
+                .iter()
+                .any(|cap| cap == capability::CONFIG_CONSOLE_LOG_LEVEL)
+        })
+    {
+        available.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
+    }
     available
 }
 

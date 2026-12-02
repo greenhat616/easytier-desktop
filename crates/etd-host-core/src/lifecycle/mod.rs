@@ -846,9 +846,24 @@ impl Actor {
                 }
             }
             Command::PortalClient {
-                instance, reply, ..
+                instance,
+                epoch,
+                device,
+                reply,
             } => {
-                let _ = reply.send(Err(not_serving(instance.as_str())));
+                if let Some(supervisor) = self.supervisors.get(&instance) {
+                    if let Err(mpsc::error::SendError(SupCmd::PortalClient { reply, .. })) =
+                        supervisor.tx.send(SupCmd::PortalClient {
+                            epoch,
+                            device,
+                            reply,
+                        })
+                    {
+                        let _ = reply.send(Err(not_serving(instance.as_str())));
+                    }
+                } else {
+                    let _ = reply.send(Err(unknown(&instance)));
+                }
             }
             Command::Query {
                 instance,

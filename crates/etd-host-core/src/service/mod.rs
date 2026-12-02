@@ -161,6 +161,8 @@ impl ContractService {
         event_capacity: usize,
         allow_list_sink: Arc<dyn AllowListSink>,
     ) -> Self {
+        let mut capabilities = capabilities;
+        portal::hide_unproved_capabilities(&mut capabilities);
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
         let publisher = handle.clone();
@@ -821,6 +823,8 @@ macro_rules! digest_messages {
     ($($ty:ty),+ $(,)?) => { $(impl DigestMessage for $ty {})+ };
 }
 digest_messages!(
+    ClaimPortalClientRequest,
+    RegeneratePortalServerKeyRequest,
     SetDesiredRequest,
     RemoveInstanceRequest,
     RetryReclaimRequest,
@@ -1560,24 +1564,14 @@ impl HostService for ContractService {
         &self,
         request: Request<ClaimPortalClientRequest>,
     ) -> Result<Response<ClaimPortalClientResponse>, Status> {
-        self.guard(&request, "ClaimPortalClient")?;
-        portal::require_privileged_host(self.inner.mode, capability::PORTAL_CLAIM_CLIENT)?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.claim_device(request).await.map(Response::new)
     }
 
     async fn regenerate_portal_server_key(
         &self,
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.guard(&request, "RegeneratePortalServerKey")?;
-        portal::require_privileged_host(self.inner.mode, capability::PORTAL_REGENERATE_KEY)?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.rotate_portal(request).await.map(Response::new)
     }
 
     async fn query_endpoints(

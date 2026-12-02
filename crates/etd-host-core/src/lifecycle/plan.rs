@@ -310,11 +310,7 @@ pub(crate) async fn plan_generation(
         epoch,
         inputs,
     };
-    let launch = ctx
-        .deps
-        .core
-        .plan_launch(&lctx)
-        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    let launch = launch_for(ctx, &lctx, &core, false).await?;
     let effects = generation_effects(ctx, &lctx, &launch)?;
     Ok(PlannedGeneration {
         generation: GenerationPlan {
@@ -349,11 +345,7 @@ pub(crate) async fn replay(
         epoch,
         inputs: stored.inputs.clone(),
     };
-    let launch = ctx
-        .deps
-        .core
-        .plan_launch(&lctx)
-        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    let launch = launch_for(ctx, &lctx, &core, true).await?;
     let expected = generation_effects(ctx, &lctx, &launch)?;
     if !same_effects(&expected, stored) {
         return Err(PlanFailure::Replay(
@@ -366,6 +358,47 @@ pub(crate) async fn replay(
         ));
     }
     Ok(launch)
+}
+
+async fn launch_for(
+    ctx: &Ctx,
+    lctx: &LaunchContext,
+    core: &VerifiedCore,
+    replay: bool,
+) -> Result<LaunchPlan, PlanFailure> {
+    let driver = &ctx.deps.core;
+    let result = if let Some(portal) = &lctx.inputs.spec.vpn_portal {
+        if !matches!(ctx.deps.mode, HostMode::Service | HostMode::ElevatedSession)
+            || lctx.inputs.privilege != Privilege::System
+            || lctx.inputs.guard != ManagementGuard::Fence
+            || ctx.deps.fence.is_none()
+            || !driver
+                .config_capabilities(&core.descriptor, Privilege::System)
+                .contains(&etd_contract::capability::CONFIG_VPN_PORTAL)
+        {
+            return Err(PlanFailure::Prerequisite {
+                feature: etd_contract::capability::CONFIG_VPN_PORTAL.into(),
+                reason: "verified fenced portal profile required".into(),
+            });
+        }
+        let key = if replay {
+            ctx.deps
+                .ledger
+                .portal_key(&lctx.instance)
+                .await
+                .map_err(|_| PlanFailure::Replay("private portal generation unavailable".into()))?
+                .filter(|k| k.generation != 0 && k.generation == portal.key_generation)
+                .ok_or_else(|| PlanFailure::Replay("private portal generation changed".into()))?
+        } else {
+            // Generation zero cannot be persisted. The private adapter validates
+            // the shape and predicts effects without rendering any launch file.
+            etd_sysfx::PortalServerKey::from_bytes(0, [0; 32])
+        };
+        driver.plan_launch_with_portal(lctx, &key)
+    } else {
+        driver.plan_launch(lctx)
+    };
+    result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))
 }
 
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {

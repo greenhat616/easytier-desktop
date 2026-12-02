@@ -1,0 +1,239 @@
+use super::*;
+use crate::{
+    api::{HostView, orchestrator_channel},
+    auth::allow_list::AllowListAuthorizer,
+    core_store::{CoreSelector, CoreStore, StoreError, VerifiedCore},
+    stub::host_service_server::HostService,
+};
+use etd_contract::{VERSION_METADATA_KEY, v1::*, version_metadata_value};
+use etd_ipc::{OsUserId, PeerIdentity};
+use etd_sysfx::{
+    sqlite::{OpenOptions, SqliteLedger},
+    *,
+};
+use etd_testkit::conformance::ledger::{changes, plan_at, put};
+use prost::Message;
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+const ID: &str = "3ce74f67-4c9b-4cbc-9e76-a7fadca72714";
+
+struct UnusedStore;
+#[async_trait::async_trait]
+impl CoreStore for UnusedStore {
+    async fn resolve(&self, _: &CoreSelector) -> Result<VerifiedCore, StoreError> {
+        unreachable!()
+    }
+    async fn list(&self) -> Result<Vec<CoreEntry>, StoreError> {
+        unreachable!()
+    }
+    async fn remove(&self, _: &str) -> Result<(), StoreError> {
+        unreachable!()
+    }
+}
+
+fn request<T>(body: T, uid: u32) -> Request<T> {
+    let mut req = Request::new(body);
+    req.metadata_mut().insert(
+        VERSION_METADATA_KEY,
+        version_metadata_value().parse().unwrap(),
+    );
+    req.extensions_mut().insert(PeerIdentity {
+        user: OsUserId::UnixUid(uid),
+        groups: vec![],
+        pid: 7,
+        session: Some(1),
+        elevated: true,
+    });
+    req
+}
+
+async fn seed(path: &Path) {
+    let db = SqliteLedger::open(path, BootId("test".into()))
+        .await
+        .unwrap();
+    let mut edit = put(ID, Desired::Running, &[]);
+    let mut plan = plan_at(ID, 1, &[], 1);
+    let Change::PutInstance { instance, .. } = &mut edit else {
+        unreachable!()
+    };
+    instance.spec.as_mut().unwrap().vpn_portal = Some(PortalSpec {
+        enabled: true,
+        listen_socket: "10.0.0.1:51820".into(),
+        devices: vec![PortalDevice {
+            name: "phone".into(),
+            virtual_ipv4_cidr: "10.0.0.2/32".into(),
+            groups: vec![],
+        }],
+        key_generation: 0,
+    });
+    plan.inputs.spec = instance.spec.clone().unwrap();
+    plan.inputs.privilege = Privilege::System;
+    plan.inputs.guard = ManagementGuard::Fence;
+    let mut fence = plan.effects[0].clone();
+    fence.kind = EffectKind::LinuxFenceRule;
+    fence.key = ObjectKey::Fence {
+        container: "test".into(),
+        rule: "test".into(),
+        port: 10001,
+    };
+    plan.effects.push(fence);
+    db.commit(0, changes("start", 1, vec![edit], vec![plan]))
+        .await
+        .unwrap();
+    for e in db.open_effects(&ScopeFilter::all()).await.unwrap() {
+        db.transition(&e.id, EffectState::Applied, None)
+            .await
+            .unwrap();
+    }
+    db.close().await.unwrap();
+}
+
+async fn service(
+    path: &Path,
+    read_only: bool,
+) -> (ContractService, Arc<AtomicUsize>, Arc<SqliteLedger>) {
+    let db = SqliteLedger::open_with_options(
+        path,
+        BootId("test".into()),
+        OpenOptions {
+            read_only,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let db = Arc::new(db);
+    let auth = Arc::new(AllowListAuthorizer::new(HostMode::Service, None));
+    auth.replace(
+        [(7, Role::Admin), (8, Role::Admin), (9, Role::Viewer)]
+            .into_iter()
+            .map(|(uid, role)| AllowEntry {
+                principal: Some(OsPrincipal {
+                    id: Some(os_principal::Id::UnixUid(uid)),
+                }),
+                role: role as i32,
+                ..Default::default()
+            })
+            .collect(),
+    );
+    let (handle, mut port) = orchestrator_channel(
+        16,
+        HostView {
+            seq: 0,
+            snapshot: HostSnapshot {
+                phase: HostPhase::Serving as i32,
+                ..Default::default()
+            },
+        },
+    );
+    let mut service = ContractService::new(
+        HostMode::Service,
+        db.clone(),
+        InstallKey([3; 32]),
+        auth,
+        Arc::new(UnusedStore),
+        handle,
+        vec![],
+        16,
+    );
+    // Exercise admission against a simulated proof; production construction
+    // removes unproved capabilities even when requested by the composition root.
+    Arc::get_mut(&mut service.inner)
+        .unwrap()
+        .capabilities
+        .push(capability::PORTAL_CLAIM_CLIENT.into());
+    let reads = Arc::new(AtomicUsize::new(0));
+    let n = reads.clone();
+    tokio::spawn(async move {
+        while let Some(cmd) = port.commands.recv().await {
+            if let Command::PortalClient { reply, .. } = cmd {
+                n.fetch_add(1, Ordering::SeqCst);
+                let _ = reply.send(Ok((
+                    1,
+                    etd_core_api::PortalClientFile::new(b"synthetic device file".to_vec()),
+                )));
+            }
+        }
+    });
+    (service, reads, db)
+}
+
+fn claim() -> ClaimPortalClientRequest {
+    ClaimPortalClientRequest {
+        header: Some(MutationHeader {
+            request_id: "issue".into(),
+            expected_revision: 1,
+        }),
+        instance_id: ID.into(),
+        expected_epoch: 1,
+        device_name: "phone".into(),
+    }
+}
+
+#[tokio::test]
+async fn private_bytes_released_once_after_commit_and_only_to_request_owner() {
+    let path =
+        std::env::temp_dir().join(format!("etd-portal-test-{}.sqlite", uuid::Uuid::new_v4()));
+    seed(&path).await;
+    let (ro, reads, db) = service(&path, true).await;
+    assert!(ro.claim_device(request(claim(), 7)).await.is_err());
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    drop(ro);
+    Arc::into_inner(db).unwrap().close().await.unwrap();
+    let (svc, reads, db) = service(&path, false).await;
+    assert!(svc.claim_device(request(claim(), 9)).await.is_err());
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    let (a, b) = tokio::join!(
+        svc.claim_device(request(claim(), 7)),
+        svc.claim_device(request(claim(), 7))
+    );
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.receipt, b.receipt);
+    assert_eq!(
+        [a.client_config_utf8.len(), b.client_config_utf8.len()]
+            .into_iter()
+            .filter(|n| *n > 0)
+            .count(),
+        1
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    assert!(svc.claim_device(request(claim(), 8)).await.is_err());
+    let mut second = claim();
+    second.header = Some(MutationHeader {
+        request_id: "again".into(),
+        expected_revision: 2,
+    });
+    let err = svc.claim_device(request(second, 7)).await.unwrap_err();
+    assert_eq!(
+        ErrorDetail::decode(err.details()).unwrap().code(),
+        ErrorCode::PortalConfigConsumed
+    );
+    let receipt = || GetReceiptRequest {
+        request_id: "issue".into(),
+    };
+    assert!(
+        svc.get_receipt(request(receipt(), 9))
+            .await
+            .unwrap()
+            .into_inner()
+            .receipt
+            .is_none()
+    );
+    assert_eq!(
+        svc.get_receipt(request(receipt(), 8))
+            .await
+            .unwrap()
+            .into_inner()
+            .receipt,
+        a.receipt
+    );
+    drop(svc);
+    Arc::into_inner(db).unwrap().close().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+}

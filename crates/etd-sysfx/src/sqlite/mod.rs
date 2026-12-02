@@ -126,7 +126,11 @@ impl Worker {
                         .is_none_or(|new| new.generation != old.generation || new.master.is_none())
             });
         self.state = staged;
-        let _ = self.finish_checkpoint();
+        // A diagnostic reader may still own historical WAL frames. Keep
+        // retrying on later calls; storage and external backups can retain copies.
+        if self.finish_checkpoint().is_err() {
+            tracing::warn!("private ledger checkpoint pending");
+        }
         Ok(value)
     }
 }

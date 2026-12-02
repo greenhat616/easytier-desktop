@@ -64,6 +64,6 @@ CB-wg-ui.export_open_failed: "Could not create the selected file. Choose another
 CB-wg-ui.dhcp_range_required: "Set the network’s DHCP IPv4 range before assigning device addresses."
 CB-wg-ui.network_required: "Set the network’s IPv4 address and prefix before assigning device addresses."
 CB-wg-ui.outside_network: "Choose a device address inside this network’s IPv4 range."
-CB-wg-ui.host_address: "This address belongs to the network host. Choose another device address."
+CB-wg-ui.host_address: "This network already uses that IPv4 address. Choose another address for the device."
 CB-wg-ui.reserved_address: "Choose a device address other than the network or broadcast address."
 CB-wg-ui.device_removed: "This device is no longer in the configuration"

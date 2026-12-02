@@ -247,6 +247,16 @@ pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
 ];
 
+/// The driver's rows this host form may advertise: [`SERVICE_ONLY_ROWS`]
+/// only on the system service host. The core store and the running profile
+/// both use this, so the two lists agree.
+pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<String> {
+    rows.into_iter()
+        .filter(|row| !SERVICE_ONLY_ROWS.contains(row) || mode == HostMode::Service)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
 fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
     // The adapter sees System privilege on both Service and ElevatedSession.
@@ -414,17 +424,12 @@ pub(super) async fn running_runtime_profile(
         .profile(&descriptor)
         .filter(|p| Some(&p.id) == core.profile.as_ref())
         .ok_or_else(unavailable)?;
-    let config_capabilities = ctx
-        .deps
-        .core
-        .config_capabilities(&descriptor, generation.inputs.privilege)
-        .into_iter()
-        .filter(|cap| {
-            *cap != etd_contract::capability::CONFIG_MANUAL_ROUTES
-                || ctx.deps.mode == HostMode::Service
-        })
-        .map(str::to_owned)
-        .collect();
+    let config_capabilities = host_form_rows(
+        ctx.deps.mode,
+        ctx.deps
+            .core
+            .config_capabilities(&descriptor, generation.inputs.privilege),
+    );
     let entry = CoreEntry {
         version: descriptor.version.clone(),
         proto_revision: descriptor.proto_revision.clone(),
@@ -847,6 +852,31 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_service_host_keeps_service_only_rows() {
+        use etd_contract::capability;
+        let rows = vec![
+            capability::CONFIG_IPV6_CIDR,
+            capability::CONFIG_MANUAL_ROUTES,
+            capability::CONFIG_SECURE_MODE,
+            capability::CONFIG_CREDENTIAL,
+            capability::CONFIG_MANAGED_CREDENTIALS,
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            let kept = host_form_rows(mode, rows.clone());
+            if mode == HostMode::Service {
+                assert_eq!(kept, rows);
+            } else {
+                assert_eq!(kept, [capability::CONFIG_IPV6_CIDR]);
+            }
+        }
+    }
 
     #[test]
     fn key_rows_require_service_host_on_plan_and_replay() {

@@ -34,10 +34,32 @@ fn plan(ctx: &LaunchContext, platform: Platform) -> LaunchPlan {
 
 fn toml_of(plan: &LaunchPlan) -> String {
     assert_eq!(plan.files.len(), 1);
-    String::from_utf8(plan.files[0].contents.clone()).unwrap()
+    String::from_utf8(plan.files[0].contents.clone())
+        .unwrap_or_else(|_| panic!("rendered TOML is not UTF-8"))
 }
 
-/// The invariants every plan must keep.
+// Key-bearing plans go through these and `check_invariants`: a failure is a
+// fixed diagnostic, never rendered or configured text (a parser error can
+// quote the source; a failed `assert_eq!` prints both sides).
+
+/// Upstream's loader; a refusal never quotes the source.
+fn load_private(text: &str) -> TomlConfigLoader {
+    TomlConfigLoader::new_from_str(text)
+        .unwrap_or_else(|_| panic!("upstream refused the rendered TOML"))
+}
+
+/// The rendered TOML as a table; a parse error never quotes the source.
+fn table_private(text: &str) -> toml::Table {
+    toml::from_str(text).unwrap_or_else(|_| panic!("the rendered TOML is not a table"))
+}
+
+/// A plan that must succeed; a refusal never quotes the spec.
+fn plan_private(ctx: &LaunchContext, platform: Platform) -> LaunchPlan {
+    plan_for(ctx, platform).unwrap_or_else(|_| panic!("plan refused"))
+}
+
+/// The invariants every plan must keep. Every failure is a fixed
+/// diagnostic: the plan may carry key material.
 fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
     let toml = toml_of(plan);
     assert!(!toml.contains("rpc_portal"), "TOML must not set rpc_portal");
@@ -45,9 +67,8 @@ fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
     assert_eq!(plan.files[0].path, config);
     let args: Vec<_> = plan.command.args.iter().map(|a| a.to_owned()).collect();
     let c = args.iter().position(|a| a == "-c").expect("-c present");
-    assert_eq!(
-        args[c + 1],
-        config.as_os_str(),
+    assert!(
+        args.get(c + 1).map(|a| a.as_os_str()) == Some(config.as_os_str()),
         "-c points at the epoch file"
     );
     assert_eq!(
@@ -61,6 +82,7 @@ fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
     for arg in &args {
         let arg = arg.to_string_lossy();
         if arg.starts_with('-') {
+            // Never print the option: it may be misplaced key material.
             assert!(
                 [
                     "-c",
@@ -73,12 +95,15 @@ fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
                     "--file-log-level",
                 ]
                 .contains(&arg.as_ref()),
-                "unexpected option {arg}"
+                "unexpected option on the command line"
             );
         }
     }
     let portal = args.iter().position(|a| a == "--rpc-portal").unwrap();
-    assert_eq!(args[portal + 1], "127.0.0.1:15999");
+    assert!(
+        args.get(portal + 1).is_some_and(|a| a == "127.0.0.1:15999"),
+        "management portal address"
+    );
     assert!(plan.command.env.is_empty());
     assert_eq!(
         plan.command.cwd.as_deref(),
@@ -86,19 +111,18 @@ fn check_invariants(ctx: &LaunchContext, plan: &LaunchPlan) {
     );
     assert_eq!(plan.command.executable, ctx.inputs.core.binary);
     // Upstream's loader reads the file back.
-    let loaded = TomlConfigLoader::new_from_str(&toml).expect("upstream parses the TOML");
+    let loaded = load_private(&toml);
     let spec = &ctx.inputs.spec;
-    assert_eq!(
-        loaded.get_network_identity().network_name,
-        spec.network_name
+    let identity = loaded.get_network_identity();
+    assert!(
+        identity.network_name == spec.network_name,
+        "network name read back differs"
     );
     // Upstream reads an absent secret as the empty one.
-    assert_eq!(
-        loaded
-            .get_network_identity()
-            .network_secret
-            .unwrap_or_default(),
-        spec.network_secret.clone().unwrap_or_default()
+    assert!(
+        identity.network_secret.unwrap_or_default()
+            == spec.network_secret.clone().unwrap_or_default(),
+        "network secret read back differs"
     );
     assert_eq!(loaded.get_flags().no_tun, spec.no_tun);
     assert_eq!(loaded.get_flags().accept_dns, spec.magic_dns);
@@ -190,11 +214,11 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         })),
     });
     let launch = release(spec);
-    let rendered = plan(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, Platform::Linux);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
-    let loaded = TomlConfigLoader::new_from_str(&toml_of(&rendered)).unwrap();
-    let secure = loaded.get_secure_mode().unwrap();
+    let loaded = load_private(&toml_of(&rendered));
+    let secure = loaded.get_secure_mode().expect("secure mode read back");
     // Do not print either side of a failed comparison.
     assert!(secure.local_private_key == node.local_private_key);
     assert!(secure.local_public_key == node.local_public_key);
@@ -215,17 +239,17 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         })),
     });
     let launch = release(spec);
-    let rendered = plan(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, Platform::Linux);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
-    let loaded = TomlConfigLoader::new_from_str(&toml_of(&rendered)).unwrap();
+    let loaded = load_private(&toml_of(&rendered));
     assert!(
         loaded
             .get_network_identity()
             .network_secret
             .is_none_or(|value| value.is_empty())
     );
-    let secure = loaded.get_secure_mode().unwrap();
+    let secure = loaded.get_secure_mode().expect("secure mode read back");
     assert!(secure.local_private_key == joined.local_private_key);
     assert!(secure.local_public_key == joined.local_public_key);
 
@@ -248,26 +272,124 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         }],
     });
     let launch = release(spec);
-    let rendered = plan(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, Platform::Linux);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
     let text = toml_of(&rendered);
-    TomlConfigLoader::new_from_str(&text).expect("upstream accepts managed credentials");
-    let raw: toml::Table = toml::from_str(&text).unwrap();
-    let grants = raw["managed_credentials"].as_array().unwrap();
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0]["credential_id"].as_str(), Some("render-test"));
-    assert!(grants[0]["credential_secret"].as_str() == managed.local_private_key.as_deref());
-    assert_eq!(grants[0]["expiry_unix"].as_integer(), Some(4_102_444_800));
-    assert_eq!(grants[0]["reusable"].as_bool(), Some(true));
+    load_private(&text);
+    let raw = table_private(&text);
+    let grants = raw
+        .get("managed_credentials")
+        .and_then(toml::Value::as_array)
+        .expect("managed credentials read back");
+    // Boolean comparisons only: a misplaced key must never be printed.
+    let field = |name: &str| grants.first().and_then(|grant| grant.get(name));
+    assert!(grants.len() == 1, "one managed credential");
+    assert!(
+        field("credential_id").and_then(toml::Value::as_str) == Some("render-test"),
+        "credential id read back differs"
+    );
+    assert!(
+        field("credential_secret").and_then(toml::Value::as_str)
+            == managed.local_private_key.as_deref(),
+        "credential secret read back differs"
+    );
+    assert!(
+        field("expiry_unix").and_then(toml::Value::as_integer) == Some(4_102_444_800),
+        "expiry read back differs"
+    );
+    assert!(
+        field("reusable").and_then(toml::Value::as_bool) == Some(true),
+        "reusable read back differs"
+    );
 
     // Cleared: nothing key-bearing is written.
     let launch = release(basic());
-    let rendered = plan(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, Platform::Linux);
     assert!(!file_logger_off(&rendered));
     let text = toml_of(&rendered);
-    let raw: toml::Table = toml::from_str(&text).unwrap();
+    let raw = table_private(&text);
     assert!(!raw.contains_key("secure_mode") && !raw.contains_key("managed_credentials"));
+}
+
+/// Inert sentinel: every failure of the checks the key-bearing cases use is a
+/// fixed diagnostic. No configured or rendered text reaches the panic
+/// message, which is what the test harness prints.
+#[test]
+fn private_check_failures_never_quote_configured_text() {
+    const SENTINEL: &str = "etd-inert-sentinel-7c1d";
+    fn message(check: impl FnOnce()) -> String {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+            .expect_err("the check must fail");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .expect("a text panic payload")
+    }
+    let mut spec = basic();
+    spec.network_secret = Some(SENTINEL.into());
+    let launch = ctx(spec);
+    let good = plan_private(&launch, Platform::Linux);
+    check_invariants(&launch, &good);
+
+    // The secret read back differs from the configured one.
+    let mut differs = good.clone();
+    differs.files[0].contents = toml_of(&good)
+        .replace(SENTINEL, &format!("{SENTINEL}-other"))
+        .into_bytes();
+    // A file upstream cannot parse, quoting the sentinel at the error.
+    let mut broken = good.clone();
+    broken.files[0].contents = format!("{}\n\"{SENTINEL}\" = = 1\n", toml_of(&good)).into_bytes();
+    // A misplaced option carrying the sentinel.
+    let mut option = good.clone();
+    option.command.args.push(format!("--{SENTINEL}").into());
+    // The portal address replaced by the sentinel.
+    let mut portal = good.clone();
+    let at = portal
+        .command
+        .args
+        .iter()
+        .position(|a| a == "--rpc-portal")
+        .unwrap();
+    portal.command.args[at + 1] = SENTINEL.into();
+    for (plan, expected) in [
+        (&differs, "network secret read back differs"),
+        (&broken, "upstream refused the rendered TOML"),
+        (&option, "unexpected option on the command line"),
+        (&portal, "management portal address"),
+    ] {
+        let text = message(|| check_invariants(&launch, plan));
+        assert!(
+            text.contains(expected),
+            "unexpected diagnostic for {expected}"
+        );
+        assert!(
+            !text.contains(SENTINEL),
+            "the diagnostic quotes configured text"
+        );
+    }
+    let broken_text = toml_of(&broken);
+    for text in [
+        message(|| {
+            load_private(&broken_text);
+        }),
+        message(|| {
+            table_private(&broken_text);
+        }),
+        message(|| {
+            let mut refused = launch.clone();
+            refused.inputs.spec.manual_routes = Some(etd_contract::v1::StringList {
+                values: vec![SENTINEL.into()],
+            });
+            plan_private(&refused, Platform::Linux);
+        }),
+    ] {
+        assert!(
+            !text.contains(SENTINEL),
+            "the diagnostic quotes configured text"
+        );
+    }
 }
 
 #[test]
@@ -464,8 +586,7 @@ fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
         &ctx.inputs.interface_name,
     )
     .unwrap();
-    let loaded =
-        TomlConfigLoader::new_from_str(&text).expect("upstream accepts credential-mode TOML");
+    let loaded = load_private(&text);
     assert!(
         loaded
             .get_network_identity()

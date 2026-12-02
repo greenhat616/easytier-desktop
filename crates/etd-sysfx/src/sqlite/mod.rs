@@ -2,6 +2,7 @@
 //! connection, with WAL + synchronous=FULL (macOS fullfsync). Every mutation
 //! is staged and published only after its transaction has committed.
 mod codec;
+pub mod forward_claims;
 mod portal;
 mod runtime;
 mod state;

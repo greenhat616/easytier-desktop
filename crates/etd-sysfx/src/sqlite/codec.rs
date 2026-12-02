@@ -89,6 +89,22 @@ pub(super) struct Spec {
     vpn_portal: Option<StoredPortal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dns: Option<dns::StoredDns>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "decode_console_level"
+    )]
+    console_log_level: Option<i32>,
+}
+pub(super) fn valid_console_level(value: i32) -> bool {
+    matches!(etd_contract::v1::KernelLogLevel::try_from(value), Ok(level) if level != etd_contract::v1::KernelLogLevel::Unspecified)
+}
+fn decode_console_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+    let value = Option::<i32>::deserialize(d)?;
+    if value.is_some_and(|v| !valid_console_level(v)) {
+        return Err(serde::de::Error::custom("invalid stored console log level"));
+    }
+    Ok(value)
 }
 impl From<NetworkSpec> for Spec {
     fn from(value: NetworkSpec) -> Self {
@@ -128,7 +144,7 @@ impl From<NetworkSpec> for Spec {
             acl,
             vpn_portal,
             dns,
-            console_log_level: _,
+            console_log_level,
         } = value;
         Self {
             display_name,
@@ -154,6 +170,7 @@ impl From<NetworkSpec> for Spec {
             acl: acl.map(Into::into),
             vpn_portal: vpn_portal.map(Into::into),
             dns: dns.map(Into::into),
+            console_log_level,
             dhcp_ipv4_cidr,
             ipv6_cidr,
             mapped_listeners,
@@ -211,6 +228,7 @@ impl From<Spec> for NetworkSpec {
             acl,
             vpn_portal,
             dns,
+            console_log_level,
         } = value;
         Self {
             display_name,
@@ -250,7 +268,7 @@ impl From<Spec> for NetworkSpec {
             acl: acl.map(Into::into),
             vpn_portal: vpn_portal.map(Into::into),
             dns: dns.map(Into::into),
-            console_log_level: None,
+            console_log_level,
             managed_credentials: managed_credentials.map(|values| v1::ManagedCredentials {
                 values: values.into_iter().map(Into::into).collect(),
             }),

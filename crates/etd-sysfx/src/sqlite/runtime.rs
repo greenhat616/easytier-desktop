@@ -3,7 +3,7 @@
 use super::state::LedgerState;
 use crate::*;
 use etd_contract::{
-    Desired, DesiredInstance, ErrorCode, InstanceId, Receipt, Revision,
+    Desired, DesiredInstance, ErrorCode, InstanceId, Revision,
     v1::{ChangeStatusResponse, Realization},
 };
 use serde::{Deserialize, Serialize};
@@ -23,12 +23,17 @@ pub(super) struct Entry {
     epoch: Epoch,
     target: RuntimeTarget,
     outcome: Outcome,
+    #[serde(default)]
+    equivalent_revision: Option<Revision>,
 }
 
 impl Entry {
     pub(super) fn valid(&self, ticket: &str, current: Revision) -> bool {
         self.revision != 0
             && self.revision <= current
+            && self
+                .equivalent_revision
+                .is_none_or(|r| r >= self.revision && r <= current)
             && self.epoch.0 != 0
             && !self.instance.is_empty()
             && !self.caller.is_empty()
@@ -36,12 +41,122 @@ impl Entry {
     }
 }
 
+fn same_effective_config(a: &etd_contract::NetworkSpec, b: &etd_contract::NetworkSpec) -> bool {
+    let mut a = a.clone();
+    a.display_name.clone_from(&b.display_name);
+    a.console_log_level = b.console_log_level;
+    a == *b
+}
+
 impl LedgerState {
+    fn latest_kernel_ticket(&self, id: &InstanceId, epoch: Epoch) -> Option<&String> {
+        self.runtime
+            .iter()
+            .rev()
+            .find(|(_, e)| {
+                e.instance == id.as_str()
+                    && e.epoch == epoch
+                    && !matches!(
+                        e.target,
+                        RuntimeTarget::NoChange | RuntimeTarget::DisplayName
+                    )
+            })
+            .map(|(key, _)| key)
+    }
+
+    pub(super) fn carry_runtime_baseline(
+        &mut self,
+        id: &InstanceId,
+        proposed: &etd_contract::NetworkSpec,
+    ) {
+        let Some(epoch) = self.high_water.get(id) else {
+            return;
+        };
+        let Some(key) = self.latest_kernel_ticket(id, *epoch).cloned() else {
+            return;
+        };
+        let Some(saved) = self.instances.get(id).and_then(|(d, _)| d.spec.as_ref()) else {
+            return;
+        };
+        let entry = self.runtime.get_mut(&key).expect("ticket exists");
+        if self.spec_revisions.get(id) == Some(&entry.equivalent_revision.unwrap_or(entry.revision))
+            && same_effective_config(saved, proposed)
+        {
+            entry.equivalent_revision = Some(self.revision);
+        }
+    }
+
     pub fn runtime_epoch_for_spec(&self, id: &InstanceId, revision: Revision) -> Option<Epoch> {
         self.runtime
             .get(&format!("ticket-{revision:020}"))
             .filter(|entry| entry.instance == id.as_str())
             .map(|entry| entry.epoch)
+            .or_else(|| {
+                let epoch = *self.high_water.get(id)?;
+                let key = self.latest_kernel_ticket(id, epoch)?;
+                (self.runtime[key].equivalent_revision == Some(revision)).then_some(epoch)
+            })
+    }
+
+    pub(super) fn forward_claims(&self) -> Vec<ClaimHold> {
+        use super::forward_claims::{binds, resource};
+        use std::collections::BTreeSet;
+        let mut claims = Vec::new();
+        for (instance, (desired, _)) in &self.instances {
+            if desired.desired() == Desired::Running
+                && let Some(spec) = &desired.spec
+            {
+                claims.extend(binds(spec).map(|bind| ClaimHold {
+                    instance: instance.clone(),
+                    source: ClaimSource::Desired,
+                    resource: resource(bind),
+                }));
+            }
+        }
+        for ((instance, epoch), generation) in &self.generations {
+            if !self.open_generation(instance, *epoch) {
+                continue;
+            }
+            let mut held: BTreeSet<_> = binds(&generation.inputs.spec).collect();
+            // Fixed-width revision keys apply edits in commit order. An
+            // uncertain removal still owns its listener until reclamation.
+            for entry in self
+                .runtime
+                .values()
+                .filter(|e| e.instance == instance.as_str() && e.epoch == *epoch)
+            {
+                if let RuntimeTarget::PortForward { bind, present } = entry.target {
+                    if present || entry.outcome != Outcome::Verified {
+                        held.insert(bind);
+                    } else {
+                        held.remove(&bind);
+                    }
+                }
+            }
+            claims.extend(held.into_iter().map(|bind| ClaimHold {
+                instance: instance.clone(),
+                source: ClaimSource::Generation(*epoch),
+                resource: resource(bind),
+            }));
+        }
+        claims
+    }
+
+    pub(super) fn check_forwards(
+        &self,
+        id: &InstanceId,
+        spec: &etd_contract::NetworkSpec,
+    ) -> Result<(), LedgerError> {
+        if spec.port_forwards.is_empty() {
+            return Ok(());
+        }
+        if let Some(hold) = super::forward_claims::conflict(id, spec, &self.forward_claims()) {
+            return Err(LedgerError::ExclusiveTaken {
+                holder: hold.instance.clone(),
+                resource: hold.resource.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn applied_process(&self, id: &InstanceId, epoch: Epoch) -> bool {
@@ -92,24 +207,40 @@ impl LedgerState {
         {
             return Err(RuntimeError::Busy);
         }
-        for entry in self.runtime.values() {
-            let owner = InstanceId(entry.instance.clone());
-            if !self.open_generation(&owner, entry.epoch) {
-                continue;
-            }
-            if owner == *id && entry.outcome != Outcome::Verified {
-                return Err(RuntimeError::Busy);
-            }
-            if owner != *id
-                && let (
-                    RuntimeTarget::PortForward { bind, .. },
-                    RuntimeTarget::PortForward { bind: held, .. },
-                ) = (&change.target, &entry.target)
-                && bind == held
-            {
+        if self.runtime.values().any(|entry| {
+            entry.instance == id.as_str()
+                && entry.epoch == change.epoch
+                && entry.outcome != Outcome::Verified
+        }) {
+            return Err(RuntimeError::Busy);
+        }
+        let saved = old.spec.as_ref().ok_or(RuntimeError::Busy)?;
+        let launch = &self
+            .generations
+            .get(&(id.clone(), change.epoch))
+            .ok_or(RuntimeError::Busy)?
+            .inputs;
+        let aligned = if let Some(key) = self.latest_kernel_ticket(id, change.epoch) {
+            let entry = &self.runtime[key];
+            entry.outcome == Outcome::Verified
+                && self.spec_revisions.get(id)
+                    == Some(&entry.equivalent_revision.unwrap_or(entry.revision))
+        } else {
+            same_effective_config(&launch.spec, saved)
+        };
+        if !aligned {
+            return Err(RuntimeError::Busy);
+        }
+        if change.target == RuntimeTarget::DisplayName {
+            let mut display_only = saved.clone();
+            display_only
+                .display_name
+                .clone_from(&change.spec.display_name);
+            if display_only != change.spec {
                 return Err(RuntimeError::Busy);
             }
         }
+        self.check_forwards(id, &change.spec)?;
         let immediate = matches!(
             change.target,
             RuntimeTarget::DisplayName | RuntimeTarget::NoChange
@@ -122,6 +253,7 @@ impl LedgerState {
                 .checked_add(1)
                 .ok_or(LedgerError::CounterExhausted("revision"))?,
             target: change.target,
+            equivalent_revision: None,
             outcome: if immediate {
                 Outcome::Verified
             } else {

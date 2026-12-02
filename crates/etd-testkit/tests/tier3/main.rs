@@ -152,3 +152,15 @@ fn batch_a_static_ipv6() {
 fn batch_a_session_static_ipv6() {
     run_script("batch_a.py", "session");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves the three key rows individually on disposable hosted macOS"]
+fn macos_key_row() {
+    let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");
+    assert!(matches!(
+        case.as_str(),
+        "own_keys" | "credential" | "managed_credentials"
+    ));
+    run_script("macos_key_row.py", &case);
+}

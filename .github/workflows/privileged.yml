@@ -4,6 +4,15 @@ on:
     - cron: '27 19 * * *'
   workflow_dispatch:
     inputs:
+      macos_key_proof:
+        description: Prove key rows on the isolated macOS proof branch
+        type: boolean
+        default: false
+      macos_key_row:
+        description: macOS key row or all three
+        type: choice
+        options: [all, own_keys, credential, managed_credentials]
+        default: all
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -40,7 +49,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.macos_key_proof }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,6 +331,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
+    if: ${{ !inputs.macos_key_proof }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,3 +404,65 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  macos-key-proof:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CA-macos-key-proof' && inputs.macos_key_proof }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(inputs.macos_key_row && inputs.macos_key_row != 'all' && format('["{0}"]', inputs.macos_key_row) || '["own_keys","credential","managed_credentials"]') }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      ETD_MACOS_KEY_PROOF: CA-macos-key-proof
+      ETD_MACOS_KEY_ROW: ${{ matrix.row }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Prepare the verified release and test clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$(mise which python)" -m venv "$RUNNER_TEMP/key-venv"
+          "$RUNNER_TEMP/key-venv/bin/python" -m pip install psutil==7.0.0
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          cargo build --locked -p etd-host -p etd-ctl
+          for fixture in peer_fixture key_fixture; do
+            cargo test --locked -p etd-core-easytier --test "$fixture" --no-run --message-format=json > "$RUNNER_TEMP/$fixture.jsonl"
+            image=$(jq -rs --arg name "$fixture" '[.[] | select(.reason == "compiler-artifact" and .target.name == $name and .executable) | .executable] | select(length == 1) | .[0]' "$RUNNER_TEMP/$fixture.jsonl")
+            test -x "$image"
+            if [[ "$fixture" == peer_fixture ]]; then
+              echo "ETD_G2_NATIVE_PEER_FIXTURE=$image" >> "$GITHUB_ENV"
+            else
+              echo "ETD_G2_KEY_FIXTURE=$image" >> "$GITHUB_ENV"
+            fi
+          done
+          cat >> .config/nextest.toml <<'OVERRIDE'
+
+          [[profile.privileged.overrides]]
+          filter = 'test(=macos_key_row)'
+          slow-timeout = { period = "120s", terminate-after = 15 }
+          OVERRIDE
+          cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
+      - name: Verify launchd service admissions, publications and teardown
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env "PATH=$PATH" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE" \
+            "GITHUB_ACTIONS=$GITHUB_ACTIONS" "GITHUB_REF_NAME=$GITHUB_REF_NAME" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
+            "ETD_MACOS_KEY_ROW=$ETD_MACOS_KEY_ROW" ETD_G2_CI=1 "ETD_G2_BIN=$GITHUB_WORKSPACE/target/debug" \
+            "ETD_G2_CORE=$ETD_G2_CORE" "ETD_G2_SHA=$(shasum -a 256 "$ETD_G2_CORE" | cut -d' ' -f1)" \
+            "ETD_G2_NATIVE_PEER_FIXTURE=$ETD_G2_NATIVE_PEER_FIXTURE" "ETD_G2_KEY_FIXTURE=$ETD_G2_KEY_FIXTURE" \
+            "ETD_G2_PYTHON=$RUNNER_TEMP/key-venv/bin/python" "$(command -v cargo-nextest)" nextest run \
+            --profile privileged --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" \
+            --run-ignored only -E 'test(=macos_key_row)' --success-output immediate

@@ -211,3 +211,43 @@ async fn device_rpc_errors_never_copy_opaque_detail_strings() {
         );
     }
 }
+
+#[tokio::test]
+async fn only_a_claim_keeps_the_exact_removed_device_reason() {
+    let host = portal_host();
+    let client = connected(&host).await;
+    for method in ["ClaimPortalClient", "RegeneratePortalServerKey"] {
+        host.fail_next(
+            method,
+            rejection(
+                Code::FailedPrecondition,
+                ErrorDetail {
+                    code: ErrorCode::FeatureRejected as i32,
+                    features: vec!["portal_device=unknown".into()],
+                    message: "opaque message".into(),
+                    instance_id: "opaque id".into(),
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+    let claim = client
+        .confirmed_claim_portal_client(client.connection(), claim("removed", 0))
+        .await
+        .unwrap_err();
+    let rotate = client
+        .confirmed_mutation(client.connection(), rotate("rotation", 0))
+        .await
+        .unwrap_err();
+    for (error, expected) in [(claim, true), (rotate, false)] {
+        let CallError::Rejected(detail) = error else {
+            panic!("expected typed rejection")
+        };
+        assert_eq!(
+            etd_client::grpc::is_unknown_portal_device(&detail),
+            expected
+        );
+        assert!(detail.instance_id.is_empty());
+        assert_ne!(detail.message, "opaque message");
+    }
+}

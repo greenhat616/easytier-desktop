@@ -3,9 +3,9 @@ use crate::{
     Failure, InstanceCondition, StateStore,
     pro::{fields::selected_config_core, telemetry::LoadState, vm::AdminGuard},
 };
-use etd_client::CallError;
+use etd_client::{CallError, grpc::redact_portal_error};
 use etd_contract::{
-    Desired, ErrorDetail, HostMode, InstanceId, Receipt, capability,
+    Desired, HostMode, InstanceId, Receipt, capability,
     v1::{CoreEntry, CoreSupport},
 };
 use std::{
@@ -355,44 +355,11 @@ impl fmt::Debug for PortalClaimDelivery {
     }
 }
 
-/// A device action must not publish arbitrary strings, even from a fake
-/// or older service. Preserve typed failure classification and numbers only.
-pub(crate) fn redact_error(error: CallError, operation: &'static str) -> CallError {
-    match error {
-        CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
-            code: detail.code,
-            current_revision: detail.current_revision,
-            host_major: detail.host_major,
-            host_minor: detail.host_minor,
-            message: "device operation rejected".into(),
-            ..Default::default()
-        }),
-        CallError::Unavailable(_) => {
-            CallError::Unavailable("device operation result unavailable".into())
-        }
-        CallError::Transport(_) => {
-            CallError::Transport("device operation result unavailable".into())
-        }
-        CallError::HostNotVerified(_) => {
-            CallError::HostNotVerified("background service verification failed".into())
-        }
-        CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
-        other @ (CallError::VersionMismatch { .. }
-        | CallError::PermissionDenied { .. }
-        | CallError::ElevationRequired
-        | CallError::Conflict { .. }
-        | CallError::RequestIdReused
-        | CallError::SessionChanged
-        | CallError::Cancelled) => other,
-        _ => CallError::Transport("device operation failed".into()),
-    }
-}
-
 // The one-shot result retains its CallError API; typed local failures remain
 // typed in operation history, and the receiver gets a fixed safe refusal.
 pub(crate) fn delivery_error(failure: Failure) -> CallError {
     match failure {
-        Failure::Call(error) => redact_error(error, capability::PORTAL_CLAIM_CLIENT),
+        Failure::Call(error) => redact_portal_error(error, capability::PORTAL_CLAIM_CLIENT),
         Failure::Local(_) => CallError::Unavailable("device operation result unavailable".into()),
     }
 }

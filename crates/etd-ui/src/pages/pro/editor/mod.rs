@@ -808,10 +808,10 @@ impl NetworkEditorState {
             && host_spec.is_some_and(|current| current.network_name == clean.network_name)
             && self.secret.mode() == SecretMode::Keep;
         self.dns.collect(&mut clean, available_caps, cx)?;
-        self.wireguard.collect(&mut clean, available_caps, cx)?;
         let mut extended_secrets =
             self.extended
                 .collect(&mut clean, available_caps, same_identity, cx)?;
+        self.wireguard.collect(&mut clean, available_caps, cx)?;
         if self.host_backed && host_spec.and_then(|s| s.acl.as_ref()) != self.original.acl.as_ref()
         {
             return Err(t!("CB-acl.changed").into());

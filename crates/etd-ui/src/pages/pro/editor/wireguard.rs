@@ -15,7 +15,7 @@ use crate::{
 use etd_app::pro::fields::{FieldGroup, FieldRow};
 use etd_contract::{
     HostMode, NetworkSpec, capability,
-    v1::{PortalDevice, PortalSpec},
+    v1::{PortalDevice, PortalSpec, network_spec::Ipv4},
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _,
@@ -102,7 +102,7 @@ impl WireGuardEditor {
         }
     }
     pub(super) fn collect(
-        &self,
+        &mut self,
         spec: &mut NetworkSpec,
         caps: &[&str],
         cx: &App,
@@ -126,6 +126,11 @@ impl WireGuardEditor {
             }
             .into());
         }
+        let (range, dhcp) = match &spec.ipv4 {
+            Some(Ipv4::Ipv4Cidr(cidr)) => (cidr.as_str(), false),
+            Some(Ipv4::Dhcp(true)) => (spec.dhcp_ipv4_cidr.as_deref().unwrap_or_default(), true),
+            _ => ("", false),
+        };
         let mut devices = Vec::with_capacity(self.devices.len());
         let mut names = BTreeSet::new();
         let mut addresses = BTreeSet::new();
@@ -141,10 +146,11 @@ impl WireGuardEditor {
                 match virtual_address(&virtual_ipv4_cidr) {
                     None => Some(t!("CB-wg-ui.virtual_invalid")),
                     Some(ip) if !addresses.insert(ip) => Some(t!("CB-wg-ui.duplicate_address")),
-                    Some(_) => None,
+                    Some(ip) => address_problem(ip, range, dhcp),
                 }
             };
             if let Some(reason) = invalid {
+                self.selected = Some(device.name.entity_id());
                 return Err(t!("CB-wg-ui.device_error", device = i + 1, reason = reason));
             }
             let mut seen = BTreeSet::new();
@@ -218,10 +224,37 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 fn virtual_address(raw: &str) -> Option<Ipv4Addr> {
+    let (ip, _) = ipv4_cidr(raw)?;
+    (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()).then_some(ip)
+}
+
+fn ipv4_cidr(raw: &str) -> Option<(Ipv4Addr, u32)> {
     let (ip, prefix) = raw.split_once('/')?;
-    let ip = ip.parse::<Ipv4Addr>().ok()?;
-    let prefix = prefix.parse::<u8>().ok()?;
-    (prefix <= 32 && !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()).then_some(ip)
+    let prefix = prefix.parse().ok().filter(|p| *p <= 32)?;
+    Some((ip.parse().ok()?, prefix))
+}
+
+fn address_problem(device: Ipv4Addr, range: &str, dhcp: bool) -> Option<&'static str> {
+    let Some((base, prefix)) = ipv4_cidr(range) else {
+        return Some(if dhcp {
+            t!("CB-wg-ui.dhcp_range_required")
+        } else {
+            t!("CB-wg-ui.network_required")
+        });
+    };
+    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
+    let first = base.to_bits() & mask;
+    let last = first | !mask;
+    let ip = device.to_bits();
+    if ip & mask != first {
+        Some(t!("CB-wg-ui.outside_network"))
+    } else if !dhcp && device == base {
+        Some(t!("CB-wg-ui.host_address"))
+    } else if prefix < 31 && (ip == first || ip == last) {
+        Some(t!("CB-wg-ui.reserved_address"))
+    } else {
+        None
+    }
 }
 fn can_write(view: &MainView, cx: &App) -> bool {
     can_edit(view, cx)
@@ -543,6 +576,18 @@ fn render_device_editor(
             FieldState::ReadOnly
         }
     };
+    let mut address_status = status();
+    if writable && let Some(ip) = virtual_address(&value(&device.address, cx)) {
+        let dhcp = view.editor.checked("dhcp");
+        let range = if dhcp {
+            view.editor.extended.dhcp_ipv4_range(cx)
+        } else {
+            view.editor.value("ipv4_cidr", cx)
+        };
+        if let Some(reason) = address_problem(ip, &range, dhcp) {
+            address_status = FieldState::Invalid(reason.into());
+        }
+    }
     let groups = if writable {
         device.groups.clone().into_any_element()
     } else {
@@ -567,7 +612,7 @@ fn render_device_editor(
             t!("CB-wg-ui.virtual"),
             Some(t!("CB-wg-ui.virtual_help").into()),
             &device.address,
-            status(),
+            address_status,
             cx,
         ))
         .child(t!("CB-wg-ui.groups"))
@@ -578,6 +623,20 @@ fn render_device_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn device_range_matches_static_and_dhcp_host_rules() {
+        let problem = |ip: &str, cidr, dhcp| address_problem(ip.parse().unwrap(), cidr, dhcp);
+        for ip in ["10.0.1.1", "10.0.0.0", "10.0.0.255", "10.0.0.1"] {
+            assert!(problem(ip, "10.0.0.1/24", false).is_some());
+        }
+        assert!(problem("10.0.0.1", "10.0.0.1/24", true).is_none());
+        assert!(problem("10.0.0.1", "10.0.0.0/31", false).is_none());
+        assert!(problem("10.0.0.1", "10.0.0.1/32", false).is_some());
+        assert!(problem("10.0.0.1", "10.0.0.1/32", true).is_none());
+        assert!(problem("10.0.0.1", "", true).is_some());
+        assert!(problem("10.0.0.1", "0.0.0.0/0", false).is_none());
+    }
+
     #[test]
     fn enabled_listener_requires_concrete_reachable_address_and_port() {
         for address in [

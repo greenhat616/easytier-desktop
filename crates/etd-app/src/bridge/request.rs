@@ -5,7 +5,7 @@ use crate::{
     pro::{
         portal::{
             PortalClaimDelivery, PortalClaimGuard, PortalClaimResult, PortalDeviceConfig,
-            PortalRotationGuard, redact_error,
+            PortalRotationGuard,
         },
         reclaim::ReclaimGuard,
         runtime::{RuntimeGuard, RuntimePreview},
@@ -583,7 +583,7 @@ impl Request {
             };
             error
         } else if self.is_portal_action() {
-            redact_error(
+            etd_client::grpc::redact_portal_error(
                 error,
                 self.admin_guard()
                     .expect("portal action requires admin guard")

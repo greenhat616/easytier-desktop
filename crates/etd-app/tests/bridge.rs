@@ -3099,6 +3099,30 @@ fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_clos
 }
 
 #[test]
+fn removed_device_claim_delivers_the_safe_reason_without_host_text() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let guard = PortalClaimGuard::capture(&state, &InstanceId(id(1)), "device").unwrap();
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::Reject(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::FeatureRejected as i32,
+            features: vec!["portal_device=unknown".into()],
+            message: "opaque detail".into(),
+            ..Default::default()
+        })));
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    let state = app.wait_operation(0, "device removed", failed);
+    let Err(CallError::Rejected(detail)) = receiver.try_recv().unwrap() else {
+        panic!("typed claim refusal")
+    };
+    assert!(etd_client::grpc::is_unknown_portal_device(&detail));
+    assert_ne!(detail.message, "opaque detail");
+    assert!(!format!("{state:?}").contains("opaque detail"));
+    app.exit();
+}
+
+#[test]
 fn device_claim_never_replays_unconfirmed_and_opaque_fake_errors_do_not_escape() {
     use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
     let (mut app, state) = portal_fake_app(Desired::Running, true);

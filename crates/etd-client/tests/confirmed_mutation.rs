@@ -106,7 +106,7 @@ async fn identical_handshake_from_another_client_is_not_the_same_session() {
 }
 
 #[tokio::test]
-async fn compatibility_default_delegates_current_confirmations_and_rejects_stale_ones() {
+async fn fake_client_delegates_current_legacy_confirmations_and_rejects_stale_ones() {
     use etd_contract::HostMode;
     use etd_testkit::fakes::host::FakeHostClient;
     let host = FakeHostClient::new(HostMode::Service);

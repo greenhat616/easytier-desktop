@@ -277,6 +277,68 @@ pub(crate) async fn bounded<T>(
     }
 }
 
+// Guard the decoded response until its receipt and confirmed session have
+// been checked. This clears our initialized bytes on rejection; transport
+// buffers and allocator copies are outside this guard's ownership.
+struct PendingDeviceConfig<'a>(&'a mut Vec<u8>);
+
+impl PendingDeviceConfig<'_> {
+    fn release(self) -> Vec<u8> {
+        std::mem::take(self.0)
+    }
+}
+
+impl Drop for PendingDeviceConfig<'_> {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&*self.0);
+    }
+}
+
+fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<(), CallError> {
+    if negotiated.role != Role::Admin {
+        return Err(CallError::PermissionDenied {
+            required: Role::Admin,
+        });
+    }
+    if negotiated.minor < 2
+        || !matches!(
+            negotiated.host_mode,
+            etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+        )
+    {
+        return Err(CallError::Unsupported(operation.into()));
+    }
+    negotiate::require(negotiated, capability::CONFIG_VPN_PORTAL)?;
+    negotiate::require(negotiated, operation)
+}
+
+// Opaque device-related diagnostics must not contain returned configuration,
+// including malicious or accidental values in structured detail strings.
+fn portal_error(error: CallError, operation: &'static str) -> CallError {
+    match error {
+        CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
+            code: detail.code,
+            current_revision: detail.current_revision,
+            host_major: detail.host_major,
+            host_minor: detail.host_minor,
+            message: "device operation rejected".into(),
+            ..Default::default()
+        }),
+        CallError::Unavailable(_) => {
+            CallError::Unavailable("device operation result unavailable".into())
+        }
+        CallError::Transport(_) => {
+            CallError::Transport("device operation result unavailable".into())
+        }
+        CallError::HostNotVerified(_) => {
+            CallError::HostNotVerified("background service verification failed".into())
+        }
+        CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
+        other => other,
+    }
+}
+
 /// The [`HostClient`] talking to a real host. It connects in the background
 /// and keeps reconnecting until [`close`](Self::close) or drop.
 ///
@@ -425,26 +487,47 @@ impl HostClient for GrpcHostClient {
 
     async fn apply(&self, req: ApplyRequest) -> Result<Receipt, CallError> {
         let session = self.session(Some(capability::INSTANCES))?;
-        // A host must understand every active row to guard a full replacement.
-        // For rows it understands, 1.1+ checks the exact profile at commit time;
-        // its earlier Welcome may be stale after core installation or recovery.
-        if let Some(spec) = &req.spec {
-            for name in etd_contract::configured_capabilities(spec) {
-                // Older writers/readers cannot preserve these rows in a full replacement.
-                if session.negotiated.minor < 2
-                    && matches!(
-                        name,
-                        capability::CONFIG_ACL
-                            | capability::CONFIG_VPN_PORTAL
-                            | capability::CONFIG_DNS
-                            | capability::CONFIG_CONSOLE_LOG_LEVEL
-                    )
+        // A host must understand every active row, including an explicit
+        // understood marker for clearing a previously active 1.2 row.
+        let active = req
+            .spec
+            .as_ref()
+            .map(etd_contract::configured_capabilities)
+            .unwrap_or_default();
+        let batch_b = [
+            capability::CONFIG_ACL,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ];
+        for name in active.iter().copied().chain(
+            req.understood_config_capabilities
+                .iter()
+                .map(String::as_str),
+        ) {
+            if session.negotiated.minor < 2
+                && (batch_b.contains(&name) || name == capability::CONFIG_CONSOLE_LOG_LEVEL)
+            {
+                return Err(CallError::Unsupported(name.to_owned()));
+            }
+            if batch_b.contains(&name) && active.contains(&name) {
+                // Retaining or writing a row needs proof; a marker used only
+                // to clear it requires 1.2 but no advertised capability.
+                negotiate::require(&session.negotiated, name)?;
+                if !req
+                    .understood_config_capabilities
+                    .iter()
+                    .any(|cap| cap == name)
+                    || (name == capability::CONFIG_VPN_PORTAL
+                        && !matches!(
+                            session.negotiated.host_mode,
+                            etd_contract::HostMode::Service
+                                | etd_contract::HostMode::ElevatedSession
+                        ))
                 {
                     return Err(CallError::Unsupported(name.to_owned()));
                 }
-                if session.negotiated.minor < 1 {
-                    negotiate::require(&session.negotiated, name)?;
-                }
+            } else if session.negotiated.minor < 1 {
+                negotiate::require(&session.negotiated, name)?;
             }
         }
         let request_id = req
@@ -836,6 +919,97 @@ impl HostClient for GrpcHostClient {
                 negotiate::require(&session.negotiated, capability::RECLAIM_CANDIDATES)?;
                 pinned_mutation!(self, session, "ResolveCandidates", resolve_candidates, req)
             }
+            ConfirmedMutation::RegeneratePortalServerKey(req) => {
+                require_portal(&session.negotiated, capability::PORTAL_REGENERATE_KEY)?;
+                let id = req
+                    .header
+                    .as_ref()
+                    .map(|header| header.request_id.clone())
+                    .unwrap_or_default();
+                if id.is_empty() {
+                    return Err(CallError::Transport(
+                        "device operation requires a request id".into(),
+                    ));
+                }
+                let receipt = pinned_mutation!(
+                    self,
+                    session,
+                    "RegeneratePortalServerKey",
+                    regenerate_portal_server_key,
+                    req
+                )
+                .map_err(|err| portal_error(err, capability::PORTAL_REGENERATE_KEY))?;
+                if receipt.request_id != id {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                Ok(receipt)
+            }
+        }
+    }
+
+    async fn confirmed_claim_portal_client(
+        &self,
+        expected: watch::Receiver<ConnectionState>,
+        req: ClaimPortalClientRequest,
+    ) -> Result<ClaimPortalClientResponse, CallError> {
+        let session = self.confirmed_session(&expected)?;
+        require_portal(&session.negotiated, capability::PORTAL_CLAIM_CLIENT)?;
+        let id = RequestId(
+            req.header
+                .as_ref()
+                .map(|header| header.request_id.clone())
+                .unwrap_or_default(),
+        );
+        if id.0.is_empty() {
+            return Err(CallError::Transport(
+                "device operation requires a request id".into(),
+            ));
+        }
+        let mut client = session.client.clone();
+        match bounded(
+            &self.shared,
+            &session,
+            "ClaimPortalClient",
+            client.claim_portal_client(req),
+        )
+        .await
+        {
+            Ok(mut response) => {
+                let configuration = PendingDeviceConfig(&mut response.client_config_utf8);
+                if !response
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.request_id == id.0)
+                {
+                    return Err(CallError::Transport(
+                        "device operation returned no matching receipt".into(),
+                    ));
+                }
+                if session.lost.is_cancelled() || expected.has_changed().unwrap_or(true) {
+                    drop(configuration);
+                    response.client_config_utf8.clear();
+                } else {
+                    // Only a valid response transfers ownership to the caller.
+                    response.client_config_utf8 = configuration.release();
+                }
+                Ok(response)
+            }
+            Err(Failure::Definite(error)) => {
+                Err(portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+            }
+            Err(Failure::Ambiguous(error)) => {
+                // A receipt is metadata only. Never reissue the claim, even
+                // when the background service reports no receipt.
+                reconnect::recover_receipt(&self.shared, &id)
+                    .await
+                    .map(|receipt| ClaimPortalClientResponse {
+                        receipt: Some(receipt),
+                        client_config_utf8: Vec::new(),
+                    })
+                    .ok_or_else(|| portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+            }
         }
     }
 }
@@ -890,6 +1064,18 @@ async fn next_log(
 mod tests {
     use super::*;
     use etd_testkit::scripted_server::ScriptedHost;
+
+    #[test]
+    fn undispatched_device_configuration_is_cleared_on_guard_drop() {
+        let mut bytes = vec![1, 2, 3, 4];
+        drop(PendingDeviceConfig(&mut bytes));
+        assert_eq!(bytes, [0; 4]);
+
+        let mut bytes = vec![1, 2, 3, 4];
+        let exported = PendingDeviceConfig(&mut bytes).release();
+        assert!(bytes.is_empty());
+        assert_eq!(exported, [1, 2, 3, 4]);
+    }
 
     #[test]
     fn diagnostic_query_role_minor_capability_and_response_shape_fail_closed() {

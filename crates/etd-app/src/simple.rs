@@ -117,11 +117,25 @@ impl SimpleView {
         desired: Desired,
     ) -> ApplyDraft {
         let (spec, secret) = self.merge(existing, password);
+        let extended_secrets = crate::ExtendedSecretInputs {
+            acl: spec
+                .acl
+                .as_ref()
+                .map(|policy| {
+                    policy
+                        .declares
+                        .iter()
+                        .map(|group| (group.name.clone(), crate::AclSecretInput::Keep))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ..Default::default()
+        };
         ApplyDraft {
             instance_id,
             spec: SecretFreeSpec::from_preserved_spec(spec),
             secret,
-            extended_secrets: Default::default(),
+            extended_secrets,
             desired,
         }
     }

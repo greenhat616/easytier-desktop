@@ -238,8 +238,17 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
     Ok(core)
 }
 
-/// A privileged Linux host needs the TUN device for a TUN instance.
+/// Check host-form capabilities and the privileged Linux TUN prerequisite.
 fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<(), PlanFailure> {
+    // The adapter sees System privilege on both Service and ElevatedSession.
+    // Manual-route evidence applies only to Service. Enforce this for both
+    // fresh planning and replay, including a present-empty list.
+    if spec.manual_routes.is_some() && mode != HostMode::Service {
+        return Err(PlanFailure::Prerequisite {
+            feature: etd_contract::capability::CONFIG_MANUAL_ROUTES.into(),
+            reason: "requires the system service host".into(),
+        });
+    }
     if cfg!(target_os = "linux")
         && privilege(mode) == Privilege::System
         && !spec.no_tun
@@ -310,11 +319,7 @@ pub(crate) async fn plan_generation(
         epoch,
         inputs,
     };
-    let launch = ctx
-        .deps
-        .core
-        .plan_launch(&lctx)
-        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    let launch = launch_for(ctx, &lctx, &core, false).await?;
     let effects = generation_effects(ctx, &lctx, &launch)?;
     Ok(PlannedGeneration {
         generation: GenerationPlan {
@@ -349,11 +354,7 @@ pub(crate) async fn replay(
         epoch,
         inputs: stored.inputs.clone(),
     };
-    let launch = ctx
-        .deps
-        .core
-        .plan_launch(&lctx)
-        .map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    let launch = launch_for(ctx, &lctx, &core, true).await?;
     let expected = generation_effects(ctx, &lctx, &launch)?;
     if !same_effects(&expected, stored) {
         return Err(PlanFailure::Replay(
@@ -366,6 +367,47 @@ pub(crate) async fn replay(
         ));
     }
     Ok(launch)
+}
+
+async fn launch_for(
+    ctx: &Ctx,
+    lctx: &LaunchContext,
+    core: &VerifiedCore,
+    replay: bool,
+) -> Result<LaunchPlan, PlanFailure> {
+    let driver = &ctx.deps.core;
+    let result = if let Some(portal) = &lctx.inputs.spec.vpn_portal {
+        if !matches!(ctx.deps.mode, HostMode::Service | HostMode::ElevatedSession)
+            || lctx.inputs.privilege != Privilege::System
+            || lctx.inputs.guard != ManagementGuard::Fence
+            || ctx.deps.fence.is_none()
+            || !driver
+                .config_capabilities(&core.descriptor, Privilege::System)
+                .contains(&etd_contract::capability::CONFIG_VPN_PORTAL)
+        {
+            return Err(PlanFailure::Prerequisite {
+                feature: etd_contract::capability::CONFIG_VPN_PORTAL.into(),
+                reason: "verified fenced portal profile required".into(),
+            });
+        }
+        let key = if replay {
+            ctx.deps
+                .ledger
+                .portal_key(&lctx.instance)
+                .await
+                .map_err(|_| PlanFailure::Replay("private portal generation unavailable".into()))?
+                .filter(|k| k.generation != 0 && k.generation == portal.key_generation)
+                .ok_or_else(|| PlanFailure::Replay("private portal generation changed".into()))?
+        } else {
+            // Generation zero cannot be persisted. The private adapter validates
+            // the shape and predicts effects without rendering any launch file.
+            etd_sysfx::PortalServerKey::from_bytes(0, [0; 32])
+        };
+        driver.plan_launch_with_portal(lctx, &key)
+    } else {
+        driver.plan_launch(lctx)
+    };
+    result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))
 }
 
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
@@ -381,6 +423,13 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
         }
     };
     PlanFailure::Core(match error {
+        CoreError::InvalidSpec(message)
+            if spec.vpn_portal.is_some()
+                && message
+                    == "vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port" =>
+        {
+            CoreError::InvalidSpec(message)
+        }
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
         CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
             feature: stable_feature(feature),
@@ -615,6 +664,39 @@ fn is_placeholder(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_routes_require_service_host_on_plan_and_replay() {
+        use etd_contract::{capability, v1::StringList};
+        let mut spec = NetworkSpec {
+            // Exercise the host-form prerequisite independently of the
+            // machine's TUN device; the adapter separately requires a TUN.
+            no_tun: true,
+            ..Default::default()
+        };
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            for routes in [vec!["203.0.113.0/24".into()], vec![]] {
+                spec.manual_routes = Some(StringList { values: routes });
+                let result = check_prerequisites(mode, &spec);
+                if mode == HostMode::Service {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(PlanFailure::Prerequisite { feature, .. })
+                            if feature == capability::CONFIG_MANUAL_ROUTES
+                    ));
+                }
+            }
+            spec.manual_routes = None;
+            assert!(check_prerequisites(mode, &spec).is_ok());
+        }
+    }
 
     #[test]
     fn acl_declarations_keep_by_identity_and_name_only() {

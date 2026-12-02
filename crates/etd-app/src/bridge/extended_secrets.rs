@@ -1,7 +1,15 @@
-//! Write-only choices for contract 1.1. Never part of a saved profile or spec.
-use crate::SecretInput;
+//! Write-only configuration choices. Never part of a saved profile or spec.
+use crate::{ConfigRejection, Secret, SecretInput};
 use etd_contract::{NetworkSpec, capability, v1::secure_mode::KeySource};
 use std::{collections::BTreeMap, fmt};
+
+/// Deleting an ACL declaration is the clear operation. Empty values cannot
+/// represent a credential, and no implicit Keep is allowed on a new group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AclSecretInput {
+    Keep,
+    Set(Secret),
+}
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ExtendedSecretInputs {
@@ -9,6 +17,7 @@ pub struct ExtendedSecretInputs {
     pub public_key: Option<SecretInput>,
     pub credential: Option<SecretInput>,
     pub managed: BTreeMap<String, SecretInput>,
+    pub acl: BTreeMap<String, AclSecretInput>,
 }
 
 impl fmt::Debug for ExtendedSecretInputs {
@@ -33,22 +42,10 @@ impl ExtendedSecretInputs {
             .secure_mode
             .as_ref()
             .and_then(|mode| mode.key_source.as_ref());
-        let old_source = current
-            .and_then(|spec| spec.secure_mode.as_ref())
-            .and_then(|mode| mode.key_source.as_ref());
-        // The host only retains material within the same identity and source.
-        // Check current actor state, not just the snapshot the editor opened.
-        let same = matches!(network_secret, SecretInput::Keep)
-            && current.is_some_and(|old| old.network_name == spec.network_name)
-            && matches!(
-                (source, old_source),
-                (None, None)
-                    | (Some(KeySource::OwnKeys(_)), Some(KeySource::OwnKeys(_)))
-                    | (
-                        Some(KeySource::Credential(_)),
-                        Some(KeySource::Credential(_))
-                    )
-            );
+        let same = same_identity_source(spec, current, network_secret);
+        if !self.valid_acl_for(spec, understood, current, network_secret) {
+            return false;
+        }
         let valid = |choice: &SecretInput, keep: bool| match choice {
             SecretInput::Keep => keep,
             SecretInput::Set(secret) => !secret.expose().is_empty(),
@@ -112,6 +109,65 @@ impl ExtendedSecretInputs {
         })
     }
 
+    pub(super) fn valid_acl_for(
+        &self,
+        spec: &NetworkSpec,
+        understood: &[String],
+        current: Option<&NetworkSpec>,
+        network_secret: &SecretInput,
+    ) -> bool {
+        self.acl_rejection(spec, understood, current, network_secret)
+            .is_none()
+    }
+
+    pub(super) fn acl_rejection(
+        &self,
+        spec: &NetworkSpec,
+        understood: &[String],
+        current: Option<&NetworkSpec>,
+        network_secret: &SecretInput,
+    ) -> Option<ConfigRejection> {
+        let Some(policy) = &spec.acl else {
+            return (!self.acl.is_empty()).then_some(ConfigRejection::AclDeclarationsInvalid);
+        };
+        if !understood.iter().any(|cap| cap == capability::CONFIG_ACL) {
+            return Some(ConfigRejection::UnsupportedRow(
+                capability::CONFIG_ACL.into(),
+            ));
+        }
+        let same = same_identity_source(spec, current, network_secret);
+        for (index, group) in policy.declares.iter().enumerate() {
+            let name = &group.name;
+            if name.is_empty()
+                || policy
+                    .declares
+                    .iter()
+                    .filter(|other| &other.name == name)
+                    .count()
+                    != 1
+            {
+                return Some(ConfigRejection::AclDeclarationsInvalid);
+            }
+            let valid = match self.acl.get(name) {
+                Some(AclSecretInput::Set(secret)) => !secret.expose().is_empty(),
+                Some(AclSecretInput::Keep) => {
+                    same && current.and_then(|old| old.acl.as_ref()).is_some_and(|old| {
+                        old.declares
+                            .iter()
+                            .filter(|other| &other.name == name)
+                            .count()
+                            == 1
+                    })
+                }
+                None => false,
+            };
+            if !valid {
+                return Some(ConfigRejection::AclSecretRequired { group: index + 1 });
+            }
+        }
+        (policy.declares.len() != self.acl.len()).then_some(ConfigRejection::AclDeclarationsInvalid)
+    }
+
     /// Called only while constructing the outgoing Apply.
     pub(super) fn write_into(&self, spec: &mut NetworkSpec) {
         fn wire(choice: &SecretInput) -> Option<String> {
@@ -140,7 +196,41 @@ impl ExtendedSecretInputs {
                 entry.credential_secret = self.managed.get(&entry.credential_id).and_then(wire);
             }
         }
+        if let Some(policy) = &mut spec.acl {
+            for group in &mut policy.declares {
+                group.secret = match self.acl.get(&group.name) {
+                    Some(AclSecretInput::Set(secret)) => Some(secret.expose().to_owned()),
+                    _ => None,
+                };
+            }
+        }
     }
+}
+
+/// Retention authority follows the current instance/network and secure-mode source.
+fn same_identity_source(
+    spec: &NetworkSpec,
+    current: Option<&NetworkSpec>,
+    network_secret: &SecretInput,
+) -> bool {
+    let source = spec
+        .secure_mode
+        .as_ref()
+        .and_then(|mode| mode.key_source.as_ref());
+    let old_source = current
+        .and_then(|spec| spec.secure_mode.as_ref())
+        .and_then(|mode| mode.key_source.as_ref());
+    matches!(network_secret, SecretInput::Keep)
+        && current.is_some_and(|old| old.network_name == spec.network_name)
+        && matches!(
+            (source, old_source),
+            (None, None)
+                | (Some(KeySource::OwnKeys(_)), Some(KeySource::OwnKeys(_)))
+                | (
+                    Some(KeySource::Credential(_)),
+                    Some(KeySource::Credential(_))
+                )
+        )
 }
 
 #[cfg(test)]
@@ -179,5 +269,49 @@ mod tests {
             Some(&spec),
             &SecretInput::Keep
         ));
+    }
+    #[test]
+    fn acl_declarations_require_explicit_unique_same_group_keep_or_nonempty_set() {
+        use etd_contract::v1::{AclDeclaration, AclPolicy};
+        let caps = vec![capability::CONFIG_ACL.to_owned()];
+        let mut spec = NetworkSpec {
+            network_name: "mesh".into(),
+            acl: Some(AclPolicy {
+                declares: vec![AclDeclaration {
+                    name: "group".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut choices = ExtendedSecretInputs::default();
+        assert!(!choices.valid_for(&spec, &caps, Some(&spec), &SecretInput::Keep));
+        choices.acl.insert("group".into(), AclSecretInput::Keep);
+        assert!(choices.valid_for(&spec, &caps, Some(&spec), &SecretInput::Keep));
+        assert!(!choices.valid_for(&spec, &caps, None, &SecretInput::Keep));
+        assert!(!choices.valid_for(&spec, &caps, Some(&spec), &SecretInput::Clear));
+        let mut other = spec.clone();
+        other.acl.as_mut().unwrap().declares[0].name = "other".into();
+        assert!(!choices.valid_for(&spec, &caps, Some(&other), &SecretInput::Keep));
+        choices
+            .acl
+            .insert("group".into(), AclSecretInput::Set(Secret::new("")));
+        assert!(!choices.valid_for(&spec, &caps, None, &SecretInput::Clear));
+        let synthetic = crate::new_instance_id().0;
+        choices.acl.insert(
+            "group".into(),
+            AclSecretInput::Set(Secret::new(synthetic.clone())),
+        );
+        assert!(choices.valid_for(&spec, &caps, None, &SecretInput::Clear));
+        assert!(!format!("{choices:?}").contains(&synthetic));
+        choices.write_into(&mut spec);
+        assert_eq!(
+            spec.acl.as_ref().unwrap().declares[0].secret.as_deref(),
+            Some(synthetic.as_str())
+        );
+        let duplicate = spec.acl.as_ref().unwrap().declares[0].clone();
+        spec.acl.as_mut().unwrap().declares.push(duplicate);
+        assert!(!choices.valid_for(&spec, &caps, None, &SecretInput::Clear));
     }
 }

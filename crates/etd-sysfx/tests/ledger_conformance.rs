@@ -107,16 +107,11 @@ async fn sqlite_refuses_reserved_rows_atomically() {
         .await
         .unwrap();
     let before = ledger.desired().await.unwrap();
-    for spec in [
-        NetworkSpec {
-            vpn_portal: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
+    {
+        let spec = NetworkSpec {
             console_log_level: Some(0),
             ..Default::default()
-        },
-    ] {
+        };
         let edit = Change::PutInstance {
             instance: Box::new(DesiredInstance {
                 instance_id: "a".into(),

@@ -35,7 +35,7 @@ fn extended_rows_require_an_exact_verified_profile() {
 
 #[test]
 fn static_ipv6_plans_only_for_system_release() {
-    use etd_contract::{capability, v1::StringList};
+    use etd_contract::capability;
     let mut spec = basic();
     spec.ipv6_cidr = Some("2001:db8:6:f::41/64".into());
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
@@ -47,11 +47,6 @@ fn static_ipv6_plans_only_for_system_release() {
             class_of(&plan, capability::CONFIG_IPV6_CIDR),
             FeatureClass::Supported
         );
-        launch.inputs.spec.manual_routes = Some(StringList::default());
-        assert!(
-            matches!(plan_for(&launch, platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_MANUAL_ROUTES)
-        );
-        launch.inputs.spec.manual_routes = None;
         launch.inputs.privilege = Privilege::User;
         launch.inputs.guard = ManagementGuard::Unguarded;
         assert!(
@@ -60,6 +55,53 @@ fn static_ipv6_plans_only_for_system_release() {
         assert!(
             matches!(plan_for(&ctx(spec.clone()), platform), Err(CoreError::FeatureRejected { feature, .. }) if feature == capability::CONFIG_IPV6_CIDR)
         );
+    }
+}
+
+#[test]
+fn manual_routes_plan_only_for_exact_system_release() {
+    use etd_contract::{capability, v1::StringList};
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+        for values in [vec!["203.0.113.0/24".into()], vec![]] {
+            let mut spec = basic();
+            spec.manual_routes = Some(StringList { values });
+            assert!(matches!(
+                plan_for(&ctx(spec.clone()), platform),
+                Err(CoreError::FeatureRejected { feature, .. })
+                    if feature == capability::CONFIG_MANUAL_ROUTES
+            ));
+            let mut launch = ctx(spec);
+            launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+            launch.inputs.core.proto_revision = "0d9c52b1".into();
+            let plan = plan_for(&launch, platform).expect("verified System release");
+            assert_eq!(
+                class_of(&plan, capability::CONFIG_MANUAL_ROUTES),
+                FeatureClass::Supported
+            );
+
+            launch.inputs.spec.no_tun = true;
+            assert!(matches!(
+                plan_for(&launch, platform),
+                Err(CoreError::InvalidSpec(_))
+            ));
+            launch.inputs.spec.no_tun = false;
+
+            launch.inputs.privilege = Privilege::User;
+            launch.inputs.guard = ManagementGuard::Unguarded;
+            assert!(matches!(
+                plan_for(&launch, platform),
+                Err(CoreError::FeatureRejected { feature, .. })
+                    if feature == capability::CONFIG_MANUAL_ROUTES
+            ));
+            launch.inputs.core.profile = None;
+            launch.inputs.core.proto_revision = "0123456".into();
+            launch.inputs.guard = ManagementGuard::LifecycleOnly;
+            assert!(matches!(
+                plan_for(&launch, platform),
+                Err(CoreError::FeatureRejected { feature, .. })
+                    if feature == capability::CONFIG_MANUAL_ROUTES
+            ));
+        }
     }
 }
 

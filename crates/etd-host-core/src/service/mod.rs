@@ -2,6 +2,7 @@
 //! the same version and role guard; identities come from IPC connect info.
 mod acl;
 mod allow_list;
+mod portal;
 
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
@@ -160,6 +161,8 @@ impl ContractService {
         event_capacity: usize,
         allow_list_sink: Arc<dyn AllowListSink>,
     ) -> Self {
+        let mut capabilities = capabilities;
+        portal::hide_unproved_capabilities(&mut capabilities);
         let journal = EventJournal::new(&handle, event_capacity);
         let (presence, mut updates) = watch::channel(ClientPresence::default());
         let publisher = handle.clone();
@@ -826,6 +829,8 @@ macro_rules! digest_messages {
     ($($ty:ty),+ $(,)?) => { $(impl DigestMessage for $ty {})+ };
 }
 digest_messages!(
+    ClaimPortalClientRequest,
+    RegeneratePortalServerKeyRequest,
     SetDesiredRequest,
     RemoveInstanceRequest,
     RetryReclaimRequest,
@@ -839,7 +844,7 @@ fn uses_batch_b_marker(request: &ApplyRequest) -> bool {
     request.understood_config_capabilities.iter().any(|row| {
         matches!(
             row.as_str(),
-            capability::CONFIG_ACL | capability::CONFIG_DNS
+            capability::CONFIG_ACL | capability::CONFIG_DNS | capability::CONFIG_VPN_PORTAL
         )
     })
 }
@@ -848,11 +853,9 @@ impl DigestMessage for ApplyRequest {
     fn digest_domain(&self) -> &'static [u8] {
         // Each implemented batch B marker represents a full-row replacement,
         // including a clear when the value is absent. Both use v4.
-        if self
-            .spec
-            .as_ref()
-            .is_some_and(|spec| spec.acl.is_some() || spec.dns.is_some())
-            || uses_batch_b_marker(self)
+        if self.spec.as_ref().is_some_and(|spec| {
+            spec.acl.is_some() || spec.dns.is_some() || spec.vpn_portal.is_some()
+        }) || uses_batch_b_marker(self)
         {
             b"etd.v1/request/v4\0"
         } else if self.understood_config_capabilities.is_empty()
@@ -869,12 +872,10 @@ impl DigestMessage for ApplyRequest {
 
     fn prior_domain(&self) -> Option<&'static [u8]> {
         // Earlier hosts accepted unknown understood markers and could have
-        // stored this exact request with both batch B rows absent under v3.
-        (self
-            .spec
-            .as_ref()
-            .is_none_or(|spec| spec.acl.is_none() && spec.dns.is_none())
-            && uses_batch_b_marker(self))
+        // stored this exact request with batch B rows absent under v3.
+        (self.spec.as_ref().is_none_or(|spec| {
+            spec.acl.is_none() && spec.dns.is_none() && spec.vpn_portal.is_none()
+        }) && uses_batch_b_marker(self))
         .then_some(b"etd.v1/request/v3\0")
     }
 
@@ -1219,6 +1220,7 @@ impl HostService for ContractService {
                 .collect();
             capabilities.extend(configuration);
         }
+        portal::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1270,6 +1272,14 @@ impl HostService for ContractService {
         mut request: Request<ApplyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
         self.guard(&request, "Apply")?;
+        if let Some(portal) = request
+            .get_ref()
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.vpn_portal.as_ref())
+        {
+            portal::check_apply_input(self.inner.mode, portal)?;
+        }
         if request
             .get_ref()
             .spec
@@ -1541,6 +1551,10 @@ impl HostService for ContractService {
             .list()
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
+        for core in &mut cores {
+            portal::hide_unproved_capabilities(&mut core.config_capabilities);
+            portal::hide_unproved_capabilities(&mut core.operation_capabilities);
+        }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;
         for entry in &mut cores {
             entry
@@ -1578,22 +1592,14 @@ impl HostService for ContractService {
         &self,
         request: Request<ClaimPortalClientRequest>,
     ) -> Result<Response<ClaimPortalClientResponse>, Status> {
-        self.guard(&request, "ClaimPortalClient")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.claim_device(request).await.map(Response::new)
     }
 
     async fn regenerate_portal_server_key(
         &self,
         request: Request<RegeneratePortalServerKeyRequest>,
     ) -> Result<Response<ApplyResponse>, Status> {
-        self.guard(&request, "RegeneratePortalServerKey")?;
-        Err(rejection(
-            ErrorCode::FeatureRejected,
-            "Capability unavailable",
-        ))
+        self.rotate_portal(request).await.map(Response::new)
     }
 
     async fn query_endpoints(

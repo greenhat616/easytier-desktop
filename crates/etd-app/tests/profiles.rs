@@ -82,30 +82,15 @@ fn reserved_rows_cannot_replace_the_profile_library() {
     let store = store_in(dir.path());
     store.save(&[profile("existing", full_spec())]).unwrap();
     let original = fs::read(store.path()).unwrap();
-    for spec in [
-        NetworkSpec {
-            acl: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
-            vpn_portal: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
-            dns: Some(Default::default()),
-            ..Default::default()
-        },
-        NetworkSpec {
-            console_log_level: Some(0),
-            ..Default::default()
-        },
-    ] {
-        assert!(matches!(
-            store.save(&[profile("new", spec)]),
-            Err(ProfileError::Corrupt(_))
-        ));
-        assert_eq!(fs::read(store.path()).unwrap(), original);
-    }
+    let spec = NetworkSpec {
+        console_log_level: Some(0),
+        ..Default::default()
+    };
+    assert!(matches!(
+        store.save(&[profile("new", spec)]),
+        Err(ProfileError::Corrupt(_))
+    ));
+    assert_eq!(fs::read(store.path()).unwrap(), original);
 }
 
 #[test]
@@ -232,6 +217,145 @@ fn version_two_preserves_extended_rows_but_never_key_material() {
 }
 
 #[test]
+fn batch_b_profiles_roundtrip_v3_without_secrets_or_output_only_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let synthetic = uuid::Uuid::new_v4().to_string();
+    let mut spec = full_spec();
+    spec.stun_servers = Some(v1::StringList::default());
+    spec.acl = Some(v1::AclPolicy {
+        members: vec!["staff".into()],
+        declares: vec![v1::AclDeclaration {
+            name: "staff".into(),
+            secret: Some(synthetic.clone()),
+            secret_set: true,
+        }],
+        chains: vec![v1::AclChain {
+            name: "inbound".into(),
+            direction: v1::AclDirection::In as i32,
+            enabled: true,
+            default_action: v1::AclVerdict::Drop as i32,
+            description: "local policy".into(),
+            rules: vec![v1::AclRule {
+                name: "example".into(),
+                description: "metadata".into(),
+                priority: Some(0),
+                enabled: true,
+                protocol: v1::AclProtocol::Tcp as i32,
+                action: v1::AclVerdict::Allow as i32,
+                source_cidrs: vec!["192.0.2.0/24".into()],
+                destination_cidrs: vec!["198.51.100.0/24".into()],
+                source_ports: vec![v1::PortRange {
+                    first: 1000,
+                    last: 2000,
+                }],
+                destination_ports: vec![v1::PortRange {
+                    first: 443,
+                    last: 443,
+                }],
+                source_groups: vec!["staff".into()],
+                destination_groups: vec![],
+                packets_per_second: 4,
+                burst: 8,
+                stateful: true,
+            }],
+        }],
+    });
+    spec.vpn_portal = Some(v1::PortalSpec {
+        enabled: false,
+        listen_socket: "192.0.2.1:10000".into(),
+        devices: vec![v1::PortalDevice {
+            name: "device".into(),
+            virtual_ipv4_cidr: "192.0.2.2/32".into(),
+            groups: vec!["staff".into()],
+        }],
+        key_generation: 42,
+    });
+    spec.dns = Some(v1::DnsSpec {
+        domain: Some("example.invalid".into()),
+        zones: vec![v1::DnsZone {
+            origin: "example.invalid".into(),
+            ttl_seconds: Some(0),
+            records: vec![v1::ZoneRecord {
+                owner: "server".into(),
+                r#type: v1::ZoneRecordType::A as i32,
+                ttl_seconds: None,
+                value: "192.0.2.1".into(),
+            }],
+        }],
+    });
+    store.save(&[profile("a", spec.clone())]).unwrap();
+    let text = fs::read_to_string(store.path()).unwrap();
+    assert!(text.starts_with("version = 3\n"));
+    assert!(
+        !text.contains(&synthetic)
+            && !text.contains("secret_set")
+            && !text.contains("key_generation")
+    );
+    etd_app::scrub_secret(&mut spec);
+    etd_contract::clear_secret_hints(&mut spec);
+    spec.vpn_portal.as_mut().unwrap().key_generation = 0;
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded[0].spec, spec);
+    store.save(&loaded).unwrap();
+    assert_eq!(store.load().unwrap(), loaded);
+
+    // A v2 header must not silently admit v3 fields, nor overwrite the file.
+    let mislabeled = text.replacen("version = 3", "version = 2", 1);
+    fs::write(store.path(), &mislabeled).unwrap();
+    assert!(matches!(store.load(), Err(ProfileError::Corrupt(_))));
+    assert!(store.save(&loaded).is_err());
+    assert_eq!(fs::read_to_string(store.path()).unwrap(), mislabeled);
+}
+
+#[test]
+fn batch_b_presence_and_legacy_versions_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(dir.path());
+    let old = profile("v1", full_spec());
+    store.save(std::slice::from_ref(&old)).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 1\n")
+    );
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&old));
+    let mut v2 = old.clone();
+    v2.spec.manual_routes = Some(v1::StringList::default());
+    store.save(std::slice::from_ref(&v2)).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 2\n")
+    );
+    assert_eq!(store.load().unwrap(), std::slice::from_ref(&v2));
+    let mut v3 = v2.clone();
+    v3.spec.acl = Some(v1::AclPolicy::default());
+    v3.spec.vpn_portal = Some(v1::PortalSpec::default());
+    v3.spec.dns = Some(v1::DnsSpec::default());
+    store.save(std::slice::from_ref(&v3)).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 3\n")
+    );
+    assert_eq!(store.load().unwrap(), [v3]);
+    store.save(std::slice::from_ref(&v2)).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 2\n")
+    );
+    assert_eq!(store.load().unwrap(), [v2]);
+    store.save(std::slice::from_ref(&old)).unwrap();
+    assert!(
+        fs::read_to_string(store.path())
+            .unwrap()
+            .starts_with("version = 1\n")
+    );
+}
+
+#[test]
 fn credential_join_and_uri_userinfo_never_enter_profile_files() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(dir.path());
@@ -326,7 +450,7 @@ fn an_empty_file_is_an_empty_library() {
 /// What this build cannot read completely, it does not overwrite.
 #[test]
 fn unreadable_files_are_kept_as_they_are() {
-    let newer = "version = 3\n[[profile]]\nfuture = true\n";
+    let newer = "version = 4\n[[profile]]\nfuture = true\n";
     let broken = "version = 1\n[[profile\n";
     let unrelated = "[settings]\ntheme = \"dark\"\n";
     let twice = "version = 1\n\
@@ -358,7 +482,7 @@ fn unreadable_files_are_kept_as_they_are() {
                     matches!(
                         error,
                         ProfileError::UnsupportedVersion {
-                            found: 3,
+                            found: 4,
                             supported: PROFILE_SCHEMA_VERSION
                         }
                     ),

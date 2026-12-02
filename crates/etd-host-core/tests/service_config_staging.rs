@@ -221,6 +221,24 @@ async fn assert_rejected(
 }
 
 #[tokio::test]
+async fn portal_generation_is_output_only_even_when_the_portal_is_disabled() {
+    let marker = uuid::Uuid::new_v4().to_string();
+    assert_rejected(
+        NetworkSpec {
+            vpn_portal: Some(PortalSpec {
+                key_generation: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        vec![capability::CONFIG_VPN_PORTAL.into()],
+        &[],
+        &marker,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn unproved_rows_with_understood_markers_never_reach_planning() {
     let marker = uuid::Uuid::new_v4().to_string();
     let declaration = AclDeclaration {
@@ -371,9 +389,14 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
+    // Even a profile which lists the portal cannot grant its host a verified Fence.
     store.set_config_capabilities(
         "profiled",
-        &[capability::CONFIG_STUN_SERVERS, capability::CONFIG_DNS],
+        &[
+            capability::CONFIG_STUN_SERVERS,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ],
     );
     let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     let welcome = fixture
@@ -399,7 +422,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         !welcome
             .capabilities
             .iter()
-            .any(|row| row == capability::CONFIG_DNS)
+            .any(|row| row == capability::CONFIG_VPN_PORTAL || row == capability::CONFIG_DNS)
     );
     let cores = fixture
         .service

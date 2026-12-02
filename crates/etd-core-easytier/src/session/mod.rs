@@ -3,6 +3,7 @@
 //! Owned by E2.
 mod events;
 mod mapping;
+mod portal;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -147,6 +148,25 @@ impl<D: TunnelDialer> CoreSession for Session<D> {
                 }
                 sleep(Duration::from_millis(100)).await;
             }
+        })
+        .await
+        .map_err(|_| CoreError::Timeout)?
+    }
+
+    async fn portal_client_file(
+        &self,
+        instance: &etd_contract::InstanceId,
+        device: &etd_contract::v1::PortalDevice,
+        key: &etd_sysfx::PortalServerKey,
+    ) -> Result<etd_core_api::PortalClientFile, CoreError> {
+        if key.generation == 0 || crate::plan::spec::kernel_instance_id(instance) != self.instance {
+            return Err(portal::unavailable());
+        }
+        // This session is selected by the supervisor only after live Fence verification.
+        // The named template must also authenticate against the ledger's current key.
+        timeout(RPC_TIMEOUT, async {
+            let mut state = self.state.lock().await;
+            portal::claim(&mut state.client, self.instance, device, key).await
         })
         .await
         .map_err(|_| CoreError::Timeout)?

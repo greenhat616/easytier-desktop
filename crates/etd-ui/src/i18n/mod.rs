@@ -3,6 +3,7 @@ use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 use gpui_kit::{Div, FontFallbacks, Styled, div};
 
+pub(crate) mod acl;
 pub(crate) mod cleanup;
 pub(crate) mod host;
 pub mod pseudo;

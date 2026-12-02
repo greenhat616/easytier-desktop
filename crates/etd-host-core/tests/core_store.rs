@@ -34,6 +34,16 @@ impl CoreDriver for Driver {
             deny_all_verified: false,
         })
     }
+    fn config_capabilities(&self, _: &CoreDescriptor, privilege: Privilege) -> Vec<&'static str> {
+        if privilege == Privilege::System {
+            vec![
+                etd_contract::capability::CONFIG_IPV6_CIDR,
+                etd_contract::capability::CONFIG_MANUAL_ROUTES,
+            ]
+        } else {
+            vec![]
+        }
+    }
     fn plan_launch(&self, _: &LaunchContext) -> Result<LaunchPlan, CoreError> {
         unreachable!()
     }
@@ -87,6 +97,36 @@ impl Drop for Root {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[tokio::test]
+async fn manual_routes_advertised_only_on_service_host() {
+    use etd_contract::capability;
+    let (root, _) = Root::new();
+    for (mode, expected) in [
+        (
+            HostMode::Service,
+            vec![
+                capability::CONFIG_IPV6_CIDR,
+                capability::CONFIG_MANUAL_ROUTES,
+            ],
+        ),
+        (
+            HostMode::ElevatedSession,
+            vec![capability::CONFIG_IPV6_CIDR],
+        ),
+        (HostMode::User, vec![]),
+        (HostMode::Unspecified, vec![capability::CONFIG_IPV6_CIDR]),
+    ] {
+        let store = ManifestCoreStore::new(
+            root.0.clone(),
+            mode,
+            Arc::new(Driver::new(true, "rev")),
+            trusted(),
+        )
+        .unwrap();
+        assert_eq!(store.list().await.unwrap()[0].config_capabilities, expected);
+    }
+}
+
 #[tokio::test]
 async fn hash_is_checked_every_time() {
     let (root, binary) = Root::new();

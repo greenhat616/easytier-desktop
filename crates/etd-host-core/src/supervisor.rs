@@ -83,6 +83,11 @@ pub(crate) enum SupCmd {
     Cut {
         reply: Reply<()>,
     },
+    PortalClient {
+        epoch: Epoch,
+        device: String,
+        reply: Reply<(u64, etd_core_api::PortalClientFile)>,
+    },
     Query {
         kind: QueryKind,
         reply: Reply<QueryResponse>,
@@ -1095,7 +1100,7 @@ impl Supervisor {
     ) -> Result<Box<Live>, LaunchFail> {
         let deps = self.ctx.deps.clone();
         let inputs = stored.inputs.clone();
-        let plan = plan::replay(&self.ctx, &self.id, epoch, stored)
+        let mut plan = plan::replay(&self.ctx, &self.id, epoch, stored)
             .await
             .map_err(|f| LaunchFail::Fatal(f.message()))?;
 
@@ -1179,7 +1184,9 @@ impl Supervisor {
                 "planned files escape the runtime directory".into(),
             ));
         }
-        let files = plan.files.clone();
+        // The supervisor needs only the diagnostics/readiness plan after this.
+        // Move the generated credentials into the writer exactly once.
+        let files = std::mem::take(&mut plan.files);
         let write_dir = dir.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             // The directory stays writable (the kernel's file log and panic
@@ -1595,6 +1602,7 @@ impl Supervisor {
                         self.stopping_for_exit = true;
                         return Err(abandoned());
                     }
+                    Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
                     Some(SupCmd::Query { reply, .. }) => {
                         let _ = reply.send(Err(unavailable(&self.id)));
                     }
@@ -2507,7 +2515,8 @@ impl Supervisor {
                             cut = Some(reply);
                             break None;
                         }
-                        Some(SupCmd::Query { reply, .. }) => {
+                        Some(SupCmd::PortalClient { reply, .. }) => { let _ = reply.send(Err(unavailable(&self.id))); }
+                    Some(SupCmd::Query { reply, .. }) => {
                             let _ = reply.send(Err(unavailable(&self.id)));
                         }
                         Some(other) => self.deferred.push_back(other),
@@ -2740,6 +2749,20 @@ impl Supervisor {
                 Flow::Continue
             }
             SupCmd::Cut { reply } => self.on_cut(reply).await,
+            SupCmd::PortalClient {
+                epoch,
+                device,
+                reply,
+            } => {
+                let result = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    self.portal_client(epoch, &device),
+                )
+                .await
+                .unwrap_or_else(|_| Err(unavailable(&self.id)));
+                let _ = reply.send(result);
+                Flow::Continue
+            }
             SupCmd::Query { kind, reply } => {
                 let session = match &self.phase {
                     Phase::Live(l) if l.basic => l.session.clone(),
@@ -2794,6 +2817,84 @@ impl Supervisor {
                 }
             }
         }
+    }
+
+    async fn portal_client(
+        &mut self,
+        epoch: Epoch,
+        device: &str,
+    ) -> Result<(u64, etd_core_api::PortalClientFile), ErrorDetail> {
+        let unavailable = || unavailable(&self.id);
+        let Phase::Live(live) = &self.phase else {
+            return Err(unavailable());
+        };
+        if !matches!(
+            self.ctx.deps.mode,
+            etd_contract::HostMode::Service | etd_contract::HostMode::ElevatedSession
+        ) || live.inputs.privilege != etd_sysfx::Privilege::System
+            || live.inputs.guard != ManagementGuard::Fence
+            || live.epoch != epoch
+            || !live.basic
+            || !live.fence_ok
+            || live.fence_lost != 0
+            || live.fence_unverifiable != 0
+        {
+            return Err(unavailable());
+        }
+        let row = live
+            .inputs
+            .spec
+            .vpn_portal
+            .as_ref()
+            .filter(|p| p.enabled && p.key_generation != 0)
+            .ok_or_else(unavailable)?;
+        let device = row
+            .devices
+            .iter()
+            .find(|d| d.name == device)
+            .ok_or_else(unavailable)?;
+        let session = live.session.as_ref().ok_or_else(unavailable)?;
+        let spec = live.fence.as_ref().ok_or_else(unavailable)?;
+        let fence = self.ctx.deps.fence.as_ref().ok_or_else(unavailable)?;
+        let verified = || {
+            fence_seq::recheck(
+                self.ctx.deps.observer.as_ref(),
+                fence.as_ref(),
+                spec,
+                live.pid,
+            )
+        };
+        if !matches!(verified().await, fence_seq::Recheck::Verified) {
+            return Err(unavailable());
+        }
+        let key = self
+            .ctx
+            .deps
+            .ledger
+            .portal_key(&self.id)
+            .await
+            .map_err(|_| unavailable())?
+            .filter(|k| k.generation == row.key_generation)
+            .ok_or_else(unavailable)?;
+        let file = session
+            .portal_client_file(&self.id, device, &key)
+            .await
+            .map_err(|e| match e {
+                etd_core_api::CoreError::InvalidSpec(_) => error(
+                    ErrorCode::InvalidSpec,
+                    "vpn_portal.listen_socket must be a local address reachable by the device",
+                    self.id.as_str(),
+                ),
+                _ => error(
+                    ErrorCode::ManagementUnavailable,
+                    "Named device configuration could not be verified",
+                    self.id.as_str(),
+                ),
+            })?;
+        if !matches!(verified().await, fence_seq::Recheck::Verified) {
+            return Err(unavailable());
+        }
+        Ok((key.generation, file))
     }
 
     async fn on_desire(

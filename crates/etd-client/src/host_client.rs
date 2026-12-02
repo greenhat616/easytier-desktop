@@ -115,6 +115,17 @@ pub trait HostClient: Send + Sync {
         Err(CallError::Unsupported("query.endpoints".into()))
     }
 
+    /// Read-only configuration classification on the observed connection.
+    async fn validate_apply(
+        &self,
+        _expected: watch::Receiver<ConnectionState>,
+        _request: etd_contract::v1::ValidateApplyRequest,
+    ) -> Result<etd_contract::v1::ValidateApplyResponse, CallError> {
+        Err(CallError::Unsupported(
+            etd_contract::capability::RUNTIME_VALIDATE.into(),
+        ))
+    }
+
     fn logs(&self, req: StreamLogsRequest) -> BoxStream<'static, Result<LogLine, CallError>>;
     async fn reclaim_report(&self) -> Result<ReclaimReport, CallError>;
     async fn retry_reclaim(&self, req: RetryReclaimRequest) -> Result<Receipt, CallError>;

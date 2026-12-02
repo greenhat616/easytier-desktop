@@ -19,7 +19,7 @@ pub(super) struct ProWatches {
     logs: Option<LogTarget>,
     diagnostics: Option<etd_app::pro::diagnostics::DiagnosticWatch>,
     peer: Option<crate::pages::pro::sessions::PeerSelection>,
-    node_catalog_requested: bool,
+    catalog_requested: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -158,20 +158,21 @@ impl UiController {
         if network.is_none() || previous.peer.as_ref().is_some_and(|p| !p.current(m)) {
             previous.peer = None;
         }
-        // The node chooser has no selected peer yet. Load its catalog without polling a peer.
-        let needs_catalog = m.detail_tab == DetailTab::Nodes
-            && network.as_ref().is_some_and(|id| {
-                etd_app::pro::diagnostics::diagnostic_available(
+        // Load core proof for the node chooser or a declared WireGuard configuration.
+        let needs_catalog = network.as_ref().is_some_and(|id| {
+            ((m.detail_tab == DetailTab::Nodes
+                && etd_app::pro::diagnostics::diagnostic_available(
                     &m.store,
                     id,
                     crate::pages::pro::sessions::CONNECTIONS_PROBE,
-                ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending)
-                    && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
-            });
+                ) == Err(etd_app::pro::diagnostics::DiagnosticUnavailable::CatalogPending))
+                || etd_app::pro::portal::page_candidate(&m.store, id))
+                && matches!(m.store.cores, etd_app::pro::telemetry::LoadState::Idle)
+        });
         if !needs_catalog {
-            previous.node_catalog_requested = false;
-        } else if !previous.node_catalog_requested {
-            previous.node_catalog_requested = self.try_send_command(UserCommand::LoadCores);
+            previous.catalog_requested = false;
+        } else if !previous.catalog_requested {
+            previous.catalog_requested = self.try_send_command(UserCommand::LoadCores);
         }
         let diagnostics = network
             .as_ref()

@@ -37,6 +37,7 @@ impl From<NetworkTab> for DetailTab {
             NetworkTab::Traffic => Self::Traffic,
             NetworkTab::Logs => Self::Logs,
             NetworkTab::Configuration => Self::Configuration,
+            NetworkTab::WireGuard => Self::WireGuard,
         }
     }
 }
@@ -49,12 +50,13 @@ impl DetailTab {
             Self::Routes => Some(capability::QUERY_ROUTES),
             Self::Traffic => Some(capability::QUERY_TRAFFIC),
             Self::Logs => Some(capability::LOGS),
+            Self::WireGuard => Some(capability::CONFIG_VPN_PORTAL),
         }
     }
 
     pub fn query_kind(self) -> Option<QueryKind> {
         match self {
-            Self::Overview | Self::Configuration | Self::Logs => None,
+            Self::Overview | Self::Configuration | Self::Logs | Self::WireGuard => None,
             Self::Nodes => Some(QueryKind::Nodes),
             Self::Routes => Some(QueryKind::Routes),
             Self::Traffic => Some(QueryKind::Traffic),
@@ -114,6 +116,13 @@ impl UiModel {
         {
             vm.tabs
                 .retain(|t| matches!(t, NetworkTab::Overview | NetworkTab::Configuration));
+        }
+        if self.selected_instance.as_ref().is_some_and(|id| {
+            etd_app::pro::portal::page_available(&self.store, id)
+                || (self.detail_tab == DetailTab::WireGuard
+                    && etd_app::pro::portal::page_retained(&self.store, id))
+        }) {
+            vm.tabs.push(NetworkTab::WireGuard);
         }
         vm
     }

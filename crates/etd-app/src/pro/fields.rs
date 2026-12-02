@@ -54,6 +54,8 @@ pub fn available_config_capabilities(store: &StateStore) -> Vec<&'static str> {
             Availability::Core(cap) => Some(cap),
             _ => None,
         })
+        // Batch B's encoding order is independent of the editor row order.
+        .filter(|cap| !BATCH_B_CONFIG_CAPABILITIES.contains(cap))
         .chain(BATCH_B_CONFIG_CAPABILITIES.iter().copied())
     {
         if !available.contains(&cap) && supports_config_capability(store, core, cap) {
@@ -222,10 +224,10 @@ pub const FIELDS: &[FieldRow] = &[
     row!(MagicDns, "magic_dns", Base),
     row!(MagicDns, "magic_dns_domain", Core(CONFIG_DNS)),
     row!(MagicDns, "magic_dns_records", Core(CONFIG_DNS)),
-    row!(WireGuard, "vpn_portal", Locked),
-    row!(WireGuard, "vpn_portal_listen", Locked),
+    row!(WireGuard, "vpn_portal", Core(CONFIG_VPN_PORTAL)),
+    row!(WireGuard, "vpn_portal_listen", Core(CONFIG_VPN_PORTAL)),
     row!(WireGuard, "vpn_portal_private_key", Locked),
-    row!(WireGuard, "vpn_portal_clients", Locked),
+    row!(WireGuard, "vpn_portal_clients", Core(CONFIG_VPN_PORTAL)),
     row!(Access, "acl", Locked),
     row!(Access, "tcp_whitelist", Core(CONFIG_PORT_WHITELIST)),
     row!(Access, "udp_whitelist", Core(CONFIG_PORT_WHITELIST)),

@@ -2984,6 +2984,26 @@ fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_clos
     let instance = InstanceId(id(1));
     let guard = PortalClaimGuard::capture(&state, &instance, "device")
         .expect("running core, not default core");
+    assert!(etd_app::pro::portal::page_available(&state, &instance));
+    let mut refreshing = state.clone();
+    refreshing.sync = SyncState::Stale;
+    assert!(!etd_app::pro::portal::page_available(
+        &refreshing,
+        &instance
+    ));
+    assert!(etd_app::pro::portal::page_retained(&refreshing, &instance));
+    assert!(etd_app::pro::portal::claim_display_retained(
+        &refreshing,
+        &instance,
+        "device"
+    ));
+    assert!(PortalClaimGuard::capture(&refreshing, &instance, "device").is_none());
+    refreshing.negotiated.as_mut().unwrap().role = Role::Viewer;
+    assert!(!etd_app::pro::portal::claim_display_retained(
+        &refreshing,
+        &instance,
+        "device"
+    ));
     let mut wrong = state.clone();
     wrong
         .instances
@@ -2994,6 +3014,7 @@ fn device_claim_guard_uses_running_profile_and_rejects_stale_connection_and_clos
         .unwrap()
         .core_version = "other-profile".into();
     assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
+    assert!(!etd_app::pro::portal::page_available(&wrong, &instance));
     wrong = state.clone();
     wrong.negotiated.as_mut().unwrap().host_mode = HostMode::User;
     assert!(PortalClaimGuard::capture(&wrong, &instance, "device").is_none());
@@ -3089,6 +3110,33 @@ fn device_claim_never_replays_unconfirmed_and_opaque_fake_errors_do_not_escape()
     });
     assert_eq!(app.host.mutations().len(), 2);
     assert!(app.profiles.profiles().is_empty());
+    app.exit();
+}
+
+#[test]
+fn device_claim_post_commit_permission_denial_recovers_receipt_not_configuration() {
+    use etd_app::pro::portal::{PortalClaimDelivery, PortalClaimGuard};
+    let (mut app, state) = portal_fake_app(Desired::Running, true);
+    let instance = InstanceId(id(1));
+    app.host
+        .set_portal_config(&instance.0, "device", b"public synthetic fixture".to_vec());
+    let guard = PortalClaimGuard::capture(&state, &instance, "device").unwrap();
+    let (delivery, mut receiver) = PortalClaimDelivery::channel();
+    app.host
+        .script(MutationReply::LoseReply(CallError::PermissionDenied {
+            required: Role::Admin,
+        }));
+    app.send(UserCommand::ClaimPortalClient { guard, delivery });
+    app.wait_operation(0, "claim receipt recovered", accepted);
+    let result = receiver.try_recv().unwrap().unwrap();
+    assert!(result.configuration.is_none());
+    assert_eq!(app.host.mutations().len(), 1);
+    assert!(
+        app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::Receipt(_)))
+    );
     app.exit();
 }
 

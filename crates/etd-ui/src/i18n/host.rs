@@ -25,8 +25,8 @@ pub(crate) fn error_summary(code: ErrorCode) -> &'static str {
         ErrorCode::HostNotServing => t!("error.host_not_serving"),
         ErrorCode::ManagementUnavailable => t!("error.management_unavailable"),
         ErrorCode::UnknownCandidate => t!("error.unknown_candidate"),
-        ErrorCode::PortalConfigConsumed
-        | ErrorCode::UnknownChangeTicket
+        ErrorCode::PortalConfigConsumed => t!("CB-wg-ui.already_claimed"),
+        ErrorCode::UnknownChangeTicket
         | ErrorCode::KernelCursorResetRequired
         | ErrorCode::Unspecified => t!("error.unknown"),
     }
@@ -108,6 +108,11 @@ fn feature(name: &str) -> &str {
 }
 
 pub(crate) fn operation_failure(kind: OperationKind, cause: &Failure) -> Diagnostic {
+    if kind == OperationKind::ClaimPortalClient
+        && let Failure::Call(error) = cause
+    {
+        return Diagnostic::new(crate::pages::pro::wireguard::claim_failure(error), "");
+    }
     let mut message = failure(cause);
     if kind == OperationKind::SetAllowList
         && matches!(cause, Failure::Call(CallError::Rejected(detail)) if detail.code() == ErrorCode::InvalidSpec)

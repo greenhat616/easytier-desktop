@@ -224,6 +224,7 @@ pub enum NetworkTab {
     Traffic,
     Logs,
     Configuration,
+    WireGuard,
 }
 
 /// Professional system navigation items, always independent of selection.

@@ -45,6 +45,7 @@ pub struct MainView {
     pub(crate) diagnosis: simple::diagnose::DiagnosisState,
     pub(crate) core_confirmation: Option<pro::cores::Confirmation>,
     pub(crate) core_error: Option<&'static str>,
+    pub(crate) wireguard: pro::wireguard::WireGuardPageState,
     pub(crate) purge_review: Option<pro::settings::PurgeReview>,
     sidebar_collapsed: bool,
     narrow_detail: bool,
@@ -79,6 +80,10 @@ impl MainView {
                 review.observe(model);
             }
             view.editor.reconcile_secret_capabilities(&model.store);
+            view.wireguard.reconcile(
+                model,
+                view.controller.pro_page_visible(Section::Instances, cx),
+            );
             cx.notify();
         })
         .detach();
@@ -110,6 +115,7 @@ impl MainView {
             core_confirmation: None,
             core_error: None,
             purge_review: None,
+            wireguard: Default::default(),
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
@@ -415,6 +421,11 @@ impl Render for MainView {
         }
         let model = self.controller.model.read(cx);
         self.editor.reconcile_secret_capabilities(&model.store);
+        self.wireguard.reconcile(
+            model,
+            self.controller.pro_page_visible(Section::Instances, cx)
+                && (window.viewport_size().width >= px(700.) || self.narrow_detail),
+        );
         if model.mode != Some(UiMode::Pro) || model.choosing_privilege {
             self.last_page = None;
             self.core_confirmation = None;
@@ -479,6 +490,7 @@ impl Render for MainView {
                 t!("UI3-shell.navigation"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/navigation.svg"),
                 cx.listener(|view, _, _, cx| {
+                    view.wireguard.clear();
                     view.narrow_detail = false;
                     cx.notify();
                 }),

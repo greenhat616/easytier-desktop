@@ -347,7 +347,10 @@ pub fn render_banners(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
             .operations
             .iter()
             .filter(|op| {
-                matches!(op.status, OperationStatus::Unconfirmed(_)) || op.status.is_failed()
+                matches!(op.status, OperationStatus::Unconfirmed(_))
+                    || op.status.is_failed()
+                    || (portal_operation(op.kind)
+                        && matches!(op.status, OperationStatus::Accepted(_)))
             })
             .cloned()
             .collect();
@@ -1055,6 +1058,34 @@ fn render_operation_row(
 ) -> Option<AnyElement> {
     let req_id = op.request_id.clone();
     let req_id_dismiss = op.request_id.clone();
+    if portal_operation(op.kind) && matches!(op.status, OperationStatus::Accepted(_)) {
+        let label = match op.kind {
+            OperationKind::ClaimPortalClient => t!("CB-wg-ui.claim_accepted"),
+            _ => t!("CB-wg-ui.rotate_accepted"),
+        };
+        let reference = t!("CB-wg-ui.receipt", reference = op.request_id.0);
+        let close = action_button(
+            SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
+            t!("host.dismiss"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
+                .icon("fluent/dismiss.svg")
+                .icon_only(),
+            cx.listener(move |this, _, _, _| {
+                this.controller
+                    .send_command(UserCommand::DismissOperation(req_id_dismiss.clone()))
+            }),
+        );
+        return Some(
+            FluentInfoBar::new(
+                SharedString::from(format!("operation-{}", op.request_id.0)),
+                InfoSeverity::Success,
+                label,
+            )
+            .details(Some(reference))
+            .close(close)
+            .render(cx),
+        );
+    }
     let (diagnostic, can_retry) = match &op.status {
         OperationStatus::Unconfirmed(failure) => {
             (crate::i18n::host::operation_failure(op.kind, failure), true)
@@ -1095,7 +1126,7 @@ fn render_operation_row(
     if can_retry {
         btns.push(action_button(
             SharedString::from(format!("btn-op-retry-{}", req_id.0)),
-            if op.kind == OperationKind::ResolveCandidates {
+            if op.kind == OperationKind::ResolveCandidates || portal_operation(op.kind) {
                 t!("UI3-reclaim.reclaim.check_result")
             } else {
                 t!("host.retry")
@@ -1144,6 +1175,13 @@ fn render_operation_row(
     )
 }
 
+fn portal_operation(kind: OperationKind) -> bool {
+    matches!(
+        kind,
+        OperationKind::ClaimPortalClient | OperationKind::RegeneratePortalServerKey
+    )
+}
+
 fn retry_allowed(model: &UiModel, vm: &ProVm, op: &Operation) -> bool {
     if model.store.session_host_exited
         || vm.read_only.is_some()
@@ -1156,10 +1194,13 @@ fn retry_allowed(model: &UiModel, vm: &ProVm, op: &Operation) -> bool {
         OperationKind::ResolveCandidates => model.can_resolve_candidates(),
         OperationKind::SelectCore => vm.can_select_core,
         // Reopening the review captures fresh authority and asks the user to confirm again.
-        OperationKind::SetAllowList
-        | OperationKind::PurgeAllData
-        | OperationKind::ClaimPortalClient
-        | OperationKind::RegeneratePortalServerKey => false,
+        OperationKind::SetAllowList | OperationKind::PurgeAllData => false,
+        OperationKind::ClaimPortalClient => {
+            etd_app::pro::portal::receipt_available(&model.store, capability::PORTAL_CLAIM_CLIENT)
+        }
+        OperationKind::RegeneratePortalServerKey => {
+            etd_app::pro::portal::receipt_available(&model.store, capability::PORTAL_REGENERATE_KEY)
+        }
         OperationKind::Apply
         | OperationKind::Start
         | OperationKind::Stop

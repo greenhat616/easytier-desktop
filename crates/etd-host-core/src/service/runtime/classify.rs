@@ -43,8 +43,7 @@ fn bind(rule: &PortForward) -> Option<SocketAddr> {
             .destination
             .parse::<SocketAddr>()
             .is_ok_and(|dst| dst.port() != 0)
-        && bind.port() != 0
-        && !bind.ip().is_unspecified())
+        && etd_sysfx::sqlite::forward_claims::supports_runtime_bind(bind))
     .then_some(bind)
 }
 
@@ -159,7 +158,12 @@ pub(super) fn compare(
             }
             ["port_forwards"] if supports(capability::RUNTIME_PORT_FORWARDS) => {
                 delta(&old.port_forwards, &new.port_forwards, |rule| {
-                    Some((rule.protocol, rule.bind.parse::<SocketAddr>().ok()?))
+                    Some((
+                        rule.protocol,
+                        etd_sysfx::sqlite::forward_claims::canonical_bind(
+                            rule.bind.parse::<SocketAddr>().ok()?,
+                        ),
+                    ))
                 })
                 .and_then(|(rule, present)| {
                     Some((
@@ -239,6 +243,32 @@ mod tests {
             protocol: TransportProtocol::Tcp as i32,
         }
     }
+    #[test]
+    fn mapped_tcp_adds_removals_and_ambiguous_aliases_require_restart() {
+        let native = rule(9842);
+        let mapped = PortForward {
+            bind: "[::ffff:127.0.0.1]:9842".into(),
+            ..native.clone()
+        };
+        let empty = spec();
+        let alias = NetworkSpec {
+            port_forwards: vec![mapped.clone()],
+            ..spec()
+        };
+        let duplicates = NetworkSpec {
+            port_forwards: vec![mapped, native],
+            ..spec()
+        };
+        for (old, new) in [
+            (&empty, &alias),
+            (&alias, &empty),
+            (&alias, &duplicates),
+            (&duplicates, &alias),
+        ] {
+            assert_eq!(compare(old, new, true, |_| true).mode, ChangeMode::Restart);
+        }
+    }
+
     fn device(name: &str) -> PortalDevice {
         PortalDevice {
             name: name.into(),

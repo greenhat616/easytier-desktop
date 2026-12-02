@@ -17,8 +17,7 @@ fn forward(rule: &PortForward) -> Result<PortForwardConfigPb, CoreError> {
     let bind: SocketAddr = rule.bind.parse().map_err(|_| unavailable())?;
     let destination: SocketAddr = rule.destination.parse().map_err(|_| unavailable())?;
     if rule.protocol != TransportProtocol::Tcp as i32
-        || bind.port() == 0
-        || bind.ip().is_unspecified()
+        || !etd_sysfx::sqlite::forward_claims::supports_runtime_bind(bind)
         || destination.port() == 0
     {
         return Err(unavailable());

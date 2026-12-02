@@ -469,6 +469,7 @@ pub struct TestLedger {
     /// The next N `generation()` reads of this instance fail.
     pub fail_generation: Mutex<Option<(InstanceId, usize)>>,
     pub writes: AtomicU64,
+    pub fail_runtime_lookup_once: AtomicBool,
 }
 
 impl TestLedger {
@@ -488,6 +489,9 @@ impl Ledger for TestLedger {
         id: &InstanceId,
         revision: u64,
     ) -> Result<Option<Epoch>, LedgerError> {
+        if self.fail_runtime_lookup_once.swap(false, Ordering::SeqCst) {
+            return Err(LedgerError::Unavailable(StorageFault::Locked));
+        }
         self.inner.runtime_epoch_for_spec(id, revision).await
     }
     async fn commit_runtime(
@@ -712,6 +716,7 @@ impl World {
             fail_generation: Mutex::new(None),
             writes_fail: AtomicBool::new(false),
             writes: AtomicU64::new(0),
+            fail_runtime_lookup_once: AtomicBool::new(false),
         });
         let store = Arc::new(TestCoreStore {
             binary,

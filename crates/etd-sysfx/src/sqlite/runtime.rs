@@ -126,6 +126,7 @@ impl LedgerState {
                 .filter(|e| e.instance == instance.as_str() && e.epoch == *epoch)
             {
                 if let RuntimeTarget::PortForward { bind, present } = entry.target {
+                    let bind = super::forward_claims::canonical_bind(bind);
                     if present || entry.outcome != Outcome::Verified {
                         held.insert(bind);
                     } else {
@@ -194,6 +195,11 @@ impl LedgerState {
                 current: self.revision,
             }
             .into());
+        }
+        if let RuntimeTarget::PortForward { bind, .. } = change.target
+            && !super::forward_claims::supports_runtime_bind(bind)
+        {
+            return Err(RuntimeError::Unsupported);
         }
         let id = &change.instance;
         let (old, claims) = self

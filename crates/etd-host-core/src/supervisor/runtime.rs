@@ -13,28 +13,45 @@ pub(super) fn same_running_spec(a: &NetworkSpec, b: &NetworkSpec) -> bool {
 }
 
 impl Supervisor {
-    pub(super) async fn ordinary_revision_requires_restart(
+    pub(super) async fn desired_requires_restart(&mut self, live: &mut Live) -> bool {
+        live.recheck_desired = false;
+        let Some(spec) = self.desired.as_ref().and_then(|d| d.spec.as_ref()) else {
+            return false;
+        };
+        if same_running_spec(
+            spec,
+            live.applied_spec.as_ref().unwrap_or(&live.inputs.spec),
+        ) {
+            return false;
+        }
+        let ledger = self.ctx.deps.ledger.as_ref();
+        match Self::ordinary_revision_requires_restart(ledger, &self.id, live.epoch, spec).await {
+            Some(restart) => restart,
+            None => {
+                // The receipt may already be complete. Keep the obligation in
+                // this live generation and retry on its next supervisor tick.
+                live.recheck_desired = true;
+                false
+            }
+        }
+    }
+
+    async fn ordinary_revision_requires_restart(
         ledger: &dyn etd_sysfx::Ledger,
         id: &InstanceId,
         epoch: Epoch,
         spec: &NetworkSpec,
-    ) -> bool {
-        let Ok(revision) = ledger.spec_revision(id).await else {
-            return false;
-        };
-        let Ok((_, desired)) = ledger.desired().await else {
-            return false;
-        };
+    ) -> Option<bool> {
+        let revision = ledger.spec_revision(id).await.ok()?;
+        let (_, desired) = ledger.desired().await.ok()?;
         if !desired
             .iter()
             .any(|i| i.instance_id == id.as_str() && i.spec.as_ref() == Some(spec))
         {
-            return false;
+            return None;
         }
-        let Ok(runtime_epoch) = ledger.runtime_epoch_for_spec(id, revision).await else {
-            return false;
-        };
-        runtime_epoch != Some(epoch) && ledger.spec_revision(id).await == Ok(revision)
+        let runtime_epoch = ledger.runtime_epoch_for_spec(id, revision).await.ok()?;
+        (ledger.spec_revision(id).await.ok()? == revision).then_some(runtime_epoch != Some(epoch))
     }
 
     pub(super) async fn realize_runtime(
@@ -114,6 +131,9 @@ impl Supervisor {
         };
         let binding = if let RuntimeEdit::PortForward { rule, present } = edit {
             let bind: SocketAddr = rule.bind.parse().map_err(|_| failed())?;
+            if !etd_sysfx::sqlite::forward_claims::supports_runtime_bind(bind) {
+                return Err(failed());
+            }
             Some((bind, *present))
         } else {
             None

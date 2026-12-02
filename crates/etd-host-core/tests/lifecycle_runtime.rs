@@ -56,12 +56,26 @@ async fn partial_patch_is_decided_by_readback_and_never_restarts_the_epoch() {
         if timeout {
             world.driver.stall_runtime_patch();
         }
+        world
+            .ledger
+            .fail_runtime_lookup_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         h.handle
             .send(Command::Committed {
                 receipt: receipt.clone(),
             })
             .await
             .unwrap();
+        h.until_still("original desired-state lookup failed", |_| {
+            !world
+                .ledger
+                .fail_runtime_lookup_once
+                .load(std::sync::atomic::Ordering::SeqCst)
+        })
+        .await;
+        world.clock.advance(std::time::Duration::from_secs(1));
+        h.settle().await;
+        assert_eq!(h.status("a").unwrap().epoch, epoch.0);
         let (tx, rx) = tokio::sync::oneshot::channel();
         h.handle
             .send(Command::RealizeRuntime {
@@ -124,6 +138,10 @@ async fn saved_console_level_follows_the_next_launch_only() {
         status.effective_console_log_level,
         Some(KernelLogLevel::Info as i32)
     );
+    world
+        .ledger
+        .fail_runtime_lookup_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     target.console_log_level = Some(KernelLogLevel::Warn as i32);
     h.apply("a", target.clone(), Desired::Running).await;
     h.settle().await;
@@ -140,6 +158,13 @@ async fn saved_console_level_follows_the_next_launch_only() {
             .console_log_level,
         target.console_log_level
     );
+    assert!(
+        world
+            .ledger
+            .fail_runtime_lookup_once
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "a console-only save needs no restart lookup"
+    );
     h.set_desired("a", Desired::Stopped).await.unwrap();
     h.wait_state("a", S::Stopped).await;
     assert_eq!(h.status("a").unwrap().effective_console_log_level, None);
@@ -150,5 +175,41 @@ async fn saved_console_level_follows_the_next_launch_only() {
         h.status("a").unwrap().effective_console_log_level,
         target.console_log_level
     );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordinary_apply_retries_after_a_transient_ledger_lookup_failure() {
+    use std::sync::atomic::Ordering;
+    let world = World::new();
+    let mut h = world.start();
+    h.wait_serving().await;
+    let mut target = spec("net");
+    h.apply("a", target.clone(), Desired::Running).await;
+    h.wait_state("a", S::ReadyFull).await;
+    let epoch = h.status("a").unwrap().epoch;
+    world
+        .ledger
+        .fail_runtime_lookup_once
+        .store(true, Ordering::SeqCst);
+    target.hostname = "updated".into();
+    h.apply("a", target.clone(), Desired::Running).await;
+    h.until_still("one failed desired-state lookup", |_| {
+        !world.ledger.fail_runtime_lookup_once.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_eq!(h.status("a").unwrap().epoch, epoch);
+    h.until("ordinary configuration starts without another save", |h| {
+        h.status("a")
+            .is_some_and(|s| s.epoch > epoch && s.state() == S::ReadyFull)
+    })
+    .await;
+    let launched = world
+        .ledger
+        .generation(&"a".into(), Epoch(h.status("a").unwrap().epoch))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(launched.inputs.spec.hostname, target.hostname);
     h.shutdown().await;
 }

@@ -183,6 +183,7 @@ enum LaunchFail {
 
 struct Live {
     applied_spec: Option<etd_contract::NetworkSpec>,
+    recheck_desired: bool,
     epoch: Epoch,
     inputs: LaunchInputs,
     plan: LaunchPlan,
@@ -1323,6 +1324,7 @@ impl Supervisor {
 
         Ok(Box::new(Live {
             applied_spec: None,
+            recheck_desired: false,
             epoch,
             inputs,
             plan,
@@ -1364,6 +1366,9 @@ impl Supervisor {
         let Phase::Live(mut live) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             unreachable!()
         };
+        if live.recheck_desired && self.desired_requires_restart(&mut live).await {
+            return self.stop_live(live, Then::Settle).await;
+        }
         match self.live_tick(&mut live).await {
             Ok(()) => {
                 self.phase = Phase::Live(live);
@@ -2991,13 +2996,6 @@ impl Supervisor {
         launch: Option<Epoch>,
         retry_start: bool,
     ) -> Flow {
-        let spec_changed = match (&self.desired, &desired) {
-            (Some(old), Some(new)) => match (&old.spec, &new.spec) {
-                (Some(a), Some(b)) => !plan::same_kernel_spec(a, b),
-                _ => false,
-            },
-            _ => false,
-        };
         self.desired = desired;
         self.waiting = false;
         if retry_start {
@@ -3034,27 +3032,11 @@ impl Supervisor {
                 }
                 Flow::Continue
             }
-            Phase::Live(live) => {
-                let current_spec_changed = match self.desired.as_ref().and_then(|d| d.spec.as_ref())
-                {
-                    Some(spec) => {
-                        !runtime::same_running_spec(
-                            spec,
-                            live.applied_spec.as_ref().unwrap_or(&live.inputs.spec),
-                        ) && Self::ordinary_revision_requires_restart(
-                            self.ctx.deps.ledger.as_ref(),
-                            &self.id,
-                            live.epoch,
-                            spec,
-                        )
-                        .await
-                    }
-                    None => spec_changed,
-                };
+            Phase::Live(mut live) => {
                 if self.desired.is_none() {
                     return self.stop_live(live, Then::Exit).await;
                 }
-                if !running || current_spec_changed {
+                if !running || self.desired_requires_restart(&mut live).await {
                     return self.stop_live(live, Then::Settle).await;
                 }
                 self.phase = Phase::Live(live);

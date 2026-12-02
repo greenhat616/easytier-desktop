@@ -134,6 +134,19 @@ generation, or the ready product / core-binary records):
    Until every one of them is closed (killed and verified gone, or absent), no other
    record of the group is touched: a live kernel would fight or recreate its objects.
    A process probe that cannot tell quarantines the record at once.
+   On each reclaim pass the host also checks whether the epoch still needs its generated
+   `config.toml`. Once the process identity confirms exit (or a reboot proves exit),
+   the host attempts to zero the file and unlinks it from the recorded exclusive epoch
+   directory when quarantine or an earlier rank retains its diagnostic logs. Standalone
+   removal requires the device and file ID captured when the host created that directory
+   exclusively. Legacy observations lack this proof. The report records ownership doubt
+   and uncertain process exit. Missing or inconsistent generation metadata skips config
+   cleanup and leaves ordinary directory reclamation to its own ownership checks.
+   A live or indeterminate process probe holds the generation. Indeterminate probes
+   and retryable standalone failures count once per pass toward directory quarantine.
+   Successful config cleanup clears its earlier failure detail while preserving the
+   directory's quarantine. At the normal directory rank, the host attempts the wipe
+   and proceeds with whole-directory reclamation.
 4. **Rank by rank,** lowest first, ties by record id:
 
    | Rank | Kinds |

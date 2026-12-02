@@ -24,11 +24,14 @@
 //!   exclusive container; everything else, including whatever the repair
 //!   index re-derives, is listed as a candidate.
 //! - `diagnose` never calls a reclaimer.
+mod epoch_config;
 mod record;
 mod report;
 
 use crate::*;
 use async_trait::async_trait;
+pub use epoch_config::ConfigCleanup;
+use epoch_config::{ConfigSkip, EpochConfigCleanup};
 use etd_contract::{CandidateDecision, InstanceId, v1::CandidateAction};
 use record::{Ctx, RecordOutcome};
 use std::{
@@ -135,6 +138,7 @@ async fn step_rank(
 }
 
 pub struct ReclaimEngineImpl {
+    epoch_config_cleanup: Option<Arc<EpochConfigCleanup>>,
     deps: ReclaimDeps,
     reclaimers: HashMap<EffectKind, Arc<dyn Reclaimer>>,
     /// Serialises entry points: one reclaim run at a time.
@@ -164,11 +168,21 @@ impl ReclaimEngineImpl {
             .map(|r| (r.kind(), Arc::clone(r)))
             .collect();
         Self {
+            epoch_config_cleanup: None,
             deps,
             reclaimers,
             run: tokio::sync::Mutex::new(()),
             memory: Mutex::new(Memory::default()),
         }
+    }
+
+    /// Install the host filesystem adapter for generated epoch configs.
+    pub fn with_epoch_config_cleanup(
+        mut self,
+        cleanup: impl Fn(&Effect, ConfigCleanup) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.epoch_config_cleanup = Some(Arc::new(cleanup));
+        self
     }
 
     fn memory(&self) -> std::sync::MutexGuard<'_, Memory> {
@@ -201,7 +215,11 @@ impl ReclaimEngineImpl {
 
     /// Run one group of records (a generation, or product / core-binary
     /// records) rank by rank.
-    async fn run_group(&self, ctx: &mut Ctx<'_>, records: Vec<Effect>) -> Result<(), LedgerError> {
+    async fn run_group(
+        &self,
+        ctx: &mut Ctx<'_>,
+        records: Vec<Effect>,
+    ) -> Result<BTreeMap<EffectId, ConfigSkip>, LedgerError> {
         // Record-only effects never take part in the rank order; they close
         // after it, whatever it reached.
         let (record_only, mut records): (Vec<Effect>, Vec<Effect>) = records
@@ -226,6 +244,9 @@ impl ReclaimEngineImpl {
                 }
             }
         }
+        let config_holds = self
+            .confirm_config_processes(ctx, &records, &mut held)
+            .await?;
         if let Some(why) = held {
             for e in &records {
                 ctx.notes.push(format!(
@@ -236,7 +257,7 @@ impl ReclaimEngineImpl {
             for e in &record_only {
                 ctx.step(e).await?;
             }
-            return Ok(());
+            return Ok(config_holds);
         }
         let mut blocked = false;
         let mut i = 0;
@@ -252,6 +273,18 @@ impl ReclaimEngineImpl {
             if blocked {
                 break;
             }
+            for dir in &records[i..end] {
+                if epoch_config::eligible(dir)
+                    && !config_holds.contains_key(&dir.id)
+                    && dir.state != EffectState::Quarantined
+                    && let Err(why) = self.clean_config(dir, ConfigCleanup::WholeDirectory).await
+                {
+                    ctx.notes.push(format!(
+                        "{}: config.toml wipe skipped ({why}). Continuing directory reclamation.",
+                        dir.id.0
+                    ));
+                }
+            }
             for outcome in step_rank(ctx, &records[i..end]).await? {
                 if outcome.blocks() {
                     blocked = true;
@@ -262,7 +295,7 @@ impl ReclaimEngineImpl {
         for e in &record_only {
             ctx.step(e).await?;
         }
-        Ok(())
+        Ok(config_holds)
     }
 
     /// Reclaim one generation and report on it.
@@ -274,9 +307,28 @@ impl ReclaimEngineImpl {
     ) -> Result<GenerationReport, LedgerError> {
         let filter = ScopeFilter::epoch(instance.clone(), epoch);
         let records = self.deps.ledger.open_effects(&filter).await?;
-        self.run_group(ctx, records).await?;
-        let open = self.deps.ledger.open_effects(&filter).await?;
-        Ok(report::generation(instance, epoch, &open))
+        let directory_failures = records
+            .iter()
+            .filter(|e| epoch_config::eligible(e))
+            .map(|e| (e.id.clone(), e.failures))
+            .collect();
+        let config_holds = self.run_group(ctx, records).await?;
+        let mut open = self.deps.ledger.open_effects(&filter).await?;
+        if self
+            .clean_retained_configs(ctx, &open, &config_holds, &directory_failures)
+            .await?
+        {
+            open = self.deps.ledger.open_effects(&filter).await?;
+        }
+        let mut report = report::generation(instance, epoch, &open);
+        for residue in &mut report.residues {
+            if let Some(skip @ (ConfigSkip::Present | ConfigSkip::Indeterminate(_))) =
+                config_holds.get(&residue.effect)
+            {
+                residue.reason = ResidueReason::Indeterminate(skip.note());
+            }
+        }
+        Ok(report)
     }
 
     /// Open instance generations, oldest epoch first per instance.

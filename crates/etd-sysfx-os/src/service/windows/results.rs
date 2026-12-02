@@ -91,7 +91,7 @@ fn readable_result(owner: &str, protected: bool, aces: &[Ace], sid: &str, links:
 }
 
 /// The number of links of an open file.
-fn links(file: &File) -> io::Result<u32> {
+pub(in crate::service) fn links(file: &File) -> io::Result<u32> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: a live file handle and an owned output structure.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }

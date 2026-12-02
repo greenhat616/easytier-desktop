@@ -641,6 +641,17 @@ impl LedgerState {
         Ok(())
     }
 
+    pub fn clear_failure_detail(&mut self, expected: &Effect) -> bool {
+        let Some(current) = self.effects.get_mut(&expected.id) else {
+            return false;
+        };
+        if current != expected || current.state.is_closed() || current.last_error.is_none() {
+            return false;
+        }
+        current.last_error = None;
+        true
+    }
+
     pub fn record_failure(&mut self, id: &EffectId, error: &str) -> Result<u32, LedgerError> {
         let e = self
             .effects

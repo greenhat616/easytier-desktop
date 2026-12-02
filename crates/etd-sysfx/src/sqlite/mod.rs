@@ -439,6 +439,11 @@ impl Ledger for SqliteLedger {
         let id = id.clone();
         self.write(move |s, _| s.transition(&id, to, obs)).await
     }
+    async fn clear_failure_detail(&self, expected: &Effect) -> Result<bool, LedgerError> {
+        let expected = expected.clone();
+        self.write(move |s, _| Ok(s.clear_failure_detail(&expected)))
+            .await
+    }
     async fn record_failure(&self, id: &EffectId, error: &str) -> Result<u32, LedgerError> {
         let id = id.clone();
         let error = error.to_owned();

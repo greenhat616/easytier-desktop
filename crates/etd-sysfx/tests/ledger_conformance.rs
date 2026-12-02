@@ -337,3 +337,45 @@ async fn memory_per_instance_spec_revision() {
 async fn sqlite_per_instance_spec_revision() {
     sqlite_case(|l| Box::pin(ledger::per_instance_spec_revision(l))).await;
 }
+
+#[tokio::test]
+async fn clearing_an_old_failure_detail_preserves_newer_failures_and_quarantine() {
+    use etd_contract::Desired;
+    use etd_sysfx::{EffectState, Ledger, ScopeFilter};
+    use etd_testkit::conformance::ledger::{changes, plan, put};
+    sqlite_case(|db| {
+        Box::pin(async move {
+            db.commit(
+                0,
+                changes(
+                    "begin",
+                    1,
+                    vec![put("a", Desired::Running, &[])],
+                    vec![plan("a", 1, &[])],
+                ),
+            )
+            .await
+            .unwrap();
+            let filter = ScopeFilter::all();
+            let id = db.open_effects(&filter).await.unwrap().remove(0).id;
+            db.transition(&id, EffectState::Reclaiming, None)
+                .await
+                .unwrap();
+            db.record_failure(&id, "first").await.unwrap();
+            let first = db.open_effects(&filter).await.unwrap().remove(0);
+            db.record_failure(&id, "second").await.unwrap();
+            db.transition(&id, EffectState::Quarantined, None)
+                .await
+                .unwrap();
+            assert!(!db.clear_failure_detail(&first).await.unwrap());
+            let latest = db.open_effects(&filter).await.unwrap().remove(0);
+            assert_eq!(latest.last_error.as_deref(), Some("second"));
+            assert!(db.clear_failure_detail(&latest).await.unwrap());
+            let after = db.open_effects(&filter).await.unwrap().remove(0);
+            assert!(after.last_error.is_none());
+            assert_eq!(after.failures, 2);
+            assert_eq!(after.state, EffectState::Quarantined);
+        })
+    })
+    .await;
+}

@@ -12,7 +12,7 @@ use etd_host_core::{
     api::{HostDeps, HostDirs},
     auth::allow_list::AllowListAuthorizer,
     core_store::manifest::ManifestCoreStore,
-    reclaimers::host_reclaimers,
+    reclaimers::host_reclaimers_with_identity,
 };
 use etd_ipc::{
     Endpoint, HostForm, ListenerPolicy, OsUserId,
@@ -304,18 +304,25 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         store
     });
     let mut reclaimers = os.reclaimers;
-    reclaimers.extend(host_reclaimers(
+    reclaimers.extend(host_reclaimers_with_identity(
         process.clone(),
         clock.clone(),
         layout.run.clone(),
+        Some(etd_sysfx_os::service::epoch_directory_identity),
     ));
-    let reclaim = Arc::new(ReclaimEngineImpl::new(ReclaimDeps {
-        ledger: ledger.clone(),
-        reclaimers,
-        sweeper: os.sweeper,
-        boot_id: os.boot_id.clone(),
-        repair_index: index.clone(),
-    }));
+    let run_dir = layout.run.clone();
+    let reclaim = Arc::new(
+        ReclaimEngineImpl::new(ReclaimDeps {
+            ledger: ledger.clone(),
+            reclaimers,
+            sweeper: os.sweeper,
+            boot_id: os.boot_id.clone(),
+            repair_index: index.clone(),
+        })
+        .with_epoch_config_cleanup(move |dir, mode| {
+            etd_sysfx_os::service::clean_epoch_config(&run_dir, dir, mode)
+        }),
+    );
     let (owner, session) = host_owner(mode)?;
     let authorizer = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
     authorizer.load(ledger.as_ref()).await?;
@@ -2677,6 +2684,120 @@ mod reclaim_outcome_tests {
             ],
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod epoch_config_tests {
+    use super::*;
+    use etd_contract::Desired;
+    use etd_host_core::reclaimers::RuntimeDirReclaimer;
+    use etd_sysfx::{EffectIntent, Epoch, Persistence, Undo};
+    use etd_testkit::{
+        conformance::ledger::{changes, plan, put},
+        fakes::{clock::FakeClock, ledger::MemoryLedger, system::FakeSystem},
+    };
+
+    #[tokio::test]
+    async fn legacy_nonempty_directory_closes_after_standalone_removal_is_refused() {
+        check_directory(false).await;
+    }
+
+    #[tokio::test]
+    async fn recorded_directory_replacement_is_kept_by_normal_reclaim() {
+        check_directory(true).await;
+    }
+
+    async fn check_directory(replaced: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("run");
+        let dir = root.join("a").join("1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), b"fixture").unwrap();
+        let sys = FakeSystem::new();
+        let ledger = Arc::new(MemoryLedger::new(sys.boot()));
+        let mut generation = plan("a", 1, &[]);
+        generation.inputs.runtime_dir = dir.clone();
+        let process = &mut generation.effects[0];
+        process.key = ObjectKey::Process {
+            exe: generation.inputs.core.binary.clone(),
+            cmdline_marker: dir.clone(),
+        };
+        let scope = process.scope.clone();
+        generation.effects.push(EffectIntent {
+            scope,
+            kind: EffectKind::RuntimeDir,
+            key: ObjectKey::Path { path: dir.clone() },
+            persistence: Persistence::Persistent,
+            undo: Undo::EnsureAbsent,
+        });
+        let change = changes(
+            "create",
+            1,
+            vec![put("a", Desired::Running, &[])],
+            vec![generation],
+        );
+        ledger.commit(0, change).await.unwrap();
+        if replaced {
+            let rows = ledger.open_effects(&ScopeFilter::all()).await.unwrap();
+            let row = rows
+                .iter()
+                .find(|r| r.kind == EffectKind::RuntimeDir)
+                .unwrap();
+            let observation = Observation {
+                key: Some(row.key.clone()),
+                observed_at: sys.now(),
+                detail: None,
+                credential: Some(etd_sysfx_os::service::epoch_directory_identity(&dir).unwrap()),
+            };
+            ledger
+                .transition(&row.id, EffectState::Applied, Some(observation))
+                .await
+                .unwrap();
+            std::fs::rename(&dir, temp.path().join("original")).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("config.toml"), b"another epoch").unwrap();
+        }
+        let engine = ReclaimEngineImpl::new(ReclaimDeps {
+            ledger,
+            reclaimers: vec![
+                sys.reclaimer(EffectKind::Process),
+                Arc::new(
+                    RuntimeDirReclaimer::new(root.clone(), Arc::new(FakeClock::default()))
+                        .with_identity_reader(etd_sysfx_os::service::epoch_directory_identity),
+                ),
+            ],
+            sweeper: sys.sweeper(),
+            boot_id: sys.boot_id_source(),
+            repair_index: Arc::new(FileIndex::new(temp.path())),
+        })
+        .with_epoch_config_cleanup(move |record, mode| {
+            etd_sysfx_os::service::clean_epoch_config(&root, record, mode)
+        });
+        let report = engine
+            .reclaim_generation(&"a".into(), Epoch(1))
+            .await
+            .unwrap();
+        if replaced {
+            assert!(matches!(report.outcome, GenerationOutcome::Quarantined(_)));
+            assert_eq!(engine.report().await.unwrap().conflicts.len(), 1);
+            assert_eq!(
+                std::fs::read(dir.join("config.toml")).unwrap(),
+                b"another epoch"
+            );
+            return;
+        }
+        assert_eq!(report.outcome, GenerationOutcome::Closed);
+        assert!(
+            engine
+                .report()
+                .await
+                .unwrap()
+                .notes
+                .iter()
+                .any(|note| note.contains("no recorded epoch directory identity"))
+        );
+        assert!(!dir.exists());
     }
 }
 

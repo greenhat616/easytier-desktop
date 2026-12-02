@@ -230,6 +230,9 @@ impl Ledger for NoNewEffects {
     ) -> Result<(), LedgerError> {
         self.0.transition(id, to, obs).await
     }
+    async fn clear_failure_detail(&self, expected: &Effect) -> Result<bool, LedgerError> {
+        self.0.clear_failure_detail(expected).await
+    }
     async fn record_failure(&self, id: &EffectId, error: &str) -> Result<u32, LedgerError> {
         self.0.record_failure(id, error).await
     }

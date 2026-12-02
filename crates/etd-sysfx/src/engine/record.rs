@@ -120,7 +120,11 @@ impl Ctx<'_> {
 
     /// Count a failure; quarantine at [`QUARANTINE_AFTER`]. The record is
     /// `Reclaiming` (L1's state machine: only `Reclaiming -> Quarantined`).
-    async fn fail(&mut self, e: &Effect, error: &str) -> Result<RecordOutcome, LedgerError> {
+    pub(super) async fn fail(
+        &mut self,
+        e: &Effect,
+        error: &str,
+    ) -> Result<RecordOutcome, LedgerError> {
         let failures = self.ledger.record_failure(&e.id, error).await?;
         if failures >= QUARANTINE_AFTER {
             self.ledger
@@ -132,7 +136,7 @@ impl Ctx<'_> {
         }
     }
 
-    async fn reclaiming(&self, e: &Effect) -> Result<(), LedgerError> {
+    pub(super) async fn reclaiming(&self, e: &Effect) -> Result<(), LedgerError> {
         if e.state != EffectState::Reclaiming {
             self.ledger
                 .transition(&e.id, EffectState::Reclaiming, None)

@@ -91,11 +91,15 @@ impl Default for LifecycleConfig {
     }
 }
 
+/// Reads the native device and file ID immediately after exclusive epoch creation.
+pub type EpochDirectoryIdentity = fn(&std::path::Path) -> std::io::Result<etd_sysfx::Credential>;
+
 /// Shared by the actor and every supervisor.
 pub(crate) struct Ctx {
     pub timeline: Arc<crate::events::timeline::KernelTimeline>,
     pub deps: Arc<HostDeps>,
     pub config: LifecycleConfig,
+    pub epoch_directory_identity: Option<EpochDirectoryIdentity>,
     /// Set while the self-check's kernel sweep has not succeeded: no
     /// instance starts (the reason is shown while waiting).
     pub hold: std::sync::Mutex<Option<String>>,
@@ -242,11 +246,21 @@ impl Orchestrator {
         port: OrchestratorPort,
         config: LifecycleConfig,
     ) -> Self {
+        Self::with_epoch_directory_identity(deps, port, config, None)
+    }
+
+    pub fn with_epoch_directory_identity(
+        deps: Arc<HostDeps>,
+        port: OrchestratorPort,
+        config: LifecycleConfig,
+        epoch_directory_identity: Option<EpochDirectoryIdentity>,
+    ) -> Self {
         Self {
             ctx: Arc::new(Ctx {
                 timeline: port.timeline.clone(),
                 deps,
                 config,
+                epoch_directory_identity,
                 hold: std::sync::Mutex::new(None),
                 excluded: std::sync::Mutex::new(Default::default()),
                 tasks: std::sync::Mutex::new(Vec::new()),

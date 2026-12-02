@@ -1261,16 +1261,46 @@ impl Supervisor {
                 "planned files escape the runtime directory".into(),
             ));
         }
+        // Each launch creates its epoch once. A restart reserves a new epoch.
+        // Record exclusive creation before any write can leave a secret.
+        let create_dir = dir.clone();
+        let read_identity = self.ctx.epoch_directory_identity;
+        let credential = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            if let Some(parent) = create_dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::create_dir(&create_dir)?;
+            read_identity.map(|read| read(&create_dir)).transpose()
+        })
+        .await
+        .map_err(|e| LaunchFail::Abnormal(e.to_string()))?
+        .map_err(|e| LaunchFail::Abnormal(format!("cannot create {}: {e}", dir.display())))?;
+        deps.ledger
+            .transition(
+                &dir_record.id,
+                EffectState::Applied,
+                Some(Observation {
+                    credential: credential.or_else(|| {
+                        Some(Credential::ExclusiveContainer {
+                            container: deps.dirs.run_dir.display().to_string(),
+                        })
+                    }),
+                    key: Some(dir_record.key.clone()),
+                    observed_at: deps.clock.wall_now(),
+                    detail: launch_console_level(&plan.command)
+                        .map(|level| level.as_str_name().to_owned()),
+                }),
+            )
+            .await
+            .map_err(|e| LaunchFail::Abnormal(format!("ledger: {e}")))?;
+
         // The supervisor needs only the diagnostics/readiness plan after this.
         // Move the generated credentials into the writer exactly once.
         let files = std::mem::take(&mut plan.files);
-        let write_dir = dir.clone();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             // The directory stays writable (the kernel's file log and panic
             // log go here); the generated files are read-only, because the
             // kernel rewrites its config file on RPC configuration changes.
-            std::fs::create_dir_all(&write_dir)?;
-            crate::reclaimers::make_writable(&write_dir)?;
             for f in files {
                 if let Some(parent) = f.path.parent() {
                     std::fs::create_dir_all(parent)?;
@@ -1285,22 +1315,6 @@ impl Supervisor {
         .await
         .map_err(|e| LaunchFail::Abnormal(e.to_string()))?
         .map_err(|e| LaunchFail::Abnormal(format!("cannot write {}: {e}", dir.display())))?;
-        deps.ledger
-            .transition(
-                &dir_record.id,
-                EffectState::Applied,
-                Some(Observation {
-                    credential: Some(Credential::ExclusiveContainer {
-                        container: deps.dirs.run_dir.display().to_string(),
-                    }),
-                    key: Some(dir_record.key.clone()),
-                    observed_at: deps.clock.wall_now(),
-                    detail: launch_console_level(&plan.command)
-                        .map(|level| level.as_str_name().to_owned()),
-                }),
-            )
-            .await
-            .map_err(|e| LaunchFail::Abnormal(format!("ledger: {e}")))?;
 
         // Spawn, then record its identity at once.
         self.still_wanted(stored).await?;
@@ -2451,7 +2465,9 @@ impl Supervisor {
     /// in the ledger so a host restart keeps it so; only a reclaim retry
     /// (`RetryReclaim`) leaves this state.
     async fn quarantine_uncertain(&mut self, epoch: Epoch, reason: String) {
-        let reason = format!("process cleanup uncertain: {reason}");
+        let reason = format!(
+            "process cleanup uncertain ({reason}). Epoch config cleanup awaits verified exit."
+        );
         let ledger = self.ctx.deps.ledger.clone();
         if let Ok(Some(stored)) = ledger.generation(&self.id, epoch).await {
             for e in stored

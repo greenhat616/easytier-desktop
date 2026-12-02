@@ -4,6 +4,10 @@ use super::{config_rejection, invalid};
 use etd_contract::{HostMode, capability, v1::PortalSpec};
 use tonic::Status;
 
+/// The feature a claim names when its device is not in the committed
+/// configuration (removed, or never added). Clients map it to a clear message.
+pub(super) const PORTAL_DEVICE_UNKNOWN: &str = "portal_device=unknown";
+
 // Host form is a prerequisite. The active generation must separately prove its Fence.
 pub(super) fn require_privileged_host(
     mode: HostMode,
@@ -190,6 +194,21 @@ impl ContractService {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         {
             return Err(invalid("Invalid device name or epoch"));
+        }
+        // A device absent from the committed configuration has no file: say so,
+        // before asking the running kernel (which only knows "no such client").
+        let (_, desired) = self.inner.ledger.desired().await.map_err(ledger_error)?;
+        if let Some(committed) = desired.iter().find(|d| d.instance_id == body.instance_id)
+            && !committed
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.vpn_portal.as_ref())
+                .is_some_and(|portal| portal.devices.iter().any(|d| d.name == body.device_name))
+        {
+            return Err(config_rejection(
+                [PORTAL_DEVICE_UNKNOWN],
+                "Portal device is not in the configuration",
+            ));
         }
         let epoch = Epoch(body.expected_epoch);
         let device = body.device_name.clone();

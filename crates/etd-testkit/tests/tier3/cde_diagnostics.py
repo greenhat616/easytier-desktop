@@ -7,6 +7,7 @@ import ipaddress
 import os
 from pathlib import Path
 import pwd
+import re
 import subprocess
 import sys
 import threading
@@ -123,7 +124,11 @@ def diagnostics(instance, spec, status, service, scan):
             proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), str(role), str(user.pw_uid),
                     str(user.pw_gid), instance.id, str(status.epoch)], capture_output=True, timeout=65)
             instance.scan("diagnostic-worker-stderr", proc.stderr)
-            require(proc.returncode == 0, "viewer-role-probe" if role == 1 else "control-quota-probe")
+            if proc.returncode != 0:
+                marker = proc.stdout.strip()
+                if re.fullmatch(rb"[a-z0-9-]{1,48}", marker):
+                    require(False, ("viewer-" if role == 1 else "control-") + marker.decode("ascii"))
+                require(False, "worker-exit")
             groups = [[base64.b64decode(encoded, validate=True) for encoded in group] for group in json.loads(proc.stdout)]
             by_role[role] = groups[0]
             for group, source in zip(groups, ("diagnostic-role-rpc", "rpc-errors", "quota-rpc"), strict=True):
@@ -144,5 +149,18 @@ def diagnostics(instance, spec, status, service, scan):
 if __name__ == "__main__":
     try:
         worker(int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], int(sys.argv[5]))
-    except Exception:
+    except Exception as failure:
+        if isinstance(failure, grpc.RpcError):
+            # This pipe is captured and scanned by the parent, never logged.
+            for data in error_bytes(failure):
+                sys.stderr.buffer.write(data + b"\n")
+            label = "rpc-" + failure.code().name.lower().replace("_", "-")
+            detail = dict(failure.trailing_metadata() or ()).get("grpc-status-details-bin", b"")
+            if detail:
+                label += "-" + str(pb.ErrorDetail.FromString(detail).code)
+        elif isinstance(failure, AssertionError):
+            label = failure.args[0]
+        else:
+            label = "worker-" + type(failure).__name__.lower()
+        print(label if isinstance(label, str) and re.fullmatch(r"[a-z0-9-]{1,48}", label) else "worker-failed")
         raise SystemExit(1) from None

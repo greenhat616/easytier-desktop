@@ -52,7 +52,8 @@ class Instance:
 
     def call(self, method, request):
         try:
-            response = getattr(self.client, method)(request, metadata=METADATA, timeout=15)
+            response = getattr(self.client, method)(request, metadata=METADATA, timeout=15,
+                                                   wait_for_ready=(method == "Snapshot"))
         except grpc.RpcError as failure:
             failure.cde_method = method
             for data in error_bytes(failure):
@@ -65,7 +66,8 @@ class Instance:
         return self.call("Snapshot", pb.SnapshotRequest())
 
     def header(self):
-        return pb.MutationHeader(expected_revision=self.snapshot().revision, request_id=str(uuid.uuid4()))
+        revision = self.call("GetAllowList", pb.GetAllowListRequest()).revision
+        return pb.MutationHeader(expected_revision=revision, request_id=str(uuid.uuid4()))
 
     def view(self):
         return next(v for v in self.snapshot().instances if v.desired.instance_id == self.id)

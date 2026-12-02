@@ -435,6 +435,16 @@ jobs:
         run: |
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           cargo build --locked -p etd-host -p etd-ctl --features etd-host/cde-proof
+      - name: Install the pinned peer inspection client
+        if: matrix.row == 'live_changes' || matrix.row == 'portable'
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=easytier-linux-x86_64-v2.7.1.zip
+          curl --fail --location --silent --show-error --retry 3 -o "$archive" "https://github.com/EasyTier/EasyTier/releases/download/v2.7.1/$archive"
+          echo "8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a  $archive" | sha256sum -c -
+          unzip -p "$archive" '*/easytier-cli' > cde-peer-cli
+          test -s cde-peer-cli
+          chmod 755 cde-peer-cli
       - name: Generate clients from this checkout's service contract
         run: |
           python -m venv "$RUNNER_TEMP/cde-venv"

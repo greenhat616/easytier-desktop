@@ -121,7 +121,7 @@ def run(row):
             with service.installed(), local_topology() as namespace:
                 stage = "peer"
                 with peer(config, peer_key, peer_secret, grants, port, namespace=namespace,
-                          address="198.51.100.2"), connection() as client:
+                          address="198.51.100.2") as fixture, connection() as client:
                     stage = "start"
                     instance = Instance(client, scanner.check)
                     stage = "apply"
@@ -139,6 +139,9 @@ def run(row):
                         if row == "diagnostics":
                             from cde_diagnostics import diagnostics
                             diagnostics(instance, spec, status, service, capture)
+                        elif row in ("portable", "live_changes"):
+                            observe = cde_rows.peer_observer(namespace, fixture, instance)
+                            getattr(cde_rows, row)(instance, spec, status, service, capture, observe)
                         else:
                             getattr(cde_rows, row)(instance, spec, status, service, capture)
                     finally:

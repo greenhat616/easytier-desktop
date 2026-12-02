@@ -19,6 +19,7 @@ pub trait PortableProfiles: Send + Sync {
     ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), crate::core_store::StoreError>;
 }
 
+use crate::core_store::manifest::operations;
 use crate::{
     api::{ClientPresence, Command, OrchestratorHandle, Planned},
     auth::{Authorizer, allow_list::AllowListAuthorizer, role_allows},
@@ -181,6 +182,7 @@ impl ContractService {
         allow_list_sink: Arc<dyn AllowListSink>,
     ) -> Self {
         let mut capabilities = capabilities;
+        capabilities.retain(|row| row != capability::CONFIG_CONSOLE_LOG_LEVEL);
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
         portable::hide_unproved(&mut capabilities);
@@ -234,6 +236,28 @@ impl ContractService {
             Arc::get_mut(&mut self.inner).expect("configure before cloning the contract service");
         inner.portable_codec = Some(codec);
         inner.portable_profiles = Some(profiles);
+        self
+    }
+    /// Configure the installed service before any supervisors start. A missing
+    /// or unverified bundle leaves its operation rows closed.
+    pub async fn with_verified_operations(mut self) -> Self {
+        if !operations::supported_host(self.inner.mode) || self.inner.portable_codec.is_none() {
+            return self;
+        }
+        if self.inner.store.list().await.is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|e| operations::eligible(self.inner.mode, e))
+        }) {
+            let inner = Arc::get_mut(&mut self.inner)
+                .expect("configure before cloning the contract service");
+            for row in operations::ROWS {
+                if !inner.capabilities.iter().any(|present| present == *row) {
+                    inner.capabilities.push((*row).to_owned());
+                }
+            }
+            inner.handle.timeline.enable();
+        }
         self
     }
     /// Exact authenticated launch profiles whose runtime patch never persists configuration.
@@ -558,18 +582,21 @@ impl ContractService {
             };
             default.as_deref()
         };
-        let entries = self.inner.store.list().await.map_err(|_| {
+        let mut entries = self.inner.store.list().await.map_err(|_| {
             config_rejection(
                 required.iter().copied(),
                 "No verified kernel for this configuration",
             )
         })?;
         let supported = entries
-            .iter()
+            .iter_mut()
             .find(|entry| {
                 version == Some(entry.version.as_str()) && entry.support() == CoreSupport::Profiled
             })
-            .map(|entry| entry.config_capabilities.as_slice())
+            .map(|entry| {
+                operations::restrict_console_level(self.inner.mode, entry);
+                entry.config_capabilities.as_slice()
+            })
             .unwrap_or_default();
         let missing: Vec<_> = required
             .iter()
@@ -1265,20 +1292,33 @@ impl HostService for ContractService {
             .collect();
         // Advertise only configuration rows supported by verified profiles
         // on this host. A failed kernel-store read grants no new capabilities.
+        portable::hide_unproved(&mut capabilities);
+        diagnostics::hide_unproved_capabilities(&mut capabilities);
         if let Ok(entries) = self.inner.store.list().await {
             let configuration: BTreeSet<_> = entries
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
+                    operations::restrict_console_level(self.inner.mode, &mut entry);
                     portable::hide_unproved(&mut entry.config_capabilities);
+                    diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
+                    entry.config_capabilities.extend(
+                        entry.operation_capabilities.into_iter().filter(|row| {
+                            operations::ROWS.contains(&row.as_str())
+                                && self.inner.capabilities.contains(row)
+                        }),
+                    );
                     entry.config_capabilities
                 })
                 .collect();
-            capabilities.extend(configuration);
+            for row in configuration {
+                if !capabilities.contains(&row) {
+                    capabilities.push(row);
+                }
+            }
         }
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
-        diagnostics::hide_unproved_capabilities(&mut capabilities);
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,
@@ -1349,15 +1389,6 @@ impl HostService for ContractService {
         // Rows awaiting implementation or platform proof stay closed before submission.
         if let Some(spec) = &request.get_ref().spec {
             let mut reserved = [
-                (
-                    capability::CONFIG_CONSOLE_LOG_LEVEL,
-                    spec.console_log_level.is_some()
-                        && !self
-                            .inner
-                            .capabilities
-                            .iter()
-                            .any(|row| row == capability::CONFIG_CONSOLE_LOG_LEVEL),
-                ),
                 (capability::CONFIG_DNS, spec.dns.is_some()),
                 (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
             ]
@@ -1635,13 +1666,24 @@ impl HostService for ContractService {
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
+            operations::restrict_console_level(self.inner.mode, core);
             portal::hide_unproved_capabilities(&mut core.config_capabilities);
             portable::hide_unproved(&mut core.config_capabilities);
-            portable::hide_unproved(&mut core.operation_capabilities);
+            let available =
+                operations::eligible(self.inner.mode, core) && self.inner.portable_codec.is_some();
+            core.operation_capabilities.retain(|r| {
+                !operations::ROWS.contains(&r.as_str())
+                    || (available && self.inner.capabilities.contains(r))
+            });
             runtime::hide_unproved_capabilities(&mut core.config_capabilities);
             portal::hide_unproved_capabilities(&mut core.operation_capabilities);
             runtime::hide_unproved_capabilities(&mut core.operation_capabilities);
-            diagnostics::hide_unproved_capabilities(&mut core.operation_capabilities);
+            core.operation_capabilities.retain(|row| {
+                !matches!(
+                    row.as_str(),
+                    capability::QUERY_ACL_HITS | capability::QUERY_PORTAL_DEVICES
+                )
+            });
             diagnostics::hide_unproved_capabilities(&mut core.config_capabilities);
         }
         let settings = self.inner.ledger.settings().await.map_err(ledger_error)?;

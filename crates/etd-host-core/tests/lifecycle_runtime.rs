@@ -154,6 +154,20 @@ async fn saved_console_level_follows_the_next_launch_only() {
     world
         .driver
         .set_config_capabilities(&[etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL]);
+    let descriptor = world.driver.descriptor();
+    world
+        .store
+        .listed
+        .lock()
+        .unwrap()
+        .push(etd_contract::v1::CoreEntry {
+            version: descriptor.version,
+            proto_revision: descriptor.proto_revision,
+            sha256: sha_hex(),
+            support: etd_contract::v1::CoreSupport::Profiled as i32,
+            config_capabilities: vec![etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL.into()],
+            ..Default::default()
+        });
     let mut h = world.start();
     h.wait_serving().await;
     let mut target = spec("net");
@@ -202,6 +216,53 @@ async fn saved_console_level_follows_the_next_launch_only() {
         h.status("a").unwrap().effective_console_log_level,
         target.console_log_level
     );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn saved_console_level_requires_the_current_verified_catalog_row_before_launch() {
+    use etd_contract::{
+        ErrorCode, capability,
+        v1::{CoreEntry, CoreSupport},
+    };
+
+    let world = World::new();
+    let row = capability::CONFIG_CONSOLE_LOG_LEVEL;
+    world.driver.set_config_capabilities(&[row]);
+    let descriptor = world.driver.descriptor();
+    let entry = CoreEntry {
+        version: descriptor.version,
+        proto_revision: descriptor.proto_revision,
+        sha256: sha_hex(),
+        support: CoreSupport::Profiled as i32,
+        config_capabilities: vec![row.into()],
+        ..Default::default()
+    };
+    *world.store.listed.lock().unwrap() = vec![entry.clone()];
+    let mut h = world.start();
+    h.wait_serving().await;
+    let mut configured = spec("net");
+    configured.console_log_level = Some(KernelLogLevel::Trace as i32);
+    h.apply("a", configured, Desired::Stopped).await;
+    for unproved in [
+        CoreEntry {
+            sha256: "0".repeat(64),
+            ..entry.clone()
+        },
+        CoreEntry {
+            config_capabilities: vec![],
+            ..entry
+        },
+    ] {
+        *world.store.listed.lock().unwrap() = vec![unproved];
+        let error = h
+            .plan("a", None, true)
+            .await
+            .expect_err("launch must be refused");
+        assert_eq!(error.code(), ErrorCode::FeatureRejected);
+        assert_eq!(error.features, [row]);
+        assert!(world.spawned().is_empty());
+    }
     h.shutdown().await;
 }
 

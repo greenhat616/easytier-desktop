@@ -15,7 +15,6 @@ const ROWS: &[&str] = &[
     capability::RUNTIME_ACL,
     capability::RUNTIME_PORT_FORWARDS,
     capability::RUNTIME_PORTAL_DEVICES,
-    capability::CONFIG_CONSOLE_LOG_LEVEL,
 ];
 
 pub(super) fn hide_unproved_capabilities(rows: &mut Vec<String>) {

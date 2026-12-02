@@ -566,7 +566,7 @@ pub(crate) async fn serve_configured(
         sink,
     )
     .with_start_blocker(start_blocker);
-    let svc = configure(svc);
+    let svc = configure(svc).with_verified_operations().await;
     let tracked = TrackedListener::new(listener, svc.clone(), lease);
     let clients = Served {
         service: svc.clone(),

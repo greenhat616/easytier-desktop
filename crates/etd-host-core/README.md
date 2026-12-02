@@ -171,3 +171,35 @@ per-field platform evidence. The pinned adapter can read the running hostname
 and the host can corroborate a TCP listener against its owner. ACL counters
 omit effective chain defaults and memberships, and a missing portal row gives
 no proof of credential revocation.
+
+### Linux System service operation evidence
+
+The installed x86_64 Linux System service advertises TOML import preview,
+commit, export, the kernel timeline and six diagnostic query branches for
+the verified bundled EasyTier 2.7.1 build at revision `0d9c52b1`. The catalog
+and each running epoch use the same binary digest and descriptor checks.
+
+- [TOML and timeline proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46956923523).
+  A stopped, cleaned instance round-tripped an export with sensitive fields
+  omitted. Its authenticated peer observed the imported hostname after restart.
+  Both epoch and host restart gaps were followed by an event on the same stream.
+- [Diagnostics proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46958416562).
+  The test covered epoch-carrying Nodes, Routes and Traffic plus LocalNode,
+  Connections and ProxySessions. It checked the Viewer projection against a
+  real CONTROL endpoint on a key-bearing configuration and observed shared
+  limits of two concurrent requests per connection and eight across connections.
+  The three legacy queries without an epoch retain their separate compatibility
+  path, confirmed by source inspection only.
+
+- [Console log level proof](https://github.com/greenhat616/easytier-desktop/actions/runs/46962326566).
+  Ordinary Apply saves the requested console level; the running process keeps
+  its effective level until the next epoch. An ordinary network-secret fixture
+  produced 223 trace stream records (94,441 bytes) with zero sensitive markers.
+  A key-bearing fixture also passed. The kernel defaults file logging to Off;
+  the ordinary plan supplies only its directory and the key-bearing plan
+  explicitly requests Off. Both running processes named an enumerable epoch
+  directory with zero log-file bytes, and both installations passed cleanup.
+
+When updating the bundled kernel, re-prove console log levels for the new
+profile and digest. Until then, an instance with an explicit saved console
+level requires that setting to be cleared before it can start.

@@ -458,6 +458,28 @@ async fn normal_rpcs_preserve_private_rows_and_bind_cursor_to_instance_and_epoch
         resumed.next().await.unwrap().unwrap().cursor.unwrap().seq,
         2
     );
+    let routes = tonic::service::Routes::new(
+        crate::stub::host_service_server::HostServiceServer::new(svc.clone()),
+    );
+    let (wire_first, wire_second) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        etd_testkit::scripted_server::read_reconnected_kernel_events(
+            routes,
+            StreamKernelEventsRequest {
+                instance_id: LIVE.into(),
+                expected_epoch: 1,
+                after: None,
+            },
+        ),
+    )
+    .await
+    .expect("in-memory client handshake and subscriptions");
+    assert_eq!(
+        wire_first.cursor.as_ref().unwrap().stream_id,
+        welcome.stream_id
+    );
+    assert_eq!(wire_first.cursor.unwrap().seq, 1);
+    assert_eq!(wire_second.cursor.unwrap().seq, 2);
     auth.replace(vec![]);
     assert!(resumed.next().await.unwrap().is_err());
 }

@@ -249,11 +249,11 @@ impl ContractService {
         }) {
             let inner = Arc::get_mut(&mut self.inner)
                 .expect("configure before cloning the contract service");
-            inner
-                .capabilities
-                .extend(operations::ROWS.iter().map(|s| (*s).to_owned()));
-            inner.capabilities.sort();
-            inner.capabilities.dedup();
+            for row in operations::ROWS {
+                if !inner.capabilities.iter().any(|present| present == *row) {
+                    inner.capabilities.push((*row).to_owned());
+                }
+            }
             inner.handle.timeline.enable();
         }
         self
@@ -1302,12 +1302,14 @@ impl HostService for ContractService {
                     entry.config_capabilities
                 })
                 .collect();
-            capabilities.extend(configuration);
+            for row in configuration {
+                if !capabilities.contains(&row) {
+                    capabilities.push(row);
+                }
+            }
         }
         portal::hide_unproved_capabilities(&mut capabilities);
         runtime::hide_unproved_capabilities(&mut capabilities);
-        capabilities.sort();
-        capabilities.dedup();
         capabilities.retain(|row| row != capability::CONFIG_DNS);
         Ok(Response::new(Welcome {
             major: VERSION_MAJOR,

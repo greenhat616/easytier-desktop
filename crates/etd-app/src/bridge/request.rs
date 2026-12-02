@@ -796,7 +796,15 @@ pub(super) async fn execute(
                 Failure::Call(CallError::Transport("invalid runtime receipt".into()))
             }
             Ok(outcome) => return outcome,
-            Err(error) if outcome_unknown(&error) => error,
+            // A claim may commit before the service rechecks ADMIN for delivery.
+            // PermissionDenied is ambiguous here; recover only the receipt.
+            Err(error)
+                if outcome_unknown(&error)
+                    || (matches!(request, Request::ClaimPortalClient(..))
+                        && matches!(&error, Failure::Call(CallError::PermissionDenied { .. }))) =>
+            {
+                error
+            }
             Err(error @ Failure::Call(CallError::SessionChanged)) if resending => {
                 return Outcome::Unconfirmed(error);
             }

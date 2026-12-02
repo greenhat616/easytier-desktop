@@ -39,6 +39,80 @@ fn running_core<'a>(store: &'a StateStore, version: &str) -> Option<&'a CoreEntr
     (matching.next().is_none() && core.support() == CoreSupport::Profiled).then_some(core)
 }
 
+/// Whether a selected network may expose portal metadata once its exact core is proven.
+pub fn page_candidate(store: &StateStore, instance: &InstanceId) -> bool {
+    store.sync == crate::SyncState::Synced && page_declared(store, instance)
+}
+
+fn page_declared(store: &StateStore, instance: &InstanceId) -> bool {
+    store.link == crate::HostLink::Connected
+        && store.phase == etd_contract::HostPhase::Serving
+        && store.unverified_host.is_none()
+        && !store.session_host_exited
+        && privileged_1_2(store)
+        && store.has_capability(capability::INSTANCES)
+        && store.has_capability(capability::CONFIG_VPN_PORTAL)
+        && store.instance(instance).is_some_and(|entry| {
+            entry
+                .desired
+                .as_ref()
+                .and_then(|d| d.spec.as_ref())
+                .is_some_and(|spec| spec.vpn_portal.is_some())
+        })
+}
+
+/// Portal tab admission requires the exact profiled running core, or the
+/// selected catalog default for a stopped network. Operation roles and
+/// additional capabilities are checked by the individual action guards.
+pub fn page_available(store: &StateStore, instance: &InstanceId) -> bool {
+    if !page_candidate(store, instance) {
+        return false;
+    }
+    let Some(entry) = store.instance(instance) else {
+        return false;
+    };
+    let core = match entry.condition() {
+        InstanceCondition::Stopped => selected_config_core(store),
+        _ => entry
+            .status
+            .as_ref()
+            .and_then(|status| running_core(store, &status.core_version)),
+    };
+    core.is_some_and(|core| {
+        core.config_capabilities
+            .iter()
+            .any(|cap| cap == capability::CONFIG_VPN_PORTAL)
+    })
+}
+
+/// Keep an already-open running page mounted through a same-connection
+/// snapshot refresh. This is not proof for new actions or displaying bytes.
+pub fn page_retained(store: &StateStore, instance: &InstanceId) -> bool {
+    store.sync == crate::SyncState::Stale
+        && page_declared(store, instance)
+        && store.instance(instance).is_some_and(|entry| {
+            entry.condition() == InstanceCondition::Running
+                && entry
+                    .status
+                    .as_ref()
+                    .and_then(|status| running_core(store, &status.core_version))
+                    .is_some_and(|core| {
+                        core.config_capabilities
+                            .iter()
+                            .any(|cap| cap == capability::CONFIG_VPN_PORTAL)
+                    })
+        })
+}
+
+/// Receipt lookup is metadata only; a fresh claim/rotation confirmation
+/// and current running/default kernel proof are not needed to read it.
+pub fn receipt_available(store: &StateStore, operation: &str) -> bool {
+    AdminGuard::capture(store).is_some()
+        && privileged_1_2(store)
+        && store.has_capability(capability::CONFIG_VPN_PORTAL)
+        && store.has_capability(operation)
+}
+
 fn proven(store: &StateStore, core: &CoreEntry, operation: &str) -> bool {
     privileged_1_2(store)
         && store.has_capability(capability::INSTANCES)
@@ -52,6 +126,57 @@ fn proven(store: &StateStore, core: &CoreEntry, operation: &str) -> bool {
             .operation_capabilities
             .iter()
             .any(|cap| cap == operation)
+}
+
+fn claim_context<'a>(
+    store: &'a StateStore,
+    instance: &InstanceId,
+    device: &str,
+) -> Option<&'a etd_contract::InstanceStatus> {
+    let entry = store.instance(instance)?;
+    let status = entry.status.as_ref()?;
+    if entry.condition() != InstanceCondition::Running
+        || entry.desired_state() != Desired::Running
+        || !entry.management_available()
+        || status.epoch == 0
+        || device.is_empty()
+    {
+        return None;
+    }
+    let portal = entry.desired.as_ref()?.spec.as_ref()?.vpn_portal.as_ref()?;
+    if !portal.enabled
+        || portal.key_generation == 0
+        || portal
+            .devices
+            .iter()
+            .filter(|value| value.name == device)
+            .count()
+            != 1
+        || !proven(
+            store,
+            running_core(store, &status.core_version)?,
+            capability::PORTAL_CLAIM_CLIENT,
+        )
+    {
+        return None;
+    }
+    Some(status)
+}
+
+/// During a same-connection refresh, keep a pending disposable delivery
+/// hidden only while the last observed authority and running context agree.
+/// The caller must compare its captured connection/run/device identity;
+/// this does not admit an action or expose the configuration.
+pub fn claim_display_retained(store: &StateStore, instance: &InstanceId, device: &str) -> bool {
+    page_retained(store, instance)
+        && store.connection_generation.is_some()
+        && store.negotiated.as_ref().is_some_and(|n| {
+            n.role == etd_contract::Role::Admin
+                && store.cursor.as_ref().is_some_and(|cursor| {
+                    !cursor.stream_id.is_empty() && cursor.stream_id == n.stream_id
+                })
+        })
+        && claim_context(store, instance, device).is_some()
 }
 
 /// Captured from the running instance and the inventory the user reviewed.
@@ -74,33 +199,7 @@ impl fmt::Debug for PortalClaimGuard {
 impl PortalClaimGuard {
     pub fn capture(store: &StateStore, instance: &InstanceId, device: &str) -> Option<Self> {
         let admin = AdminGuard::capture(store)?;
-        let entry = store.instance(instance)?;
-        let status = entry.status.as_ref()?;
-        if entry.condition() != InstanceCondition::Running
-            || entry.desired_state() != Desired::Running
-            || !entry.management_available()
-            || status.epoch == 0
-            || device.is_empty()
-        {
-            return None;
-        }
-        let portal = entry.desired.as_ref()?.spec.as_ref()?.vpn_portal.as_ref()?;
-        if !portal.enabled
-            || portal.key_generation == 0
-            || portal
-                .devices
-                .iter()
-                .filter(|value| value.name == device)
-                .count()
-                != 1
-            || !proven(
-                store,
-                running_core(store, &status.core_version)?,
-                capability::PORTAL_CLAIM_CLIENT,
-            )
-        {
-            return None;
-        }
+        let status = claim_context(store, instance, device)?;
         Some(Self {
             admin,
             instance: instance.clone(),

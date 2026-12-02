@@ -5,6 +5,8 @@ mod cb_acl;
 
 #[path = "view_binding/cb_dns.rs"]
 mod cb_dns;
+#[path = "view_binding/cb_wg.rs"]
+mod cb_wg;
 
 #[path = "view_binding/cc_diagnostics.rs"]
 mod cc_diagnostics;

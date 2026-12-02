@@ -51,6 +51,9 @@ jobs:
           done
           for locale in en zh-CN; do
             for theme in light dark; do
+              for page in editor devices confirm rotate; do
+                test -s "$GALLERY_SCREENSHOT_DIR/cb-wg-$page-$locale-$theme.png"
+              done
               for state in empty rules reorder error viewer locked room; do
                 test -s "$GALLERY_SCREENSHOT_DIR/acl-$state-$locale-$theme.png"
               done

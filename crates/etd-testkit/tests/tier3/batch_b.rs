@@ -475,10 +475,16 @@ pub(super) async fn operate(
                 entries,
             };
             match client.set_allow_list(request(set)).await {
-                Ok(response) => Ok(json!({
-                    "entries": count,
-                    "receipt": response.into_inner().receipt.is_some(),
-                })),
+                Ok(response) => {
+                    let receipt = response.into_inner().receipt;
+                    Ok(json!({
+                        "entries": count,
+                        "receipt": receipt.is_some(),
+                        // The ledger revision after this change: Snapshot does
+                        // not advance for an allow-list commit.
+                        "revision": receipt.map(|r| r.revision),
+                    }))
+                }
                 Err(status) => Ok(refusal(
                     &status,
                     &patterns,

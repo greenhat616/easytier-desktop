@@ -514,24 +514,21 @@ class Proof:
         require("error_code" not in body, refusal_label("apply", body))
         return body
 
-    def claim(self, request, original=None, user=None):
-        """`original`: the first reply, to resend that exact request. A reply
-        with a device file is kept by the caller, with its key exempted."""
+    def claim(self, request, original=None, user=None, revision=None):
+        """`original`: the first reply, to resend that exact request.
+        `revision`: the ledger revision to expect, when the published snapshot
+        has not advanced (an allow-list commit does not move it). A reply with
+        a device file is kept by the caller, with its key exempted."""
         self.diagnostic[:] = ["portal-claim"]
         pinned = {key: int(original[key]) for key in ("revision", "epoch")} if original else {}
-        # The probe reads the revision from the published snapshot, which can
-        # trail a just-committed change (the allow-list grant). A conflict is
-        # refused before anything is recorded, so the same request is retried.
-        for attempt in range(40):
-            body = probe("proof_cb_claim", self.instance, request,
-                         {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
-                         self.markers(), user=user)
-            if not body.get("config"):
-                self.defer("claim", body)
-            if pinned or code_label(body) != "ERROR_CODE_REVISION_CONFLICT":
-                return body
-            time.sleep(0.5)
-        raise ProofFailure("claim-revision-unsettled")
+        if revision is not None:
+            pinned.setdefault("revision", int(revision))
+        body = probe("proof_cb_claim", self.instance, request,
+                     {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
+                     self.markers(), user=user)
+        if not body.get("config"):
+            self.defer("claim", body)
+        return body
 
     def control_claim(self):
         """n1: a CONTROL-role caller (a dropped-privilege subprocess as the
@@ -554,7 +551,7 @@ class Proof:
         code = code_label(body)
         require(code in ("ERROR_CODE_PERMISSION_DENIED", "ERROR_CODE_ELEVATION_REQUIRED"),
                 "control-claim-code")
-        return code
+        return code, int(withdrawn["revision"])
 
     def check_output(self, value):
         check(json.dumps(value).encode(), self.markers(), "lifecycle-output")
@@ -904,8 +901,8 @@ class Proof:
             require(replies == 0 and stamp == 0, "old-identity-accepted")
             return replies
 
-        def claim_new(view, stage):
-            body = self.claim(state["claim"])
+        def claim_new(view, stage, revision=None):
+            body = self.claim(state["claim"], revision=revision)
             require("config" in body and body["config"], refusal_label("claim", body))
             device = device_file(body["config"])
             self.defer("claim-file", body, exempt=device["private_text"])
@@ -929,8 +926,8 @@ class Proof:
                         ([DEVICE] if stage == "A" else []), "rendered-portal-devices")
                 if state["master"] is None:
                     state["master"] = master
-                    control = self.control_claim()
-                    state["device"], derived, second = claim_new(view, stage)
+                    control, revision = self.control_claim()
+                    state["device"], derived, second = claim_new(view, stage, revision)
                     self.observe(view, stage, control_claim=control, claim="released-once",
                                  replay_bytes=0, second_claim=second,
                                  derivation_matches=derived)

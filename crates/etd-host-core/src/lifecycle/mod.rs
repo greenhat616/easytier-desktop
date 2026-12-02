@@ -797,6 +797,11 @@ impl Actor {
             } => {
                 let _ = reply.send(Err(not_serving(instance.as_str())));
             }
+            Command::Diagnostic {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
+            }
             Command::Query {
                 instance, reply, ..
             } => {
@@ -864,6 +869,11 @@ impl Actor {
                 } else {
                     let _ = reply.send(Err(unknown(&instance)));
                 }
+            }
+            Command::Diagnostic {
+                instance, reply, ..
+            } => {
+                let _ = reply.send(Err(not_serving(instance.as_str())));
             }
             Command::Query {
                 instance,

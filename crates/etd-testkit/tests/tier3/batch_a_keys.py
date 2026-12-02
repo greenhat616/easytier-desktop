@@ -6,12 +6,14 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import uuid
@@ -322,23 +324,30 @@ class ServiceLog:
     def __init__(self, host):
         self.start = time.strftime("%Y-%m-%d %H:%M:%S")
         self.samples = []
+        self.canaries = set()
         self.host, self.core = str(host.host), str(host.core)
 
     def scan(self, patterns, when):
+        canary = None
+        if when.startswith("epoch-"):
+            canary = f"etd-proof-{uuid.uuid4()}"
+            subprocess.run(["/usr/bin/logger", "-p", "user.notice", canary], timeout=10,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=True)
+            self.canaries.add(canary)
+        needs_launchd = when in ("key-free", "post-uninstall")
         deadline = time.monotonic() + 30
         while True:
-            counts, size = self.read_counts(patterns)
-            if sum(counts[:3]) > 0 or time.monotonic() >= deadline:
+            counts, size, seen = self.read_counts(patterns, canary)
+            require(counts[0] == counts[1] == 0, "unexpected-unified-host-or-core-record")
+            if (not canary or seen) and (not needs_launchd or counts[2] > 0):
                 break
+            require(time.monotonic() < deadline,
+                    "unified-log-canary-missing" if canary and not seen else "unified-log-launchd-empty")
             time.sleep(3)
         self.samples.append((when, *counts, size))
-        if not sum(counts[:3]):
-            raise ProofFailure(
-                f"unified-log-service-empty host={counts[0]} kernel={counts[1]} "
-                f"launchd={counts[2]} helpers={counts[3]}"
-            )
 
-    def read_counts(self, patterns):
+    def read_counts(self, patterns, canary=None):
         label = "easytier-desk-host"
         domain = f"system/{label}"
         host_paths = (self.host, "/System/Volumes/Data" + self.host)
@@ -348,6 +357,8 @@ class ServiceLog:
                      f'(process == "launchd" AND (eventMessage CONTAINS "{label}" OR '
                      f'category IN {{"{label}", "{domain}"}} OR category BEGINSWITH "{domain} [")) OR '
                      'process IN {"pfctl", "route", "ifconfig"}')
+        if canary:
+            predicate += f' OR eventMessage == "{canary}"'
         result = subprocess.run(["/usr/bin/log", "show", "--style", "json", "--info", "--debug",
                                  "--start", self.start, "--predicate", predicate],
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
@@ -357,28 +368,71 @@ class ServiceLog:
         require(isinstance(records, list), "unified-log-format")
         counts = [0, 0, 0, 0]
         size = 0
+        seen = False
         for record in records:
             message = record.get("eventMessage")
-            if not isinstance(message, str):
-                continue
+            if canary and message == canary:
+                seen = True
             image = record.get("processImagePath", "")
             category = record.get("category") or ""
             if image in host_paths:
                 source = 0
             elif image in core_paths:
                 source = 1
-            elif Path(image).name == "launchd" and (label in message or category in (label, domain) or
+            elif Path(image).name == "launchd" and (label in (message or "") or category in (label, domain) or
                                                     category.startswith(domain + " [")):
                 source = 2
             elif Path(image).name in ("pfctl", "route", "ifconfig"):
                 source = 3
             else:
                 continue
-            data = message.encode()
+            data = (message or "").encode()
             check(data, patterns, "unified-log-message")
             counts[source] += 1
             size += len(data)
-        return counts, size
+        return counts, size, seen
+
+    def scan_full_window(self, patterns):
+        # Only this disposable CI row's generated values are matched. Consume
+        # OS records directly from a pipe, retaining only counts and canary IDs.
+        with subprocess.Popen(["/usr/bin/log", "show", "--style", "ndjson", "--info", "--debug",
+                               "--start", self.start], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as proc:
+            timeout = threading.Timer(240, proc.kill)
+            timeout.start()
+            seen = set()
+            records = size = 0
+            try:
+                for raw in proc.stdout:
+                    size += len(raw)
+                    check(raw, patterns, "unified-log-full-window")
+                    record = json.loads(raw)
+                    require(isinstance(record, dict), "unified-log-full-window-format")
+                    if "timestamp" in record:
+                        records += 1
+                    message = record.get("eventMessage")
+                    if isinstance(message, str):
+                        check(message.encode(), patterns, "unified-log-full-window-message")
+                        if message in self.canaries:
+                            seen.add(message)
+                require(proc.wait() == 0, "unified-log-full-window-read")
+            finally:
+                timeout.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+        require(records > 0 and len(seen) == len(self.canaries) == 4, "unified-log-full-window-control")
+        return records, size, len(seen)
+
+
+def verify_launchd_stdio(host):
+    path = Path("/Library/LaunchDaemons/easytier-desk-host.plist")
+    require(path.is_file() and not path.is_symlink(), "launchd-plist-unavailable")
+    with path.open("rb") as stream:
+        plist = plistlib.load(stream)
+    require(plist.get("Label") == "easytier-desk-host" and
+            plist.get("ProgramArguments", [])[:1] == [str(host.host)], "launchd-plist-identity")
+    require("StandardOutPath" not in plist and "StandardErrorPath" not in plist,
+            "launchd-stdio-destination-present")
 
 
 def epoch_file_log_dir(host, instance, epoch):
@@ -445,6 +499,7 @@ def verify_rendered(host, instance, view, configuration, expected_key, active, d
 
 def verify_publication(host, instance, view, request, patterns, active, diagnostic, journal):
     diagnostic[:] = ["host-log-files"]
+    verify_launchd_stdio(host)
     directory = epoch_file_log_dir(host, instance, view["epoch"])
     files, size, epochs, epoch_size = scan_files(host, patterns, directory)
     if active:
@@ -556,6 +611,7 @@ def run(case, form, *, namespace=None):
             replacement = {**configuration, "secure_mode": None, "managed_credentials": [],
                            "network_secret": "", "peers": [], "listeners": [], "no_listener": True}
             def stopped(host, instance):
+                verify_launchd_stdio(host)
                 result = public_check(host, instance, request, patterns, False, "proof_key_stopped", diagnostic)
                 require(result is not None, "stopped-contract-publication")
                 stopped_samples.append(result)
@@ -583,6 +639,7 @@ def run(case, form, *, namespace=None):
             diagnostic[:] = ["post-uninstall"]
             teardown_files.append(("post-uninstall", *scan_files(host_paths, patterns)))
             journal.scan(patterns, "post-uninstall")
+            full_records, full_bytes, full_canaries = journal.scan_full_window(patterns)
             require(len(publication_results) == 4 and len({row[0] for row in publication_results}) == 4,
                     "four-distinct-epochs")
             require(not list(host_paths.runtime.rglob("config.toml")), "residual-epoch-config")
@@ -616,7 +673,11 @@ def run(case, form, *, namespace=None):
         print(f"{when} host-files={files} bytes={size} epoch-files={epochs} bytes={epoch_size} hits=0", flush=True)
     print("unified-log scope: stored records visible to log show; private argument placeholders remain redacted", flush=True)
     for when, host, kernel, launchd, helpers, size in journal.samples:
-        print(f"unified-log {when} cumulative host={host} kernel={kernel} launchd={launchd} helpers={helpers} bytes={size} hits=0", flush=True)
+        control = " epoch-canary=seen" if when.startswith("epoch-") else ""
+        print(f"unified-log {when} cumulative host={host} kernel={kernel} launchd={launchd} "
+              f"helpers={helpers} bytes={size} hits=0{control}", flush=True)
+    print("launchd installed plist: StandardOutPath absent, StandardErrorPath absent in all epochs and after stop", flush=True)
+    print(f"unified-log full-window records={full_records} bytes={full_bytes} epoch-canaries={full_canaries} hits=0", flush=True)
     print(f"credential proof {case}/{form}: lifecycle, admission, publication and cleanup passed", flush=True)
 
 

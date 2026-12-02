@@ -28,7 +28,7 @@ def measure_keyless_log(log):
         for delay in (0, 30):
             if delay:
                 time.sleep(delay)
-            counts, _ = log.read_counts(())
+            counts, _, _ = log.read_counts(())
             samples.append((phase, delay, counts))
 
     try:

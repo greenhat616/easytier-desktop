@@ -144,6 +144,17 @@ pub trait CoreSession: Send + Sync {
         &self,
         since: Option<CoreEventCursor>,
     ) -> Result<Vec<CoreEvent>, CoreError>;
+
+    /// Reconcile a rolling upstream journal with the last successfully delivered
+    /// window of this epoch. Hosts keep the ordered digests across attaches.
+    /// Adapters without rolling windows retain their original polling behavior.
+    async fn poll_epoch_events(
+        &self,
+        since: Option<CoreEventCursor>,
+        _window: &mut Vec<[u8; 32]>,
+    ) -> Result<Vec<CoreEvent>, CoreError> {
+        self.poll_events(since).await
+    }
 }
 
 /// Coordinates are drawn only from the portable registry. Parser text and

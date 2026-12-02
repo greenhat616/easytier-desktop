@@ -431,9 +431,10 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             .collect::<Vec<_>>()
             .join(" ")
     );
-    for source in 0..3 {
+    for source in 0..4 {
         let world = World::new();
         world.driver.set_config_capabilities(&[
+            capability::CONFIG_ACL,
             capability::CONFIG_SECURE_MODE,
             capability::CONFIG_CREDENTIAL,
             capability::CONFIG_MANAGED_CREDENTIALS,
@@ -470,6 +471,17 @@ async fn key_bearing_generation_never_retains_opaque_output() {
                 }),
             }),
         });
+        if source == 3 {
+            input.secure_mode = None;
+            input.acl = Some(etd_contract::v1::AclPolicy {
+                declares: vec![etd_contract::v1::AclDeclaration {
+                    name: "fixture".into(),
+                    secret: Some(private.clone()),
+                    secret_set: false,
+                }],
+                ..Default::default()
+            });
+        }
         if source == 2 {
             input.managed_credentials = Some(ManagedCredentials {
                 values: vec![ManagedCredential {

@@ -25,12 +25,28 @@ impl CoreStore for Profile {
         unreachable!()
     }
 }
-fn running_profile() -> (VerifiedCore, CoreEntry) {
+struct SelectedProfile(AtomicBool);
+#[async_trait::async_trait]
+impl PortableProfiles for SelectedProfile {
+    async fn verified(
+        &self,
+        selected: Option<String>,
+    ) -> Result<(VerifiedCore, CoreEntry), StoreError> {
+        assert_eq!(selected.as_deref(), Some("selected"));
+        if !self.0.load(Ordering::SeqCst) {
+            return Err(StoreError::NoProfile {
+                version: "selected".into(),
+            });
+        }
+        Ok(fixture_profile("selected"))
+    }
+}
+fn fixture_profile(version: &str) -> (VerifiedCore, CoreEntry) {
     (
         VerifiedCore {
             binary: "inert".into(),
             descriptor: etd_core_api::CoreDescriptor {
-                version: "fixture".into(),
+                version: version.into(),
                 proto_revision: "test".into(),
             },
             sha256: [0; 32],
@@ -40,7 +56,8 @@ fn running_profile() -> (VerifiedCore, CoreEntry) {
             }),
         },
         CoreEntry {
-            version: "fixture".into(),
+            version: version.into(),
+            proto_revision: "test".into(),
             support: CoreSupport::Profiled as i32,
             operation_capabilities: vec![capability::RUNTIME_HOSTNAME.into()],
             ..Default::default()
@@ -73,6 +90,7 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
             vec![
                 put(ID, Desired::Running, &[]),
                 put(STOPPED, Desired::Stopped, &[]),
+                Change::SelectCore(Some("selected".into())),
             ],
             vec![plan_at(ID, 1, &[], 1)],
         ),
@@ -186,17 +204,19 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
         expected_revision: 1,
         ..Default::default()
     };
-    let stopped = tokio::time::timeout(
+    let selected = Arc::new(SelectedProfile(AtomicBool::new(false)));
+    Arc::get_mut(&mut svc.inner).unwrap().portable_profiles = Some(selected.clone());
+    let cold = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        svc.validate_apply(request(stopped, Role::Control)),
+        svc.validate_apply(request(stopped.clone(), Role::Control)),
     )
     .await
     .unwrap()
     .unwrap()
     .into_inner();
-    assert_eq!(stopped.mode(), ChangeMode::Restart);
-    assert_eq!(stopped.epoch, 0);
-    assert_eq!(stopped.changed_paths, ["hostname"]);
+    assert_eq!(cold.mode(), ChangeMode::Restart);
+    assert_eq!(cold.epoch, 0);
+    assert_eq!(cold.changed_paths, ["hostname"]);
     let worker_db = db.clone();
     let writes = Arc::new(AtomicUsize::new(0));
     let counted = writes.clone();
@@ -207,10 +227,30 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
         while let Some(cmd) = port.commands.recv().await {
             match cmd {
                 Command::RunningRuntimeProfile { reply, .. } => {
-                    let _ = reply.send(Ok(running_profile()));
+                    let _ = reply.send(Ok(fixture_profile("fixture")));
                 }
-                Command::PreviewRuntime { reply, probe, .. } => {
-                    let result = if matches!(probe.as_deref(), Some(etd_core_api::RuntimeEdit::Hostname(name)) if name == "unobservable")
+                Command::PreviewRuntime {
+                    instance,
+                    epoch,
+                    core,
+                    reply,
+                    probe,
+                    spec,
+                } => {
+                    if instance.as_str() == STOPPED {
+                        assert_eq!(epoch, None);
+                        assert!(probe.is_none());
+                        assert_eq!(core.descriptor.version, "selected");
+                    } else {
+                        assert_eq!(epoch, Some(Epoch(1)));
+                        assert_eq!(core.descriptor.version, "fixture");
+                    }
+                    let result = if instance.as_str() == STOPPED && spec.hostname == "claimed" {
+                        Err(ErrorDetail {
+                            code: ErrorCode::SingleWriterTaken as i32,
+                            ..Default::default()
+                        })
+                    } else if matches!(probe.as_deref(), Some(etd_core_api::RuntimeEdit::Hostname(name)) if name == "unobservable")
                     {
                         Err(ErrorDetail {
                             code: ErrorCode::ManagementUnavailable as i32,
@@ -248,6 +288,34 @@ async fn rpc_preview_is_pure_and_only_the_durable_submission_can_dispatch() {
             }
         }
     });
+    selected.0.store(true, Ordering::SeqCst);
+    let warm = svc
+        .validate_apply(request(stopped.clone(), Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(warm.mode(), ChangeMode::Stopped);
+    assert_eq!(warm.changed_paths, ["hostname"]);
+    assert_eq!(warm.epoch, 0);
+    let mut claimed = stopped.clone();
+    claimed.spec.as_mut().unwrap().hostname = "claimed".into();
+    let claimed = svc
+        .validate_apply(request(claimed, Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(claimed.mode(), ChangeMode::Restart);
+    let mut unchanged = stopped;
+    unchanged.spec.as_mut().unwrap().hostname.clear();
+    let unchanged = svc
+        .validate_apply(request(unchanged, Role::Control))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(unchanged.mode(), ChangeMode::NoChange);
+    assert!(unchanged.changed_paths.is_empty());
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    assert_eq!(db.desired().await.unwrap().0, 1);
     let mut ambiguous = preview.clone();
     ambiguous.spec.as_mut().unwrap().hostname = "unobservable".into();
     assert_eq!(

@@ -9,13 +9,14 @@ mod runtime;
 
 pub use diagnostics::DiagnosticConnection;
 
-/// Check the selected bundle against an already verified descriptor without executing it.
+/// Return the selected or default profiled core and its host capabilities for read-only
+/// planning. The bundle must still match the cached verification. Launches use CoreStore::resolve.
 #[async_trait::async_trait]
 pub trait PortableProfiles: Send + Sync {
     async fn verified(
         &self,
         version: Option<String>,
-    ) -> Result<CoreEntry, crate::core_store::StoreError>;
+    ) -> Result<(crate::core_store::VerifiedCore, CoreEntry), crate::core_store::StoreError>;
 }
 
 use crate::{

@@ -6,6 +6,7 @@ use etd_host_core::core_store::{
         CORE_FILE, MANIFEST_FILE, Manifest, ManifestCoreStore, ManifestEntry, TrustedBundle,
     },
 };
+use etd_host_core::service::PortableProfiles;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -103,7 +104,6 @@ impl Drop for Root {
 #[tokio::test]
 async fn service_only_rows_filtered_on_list_and_portable_verification() {
     use etd_contract::capability;
-    use etd_host_core::service::PortableProfiles;
     let (root, _) = Root::new();
     for (mode, expected) in [
         (
@@ -132,7 +132,7 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
         .unwrap();
         assert_eq!(store.list().await.unwrap()[0].config_capabilities, expected);
         assert_eq!(
-            store.verified(None).await.unwrap().config_capabilities,
+            store.verified(None).await.unwrap().1.config_capabilities,
             expected
         );
     }
@@ -312,6 +312,7 @@ async fn list_caches_identity_and_resolve_returns_canonical_path() {
         .set_modified(metadata.modified().unwrap())
         .unwrap();
     fs::rename(&replacement, &binary).unwrap();
+    assert!(store.verified(None).await.is_err());
     assert_eq!(
         store.list().await.unwrap()[0].support(),
         etd_contract::v1::CoreSupport::Rejected
@@ -401,6 +402,7 @@ async fn launch_revalidates_all_companions_and_exact_inventory() {
             _ => fs::write(dir.join("runtime.dll"), b"tampered companion").unwrap(),
         }
         let calls = driver.2.load(Ordering::SeqCst);
+        assert!(store.verified(None).await.is_err());
         assert!(store.resolve(&CoreSelector::default()).await.is_err());
         assert_eq!(
             store.list().await.unwrap()[0].support(),
@@ -495,7 +497,6 @@ async fn user_driver_bundle_removal_is_refused_even_without_guard() {
 
 #[tokio::test]
 async fn portable_target_requires_unchanged_verified_bundle_and_never_identifies() {
-    use etd_host_core::service::PortableProfiles;
     use std::sync::atomic::Ordering;
     let (root, binary) = Root::new();
     let driver = Arc::new(Driver::new(true, "rev"));
@@ -505,8 +506,28 @@ async fn portable_target_requires_unchanged_verified_bundle_and_never_identifies
     assert!(store.verified(None).await.is_err());
     assert_eq!(driver.2.load(Ordering::SeqCst), 0);
     let known = store.list().await.unwrap().remove(0);
-    assert_eq!(store.verified(None).await.unwrap(), known);
+    let (core, entry) = store.verified(None).await.unwrap();
+    assert_eq!(entry, known);
+    assert_eq!(core.binary, fs::canonicalize(&binary).unwrap());
+    assert_eq!(core.descriptor.version, entry.version);
+    assert_eq!(core.descriptor.proto_revision, entry.proto_revision);
+    assert_eq!(
+        core.sha256,
+        <[u8; 32]>::from(Sha256::digest(b"test binary bytes"))
+    );
+    assert!(matches!(core.usage, CoreUsage::Profiled(_)));
+    assert_eq!(
+        store.verified(Some(entry.version.clone())).await.unwrap(),
+        (core, entry)
+    );
     assert!(store.verified(Some("other".into())).await.is_err());
+    let path = root.0.join(MANIFEST_FILE);
+    let original = fs::read(&path).unwrap();
+    let mut manifest: Manifest = serde_json::from_slice(&original).unwrap();
+    manifest.cores[0].proto_revision.push_str("-changed");
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(store.verified(None).await.is_err());
+    fs::write(&path, original).unwrap();
     fs::write(binary, b"changed bundle").unwrap();
     assert!(store.verified(None).await.is_err());
     assert_eq!(driver.2.load(Ordering::SeqCst), 1);

@@ -160,7 +160,7 @@ impl ContractService {
                 "Verified core profile unavailable",
             )
         };
-        let entry = self
+        let (_, entry) = self
             .inner
             .portable_profiles
             .as_ref()

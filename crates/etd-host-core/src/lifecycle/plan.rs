@@ -239,7 +239,7 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
 }
 
 /// Configuration rows whose acceptance evidence covers only the system
-/// service host: manual routes, and the key rows (Linux proof, topic#69).
+/// service host. The adapter and the verified catalog narrow these by target.
 pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
     etd_contract::capability::CONFIG_MANUAL_ROUTES,
@@ -564,7 +564,17 @@ async fn launch_for(
     replay: bool,
 ) -> Result<LaunchPlan, PlanFailure> {
     let driver = &ctx.deps.core;
-    if lctx.inputs.spec.console_log_level.is_some() {
+    // The driver classifies by profile and privilege. Rows whose proof pins a
+    // binary must also match the verified catalog, including on boot and replay.
+    let required: Vec<_> = etd_contract::configured_capabilities(&lctx.inputs.spec)
+        .into_iter()
+        .filter(|row| {
+            *row == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL
+                || cfg!(target_os = "macos")
+                    && crate::core_store::manifest::operations::KEY_ROWS.contains(row)
+        })
+        .collect();
+    if !required.is_empty() {
         let digest: String = core.sha256.iter().map(|b| format!("{b:02x}")).collect();
         let entries = ctx
             .deps
@@ -572,21 +582,21 @@ async fn launch_for(
             .list()
             .await
             .map_err(PlanFailure::Store)?;
-        let supported = entries.iter().any(|entry| {
+        let entry = entries.iter().find(|entry| {
             entry.support() == etd_contract::v1::CoreSupport::Profiled
                 && entry.version == core.descriptor.version
                 && entry.proto_revision == core.descriptor.proto_revision
                 && entry.sha256 == digest
-                && entry
-                    .config_capabilities
-                    .iter()
-                    .any(|row| row == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL)
         });
-        if !matches!(core.usage, CoreUsage::Profiled(_)) || !supported {
-            return Err(PlanFailure::Prerequisite {
-                feature: etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL.into(),
-                reason: "requires the verified system service release".into(),
-            });
+        for row in required {
+            if !matches!(core.usage, CoreUsage::Profiled(_))
+                || !entry.is_some_and(|e| e.config_capabilities.iter().any(|cap| cap == row))
+            {
+                return Err(PlanFailure::Prerequisite {
+                    feature: row.into(),
+                    reason: "requires the verified system service release".into(),
+                });
+            }
         }
     }
     let result = if let Some(portal) = &lctx.inputs.spec.vpn_portal {

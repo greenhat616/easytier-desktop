@@ -478,12 +478,27 @@ async fn key_bearing_generation_never_retains_opaque_output() {
     );
     for source in 0..4 {
         let world = World::new();
-        world.driver.set_config_capabilities(&[
+        let rows = [
             capability::CONFIG_ACL,
             capability::CONFIG_SECURE_MODE,
             capability::CONFIG_CREDENTIAL,
             capability::CONFIG_MANAGED_CREDENTIALS,
-        ]);
+        ];
+        world.driver.set_config_capabilities(&rows);
+        let descriptor = world.driver.descriptor();
+        world
+            .store
+            .listed
+            .lock()
+            .unwrap()
+            .push(etd_contract::v1::CoreEntry {
+                version: descriptor.version,
+                proto_revision: descriptor.proto_revision,
+                sha256: sha_hex(),
+                support: etd_contract::v1::CoreSupport::Profiled as i32,
+                config_capabilities: rows.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            });
         world
             .engine
             .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {

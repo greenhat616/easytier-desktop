@@ -32,6 +32,10 @@ on:
         description: Inspect hosted Windows isolation capabilities without product or service
         type: boolean
         default: false
+      key_rows_linux_only:
+        description: Run only the three Linux isolated-link key rows (throwaway run-generated keys, counts-only scans)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -64,7 +68,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && !inputs.key_rows_linux_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -346,7 +350,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
-    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
+    if: ${{ !inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && !inputs.key_rows_linux_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -421,7 +425,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-proof:
-    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ inputs.key_proof_only && !inputs.key_baseline_only && !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && !inputs.key_rows_linux_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
@@ -508,12 +512,12 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   batch-a-key-baseline:
-    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only) && !inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
+    if: ${{ (inputs.key_baseline_only || inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only || inputs.key_rows_linux_only) && !inputs.windows_capability_only && github.ref_name == 'wbs/CA-proof2' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.manual_macos_only && '["macos-latest"]' || (inputs.key_netns_only || inputs.key_netns_rows_only) && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        case: ${{ fromJSON(inputs.manual_macos_only && '["manual_routes","manual_routes_empty","manual_routes_automatic"]' || inputs.key_netns_rows_only && '["manual_routes_empty"]' || '["service"]') }}
+        os: ${{ fromJSON(inputs.manual_macos_only && '["macos-latest"]' || (inputs.key_netns_only || inputs.key_netns_rows_only || inputs.key_rows_linux_only) && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        case: ${{ fromJSON(inputs.manual_macos_only && '["manual_routes","manual_routes_empty","manual_routes_automatic"]' || inputs.key_rows_linux_only && '["own_keys","credential","managed_credentials"]' || inputs.key_netns_rows_only && '["manual_routes_empty"]' || '["service"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -521,7 +525,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       ETD_G2_CI: '1'
-      ETD_G2_FILTER: test(=${{ inputs.manual_macos_only && format('batch_a_macos_{0}', matrix.case) || inputs.key_netns_rows_only && format('batch_a_netns_{0}', matrix.case) || inputs.key_netns_only && 'batch_a_key_netns_baseline' || 'batch_a_key_baseline' }})
+      ETD_G2_FILTER: test(=${{ inputs.manual_macos_only && format('batch_a_macos_{0}', matrix.case) || (inputs.key_netns_rows_only || inputs.key_rows_linux_only) && format('batch_a_netns_{0}', matrix.case) || inputs.key_netns_only && 'batch_a_key_netns_baseline' || 'batch_a_key_baseline' }})
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -564,7 +568,7 @@ jobs:
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
           "ETD_G2_SHA=$digest" >> $env:GITHUB_ENV
       - name: Compile native peer fixture for the isolated-link runner
-        if: inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only
+        if: inputs.key_netns_only || inputs.key_netns_rows_only || inputs.manual_macos_only || inputs.key_rows_linux_only
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -575,7 +579,7 @@ jobs:
           if ($artifact.Count -ne 1) { throw 'expected one native fixture executable' }
           "ETD_G2_NATIVE_PEER_FIXTURE=$($artifact[0])" >> $env:GITHUB_ENV
       - name: Compile private key fixture for the isolated-link row
-        if: ${{ inputs.key_netns_rows_only && contains(fromJSON('["own_keys","credential","managed_credentials"]'), matrix.case) }}
+        if: ${{ inputs.key_rows_linux_only && contains(fromJSON('["own_keys","credential","managed_credentials"]'), matrix.case) }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -586,7 +590,7 @@ jobs:
           if ($artifact.Count -ne 1) { throw 'expected one private fixture executable' }
           "ETD_G2_KEY_FIXTURE=$($artifact[0])" >> $env:GITHUB_ENV
       - name: Qualify two independent plain native peers
-        if: ${{ !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only }}
+        if: ${{ !inputs.key_netns_only && !inputs.key_netns_rows_only && !inputs.manual_macos_only && !inputs.windows_capability_only && !inputs.key_rows_linux_only }}
         id: native_fixture
         run: cargo test --locked -p etd-core-easytier --test peer_fixture -- --ignored --exact qualify_plain_native_peer_fixture --nocapture
       - name: Native proof (administrator)

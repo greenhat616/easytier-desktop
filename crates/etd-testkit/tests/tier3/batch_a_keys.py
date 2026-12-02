@@ -21,10 +21,17 @@ from inventory import digest
 
 PEER_IP = "192.0.2.42"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SERVICE_UNIT = "easytier-desk-host.service"
 
 
 class KeyLeak(AssertionError):
-    pass
+    """A private marker in a named sink. Carries only the fixed sink name
+    and a hit count, never the matched bytes."""
+
+    def __init__(self, sink, hits=None):
+        super().__init__(sink)
+        self.sink = sink
+        self.hits = hits
 
 
 class ProofFailure(AssertionError):
@@ -43,9 +50,14 @@ def require(condition, code):
         raise ProofFailure(code)
 
 
-def check(data, patterns):
-    if any(pattern in data for pattern in patterns):
-        raise KeyLeak("private fixture material appeared in an observed output")
+def hits(data, patterns):
+    return sum(data.count(pattern) for pattern in patterns)
+
+
+def check(data, patterns, sink):
+    found = hits(data, patterns)
+    if found:
+        raise KeyLeak(sink, found)
 
 
 def representations(keys, network_secret):
@@ -175,31 +187,49 @@ def public_check(host, instance, request, patterns, active, action, diagnostic):
             desktop.env["ETD_G2_SESSION_DIR"] = str(host.dir)
         args, env, path = desktop.args(action)
         result = command(*args, env=env, input=json.dumps([[list(pattern) for pattern in patterns], PEER_IP, active]), check=False)
-        check(result.stdout.encode(), patterns)
-        check(result.stderr.encode(), patterns)
-        if "KEY_PUBLICATION_LEAK" in result.stdout + result.stderr:
-            raise KeyLeak("private fixture material appeared in contract publication")
+        check(result.stdout.encode(), patterns, "contract-client-stdout")
+        check(result.stderr.encode(), patterns, "contract-client-stderr")
         # Only accept exact, compile-time stage markers. Never print RPC
         # status text, native stderr, or arbitrary exception messages.
         stages = [name for line in result.stderr.splitlines() for name in RPC_STAGES
                   if line.strip() == f"KEY_PROOF_STAGE={name}"]
         diagnostic[:] = [stages[-1] if stages else "unmarked-probe"]
+        if "KEY_PUBLICATION_LEAK" in result.stdout + result.stderr:
+            # The contract client asserts zero matches per sink; the last
+            # stage marker names the sink it was reading.
+            raise KeyLeak(f"contract:{diagnostic[0]}")
         if result.returncode or not path.is_file():
             return None
         data = path.read_bytes()
-        check(data, patterns)
+        check(data, patterns, "contract-client-reply")
         return json.loads(data)
 
 
-def scan_log_files(paths, patterns):
+def scan_log_files(paths, patterns, sink):
+    """Whole-file, counts-only scan; returns (files, bytes)."""
+    files = size = 0
     for path in paths:
         if not path.is_file():
             continue
-        overlap = b""
-        with path.open("rb") as stream:
-            while chunk := stream.read(65536):
-                check(overlap + chunk, patterns)
-                overlap = (overlap + chunk)[-max(map(len, patterns)):]
+        data = path.read_bytes()
+        files, size = files + 1, size + len(data)
+        check(data, patterns, sink)
+    return files, size
+
+
+def scan_journal(patterns, when, journal):
+    """Counts-only scan of the installed service unit's journal. The bytes
+    stay in this process's memory: never printed, written or uploaded."""
+    if sys.platform != "linux":
+        return
+    subprocess.run(["journalctl", "--sync"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+    result = subprocess.run(["journalctl", "--no-pager", "--all", "-o", "cat", "-u", SERVICE_UNIT],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
+    require(result.returncode == 0, "journald-read")
+    data = result.stdout
+    journal.append((when, data.count(b"\n"), len(data), hits(data, patterns)))
+    check(data, patterns, f"journald:{when}")
 
 
 def verify_rendered(host, instance, view, configuration, expected_key, active, diagnostic):
@@ -231,16 +261,19 @@ def verify_rendered(host, instance, view, configuration, expected_key, active, d
             require(file.stat().st_size == 0, "production-file-logger")
 
 
-def verify_publication(host, instance, view, request, patterns, active, diagnostic):
-    scan_log_files(host.state.glob("host.log*"), patterns)
+def verify_publication(host, instance, view, request, patterns, active, diagnostic, journal):
+    diagnostic[:] = ["host-log-files"]
+    files, size = scan_log_files(host.state.glob("host.log*"), patterns, "host.log*")
     if hasattr(host, "log"):
-        scan_log_files([host.log], patterns)
+        scan_log_files([host.log], patterns, "session-host-log")
     for action in ("status", "reclaim-report"):
         diagnostic[:] = [action]
-        check(json.dumps(host.ctl(action)).encode(), patterns)
+        check(json.dumps(host.ctl(action)).encode(), patterns, f"ctl-{action}")
     result = public_check(host, instance, request, patterns, active, "proof_key_publication", diagnostic)
     require(result is not None, "contract-publication")
-    return (view["epoch"], result["logs"], result["events"])
+    diagnostic[:] = ["journald"]
+    scan_journal(patterns, f"epoch-{int(view['epoch'])}", journal)
+    return (view["epoch"], result["logs"], result["events"], files, size)
 
 
 def run(case, form, *, namespace=None):
@@ -261,6 +294,7 @@ def run(case, form, *, namespace=None):
     stage = "initialization"
     captured = io.StringIO()
     publication_results = []
+    journal = []
     diagnostic = ["not-started"]
     process = None
     try:
@@ -323,7 +357,7 @@ def run(case, form, *, namespace=None):
                     require(process.poll() is None, "peer-exited-after-admission")
                     stage = f"epoch {view['epoch']} publication"
                     publication_results.append(verify_publication(
-                        host, instance, view, request, patterns, True, diagnostic))
+                        host, instance, view, request, patterns, True, diagnostic, journal))
                 finally:
                     peer_stack.close()
                     process = None
@@ -332,13 +366,14 @@ def run(case, form, *, namespace=None):
                 stage = "cleared generation publication"
                 verify_rendered(host, instance, view, replacement, None, False, diagnostic)
                 publication_results.append(verify_publication(
-                    host, instance, view, request, patterns, False, diagnostic))
+                    host, instance, view, request, patterns, False, diagnostic, journal))
             replacement = {**configuration, "secure_mode": None, "managed_credentials": [],
                            "network_secret": "", "peers": [], "listeners": [], "no_listener": True}
             args = dict(configuration=configuration, verify_configuration=verify,
                         replacement=replacement, verify_replacement=cleared, request_id=request,
                         prepare_generation=prepare,
-                        verify_output=lambda value: check(json.dumps(value).encode(), patterns))
+                        verify_output=lambda value: check(json.dumps(value).encode(), patterns,
+                                                          "lifecycle-output"))
             if form == "session":
                 assert os.name == "nt", "Windows-only session"
                 from session import recovery as session_recovery
@@ -348,9 +383,14 @@ def run(case, form, *, namespace=None):
             else:
                 raise ValueError("unknown host form")
             stage = "captured host lifecycle and cleanup output"
-            check(captured.getvalue().encode(), patterns)
-    except KeyLeak:
-        print(f"key non-disclosure failed at {stage}", flush=True)
+            check(captured.getvalue().encode(), patterns, "captured-lifecycle-output")
+            stage = "journald at teardown"
+            diagnostic[:] = ["journald"]
+            scan_journal(patterns, "teardown", journal)
+    except KeyLeak as leak:
+        # Fixed sink name and a count only; no matched bytes.
+        found = "unknown" if leak.hits is None else int(leak.hits)
+        print(f"key non-disclosure failed at {stage}: sink={leak.sink} hits={found}", flush=True)
         raise SystemExit(1) from None
     except ProofFailure as error:
         # ProofFailure is created only by fixed-code require() calls above.
@@ -367,8 +407,13 @@ def run(case, form, *, namespace=None):
     finally:
         captured.close()
     print("key-bearing generations: public logs contain host events only (possibly empty)", flush=True)
-    for epoch, logs, events in publication_results:
-        print(f"publication verified epoch {int(epoch)}, logs={int(logs)}, events={int(events)}", flush=True)
+    for epoch, logs, events, files, size in publication_results:
+        print(f"publication verified epoch {int(epoch)}: contract hello/snapshot/Query(nodes,routes,traffic)/"
+              f"receipt/reclaim/typed-error hits=0, StreamLogs lines={int(logs)} hits=0, "
+              f"events={int(events)} hits=0, ctl status/reclaim-report hits=0, "
+              f"host.log* files={int(files)} bytes={int(size)} hits=0", flush=True)
+    for when, lines, size, found in journal:
+        print(f"journald {SERVICE_UNIT} {when}: lines={int(lines)} bytes={int(size)} hits={int(found)}", flush=True)
     print(f"credential proof {case}/{form}: lifecycle, admission, publication and cleanup passed", flush=True)
 
 

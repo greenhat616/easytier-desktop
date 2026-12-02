@@ -36,6 +36,11 @@ impl TokenInput {
         .detach();
         Self { id, draft, values }
     }
+    /// Pending token text is part of the editor draft even before Enter.
+    pub(crate) fn draft_input(&self) -> &Entity<InputState> {
+        &self.draft
+    }
+
     pub fn values(&self) -> &[SharedString] {
         &self.values
     }

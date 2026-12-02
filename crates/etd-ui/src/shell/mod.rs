@@ -419,7 +419,9 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.editor_is_current(window, cx) {
             self.transfer.clear();
+            self.editor.stop_observing_draft();
         } else {
+            self.editor.observe_draft_changes(cx);
             pro::editor::transfer::reconcile(self, cx);
             if self.transfer.take_submitted() {
                 self.cancel_editor(window, cx);

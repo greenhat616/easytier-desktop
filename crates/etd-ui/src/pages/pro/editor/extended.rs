@@ -191,6 +191,38 @@ macro_rules! repeated_fields {
 }
 
 impl ExtendedEditor {
+    pub(super) fn scan_draft(&self, scan: &mut super::dirty::DraftScan, cx: &App) {
+        scan.scalar(self.text.len());
+        for (key, input) in &self.text {
+            scan.scalar(key);
+            scan.input(input, cx);
+        }
+        scan.scalar(&self.toggles);
+        scan.scalar(&self.present);
+        scan.scalar(self.lists.len());
+        for (key, tokens) in &self.lists {
+            scan.scalar(key);
+            scan.tokens(tokens, cx);
+        }
+        scan.scalar(self.source);
+        for field in &self.keys {
+            scan.scalar(field.mode());
+        }
+        scan.scalar(self.managed.len());
+        for row in &self.managed {
+            scan.input(&row.id, cx);
+            scan.tokens(&row.groups, cx);
+            scan.tokens(&row.proxies, cx);
+            scan.date(&row.expiry, cx);
+            scan.scalar(row.reusable);
+            scan.scalar(row.relay);
+            scan.scalar(row.secret.mode());
+            scan.scalar(&row.original_id);
+            scan.scalar(row.original_reusable);
+            scan.scalar(row.original_expiry);
+        }
+    }
+
     pub(super) fn load(spec: &NetworkSpec, window: &mut Window, cx: &mut App) -> Self {
         let flags = spec.flags.clone().unwrap_or_default();
         let mut text = BTreeMap::new();

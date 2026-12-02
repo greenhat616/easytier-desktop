@@ -48,7 +48,9 @@ struct Scope {
 }
 impl Scope {
     fn capture(view: &MainView, operation: TomlOperation, cx: &App) -> Option<Self> {
-        if !view.controller.pro_page_visible(Section::Editor, cx) {
+        if !view.controller.pro_page_visible(Section::Editor, cx)
+            || (operation == TomlOperation::Import && view.editor.has_unsaved_changes(cx))
+        {
             return None;
         }
         let model = view.controller.model.read(cx);
@@ -290,23 +292,30 @@ fn file_source(path: PathBuf) -> Result<TomlInput, SourceError> {
     if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(SourceError::Read);
     }
-    let file = File::open(path).map_err(|_| SourceError::Read)?;
+    let mut file = File::open(path).map_err(|_| SourceError::Read)?;
     if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
         return Err(SourceError::Read);
     }
-    let mut bytes = Vec::new();
-    if file
-        .take((TOML_MAX_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
-        wipe(bytes);
-        return Err(SourceError::Read);
+    // Allocate once, before any source bytes are initialized. A fixed slice
+    // also prevents read_to_end from reallocating at the exact size limit.
+    let mut bytes = vec![0; TOML_MAX_BYTES + 1];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        match file.read(&mut bytes[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => {
+                wipe(bytes);
+                return Err(SourceError::Read);
+            }
+        }
     }
-    if bytes.len() > TOML_MAX_BYTES {
+    if filled > TOML_MAX_BYTES {
         wipe(bytes);
         return Err(SourceError::TooLarge);
     }
+    bytes.truncate(filled);
     if bytes.is_empty() {
         return Err(SourceError::Empty);
     }
@@ -700,6 +709,7 @@ fn availability(view: &MainView, op: TomlOperation, cx: &App) -> Result<(), Toml
 pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let import = availability(view, TomlOperation::Import, cx);
     let export = availability(view, TomlOperation::Export, cx);
+    let unsaved = import.is_ok() && view.editor.has_unsaved_changes(cx);
     let mut bar = div()
         .id("editor-toml-toolbar")
         .test_support()
@@ -717,7 +727,8 @@ pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
                 .child(action_button(
                     "editor-toml-import",
                     t!("CE-ui.import"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(import.is_err()),
+                    BtnStyle::new(ButtonVariant::Secondary, Size::Small)
+                        .disabled(import.is_err() || unsaved),
                     cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx)),
                 ))
                 .child(action_button(
@@ -749,6 +760,16 @@ pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
                     .child(format!("{label}: {}", unavailable(reason))),
             );
         }
+    }
+    if unsaved {
+        bar = bar.child(
+            div()
+                .id("editor-toml-unsaved")
+                .test_support()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("CE-ui.save_or_discard")),
+        );
     }
     if matches!(import, Err(TomlUnavailable::CatalogFailed))
         || matches!(export, Err(TomlUnavailable::CatalogFailed))
@@ -1111,6 +1132,9 @@ mod tests {
             file_source(path.clone()),
             Err(SourceError::InvalidUtf8)
         ));
+        let at_limit = "x".repeat(TOML_MAX_BYTES);
+        std::fs::write(&path, &at_limit).unwrap();
+        assert_eq!(file_source(path.clone()).unwrap(), TomlInput::new(at_limit));
         std::fs::write(&path, vec![b'x'; TOML_MAX_BYTES + 1]).unwrap();
         assert!(matches!(file_source(path), Err(SourceError::TooLarge)));
     }

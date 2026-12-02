@@ -58,7 +58,11 @@ impl DetailTab {
 
     pub fn query_kind(self) -> Option<QueryKind> {
         match self {
-            Self::Overview | Self::Configuration | Self::Logs | Self::WireGuard | Self::Timeline => None,
+            Self::Overview
+            | Self::Configuration
+            | Self::Logs
+            | Self::WireGuard
+            | Self::Timeline => None,
             Self::Nodes => Some(QueryKind::Nodes),
             Self::Routes => Some(QueryKind::Routes),
             Self::Traffic => Some(QueryKind::Traffic),

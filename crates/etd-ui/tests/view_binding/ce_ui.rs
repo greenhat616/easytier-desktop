@@ -255,6 +255,113 @@ fn bind_export(mut state: StateStore, tag: &RequestId) -> StateStore {
 }
 
 #[gpui_kit::test]
+fn unsaved_editor_changes_disable_import_until_discarded(cx: &mut TestAppContext) {
+    let f = fixtures();
+    let h = harness(cx, f.baseline, true);
+    cx.update_window(h.window, |_, w, cx| {
+        let enabled = |w: &mut gpui_kit::Window| {
+            assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
+        };
+        let dirty = |w: &mut gpui_kit::Window| {
+            assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+            assert!(w.find("editor-toml-unsaved").visible());
+            assert_ne!(w.find("editor-toml-export").disabled(), Some(true));
+        };
+        enabled(w);
+        super::harness::click_scrolled(w, "network-editor-scroll", "editor-hostname", cx);
+        w.input("draft-hostname", cx);
+        w.render_frame(cx);
+        dirty(w);
+        w.click("editor-toml-import", cx);
+        assert!(w.try_find("toml-paste").is_none());
+        w.click("editor-cancel", cx);
+        w.click("btn-edit-ce-demo", cx);
+        w.render_frame(cx);
+        enabled(w);
+        // Pending tokens count even before Enter adds a chip.
+        super::harness::click_scrolled(w, "network-editor-scroll", "editor-proxy-cidrs", cx);
+        w.input("10.23.0.0/24", cx);
+        w.render_frame(cx);
+        dirty(w);
+        w.click("editor-cancel", cx);
+        w.click("btn-edit-ce-demo", cx);
+        w.render_frame(cx);
+        enabled(w);
+        // A write-only mode counts without reading any replacement material.
+        super::harness::click_scrolled(w, "network-editor-scroll", "secret-mode-1", cx);
+        w.render_frame(cx);
+        dirty(w);
+        super::harness::click_scrolled(w, "network-editor-scroll", "secret-mode-0", cx);
+        w.render_frame(cx);
+        enabled(w);
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::PreviewTomlImportTagged { .. }))
+    );
+}
+
+#[gpui_kit::test]
+fn wireguard_and_log_level_drafts_also_lock_import(cx: &mut TestAppContext) {
+    let mut store = fixtures().baseline;
+    let caps = [
+        capability::CONFIG_VPN_PORTAL,
+        capability::CONFIG_CONSOLE_LOG_LEVEL,
+    ];
+    store
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .extend(caps.map(str::to_owned));
+    let LoadState::Loaded(cores) = &mut store.cores else {
+        panic!("fixture catalog")
+    };
+    cores.cores[0]
+        .config_capabilities
+        .extend(caps.map(str::to_owned));
+    let spec = store
+        .instances
+        .values_mut()
+        .next()
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap();
+    spec.vpn_portal = Some(etd_contract::v1::PortalSpec {
+        enabled: true,
+        listen_socket: "192.0.2.1:51820".into(),
+        ..Default::default()
+    });
+    let h = harness(cx, store, true);
+    cx.update_window(h.window, |_, w, cx| {
+        assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
+        super::harness::click_scrolled(w, "network-editor-scroll", "editor-wg-listen", cx);
+        w.input("192.0.2.2:51820", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+        w.click("editor-cancel", cx);
+        w.click("btn-edit-ce-demo", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
+        super::harness::click_scrolled(w, "network-editor-scroll", "editor-console-log-level", cx);
+        w.click("editor-console-log-level-item-3", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("editor-toml-import").disabled(), Some(true));
+        super::harness::click_scrolled(w, "network-editor-scroll", "editor-console-log-level", cx);
+        w.click("editor-console-log-level-item-0", cx);
+        w.render_frame(cx);
+        assert_ne!(w.find("editor-toml-import").disabled(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn import_uses_masked_source_fresh_preview_and_only_confirmed_id(cx: &mut TestAppContext) {
     let f = fixtures();
     let mut locked = f.baseline.clone();

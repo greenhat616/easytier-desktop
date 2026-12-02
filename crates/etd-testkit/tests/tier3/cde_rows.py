@@ -86,11 +86,15 @@ def log_level(instance, spec, status, service, scan):
     for proc in psutil.process_iter(["exe", "cmdline"]):
         if proc.info["exe"] == str(service.core):
             args = proc.info["cmdline"] or []
-            matching.append(any(pair == ("--console-log-level", "trace") for pair in zip(args, args[1:])))
-    require(matching == [True], "trace-launch-confirmed")
+            require(("--console-log-level", "trace") in zip(args, args[1:]), "trace-launch-confirmed")
+            matching.extend(Path(value) for flag, value in zip(args, args[1:]) if flag == "--file-log-dir")
+    require(len(matching) == 1, "single-file-log-dir")
+    directory = matching[0].resolve(strict=True)
+    require(directory.is_dir() and directory == (service.runtime / instance.id / str(current.epoch)).resolve(strict=True),
+            "current-epoch-log-dir")
     wait("trace-peer-active", lambda: len(nodes(instance, current.epoch)) >= 2)
     scan()
-    return current.epoch
+    return current.epoch, directory
 
 
 def portable(instance, spec, status, service, scan, observe):

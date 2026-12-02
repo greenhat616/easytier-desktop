@@ -144,27 +144,24 @@ def run(row):
                         if row == "diagnostics":
                             from cde_diagnostics import diagnostics
                             diagnostics(instance, spec, status, service, capture)
-                        elif plain_trace:
-                            epoch = cde_rows.log_level(instance, spec, status, service, capture)
-                            def trace_output():
-                                lines = instance.client.StreamLogs(pb.StreamLogsRequest(instance_id=instance.id, tail_lines=256),
-                                                                   metadata=METADATA, timeout=10)
-                                for line in lines:
-                                    if line.instance_id == instance.id and line.epoch == epoch and line.text:
-                                        scanner.check("trace-instance-stream", line.SerializeToString())
-                                directory = service.runtime / instance.id / str(epoch)
-                                count, size = scan_log_files(directory.glob("*.log*"), scanner.patterns, "trace-epoch-files")
-                                scanner.attempts["trace-epoch-files"] += 1
-                                scanner.records["trace-epoch-files"] += count
-                                scanner.sizes["trace-epoch-files"] += size
-                                return scanner.records["trace-instance-stream"] and size
-                            try:
-                                wait("trace-output-present", trace_output, timeout=15)
-                            except AssertionError:
-                                for name in ("trace-instance-stream", "trace-epoch-files"):
-                                    print(f"trace-observation source={name} records={scanner.records[name]}"
-                                          f" bytes={scanner.sizes[name]}", file=sys.__stdout__, flush=True)
-                                raise
+                        elif row in ("log_level", "log_level_plain"):
+                            epoch, directory = cde_rows.log_level(instance, spec, status, service, capture)
+                            if plain_trace:
+                                def trace_stream():
+                                    lines = instance.client.StreamLogs(pb.StreamLogsRequest(instance_id=instance.id, tail_lines=256),
+                                                                       metadata=METADATA, timeout=10)
+                                    for line in lines:
+                                        if line.instance_id == instance.id and line.epoch == epoch and line.text:
+                                            scanner.check("trace-instance-stream", line.SerializeToString())
+                                    return scanner.records["trace-instance-stream"]
+                                wait("trace-stream-present", trace_stream, timeout=15)
+                            # iterdir propagates a missing directory or enumeration failure.
+                            files = [path for path in directory.iterdir() if path.match("*.log*")]
+                            count, size = scan_log_files(files, scanner.patterns, "trace-epoch-files")
+                            scanner.attempts["trace-epoch-files"] += 1
+                            scanner.records["trace-epoch-files"] += count
+                            scanner.sizes["trace-epoch-files"] += size
+                            require(size == 0, "file-logging-disabled")
                         elif row in ("portable", "live_changes"):
                             observe = cde_rows.peer_observer(namespace, fixture, instance)
                             getattr(cde_rows, row)(instance, spec, status, service, capture, observe)

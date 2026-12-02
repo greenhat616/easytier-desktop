@@ -519,12 +519,19 @@ class Proof:
         with a device file is kept by the caller, with its key exempted."""
         self.diagnostic[:] = ["portal-claim"]
         pinned = {key: int(original[key]) for key in ("revision", "epoch")} if original else {}
-        body = probe("proof_cb_claim", self.instance, request,
-                     {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
-                     self.markers(), user=user)
-        if not body.get("config"):
-            self.defer("claim", body)
-        return body
+        # The probe reads the revision from the published snapshot, which can
+        # trail a just-committed change (the allow-list grant). A conflict is
+        # refused before anything is recorded, so the same request is retried.
+        for attempt in range(40):
+            body = probe("proof_cb_claim", self.instance, request,
+                         {"device": DEVICE, "patterns": wire(self.markers()), **pinned},
+                         self.markers(), user=user)
+            if not body.get("config"):
+                self.defer("claim", body)
+            if pinned or code_label(body) != "ERROR_CODE_REVISION_CONFLICT":
+                return body
+            time.sleep(0.5)
+        raise ProofFailure("claim-revision-unsettled")
 
     def control_claim(self):
         """n1: a CONTROL-role caller (a dropped-privilege subprocess as the

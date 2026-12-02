@@ -37,6 +37,13 @@ impl Entry {
 }
 
 impl LedgerState {
+    pub fn runtime_epoch_for_spec(&self, id: &InstanceId, revision: Revision) -> Option<Epoch> {
+        self.runtime
+            .get(&format!("ticket-{revision:020}"))
+            .filter(|entry| entry.instance == id.as_str())
+            .map(|entry| entry.epoch)
+    }
+
     fn applied_process(&self, id: &InstanceId, epoch: Epoch) -> bool {
         self.high_water.get(id) == Some(&epoch)
             && self.effects.values().any(|effect| {

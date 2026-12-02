@@ -240,6 +240,16 @@ impl Ledger for SqliteLedger {
             .await?)
     }
 
+    async fn runtime_epoch_for_spec(
+        &self,
+        id: &InstanceId,
+        revision: Revision,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        let id = id.clone();
+        self.read(move |state| Ok(state.runtime_epoch_for_spec(&id, revision)))
+            .await
+    }
+
     async fn commit_runtime(
         &self,
         expected: Revision,

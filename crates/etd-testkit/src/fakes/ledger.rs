@@ -51,6 +51,13 @@ impl MemoryLedger {
 }
 #[async_trait]
 impl Ledger for MemoryLedger {
+    async fn runtime_epoch_for_spec(
+        &self,
+        id: &InstanceId,
+        revision: Revision,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        Ok(self.lock()?.runtime_epoch_for_spec(id, revision))
+    }
     async fn commit_runtime(
         &self,
         expected: Revision,

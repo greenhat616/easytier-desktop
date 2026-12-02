@@ -375,6 +375,16 @@ pub enum LedgerError {
 
 #[async_trait]
 pub trait Ledger: Send + Sync {
+    /// Identify desired revisions accepted for this running epoch. Lifecycle
+    /// replay must not convert an accepted live change into an implicit restart.
+    async fn runtime_epoch_for_spec(
+        &self,
+        _id: &InstanceId,
+        _revision: Revision,
+    ) -> Result<Option<Epoch>, LedgerError> {
+        Ok(None)
+    }
+
     /// Check idempotency, revision, applied process identity, resource ownership
     /// and unsettled work inside the transaction that stores the new target.
     async fn commit_runtime(

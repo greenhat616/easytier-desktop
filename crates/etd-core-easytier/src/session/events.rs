@@ -12,7 +12,7 @@ const HISTORY_LIMIT: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Journal {
-    previous: Vec<String>,
+    previous: Vec<[u8; 32]>,
     history: VecDeque<CoreEvent>,
     cursor: u64,
 }
@@ -20,9 +20,14 @@ pub(super) struct Journal {
 impl Journal {
     pub(super) fn ingest(&mut self, mut newest_first: Vec<String>) {
         newest_first.reverse();
+        use sha2::{Digest, Sha256};
+        let marks: Vec<[u8; 32]> = newest_first
+            .iter()
+            .map(|s| Sha256::digest(s.as_bytes()).into())
+            .collect();
         let overlap = (0..=self.previous.len().min(newest_first.len()))
             .rev()
-            .find(|&len| self.previous[self.previous.len() - len..] == newest_first[..len])
+            .find(|&len| self.previous[self.previous.len() - len..] == marks[..len])
             .unwrap_or(0);
         if overlap == 0 && !self.previous.is_empty() && !newest_first.is_empty() {
             self.push(
@@ -37,7 +42,7 @@ impl Journal {
             let (at, kind) = decode(raw);
             self.push(at, kind);
         }
-        self.previous = newest_first;
+        self.previous = marks;
     }
 
     fn push(&mut self, at: SystemTime, kind: CoreEventKind) {
@@ -123,10 +128,9 @@ fn decode(raw: &str) -> (SystemTime, CoreEventKind) {
         .unwrap_or_else(SystemTime::now);
     let event = &value["event"];
     let kind = if let Some(name) = event.as_str() {
-        other(if name == "CredentialChanged" {
-            "CredentialChanged"
-        } else {
-            "UnrecognizedEvent"
+        other(match name {
+            "ConfigPatched" | "CredentialChanged" => name,
+            _ => "UnrecognizedEvent",
         })
     } else if let Some((name, data)) = event.as_object().and_then(|object| object.iter().next()) {
         match name.as_str() {

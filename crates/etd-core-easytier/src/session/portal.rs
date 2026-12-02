@@ -128,6 +128,20 @@ fn decode_key(text: &str) -> Result<Zeroizing<[u8; 32]>, CoreError> {
     Ok(bytes)
 }
 
+fn validate_key_identities(
+    device: &Zeroizing<[u8; 32]>,
+    server: &PublicKey,
+    key: &PortalServerKey,
+) -> Result<(), CoreError> {
+    let master = Zeroizing::new(*key.expose());
+    let expected = PublicKey::from(&StaticSecret::from(*master));
+    let device_public = PublicKey::from(&StaticSecret::from(**device));
+    if *server != expected || device_public == expected {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
 fn valid_prefix(text: &str) -> bool {
     let Some((ip, n)) = text.split_once('/') else {
         return false;
@@ -160,11 +174,7 @@ fn validate(
             .strip_prefix("PrivateKey = ")
             .ok_or_else(unavailable)?,
     )?;
-    if *private == *key.expose()
-        || next()? != format!("Address = {ip}/32")
-        || !next()?.is_empty()
-        || next()? != "[Peer]"
-    {
+    if next()? != format!("Address = {ip}/32") || !next()?.is_empty() || next()? != "[Peer]" {
         return Err(unavailable());
     }
     let server = decode_key(
@@ -172,11 +182,7 @@ fn validate(
             .strip_prefix("PublicKey = ")
             .ok_or_else(unavailable)?,
     )?;
-    let master = Zeroizing::new(*key.expose());
-    let expected = PublicKey::from(&StaticSecret::from(*master));
-    if expected.as_bytes() != &*server {
-        return Err(unavailable());
-    }
+    validate_key_identities(&private, &PublicKey::from(*server), key)?;
     let routes = next()?
         .strip_prefix("AllowedIPs = ")
         .ok_or_else(unavailable)?;
@@ -233,6 +239,16 @@ mod tests {
             ..Default::default()
         };
         (info, wanted, key)
+    }
+
+    #[test]
+    fn rejects_equivalent_device_and_server_key_encodings() {
+        let master = PortalServerKey::from_bytes(1, [7; 32]);
+        let server = PublicKey::from(&StaticSecret::from(*master.expose()));
+        let mut device = Zeroizing::new(*master.expose());
+        // X25519 clears the low three scalar bits during public key derivation.
+        device[0] ^= 1;
+        assert!(validate_key_identities(&device, &server, &master).is_err());
     }
 
     #[test]

@@ -500,6 +500,8 @@ pub struct StateStore {
     /// Loading or saving the profile library failed.
     pub profile_error: Option<String>,
     pub watched: Option<WatchedInstance>,
+    /// Only currently authorized batch C query results.
+    pub diagnostics: Option<crate::pro::diagnostics::DiagnosticSnapshot>,
     /// Only the currently visible log target; never persisted.
     pub logs: Option<LogBuffer>,
     /// Most recent inventory read on the current host connection.

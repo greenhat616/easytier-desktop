@@ -2511,3 +2511,222 @@ fn extended_secret_choices_are_wire_only_and_capability_gated() {
     assert!(!format!("{:?}", app.profiles.profiles()).contains(&material));
     app.exit();
 }
+
+#[tokio::test]
+async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_sources() {
+    use etd_app::pro::diagnostics::{
+        DiagnosticKind, DiagnosticPayload, DiagnosticState, DiagnosticUnavailable, DiagnosticWatch,
+        diagnostic_available,
+    };
+    use etd_contract::v1::{
+        AclHitList, ConnectionDetail, ConnectionList, CoreEntry, CoreSupport, EndpointQueryKind,
+        ListCoresResponse, LocalNode, ManagementAccess, PortalStatusList, ProxySessionList,
+        ProxySide, ProxySource, ProxyTransport,
+    };
+    use query_response::Result as Wire;
+
+    fn script(host: &FakeHostClient, epoch: u64) {
+        let reply = |result| {
+            Ok(QueryResponse {
+                result: Some(result),
+                epoch,
+                at_unix_ms: 40,
+                ..Default::default()
+            })
+        };
+        host.set_query(
+            QueryKind::AclHits,
+            reply(Wire::AclHits(AclHitList::default())),
+        );
+        host.set_query(
+            QueryKind::PortalDevices,
+            reply(Wire::PortalDevices(PortalStatusList::default())),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::LocalNode,
+            None,
+            reply(Wire::LocalNode(LocalNode {
+                public_ips: vec!["192.0.2.1".into()],
+                ..Default::default()
+            })),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::Connections,
+            Some(7),
+            reply(Wire::Connections(ConnectionList {
+                items: vec![ConnectionDetail {
+                    peer_id: 7,
+                    ..Default::default()
+                }],
+            })),
+        );
+        host.set_endpoint_query(
+            EndpointQueryKind::ProxySessions,
+            None,
+            reply(Wire::ProxySessions(ProxySessionList {
+                items: vec![],
+                unavailable: vec![ProxySource {
+                    transport: ProxyTransport::Quic as i32,
+                    side: ProxySide::Server as i32,
+                }],
+            })),
+        );
+    }
+
+    let mut app = App::start(HostMode::Service);
+    let instance = InstanceId(id(1));
+    let mut room = view(1, Desired::Running, InstanceState::ReadyFull);
+    let status = room.status.as_mut().unwrap();
+    status.epoch = 9;
+    status.core_version = "running-proof".into();
+    status.management = ManagementAccess::Available as i32;
+    let mut status = status.clone();
+    app.host.set_snapshot(snapshot(1, 0, vec![room]));
+    let mut watch = DiagnosticWatch::new(instance.clone());
+    watch.local_node = true;
+    watch.connections = Some(7);
+    watch.proxy_sessions = true;
+    watch.acl_hits = true;
+    watch.portal_devices = true;
+    let caps: Vec<String> = watch
+        .kinds()
+        .map(|kind| kind.capability().to_owned())
+        .collect();
+    let mut negotiated = app.host.negotiated().unwrap();
+    negotiated.role = Role::Viewer;
+    negotiated.capabilities.extend(caps.clone());
+    negotiated.capabilities.push(capability::ADMIN_CORES.into());
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    let catalog = ListCoresResponse {
+        // An unrelated default core must never authorize the running room.
+        default_version: "not-running".into(),
+        cores: vec![
+            CoreEntry {
+                version: "not-running".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            },
+            CoreEntry {
+                version: status.core_version.clone(),
+                support: CoreSupport::Profiled as i32,
+                operation_capabilities: caps,
+                ..Default::default()
+            },
+        ],
+    };
+    app.host
+        .fail_cores(CallError::Transport("fixture inventory unavailable".into()));
+    script(&app.host, 9);
+    app.send(UserCommand::Connect(HostMode::Service));
+    wait_state(&mut app, |s| {
+        s.link == HostLink::Connected && s.sync == SyncState::Synced
+    })
+    .await;
+    app.send(UserCommand::WatchDiagnostics(Some(watch.clone())));
+    wait_state(&mut app, |s| {
+        diagnostic_available(s, &instance, DiagnosticKind::AclHits)
+            == Err(DiagnosticUnavailable::CatalogFailed)
+    })
+    .await;
+    assert!(!app.host.calls().iter().any(|call| matches!(
+        call,
+        HostCall::QueryAtEpoch(_) | HostCall::QueryEndpoints(_)
+    )));
+    app.host.set_cores(catalog);
+    app.send(UserCommand::LoadCores);
+    let ready_viewer = |s: &StateStore| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.len() == 2
+                && d.states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    };
+    let viewer = wait_state(&mut app, ready_viewer).await;
+    let viewer_data = viewer.diagnostics.unwrap();
+    assert_eq!(
+        viewer_data.states.keys().copied().collect::<Vec<_>>(),
+        [DiagnosticKind::AclHits, DiagnosticKind::PortalDevices]
+    );
+    assert!(
+        !app.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::QueryEndpoints(_)))
+    );
+    assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryAtEpoch(request) if request.expected_epoch == Some(9) && request.kind() == QueryKind::AclHits)));
+
+    negotiated.role = Role::Control;
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    app.send(UserCommand::Refresh);
+    let control = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|d| {
+            d.states.len() == 5
+                && d.states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+    let data = control.diagnostics.as_ref().unwrap();
+    assert!(matches!(&data.states[&DiagnosticKind::ProxySessions],
+        DiagnosticState::Ready(sample) if matches!(&sample.payload, DiagnosticPayload::ProxySessions(value) if value.items.is_empty() && value.unavailable.len() == 1)));
+    assert!(!format!("{data:?}").contains("192.0.2.1"));
+    assert!(app.host.calls().iter().any(|call| matches!(call, HostCall::QueryEndpoints(request) if request.kind() == EndpointQueryKind::Connections && request.peer_id == Some(7) && request.expected_epoch == 9)));
+
+    // New epoch, old replies deliberately still scripted: they cannot
+    // republish the old endpoint or partial-source data.
+    status.epoch = 10;
+    app.host
+        .update_snapshot(|snapshot| snapshot.instances[0].status = Some(status.clone()));
+    app.host
+        .emit(etd_contract::v1::event::Payload::InstanceStatus(status));
+    let fresh = wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|data| data.epoch == 10)
+    })
+    .await;
+    assert!(
+        fresh
+            .diagnostics
+            .unwrap()
+            .states
+            .values()
+            .all(|state| !matches!(state, DiagnosticState::Ready(_)))
+    );
+    script(&app.host, 10);
+    wait_state(&mut app, |s| {
+        s.diagnostics.as_ref().is_some_and(|data| {
+            data.epoch == 10
+                && data
+                    .states
+                    .values()
+                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
+        })
+    })
+    .await;
+
+    negotiated.role = Role::Viewer;
+    app.host
+        .set_connection(ConnectionState::Connected(Box::new(negotiated)));
+    app.send(UserCommand::Refresh);
+    let viewer = wait_state(&mut app, |s| {
+        s.negotiated
+            .as_ref()
+            .is_some_and(|n| n.role == Role::Viewer)
+            && ready_viewer(s)
+    })
+    .await;
+    assert!(
+        viewer
+            .diagnostics
+            .unwrap()
+            .states
+            .keys()
+            .all(|kind| !kind.exposes_endpoints())
+    );
+    app.send(UserCommand::WatchDiagnostics(None));
+    wait_state(&mut app, |s| s.diagnostics.is_none()).await;
+    app.exit();
+}

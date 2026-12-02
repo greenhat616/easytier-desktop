@@ -17,7 +17,7 @@ and `cargo xtask check-boundaries` fails on anything else (test isolation).
 | `auth` | `FakeAuthorizer` | `etd_host_core` `Authorizer`, with a configurable role. |
 | `clock` | `FakeClock` | `etd_proc::Clock`; manually advanced monotonic and wall time. |
 | `core` | `FakeCoreDriver`, `FakeCoreSession` | `etd_core_api` `CoreDriver` / `CoreSession`; plans like a real adapter (interfaces, management listener, Magic DNS claim) and scripts plan, attach, readiness and poll errors. |
-| `host` | `FakeHostClient` | `etd_client::HostClient`; idempotent mutations by request id, revision checks, cursor-resumed events, admin inventory and allow list, cancellable scripted log streams; scripts lost replies, rejections, duplicates and gaps. |
+| `host` | `FakeHostClient` | `etd_client::HostClient`; idempotent mutations by request id, revision checks, cursor-resumed events, admin inventory and allow list, epoch-bound diagnostic query and endpoint fixtures, cancellable scripted log streams; scripts lost replies, rejections, duplicates and gaps. |
 | `launcher` | `FakeHostLauncher` | `etd_app::HostLauncher`; scripted probe / ensure results. |
 | `ledger` | `MemoryLedger` | `etd_sysfx` `Ledger`; same transactional state machine as SQLite, reusable across simulated restarts. |
 | `process` | `FakeProcessEngine` | `etd_proc::ProcessEngine`; scripted spawns, exits, liveness and events, no real process. |

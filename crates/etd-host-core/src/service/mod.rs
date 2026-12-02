@@ -91,6 +91,7 @@ struct Inner {
     mutations: Mutex<()>,
     portable_codec: Option<Arc<dyn etd_core_api::PortableToml>>,
     portable_profiles: Option<Arc<dyn PortableProfiles>>,
+    memory_only_patch_profiles: &'static [&'static str],
     diagnostic_slots: Arc<tokio::sync::Semaphore>,
     presence: watch::Sender<ClientPresence>,
     /// Set once the host stops: every event and log stream ends.
@@ -220,6 +221,7 @@ impl ContractService {
                 mutations: Mutex::new(()),
                 portable_codec: None,
                 portable_profiles: None,
+                memory_only_patch_profiles: &[],
                 diagnostic_slots: Arc::new(tokio::sync::Semaphore::new(8)),
                 presence,
                 closing: watch::Sender::new(false),
@@ -237,6 +239,13 @@ impl ContractService {
             Arc::get_mut(&mut self.inner).expect("configure before cloning the contract service");
         inner.portable_codec = Some(codec);
         inner.portable_profiles = Some(profiles);
+        self
+    }
+    /// Exact authenticated launch profiles whose runtime patch never persists configuration.
+    pub fn with_memory_only_patch_profiles(mut self, profiles: &'static [&'static str]) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("configure before cloning the contract service")
+            .memory_only_patch_profiles = profiles;
         self
     }
     /// The composition root may expose diagnostics and maintenance while

@@ -41,6 +41,10 @@ pub const EASYTIER_2_7_1_0D9C52B: Profile = Profile {
     deny_all_verified: false,
 };
 
+/// Exact profiles with a non-persisting runtime patch transport. Both 2.7.1
+/// profiles persist the complete TOML before applying a PatchConfig change.
+pub const MEMORY_ONLY_PATCH_PROFILES: &[&str] = &[];
+
 /// Every profile this adapter ships, newest last. `c97f36b` stays for the
 /// source-built development kernels the existing fixtures and privileged
 /// suites pin; release packaging trusts only `cores.lock` digests.
@@ -210,6 +214,12 @@ mod tests {
         );
         assert!(profile_for(&core("2.7.0", "0d9c52b1")).is_none());
         assert!(profile_for(&core("2.7.1", "0d9c52b1~")).is_none());
+    }
+
+    #[test]
+    fn bundled_release_cannot_patch_the_readonly_epoch_config() {
+        let release = find(&core("2.7.1", "0d9c52b1")).unwrap();
+        assert!(!MEMORY_ONLY_PATCH_PROFILES.contains(&release.id));
     }
 
     #[test]

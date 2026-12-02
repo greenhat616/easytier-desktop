@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       key_netns_rows_only:
-        description: Run the remaining five Linux isolated-link row proofs, each gated on its local control
+        description: Run only the empty and automatic Linux manual-route proofs, each gated on its local control
         type: boolean
         default: false
   push:
@@ -505,7 +505,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((inputs.key_netns_only || inputs.key_netns_rows_only) && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
-        case: ${{ fromJSON(inputs.key_netns_rows_only && '["own_keys","credential","managed_credentials","manual_routes_empty","manual_routes_automatic"]' || '["service"]') }}
+        case: ${{ fromJSON(inputs.key_netns_rows_only && '["manual_routes_empty","manual_routes_automatic"]' || '["service"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:

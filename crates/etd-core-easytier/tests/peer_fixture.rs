@@ -138,6 +138,22 @@ async fn sample(session: &dyn CoreSession, expected: &str) -> Option<(usize, usi
     ))
 }
 
+fn is_fixture_host_prefix(value: &str) -> bool {
+    // A host address and its explicit /32 spelling denote the same prefix.
+    let (address, length) = value.split_once('/').unwrap_or((value, "32"));
+    address.parse::<std::net::Ipv4Addr>().ok() == Some(std::net::Ipv4Addr::new(203, 0, 113, 73))
+        && length.parse::<u8>().ok() == Some(32)
+}
+
+#[test]
+fn fixture_host_prefix_has_canonical_equivalence() {
+    assert!(is_fixture_host_prefix("203.0.113.73"));
+    assert!(is_fixture_host_prefix("203.0.113.73/32"));
+    assert!(!is_fixture_host_prefix("203.0.113.73/24"));
+    assert!(!is_fixture_host_prefix("203.0.113.74/32"));
+    assert!(!is_fixture_host_prefix("203.0.113.73/32/32"));
+}
+
 async fn sample_routes(session: &dyn CoreSession) -> Option<(usize, usize, usize, bool)> {
     let response = session.query(QueryKind::Routes).await.ok()?;
     let QueryResult::Routes(routes) = response.result? else {
@@ -149,7 +165,7 @@ async fn sample_routes(session: &dyn CoreSession) -> Option<(usize, usize, usize
         route
             .proxy_cidrs
             .iter()
-            .any(|prefix| prefix == "203.0.113.73/32")
+            .any(|prefix| is_fixture_host_prefix(prefix))
     };
     Some((
         routes.routes.len(),
@@ -237,7 +253,7 @@ async fn local_proxy_count(endpoint: &CoreEndpoint) -> Option<(usize, bool)> {
             node.proxy_cidrs.len(),
             node.proxy_cidrs
                 .iter()
-                .any(|prefix| prefix == "203.0.113.73/32"),
+                .any(|prefix| is_fixture_host_prefix(prefix)),
         ))
     })
     .await
@@ -302,7 +318,9 @@ async fn observe_private_namespace_listener() {
             let proxies = loaded.get_proxy_cidrs();
             (
                 proxies.len(),
-                proxies.len() == 1 && proxies[0].cidr.to_string() == "203.0.113.73/32",
+                proxies.len() == 1
+                    && proxies[0].cidr.network_length() == 32
+                    && proxies[0].cidr.first_address() == std::net::Ipv4Addr::new(203, 0, 113, 73),
             )
         });
         let local = local_proxy_count(&endpoint).await;

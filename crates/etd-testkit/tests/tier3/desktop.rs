@@ -40,6 +40,12 @@ fn check_key_message<T: Message + std::fmt::Debug>(value: &T, patterns: &[Vec<u8
     check_key_bytes(format!("{value:?}").as_bytes(), patterns);
 }
 
+fn is_fixture_host_prefix(value: &str) -> bool {
+    let (address, length) = value.split_once('/').unwrap_or((value, "32"));
+    address.parse::<std::net::Ipv4Addr>().ok() == Some(std::net::Ipv4Addr::new(203, 0, 113, 73))
+        && length.parse::<u8>().ok() == Some(32)
+}
+
 // Return only counts and the expected test-owned peer verdict.
 fn node_summary(nodes: &etd_contract::v1::NodeList, peer: &str) -> serde_json::Value {
     let remote = nodes.nodes.iter().filter(|node| !node.is_self);
@@ -188,7 +194,7 @@ async fn peer() -> anyhow::Result<()> {
                 route.ipv4_cidr.split('/').next() == Some("192.0.2.42")
             };
             let prefix = |route: &etd_contract::v1::Route| {
-                route.proxy_cidrs.iter().any(|prefix| prefix == "203.0.113.73/32")
+                route.proxy_cidrs.iter().any(|prefix| is_fixture_host_prefix(prefix))
             };
             let published = routes.routes.iter().any(|route| peer(route) && prefix(route));
             fs::write(reply, serde_json::to_vec(&json!({

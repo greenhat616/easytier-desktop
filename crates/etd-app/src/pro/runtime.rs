@@ -428,6 +428,14 @@ impl RuntimePreview {
         })
     }
 
+    /// Whether the current service still admits this displayed preview and draft.
+    /// The actor also compares the exact draft and session captured at validation.
+    pub fn can_confirm(&self, store: &StateStore, draft: &ApplyDraft) -> bool {
+        matches!(&store.runtime_preview, Some(RuntimePreviewState::Ready(current)) if current == self)
+            && RuntimeGuard::capture(store, &draft.instance_id)
+                .is_ok_and(|guard| self.permits(&guard, store, draft))
+    }
+
     pub(crate) fn permits(
         &self,
         guard: &RuntimeGuard,

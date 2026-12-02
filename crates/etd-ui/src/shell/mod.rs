@@ -180,6 +180,7 @@ impl MainView {
     }
 
     pub fn cancel_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_live_review();
         self.editor.clear_secret(window, cx);
         self.editor.validation_error = None;
         self.controller.select_section(Section::Instances, cx);
@@ -205,6 +206,7 @@ impl MainView {
             return;
         }
         self.editor.reconcile_secret_capabilities(&model.store);
+        self.cancel_live_review();
         let host_spec = self
             .editor
             .editing_instance
@@ -409,6 +411,7 @@ impl Render for MainView {
             .is_some_and(|(page, _)| *page == Section::Editor)
             && !self.editor_is_current(window, cx)
         {
+            self.cancel_live_review();
             self.editor.clear_secret(window, cx);
             self.controller
                 .model

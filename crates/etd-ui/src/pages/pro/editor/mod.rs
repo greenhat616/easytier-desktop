@@ -9,6 +9,7 @@ pub(crate) mod peers;
 pub(crate) mod performance;
 pub(crate) mod relay;
 pub(crate) mod routes;
+mod runtime;
 pub(crate) mod services;
 pub(crate) mod wireguard;
 
@@ -71,6 +72,7 @@ const COMPRESSION: [&str; 4] = ["", "none", "zstd", "lzo"];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChoiceTarget {
     Compression,
+    ConsoleLogLevel,
     Forward(EntityId),
     Extended(&'static str),
 }
@@ -88,6 +90,7 @@ pub(super) fn select_choice(
 ) -> AnyElement {
     let compression = [t!("UI3-editor.value_default"), "none", "zstd", "lzo"];
     let protocols = ["TCP", "UDP"];
+    let levels = super::logs::level_options();
     let direct = [
         t!("UI3-editor.value_default"),
         "tcp",
@@ -104,6 +107,7 @@ pub(super) fn select_choice(
         "chacha20",
     ];
     let (id, options): (SharedString, &[&'static str]) = match target {
+        ChoiceTarget::ConsoleLogLevel => ("editor-console-log-level".into(), &levels),
         ChoiceTarget::Compression => ("editor-compression".into(), &compression),
         ChoiceTarget::Extended("default_protocol") => ("editor-default-protocol".into(), &direct),
         ChoiceTarget::Extended("encryption_algorithm") => {
@@ -162,6 +166,13 @@ pub(super) fn select_choice(
                     match target {
                         ChoiceTarget::Compression if index < COMPRESSION.len() => {
                             this.editor.compression = Some(index)
+                        }
+                        ChoiceTarget::ConsoleLogLevel
+                            if index < levels.len()
+                                && etd_app::pro::fields::field("console_log_level")
+                                    .is_some_and(|r| locked_reason(r, this, cx).is_none()) =>
+                        {
+                            this.editor.log_level = Some((index != 0).then_some(index as i32));
                         }
                         ChoiceTarget::Extended(id) => {
                             if FIELDS
@@ -276,6 +287,8 @@ pub struct NetworkEditorState {
     pub(super) forward_motion: ListMotion,
     pub(crate) wide_toc: bool,
     compression: Option<usize>,
+    log_level: Option<Option<i32>>,
+    live_review: Option<runtime::Review>,
     choice_open: Option<ChoiceTarget>,
     expanded: [bool; 11],
     toc_open: bool,
@@ -375,6 +388,8 @@ impl NetworkEditorState {
             forward_motion: ListMotion::new(),
             wide_toc: false,
             compression: Some(0),
+            log_level: None,
+            live_review: None,
             choice_open: None,
             expanded: [true; 11],
             toc_open: false,
@@ -431,6 +446,8 @@ impl NetworkEditorState {
         self.peer_motion = ListMotion::new();
         self.listener_motion = ListMotion::new();
         self.forward_motion = ListMotion::new();
+        self.log_level = None;
+        self.live_review = None;
         self.compression = COMPRESSION.iter().position(|option| {
             *option
                 == spec
@@ -561,6 +578,7 @@ impl NetworkEditorState {
     }
 
     pub fn clear_secret(&mut self, window: &mut Window, cx: &mut App) {
+        self.live_review = None;
         self.secret = SecretField::default();
         self.extended.clear_secrets();
         self.acl.clear_secrets();
@@ -589,6 +607,9 @@ impl NetworkEditorState {
         }
         if self.dns.cleared {
             spec.dns = None;
+        }
+        if let Some(level) = self.log_level {
+            spec.console_log_level = level;
         }
         Ok((
             self.editing_instance
@@ -702,6 +723,20 @@ impl NetworkEditorState {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<ApplyDraft, String> {
+        let draft = self.collect_draft(desired, host_spec, tun_available, available_caps, cx)?;
+        self.clear_secret(window, cx);
+        self.validation_error = None;
+        Ok(draft)
+    }
+
+    fn collect_draft(
+        &self,
+        desired: Desired,
+        host_spec: Option<&NetworkSpec>,
+        tun_available: bool,
+        available_caps: &[&str],
+        cx: &App,
+    ) -> Result<ApplyDraft, String> {
         if let Some(rows) = extended_apply_locked_rows(&self.original, host_spec) {
             let rows = rows
                 .into_iter()
@@ -728,6 +763,12 @@ impl NetworkEditorState {
             .clone()
             .unwrap_or_else(|| self.new_draft_id.clone());
         let mut clean = self.collect_spec(host_spec, cx)?;
+        if let Some(level) = self.log_level {
+            if !available_caps.contains(&etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL) {
+                return Err(t!("CA-ui.awaiting_verification").into());
+            }
+            clean.console_log_level = level;
+        }
         if !tun_available {
             clean.no_tun = true;
         }
@@ -802,8 +843,6 @@ impl NetworkEditorState {
                 SecretInput::Set(Secret::new(raw))
             }
         };
-        self.clear_secret(window, cx);
-        self.validation_error = None;
         Ok(ApplyDraft {
             instance_id,
             spec,
@@ -928,6 +967,7 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
         "field.multi_thread_count" => t!("UI3-editor.field.multi_thread_count"),
         "field.disable_encryption" => t!("UI3-editor.field.disable_encryption"),
         "field.encryption_algorithm" => t!("UI3-editor.field.encryption_algorithm"),
+        "field.console_log_level" => t!("UI3-editor.field.console_log_level"),
         "field.compression" => t!("UI3-editor.field.compression"),
         "field.enable_kcp_proxy" => t!("UI3-editor.field.enable_kcp_proxy"),
         "field.disable_kcp_input" => t!("UI3-editor.field.disable_kcp_input"),
@@ -1092,6 +1132,10 @@ fn locked_value(spec: &NetworkSpec, id: &str) -> Option<(String, bool)> {
                 )
             }),
             spec.acl.is_some(),
+        ),
+        "console_log_level" => (
+            super::logs::level_label(spec.console_log_level).into(),
+            spec.console_log_level.is_some(),
         ),
         "secure_mode" => toggle(spec.secure_mode.is_some()),
         "private_key" => presence(keys.is_some_and(|keys| keys.private_key_set)),
@@ -1281,6 +1325,20 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
         && let Some(element) = extended::ExtendedEditor::render(row, view, cx)
     {
         return element;
+    }
+    if row.id == "console_log_level" && locked.is_none() {
+        let value = view
+            .editor
+            .log_level
+            .unwrap_or(view.editor.original.console_log_level);
+        return select_choice(
+            view,
+            ChoiceTarget::ConsoleLogLevel,
+            label,
+            usize::try_from(value.unwrap_or(0)).ok(),
+            writable,
+            cx,
+        );
     }
     if row.id == "compression" {
         return select_choice(
@@ -1579,6 +1637,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .size_full()
         .overflow_hidden()
         .child(header)
+        .children(runtime::render(view, cx))
         .children(
             view.editor
                 .validation_error
@@ -1733,6 +1792,7 @@ mod tests {
         }
         let cases = [
             spec!(CONFIG_ACL, acl: Some(Default::default())),
+            spec!(CONFIG_CONSOLE_LOG_LEVEL, console_log_level: Some(4)),
             spec!(CONFIG_SECURE_MODE, secure_mode: Some(SecureMode::default())),
             spec!(CONFIG_CREDENTIAL, secure_mode: Some(SecureMode {
                 key_source: Some(KeySource::Credential(Default::default())),

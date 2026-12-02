@@ -29,6 +29,67 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     LogPage::new(model.clone(), LogTarget::Instance(id)).into_any_element()
 }
 
+pub(super) fn level_options() -> [&'static str; 7] {
+    [
+        t!("CD-ui.default"),
+        t!("CD-ui.off"),
+        t!("CD-ui.error"),
+        t!("CD-ui.warn"),
+        t!("CD-ui.info"),
+        t!("CD-ui.debug"),
+        t!("CD-ui.trace"),
+    ]
+}
+
+pub(super) fn level_label(raw: Option<i32>) -> &'static str {
+    let Some(raw) = raw else {
+        return t!("CD-ui.default");
+    };
+    if raw <= 0 {
+        return t!("CD-ui.unknown");
+    }
+    level_options()
+        .get(raw as usize)
+        .copied()
+        .unwrap_or(t!("CD-ui.unknown"))
+}
+fn levels(target: &LogTarget, store: &etd_app::StateStore) -> Option<AnyElement> {
+    let LogTarget::Instance(id) = target else {
+        return None;
+    };
+    let state = etd_app::pro::runtime::console_log_levels(store, id)?;
+    let saved = t!(
+        "CD-ui.saved",
+        level = level_label(state.saved.map(|v| v as i32))
+    );
+    let current = state
+        .effective
+        .map_or(t!("CD-ui.unknown"), |v| level_label(Some(v as i32)));
+    let effective = t!("CD-ui.effective", level = current);
+    let note = state.next_start_differs.then(|| t!("CD-ui.next"));
+    Some(
+        div()
+            .id("logs-console-levels")
+            .test_support()
+            .role(Role::Note)
+            .aria_label(
+                [Some(saved.as_str()), Some(effective.as_str()), note]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(". "),
+            )
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_sm()
+            .child(saved)
+            .child(effective)
+            .children(note)
+            .into_any_element(),
+    )
+}
+
 /// A read-only binding to the log buffer and events for the visible target.
 #[derive(IntoElement)]
 pub struct LogPage {
@@ -200,6 +261,7 @@ impl Render for LivePage {
                     )
                     .child(toggle),
             )
+            .children(levels(&self.page.target, &self.page.model.read(cx).store))
             .children(err.map(|diag| {
                 FluentInfoBar::new("logs-error", InfoSeverity::Error, diag.summary)
                     .title(t!("UI3-logs.error"))

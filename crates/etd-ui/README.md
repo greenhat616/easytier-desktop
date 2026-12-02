@@ -188,6 +188,14 @@ can carry its edited name and password into the Professional editor.
 Hosts using protocol 1.2 or later accept an explicit policy removal even when
 the kernel lacks the row. Undo restores the original policy before saving.
 
+In the professional editor, **Check changes** reports whether a saved network
+can accept the current edit while running. A single supported change that the
+service has validated has a separate confirmation button. Changing the draft,
+service connection or configuration revision requires a new check. The editor
+shows acceptance immediately and reports that the change took effect only after
+the running network confirms it. The network Logs tab shows the saved console
+log level and the level reported by the current kernel separately.
+
 The professional Overview shows the selected network’s state, virtual addresses and
 cumulative traffic. Its five-minute chart uses intervals measured while that network
 is watched. The Nodes and Routes tables support sorting. Both the Nodes tab and

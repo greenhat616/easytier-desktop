@@ -60,6 +60,9 @@ fn store(welcome: bool, core: bool, running: bool) -> StateStore {
         true,
     );
     let spec = entry.desired.as_mut().unwrap().spec.as_mut().unwrap();
+    spec.ipv4 = Some(etd_contract::v1::network_spec::Ipv4::Ipv4Cidr(
+        "10.20.0.1/24".into(),
+    ));
     spec.vpn_portal = Some(PortalSpec {
         enabled: true,
         listen_socket: "192.168.50.2:51820".into(),
@@ -94,6 +97,130 @@ fn harness(cx: &mut TestAppContext, store: StateStore) -> TestHarness {
     })
     .unwrap();
     h
+}
+
+#[gpui_kit::test]
+fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestAppContext) {
+    let mut state = store(true, true, false);
+    let spec = state
+        .instances
+        .values_mut()
+        .next()
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap();
+    spec.vpn_portal.as_mut().unwrap().devices[1].virtual_ipv4_cidr = "10.21.0.11/32".into();
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-device-1-address").is_some());
+        assert!(
+            w.within("editor-row-vpn_portal_clients")
+                .try_find_by_label("Choose a device address inside this network’s IPv4 range.")
+                .is_some()
+        );
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-address", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("10.20.0.11/32", cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("corrected device can be saved");
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().devices[1].virtual_ipv4_cidr,
+        "10.20.0.11/32"
+    );
+}
+
+#[gpui_kit::test]
+fn correcting_the_dhcp_range_validates_devices_against_the_new_value(cx: &mut TestAppContext) {
+    let mut state = store(true, true, false);
+    let cap = capability::CONFIG_DHCP_IPV4_CIDR;
+    state
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .push(cap.into());
+    let LoadState::Loaded(catalog) = &mut state.cores else {
+        unreachable!()
+    };
+    catalog.cores[0].config_capabilities.push(cap.into());
+    let spec = state
+        .instances
+        .values_mut()
+        .next()
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap();
+    spec.ipv4 = Some(etd_contract::v1::network_spec::Ipv4::Dhcp(true));
+    spec.dhcp_ipv4_cidr = Some("10.21.0.0/24".into());
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        click_scrolled(w, "network-editor-scroll", "editor-dhcp-ipv4-cidr", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("10.20.0.0/24", cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("devices fit the edited DHCP network");
+    assert_eq!(
+        draft.spec.get().dhcp_ipv4_cidr.as_deref(),
+        Some("10.20.0.0/24")
+    );
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().devices.len(),
+        2
+    );
 }
 
 #[gpui_kit::test]

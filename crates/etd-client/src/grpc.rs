@@ -433,15 +433,29 @@ fn require_portal(negotiated: &Negotiated, operation: &'static str) -> Result<()
     negotiate::require(negotiated, operation)
 }
 
-// Opaque device-related diagnostics must not contain returned configuration,
-// including malicious or accidental values in structured detail strings.
-fn portal_error(error: CallError, operation: &'static str) -> CallError {
+const UNKNOWN_PORTAL_DEVICE: &str = "portal_device=unknown";
+
+/// Whether the host specifically rejected a claim for a device it no longer lists.
+pub fn is_unknown_portal_device(detail: &ErrorDetail) -> bool {
+    detail.code() == etd_contract::ErrorCode::FeatureRejected
+        && matches!(detail.features.as_slice(), [feature] if feature == UNKNOWN_PORTAL_DEVICE)
+}
+
+/// Discard free-form device diagnostics before they reach either the caller or operation history.
+pub fn redact_portal_error(error: CallError, operation: &'static str) -> CallError {
     match error {
         CallError::Rejected(detail) => CallError::Rejected(ErrorDetail {
             code: detail.code,
             current_revision: detail.current_revision,
             host_major: detail.host_major,
             host_minor: detail.host_minor,
+            features: if operation == capability::PORTAL_CLAIM_CLIENT
+                && is_unknown_portal_device(&detail)
+            {
+                vec![UNKNOWN_PORTAL_DEVICE.into()]
+            } else {
+                Vec::new()
+            },
             message: "device operation rejected".into(),
             ..Default::default()
         }),
@@ -455,7 +469,13 @@ fn portal_error(error: CallError, operation: &'static str) -> CallError {
             CallError::HostNotVerified("background service verification failed".into())
         }
         CallError::Unsupported(_) => CallError::Unsupported(operation.into()),
-        other => other,
+        other @ (CallError::VersionMismatch { .. }
+        | CallError::PermissionDenied { .. }
+        | CallError::ElevationRequired
+        | CallError::Conflict { .. }
+        | CallError::RequestIdReused
+        | CallError::SessionChanged
+        | CallError::Cancelled) => other,
     }
 }
 
@@ -1218,7 +1238,7 @@ impl HostClient for GrpcHostClient {
                     regenerate_portal_server_key,
                     req
                 )
-                .map_err(|err| portal_error(err, capability::PORTAL_REGENERATE_KEY))?;
+                .map_err(|err| redact_portal_error(err, capability::PORTAL_REGENERATE_KEY))?;
                 if receipt.request_id != id {
                     return Err(CallError::Transport(
                         "device operation returned no matching receipt".into(),
@@ -1277,7 +1297,7 @@ impl HostClient for GrpcHostClient {
                 Ok(response)
             }
             Err(Failure::Definite(error)) => {
-                Err(portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+                Err(redact_portal_error(error, capability::PORTAL_CLAIM_CLIENT))
             }
             Err(Failure::Ambiguous(error)) => {
                 // A receipt is metadata only. Never reissue the claim, even
@@ -1288,7 +1308,7 @@ impl HostClient for GrpcHostClient {
                         receipt: Some(receipt),
                         client_config_utf8: Vec::new(),
                     })
-                    .ok_or_else(|| portal_error(error, capability::PORTAL_CLAIM_CLIENT))
+                    .ok_or_else(|| redact_portal_error(error, capability::PORTAL_CLAIM_CLIENT))
             }
         }
     }

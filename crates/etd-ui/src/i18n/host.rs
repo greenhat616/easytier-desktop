@@ -305,6 +305,11 @@ pub(crate) fn notice(notice: &Notice) -> Diagnostic {
     if notice.code == "start.refused" && console_level_prerequisite(&notice.message) {
         return Diagnostic::new(t!("error.console_log_level"), "");
     }
+    if notice.code == "start.refused"
+        && let Some(problem) = crate::pages::pro::editor::dns::resolver_problem(&notice.message)
+    {
+        return Diagnostic::new(problem.summary(), "");
+    }
     if let Some(note) = failed_sweep(notice) {
         return super::cleanup::sweep_note(note, &notice.message);
     }

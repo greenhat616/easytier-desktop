@@ -267,6 +267,7 @@ enum Location {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
+    SystemResolver,
     MagicOff,
     Suffix,
     Labels,
@@ -295,6 +296,7 @@ impl Problem {
     }
     fn reason(self) -> &'static str {
         match self.reason {
+            Reason::SystemResolver => t!("CB-dns-ui.system_resolver"),
             Reason::MagicOff => t!("CB-dns-ui.magic_required"),
             Reason::Suffix => t!("CB-dns-ui.invalid_suffix"),
             Reason::Labels => t!("CB-dns-ui.two_labels"),
@@ -415,7 +417,18 @@ fn host_location(path: &str) -> Option<Location> {
         }
     }
 }
+// The service also rejects config.dns for other prerequisites, including host form.
+pub(crate) fn resolver_problem(message: &str) -> Option<Problem> {
+    (message == "config.dns: requires systemd-resolved in the system DNS query path")
+        .then_some(Problem::new(Location::General, Reason::SystemResolver))
+}
+
 pub(crate) fn host_problem(detail: &ErrorDetail) -> Option<Problem> {
+    if detail.code() == ErrorCode::FeatureRejected
+        && matches!(detail.features.as_slice(), [row] if row == capability::CONFIG_DNS)
+    {
+        return resolver_problem(&detail.message);
+    }
     if detail.code() != ErrorCode::InvalidSpec {
         return None;
     }

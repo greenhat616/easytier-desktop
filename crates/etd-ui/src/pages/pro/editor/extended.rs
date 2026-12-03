@@ -191,6 +191,14 @@ macro_rules! repeated_fields {
 }
 
 impl ExtendedEditor {
+    pub(super) fn dhcp_ipv4_range(&self, cx: &App) -> String {
+        self.text["dhcp_ipv4_cidr"]
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned()
+    }
+
     pub(super) fn scan_draft(&self, scan: &mut super::dirty::DraftScan, cx: &App) {
         scan.scalar(self.text.len());
         for (key, input) in &self.text {

@@ -285,6 +285,9 @@ pub(crate) fn claim_failure(error: &CallError) -> &'static str {
         CallError::PermissionDenied { .. } | CallError::ElevationRequired => {
             t!("CB-wg-ui.authorization_changed")
         }
+        CallError::Rejected(d) if etd_client::grpc::is_unknown_portal_device(d) => {
+            t!("CB-wg-ui.device_removed")
+        }
         CallError::Rejected(d) => match d.code() {
             ErrorCode::PortalConfigConsumed => t!("CB-wg-ui.already_claimed"),
             ErrorCode::InvalidSpec => t!("CB-wg-ui.invalid_configuration"),
@@ -737,6 +740,32 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claim_message_only_names_removed_device_for_its_exact_rejection() {
+        let reason = |code: ErrorCode, features: &[&str]| {
+            claim_failure(&CallError::Rejected(etd_contract::ErrorDetail {
+                code: code as i32,
+                features: features.iter().map(|feature| (*feature).into()).collect(),
+                ..Default::default()
+            }))
+        };
+        assert_eq!(
+            reason(ErrorCode::FeatureRejected, &["portal_device=unknown"]),
+            t!("CB-wg-ui.device_removed")
+        );
+        assert_eq!(
+            reason(
+                ErrorCode::FeatureRejected,
+                &["portal_device=unknown", "other"]
+            ),
+            t!("error.feature_rejected")
+        );
+        assert_eq!(
+            reason(ErrorCode::InvalidSpec, &["portal_device=unknown"]),
+            t!("CB-wg-ui.invalid_configuration")
+        );
+    }
+
     #[test]
     fn failed_open_keeps_the_owner_and_an_explicit_retry_writes_exact_bytes() {
         let dir = tempfile::tempdir().unwrap();

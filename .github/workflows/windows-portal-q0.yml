@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-portal-q0.yml
       - crates/etd-testkit/tests/tier3/windows_portal_q0.py
+      - crates/etd-testkit/tests/tier3/windows_wg_client.py
 permissions:
   contents: read
 

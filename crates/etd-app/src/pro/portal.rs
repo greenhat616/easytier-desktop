@@ -1,4 +1,6 @@
 //! Session-bound portal action admission and one-time result delivery.
+pub mod rules;
+
 use crate::{
     Failure, InstanceCondition, StateStore,
     pro::{fields::selected_config_core, telemetry::LoadState, vm::AdminGuard},

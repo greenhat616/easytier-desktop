@@ -71,17 +71,31 @@ fn store(welcome: bool, core: bool, running: bool) -> StateStore {
             PortalDevice {
                 name: "laptop".into(),
                 virtual_ipv4_cidr: "10.20.0.10/24".into(),
-                groups: vec!["staff".into()],
+                groups: Vec::new(),
             },
             PortalDevice {
                 name: "tablet".into(),
                 virtual_ipv4_cidr: "10.20.0.11/24".into(),
-                groups: vec!["guest".into()],
+                groups: Vec::new(),
             },
         ],
     });
     store.instances.insert(entry.id.clone(), entry);
     store
+}
+
+fn desired_spec(state: &mut StateStore) -> &mut etd_contract::NetworkSpec {
+    state
+        .instances
+        .values_mut()
+        .next()
+        .unwrap()
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
 }
 
 fn harness(cx: &mut TestAppContext, store: StateStore) -> TestHarness {
@@ -102,17 +116,7 @@ fn harness(cx: &mut TestAppContext, store: StateStore) -> TestHarness {
 #[gpui_kit::test]
 fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestAppContext) {
     let mut state = store(true, true, false);
-    let spec = state
-        .instances
-        .values_mut()
-        .next()
-        .unwrap()
-        .desired
-        .as_mut()
-        .unwrap()
-        .spec
-        .as_mut()
-        .unwrap();
+    let spec = desired_spec(&mut state);
     spec.vpn_portal.as_mut().unwrap().devices[1].virtual_ipv4_cidr = "10.21.0.11/32".into();
     let h = harness(cx, state);
     cx.update_window(h.window, |_, w, cx| {
@@ -143,7 +147,7 @@ fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestA
             },
             cx,
         );
-        w.input("10.20.0.11/32", cx);
+        w.input("10.20.0.11/24", cx);
         w.click("editor-submit-save", cx);
     })
     .unwrap();
@@ -157,7 +161,245 @@ fn saving_selects_the_out_of_network_device_and_marks_its_address(cx: &mut TestA
         .expect("corrected device can be saved");
     assert_eq!(
         draft.spec.get().vpn_portal.as_ref().unwrap().devices[1].virtual_ipv4_cidr,
-        "10.20.0.11/32"
+        "10.20.0.11/24"
+    );
+}
+
+#[gpui_kit::test]
+fn legacy_device_fields_are_marked_when_enabled_and_preserved_when_disabled(
+    cx: &mut TestAppContext,
+) {
+    let mut state = store(true, true, false);
+    let portal = desired_spec(&mut state).vpn_portal.as_mut().unwrap();
+    portal.enabled = false;
+    let device = &mut portal.devices[1];
+    device.name = "office_pc".into();
+    device.virtual_ipv4_cidr = "10.20.0.11/32".into();
+    device.groups = vec!["old-group".into()];
+    let legacy_device = device.clone();
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        click_scrolled(w, "network-editor-scroll", "editor-wg-enabled", cx);
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-device-1-name").is_some());
+        let row = w.within("editor-row-vpn_portal_clients");
+        assert!(row.try_find_by_label("Use 1–63 ASCII letters, digits or hyphens. Start and end with a letter or digit.").is_some());
+        assert!(row.try_find_by_label("Choose an address between the network and broadcast addresses of the device’s prefix. /31 and /32 leave no usable address.").is_some());
+        assert!(w.try_find("editor-wg-groups-error").is_some());
+    }).unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "editor-wg-enabled", cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("disabled portal keeps the legacy inventory");
+    let portal = draft.spec.get().vpn_portal.as_ref().unwrap();
+    assert!(!portal.enabled);
+    assert_eq!(portal.devices[1], legacy_device);
+}
+
+#[gpui_kit::test]
+fn host_name_refusal_marks_the_named_device_with_the_enabled_rule(cx: &mut TestAppContext) {
+    use etd_app::{Failure, Operation, OperationKind, OperationStatus};
+    use etd_client::CallError;
+    use etd_contract::{ErrorCode, ErrorDetail, InstanceId, RequestId};
+    let mut state = store(true, true, false);
+    state.operations.push(Operation {
+        request_id: RequestId("device-name".into()),
+        instance: Some(InstanceId("wg-demo".into())),
+        kind: OperationKind::Apply,
+        status: OperationStatus::Failed(Failure::Call(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: "invalid network spec: vpn_portal.devices[1].name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens".into(),
+            ..Default::default()
+        }))),
+    });
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-device-1-error").is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-select", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-device-1-name").is_some());
+        assert!(w.within("editor-row-vpn_portal_clients").try_find_by_label(
+            "Use 1–63 ASCII letters, digits or hyphens. Start and end with a letter or digit."
+        ).is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_oversized_enabled_inventory_can_be_reduced_and_saved(cx: &mut TestAppContext) {
+    let mut state = store(true, true, false);
+    let portal = desired_spec(&mut state).vpn_portal.as_mut().unwrap();
+    portal.devices = (0..65)
+        .map(|i| PortalDevice {
+            name: format!("client-{i}"),
+            virtual_ipv4_cidr: format!("10.20.0.{}/24", i + 2),
+            groups: Vec::new(),
+        })
+        .collect();
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("editor-wg-add-device").disabled(), Some(true));
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-devices-error").is_some());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, UserCommand::Apply(_)))
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-0-remove", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-devices-error").is_none());
+        assert!(w.try_find("editor-wg-limit").is_some());
+        assert_eq!(w.find("editor-wg-add-device").disabled(), Some(true));
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .expect("64 devices can be saved");
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().devices.len(),
+        64
+    );
+}
+
+#[gpui_kit::test]
+fn enabling_wireguard_requires_an_effective_network_secret(cx: &mut TestAppContext) {
+    let mut state = store(true, true, false);
+    desired_spec(&mut state).network_secret_set = false;
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        w.click("editor-submit-save", cx);
+        assert!(w.try_find("editor-wg-secret-error").is_some());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::Apply(_)))
+    );
+    cx.update_window(h.window, |_, w, cx| {
+        click_scrolled(w, "network-editor-scroll", "secret-mode-1", cx);
+        click_scrolled(w, "network-editor-scroll", "secret-mode-replacement", cx);
+        w.input(&etd_app::new_instance_id().0, cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    assert!(
+        h.drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::Apply(_)))
+    );
+}
+
+#[gpui_kit::test]
+fn renaming_the_network_requires_a_new_secret_for_wireguard(cx: &mut TestAppContext) {
+    let h = harness(cx, store(true, true, false));
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-secret-error").is_none());
+        click_scrolled(w, "network-editor-scroll", "editor-network-name", cx);
+        w.press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        w.input("renamed-office", cx);
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-secret-error").is_some());
+    })
+    .unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|c| matches!(c, UserCommand::Apply(_)))
+    );
+}
+
+#[gpui_kit::test]
+fn a_removed_group_can_be_replaced_with_a_declared_acl_group(cx: &mut TestAppContext) {
+    let mut state = store(true, true, false);
+    let acl = capability::CONFIG_ACL;
+    state
+        .negotiated
+        .as_mut()
+        .unwrap()
+        .capabilities
+        .push(acl.into());
+    let LoadState::Loaded(catalog) = &mut state.cores else {
+        unreachable!()
+    };
+    catalog.cores[0].config_capabilities.push(acl.into());
+    let spec = desired_spec(&mut state);
+    spec.acl = Some(etd_contract::v1::AclPolicy {
+        declares: vec![etd_contract::v1::AclDeclaration {
+            name: "office".into(),
+            secret_set: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    spec.vpn_portal.as_mut().unwrap().devices[1].groups = vec!["removed".into()];
+    let h = harness(cx, state);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("btn-edit-wg-demo", cx);
+        w.render_frame(cx);
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("editor-wg-groups-error").is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-group-1", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-group-0", cx);
+        w.click("editor-submit-save", cx);
+    })
+    .unwrap();
+    let draft = h
+        .drain_commands()
+        .into_iter()
+        .find_map(|c| match c {
+            UserCommand::Apply(draft) => Some(draft),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        draft.spec.get().vpn_portal.as_ref().unwrap().devices[1].groups,
+        ["office"]
     );
 }
 
@@ -175,17 +417,7 @@ fn correcting_the_dhcp_range_validates_devices_against_the_new_value(cx: &mut Te
         unreachable!()
     };
     catalog.cores[0].config_capabilities.push(cap.into());
-    let spec = state
-        .instances
-        .values_mut()
-        .next()
-        .unwrap()
-        .desired
-        .as_mut()
-        .unwrap()
-        .spec
-        .as_mut()
-        .unwrap();
+    let spec = desired_spec(&mut state);
     spec.ipv4 = Some(etd_contract::v1::network_spec::Ipv4::Dhcp(true));
     spec.dhcp_ipv4_cidr = Some("10.21.0.0/24".into());
     let h = harness(cx, state);

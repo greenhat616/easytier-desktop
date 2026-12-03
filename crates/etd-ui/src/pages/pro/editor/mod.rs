@@ -749,6 +749,23 @@ impl NetworkEditorState {
         Ok(draft)
     }
 
+    fn portal_has_secret(&self, stored: Option<&NetworkSpec>, cx: &App) -> bool {
+        match self.secret.mode() {
+            SecretMode::Keep => {
+                self.host_backed
+                    && stored.is_some_and(|spec| {
+                        spec.network_secret_set
+                            && spec.network_name == self.value("network_name", cx)
+                    })
+            }
+            SecretMode::Set => self
+                .secret
+                .replacement()
+                .is_some_and(|s| !s.read(cx).value().is_empty()),
+            SecretMode::Clear => false,
+        }
+    }
+
     fn collect_draft(
         &mut self,
         desired: Desired,
@@ -811,7 +828,6 @@ impl NetworkEditorState {
         let mut extended_secrets =
             self.extended
                 .collect(&mut clean, available_caps, same_identity, cx)?;
-        self.wireguard.collect(&mut clean, available_caps, cx)?;
         if self.host_backed && host_spec.and_then(|s| s.acl.as_ref()) != self.original.acl.as_ref()
         {
             return Err(t!("CB-acl.changed").into());
@@ -826,6 +842,9 @@ impl NetworkEditorState {
             clean.acl = policy;
             extended_secrets.acl = secrets;
         }
+        let has_secret = self.portal_has_secret(host_spec, cx);
+        self.wireguard
+            .collect(&mut clean, available_caps, has_secret, cx)?;
         if clean.proxy_networks.is_none() {
             clean.proxy_cidrs = self.proxy_cidrs.read(cx).values_for_submit(cx);
         }

@@ -248,6 +248,64 @@ fn local_config_refusals_have_distinct_actionable_copy() {
 }
 
 #[test]
+fn portal_refusals_identify_the_action_and_device_on_apply_and_start() {
+    use etd_app::Failure;
+    use etd_client::CallError;
+    use etd_contract::{ErrorCode, ErrorDetail, v1::Notice};
+
+    for (message, expected) in [
+        (
+            "vpn_portal requires a nonempty network secret",
+            t!("CB-wg-ui.secret_required").to_owned(),
+        ),
+        (
+            "vpn_portal.devices supports at most 64 devices",
+            t!("CB-wg-ui.device_limit").to_owned(),
+        ),
+        (
+            "vpn_portal.devices[1].name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit",
+            t!(
+                "CB-wg-ui.device_error",
+                device = 2,
+                reason = t!("CB-wg-ui.name_invalid")
+            ),
+        ),
+        (
+            "vpn_portal.devices[2].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range",
+            t!(
+                "CB-wg-ui.device_error",
+                device = 3,
+                reason = t!("CB-wg-ui.free_address")
+            ),
+        ),
+        (
+            "vpn_portal.devices[0].groups[1] must name a group declared in acl.declares",
+            t!(
+                "CB-wg-ui.device_error",
+                device = 1,
+                reason = t!("CB-wg-ui.undeclared_group")
+            ),
+        ),
+    ] {
+        let message = format!("invalid network spec: {message}");
+        let rejected = Failure::Call(CallError::Rejected(ErrorDetail {
+            code: ErrorCode::InvalidSpec as i32,
+            message: message.clone(),
+            ..Default::default()
+        }));
+        let notice = Notice {
+            code: "start.refused".into(),
+            message,
+            ..Default::default()
+        };
+        for result in [host::failure(&rejected), host::notice(&notice)] {
+            assert_eq!(result.summary, expected);
+            assert!(result.details.is_none());
+        }
+    }
+}
+
+#[test]
 fn admin_refusals_distinguish_list_policy_from_changed_session() {
     use etd_app::{Failure, OperationKind};
     use etd_client::CallError;

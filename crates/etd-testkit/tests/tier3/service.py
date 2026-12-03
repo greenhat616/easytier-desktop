@@ -91,6 +91,10 @@ def assert_driver_notice(stdout, retained, *, recorded=None):
         print(f"native shared driver notice verified: {name} image {image} ({source})", flush=True)
 
 
+class UninstallInventoryMismatch(AssertionError):
+    """Inventory object names only, without registry or policy values."""
+
+
 class Service:
     def __init__(self):
         require_runner()
@@ -289,9 +293,11 @@ class Service:
                 if key not in before.rows and after.rows.get(key) == self.retained_drivers[name]:
                     delta.discard(key)
             files = [str(p) for p in (self.cores, self.host) if p.exists()]
-            assert not (delta or files), (
-                f"pre-install to post-uninstall differences: native={sorted(delta)}, installed={files}"
-            )
+            if delta or files:
+                objects = [*sorted(delta), *(("installed-file", path) for path in files)]
+                raise UninstallInventoryMismatch(
+                    f"uninstall exit={result.returncode} inventory class/name={json.dumps(objects)}"
+                )
             assert result.returncode == 0, f"service uninstall exited {result.returncode}"
 
     @staticmethod

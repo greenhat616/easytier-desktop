@@ -13,7 +13,7 @@ import traceback
 import uuid
 
 from product import spec
-from service import Desktop, Service, command, eventually, require_runner
+from service import Desktop, Service, UninstallInventoryMismatch, command, eventually, require_runner
 from windows_key_events import EventFailure, EventWindow, NO_WINDOW
 
 IMAGE = "mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e"
@@ -132,7 +132,7 @@ def safe_failure(error):
              for frame in traceback.extract_tb(error.__traceback__)
              if Path(frame.filename).is_relative_to(testkit)]
     site = " -> ".join(sites) or "unknown-site"
-    detail = str(error) if isinstance(error, (EventFailure, FixtureFailure)) else type(error).__name__
+    detail = str(error) if isinstance(error, (EventFailure, FixtureFailure, UninstallInventoryMismatch)) else type(error).__name__
     return f"{detail} [{site}]"
 
 
@@ -181,7 +181,7 @@ def control():
                 stage = "plain generation"
                 service.apply(configuration, instance, request, str(service.ctl("status")["revision"]))
                 try:
-                    service.ready(instance)
+                    ready = service.ready(instance)
                 except AssertionError:
                     # Only publish known states and counters from the public status.
                     # The free-form message and kernel log stay on the runner.
@@ -207,6 +207,18 @@ def control():
                     raise
                 stage = "plain remote peer in Nodes"
                 eventually(stage, lambda: query_peer(instance, request), bool, timeout=100)
+                # Identify the installed generation's native adapter and ledger-owned
+                # driver services before stopping it, for comparison with the final diff.
+                observed = service.inventory()
+                iface = ready.get("interface_name")
+                adapter = observed.rows.get(("interface", iface), {})
+                drivers = sorted({r["key"].get("name", "").lower() for r in service.effects()
+                                  if r["kind"] == "driver" and r["scope"] == "product"
+                                  and r["state"] != "reclaimed"} & {"wintun", "windivert"})
+                print(f"Plain remote peer in Nodes: epoch={int(ready['epoch'])} "
+                      f"adapter={json.dumps(iface)} guid={json.dumps(adapter.get('guid'))} "
+                      f"index={adapter.get('index')} product-drivers={json.dumps(drivers)}",
+                      file=evidence, flush=True)
                 stage = "event controls"
                 events.mark()
                 with redirect_stdout(evidence):

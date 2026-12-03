@@ -3412,14 +3412,20 @@ async fn batch_c_diagnostics_use_role_running_core_epoch_and_preserve_partial_so
     negotiated.role = Role::Control;
     app.host
         .set_connection(ConnectionState::Connected(Box::new(negotiated.clone())));
+    // Role changes can make all five diagnostics ready before Refresh's
+    // snapshot arrives. Observe that snapshot before counting recovery reads.
+    let refreshed_revision = viewer.revision + 1;
+    app.host
+        .update_snapshot(|s| s.revision = refreshed_revision);
     app.send(UserCommand::Refresh);
     let control = wait_state(&mut app, |s| {
-        s.diagnostics.as_ref().is_some_and(|d| {
-            d.states.len() == 5
-                && d.states
-                    .values()
-                    .all(|state| matches!(state, DiagnosticState::Ready(_)))
-        })
+        s.revision == refreshed_revision
+            && s.diagnostics.as_ref().is_some_and(|d| {
+                d.states.len() == 5
+                    && d.states
+                        .values()
+                        .all(|state| matches!(state, DiagnosticState::Ready(_)))
+            })
     })
     .await;
     let data = control.diagnostics.as_ref().unwrap();

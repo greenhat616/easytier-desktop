@@ -446,26 +446,9 @@ impl AllowListSink for AclSink {
     }
 }
 
-#[cfg(windows)]
-struct NativeDnsPolicy;
-
-#[cfg(windows)]
-#[async_trait::async_trait]
-impl etd_host_core::lifecycle::prereq::DnsPolicyProbe for NativeDnsPolicy {
-    async fn effective_nrpt(
-        &self,
-        dns: Option<&etd_contract::v1::DnsSpec>,
-    ) -> io::Result<etd_host_core::lifecycle::prereq::DnsPolicy> {
-        use etd_host_core::lifecycle::prereq::DnsPolicy;
-        let names = etd_core_easytier::plan::spec::windows_nrpt_names(dns)
-            .map_err(|_| io::Error::other("invalid DNS policy domain"))?;
-        use etd_sysfx_os::windows::nrpt::{self, DnsPreflight};
-        Ok(match nrpt::preflight(&names).await? {
-            DnsPreflight::Clear => DnsPolicy::Clear,
-            DnsPreflight::NrptConflict => DnsPolicy::Conflict,
-            DnsPreflight::PortReserved => DnsPolicy::PortReserved,
-        })
-    }
+pub(crate) struct LaunchPrerequisites {
+    pub(crate) start_blocker: Option<String>,
+    pub(crate) dns_policy: Option<Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>>,
 }
 
 fn capabilities(mode: HostMode) -> Vec<String> {
@@ -532,7 +515,10 @@ pub(crate) async fn serve_with_deps_and(
         guard,
         deps,
         managed_stop,
-        start_blocker,
+        LaunchPrerequisites {
+            start_blocker,
+            dns_policy: None,
+        },
         on_serving,
         std::convert::identity,
     )
@@ -544,7 +530,7 @@ pub(crate) async fn serve_configured(
     guard: LayoutLock,
     deps: Arc<HostDeps>,
     mut managed_stop: Option<watch::Receiver<bool>>,
-    start_blocker: Option<String>,
+    prerequisites: LaunchPrerequisites,
     on_serving: Option<Box<dyn FnOnce() + Send>>,
     configure: impl FnOnce(ContractService) -> ContractService + Send,
 ) -> Result<Stopped> {
@@ -602,7 +588,7 @@ pub(crate) async fn serve_configured(
         CAPACITY,
         sink,
     )
-    .with_start_blocker(start_blocker);
+    .with_start_blocker(prerequisites.start_blocker);
     let svc = configure(svc).with_verified_operations().await;
     let tracked = TrackedListener::new(listener, svc.clone(), lease);
     let clients = Served {
@@ -610,18 +596,12 @@ pub(crate) async fn serve_configured(
         connections: tracked.presence.clone(),
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
-    #[cfg(windows)]
-    let dns_policy = (mode == HostMode::Service).then(|| {
-        Arc::new(NativeDnsPolicy) as Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>
-    });
-    #[cfg(not(windows))]
-    let dns_policy = None;
     let orchestrator = Orchestrator::with_prerequisites(
         deps,
         port,
         Default::default(),
         Some(etd_sysfx_os::service::epoch_directory_identity),
-        dns_policy,
+        prerequisites.dns_policy,
     );
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();

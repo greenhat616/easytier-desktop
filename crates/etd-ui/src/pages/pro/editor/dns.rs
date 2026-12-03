@@ -268,6 +268,8 @@ enum Location {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reason {
     SystemResolver,
+    ResolverName,
+    RecordValue,
     MagicOff,
     Suffix,
     Labels,
@@ -296,6 +298,8 @@ impl Problem {
     }
     fn reason(self) -> &'static str {
         match self.reason {
+            Reason::ResolverName => t!("CB-dns-ui.resolver_name"),
+            Reason::RecordValue => t!("CB-dns-ui.invalid_value"),
             Reason::SystemResolver => t!("CB-dns-ui.system_resolver"),
             Reason::MagicOff => t!("CB-dns-ui.magic_required"),
             Reason::Suffix => t!("CB-dns-ui.invalid_suffix"),
@@ -453,6 +457,12 @@ pub(crate) fn host_problem(detail: &ErrorDetail) -> Option<Problem> {
         None => return None,
     };
     let reason = match reason {
+        "not usable as a macOS resolver file name"
+            if matches!(location, Location::Domain | Location::Origin(_)) =>
+        {
+            Reason::ResolverName
+        }
+        "invalid DNS record value" => Reason::RecordValue,
         "Magic DNS must be on" => Reason::MagicOff,
         "DNS suffix must have at least two labels" => Reason::Labels,
         "invalid DNS suffix" | "invalid zone origin" => Reason::Suffix,
@@ -518,15 +528,18 @@ fn can_clear(view: &MainView, cx: &App) -> bool {
                 .is_some_and(|welcome| welcome.minor >= 2))
 }
 
+fn field_problem(view: &MainView, cx: &App, location: Location) -> Option<Problem> {
+    view.editor
+        .dns
+        .problem
+        .filter(|p| p.location == location)
+        .or_else(|| current_dns_problem(view, cx).filter(|p| p.location == location))
+}
+
 fn status(view: &MainView, cx: &App, location: Location) -> FieldState {
     if !can_write(view, cx) {
         FieldState::ReadOnly
-    } else if let Some(problem) = view
-        .editor
-        .dns
-        .problem
-        .filter(|problem| problem.location == location)
-    {
+    } else if let Some(problem) = field_problem(view, cx, location) {
         FieldState::Invalid(problem.reason().into())
     } else {
         FieldState::Editable
@@ -956,7 +969,7 @@ fn render_type(
     let key = record.owner.entity_id();
     let weak = cx.weak_entity();
     let dismiss = weak.clone();
-    combo_box(
+    let control = combo_box(
         id,
         Some(t!("CB-dns-ui.type")),
         &TYPE_LABELS,
@@ -990,7 +1003,23 @@ fn render_type(
             });
         },
         cx,
-    )
+    );
+    if let Some(problem) = field_problem(view, cx, Location::Type(z, r)) {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(control)
+            .child(note(
+                format!("editor-dns-zone-{z}-record-{r}-type-error"),
+                problem.reason(),
+                true,
+                cx,
+            ))
+            .into_any_element()
+    } else {
+        control
+    }
 }
 
 #[inline(never)]
@@ -1085,6 +1114,17 @@ mod tests {
             )),
             Some(Problem::new(Location::Type(0, 1), Reason::Type))
         );
+        for (path, location) in [
+            ("dns.domain", Location::Domain),
+            ("dns.zones[1].origin", Location::Origin(1)),
+        ] {
+            assert_eq!(
+                host_problem(&detail(&format!(
+                    "{path}: not usable as a macOS resolver file name"
+                ))),
+                Some(Problem::new(location, Reason::ResolverName))
+            );
+        }
         let problem = host_problem(&detail(
             "invalid network spec: dns.zones[1].records[2].value: opaque unrecognized text",
         ))

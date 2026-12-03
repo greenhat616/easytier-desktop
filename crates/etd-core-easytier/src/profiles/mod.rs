@@ -320,14 +320,12 @@ mod tests {
                     )) {
                         expected.extend(KEY_ROWS);
                     }
-                    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                    if cfg!(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
+                        all(target_os = "macos", target_arch = "aarch64"),
+                        all(windows, target_arch = "x86_64")
+                    )) {
                         expected.extend(BATCH_B_ROWS);
-                    }
-                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-                        expected.extend(BATCH_B_ROWS);
-                    }
-                    if cfg!(all(windows, target_arch = "x86_64")) {
-                        expected.extend([capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]);
                     }
                 }
                 assert_eq!(rows, expected);

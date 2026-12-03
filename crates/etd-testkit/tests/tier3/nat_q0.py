@@ -110,16 +110,22 @@ def build(stack, sym):
     nat("gwB", "gwBw", False)
 
 
+def nft_chain(ns, chain, hook, priority):
+    run("nft", "add", "table", "ip", "etdq0", ns=ns)
+    run("nft", "add", "chain", "ip", "etdq0", chain,
+        f"{{ type nat hook {hook} priority {priority} ; }}", ns=ns)
+
+
 def nat(ns, wan_if, sym):
-    rules = (f"table ip etdq0 {{ chain post {{ type nat hook postrouting priority 100; "
-             f"oifname \"{wan_if}\" masquerade{' random,fully-random' if sym else ''}; }} }}")
-    run("nft", rules, ns=ns)
+    nft_chain(ns, "post", "postrouting", 100)
+    run("nft", "add", "rule", "ip", "etdq0", "post", "oifname", wan_if, "masquerade",
+        *(["random,fully-random"] if sym else []), ns=ns)
 
 
 def dnat_mapped():
-    run("nft", f"table ip etdq0 {{ chain pre {{ type nat hook prerouting priority -100; "
-               f"iifname \"gwAw\" tcp dport {MAPPED_PORT} counter dnat to {HOST_LAN}:{PORT}; }} }}",
-        ns="gwA")
+    nft_chain("gwA", "pre", "prerouting", -100)
+    run("nft", "add", "rule", "ip", "etdq0", "pre", "iifname", "gwAw", "tcp", "dport",
+        str(MAPPED_PORT), "counter", "dnat", "to", f"{HOST_LAN}:{PORT}", ns="gwA")
 
 
 def dnat_hits():

@@ -319,6 +319,64 @@ fn macos_set() {
 }
 
 #[test]
+fn macos_magic_dns_records_each_predicted_resolver_file() {
+    use etd_contract::v1::{DnsSpec, DnsZone};
+    let files = |spec| -> Vec<(PathBuf, Undo, Persistence)> {
+        let plan = plan_for(&ctx(spec), Platform::MacOs).unwrap();
+        of(&plan, EffectKind::MacResolverFile)
+            .into_iter()
+            .map(|e| {
+                let ObjectKey::Path { path } = &e.key else {
+                    panic!("{:?}", e.key)
+                };
+                (path.clone(), e.undo.clone(), e.persistence)
+            })
+            .collect()
+    };
+    let expect = |names: &[&str]| -> Vec<(PathBuf, Undo, Persistence)> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    PathBuf::from("/etc/resolver").join(n),
+                    Undo::ReplayUpstreamRecovery,
+                    Persistence::Persistent,
+                )
+            })
+            .collect()
+    };
+    // The default magic domain and the search file.
+    assert_eq!(files(magic_dns()), expect(&["et.net", "search.easytier"]));
+    // dns.domain replaces the default; zone origins add theirs, lowercased.
+    let mut spec = magic_dns();
+    spec.dns = Some(DnsSpec {
+        domain: Some("Mesh.Example".into()),
+        zones: vec![
+            DnsZone {
+                origin: "Team.Test.".into(),
+                ..Default::default()
+            },
+            DnsZone {
+                origin: "mesh.example".into(),
+                ..Default::default()
+            },
+        ],
+    });
+    // config.dns needs the release profile on the proven target; the
+    // predicted names come from the same settings either way.
+    let settings = etd_core_easytier::plan::spec::Settings::from_spec(&spec).unwrap();
+    assert_eq!(
+        settings.resolver_names(),
+        ["mesh.example", "search.easytier", "team.test"]
+    );
+    // Without Magic DNS or without a TUN: none.
+    assert!(files(basic()).is_empty());
+    let mut tunless = magic_dns();
+    tunless.no_tun = true;
+    assert!(files(tunless).is_empty());
+}
+
+#[test]
 fn upnp_mapping_is_recorded_everywhere() {
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         for plan in [

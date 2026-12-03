@@ -17,6 +17,9 @@ pub mod rank {
     pub const ROUTES: u8 = 35;
     pub const RUNTIME_DIR: u8 = 40;
     pub const PROCESS: u8 = 50;
+    /// After the kernel process: a gate that asks whether any process still
+    /// serves the shared resource must not find our own kernel.
+    pub const AFTER_PROCESS: u8 = 55;
     /// After the process record: the fence comes down last.
     pub const FENCE: u8 = 60;
     /// Product scope: only on uninstall / purge.

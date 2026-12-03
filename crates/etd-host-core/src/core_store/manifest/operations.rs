@@ -36,6 +36,12 @@ const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593
 
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
+/// Whether `sha256` is the exact macOS arm64 release binary.
+pub(crate) fn macos_arm64_release(sha256: &[u8; 32]) -> bool {
+    let digest: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    digest == MACOS_ARM64_KEY_SHA256
+}
+
 pub(crate) const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
@@ -70,7 +76,11 @@ fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static 
         && profiled_release(entry, MACOS_ARM64_KEY_SHA256)
     {
         // PROOF BRANCH ONLY (wbs/CB-proof-2): the rows under proof.
-        &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+        &[
+            capability::CONFIG_ACL,
+            capability::CONFIG_VPN_PORTAL,
+            capability::CONFIG_DNS,
+        ]
     } else {
         &[]
     }

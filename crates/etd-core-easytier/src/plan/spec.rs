@@ -316,6 +316,33 @@ impl Settings {
         })
     }
 
+    /// macOS resolver file names upstream writes for this instance's own
+    /// domains (`dns_server/system_config/darwin.rs`): the magic domain
+    /// (`dns.domain`, else `et.net.`), each zone origin, and
+    /// `search.easytier`. Names learned from peers or other publishers at
+    /// run time are not predicted.
+    pub fn resolver_names(&self) -> Vec<String> {
+        use easytier_core::config::{dns::parse_origin, toml::DEFAULT_ET_DNS_ZONE};
+        let raw = self.dns.as_ref().map(dns::KernelDns::raw);
+        let domain = raw
+            .and_then(|raw| raw.domain.as_deref())
+            .unwrap_or(DEFAULT_ET_DNS_ZONE);
+        let mut names = std::collections::BTreeSet::new();
+        let origins = std::iter::once(domain).chain(
+            raw.and_then(|raw| raw.zone.as_ref())
+                .into_iter()
+                .flat_map(|zones| &zones.items)
+                .map(|zone| zone.origin.as_str()),
+        );
+        for origin in origins {
+            if let Ok(name) = parse_origin(origin) {
+                names.insert(name.to_string().trim_end_matches('.').to_owned());
+            }
+        }
+        names.insert("search.easytier".to_owned());
+        names.into_iter().collect()
+    }
+
     /// Listener and peer schemes in use.
     pub fn uses_scheme(&self, scheme: &str) -> bool {
         self.listeners

@@ -198,6 +198,20 @@ fn batch_b_macos_wireguard() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "proves batch B Magic DNS and DNS zones through /etc/resolver on disposable hosted macOS"]
+fn batch_b_macos_dns() {
+    run_script("batch_b_macos.py", "dns");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves Magic DNS beside a live external EasyTier on disposable hosted macOS"]
+fn batch_b_macos_dns_external() {
+    run_script("batch_b_macos.py", "dns_external");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "proves the three key rows individually on disposable hosted macOS"]
 fn macos_key_row() {
     let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");

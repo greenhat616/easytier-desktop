@@ -1,5 +1,5 @@
-"""Batch B native proof on macOS arm64 (topic#120): ACL and the WireGuard
-portal through the installed launchd System service.
+"""Batch B native proof on macOS arm64 (topic#120): ACL, the WireGuard
+portal and Magic DNS / DNS zones through the installed launchd System service.
 
 The Linux harness (batch_b_netns.py) runs its peers in a network namespace.
 macOS has none, so this uses the loopback topology qualified by Q0 (run
@@ -62,11 +62,13 @@ def loopback_aliases():
 
 @contextmanager
 def smol_peer(port, network_name, network_secret, hostname, *, groups=(), forwards=(),
-              proxy=None):
+              proxy=None, tun=False, dns_domain=None, ipv4=PEER_IP):
     """A plain EasyTier peer without TUN (smoltcp) listening on loopback, with
     upstream port_forward entries `(proto, local_port, "addr:port")` into the
-    overlay and an optional mapped proxy network `(real, mapped)`. Test-owned
-    values only; its output is discarded."""
+    overlay and an optional mapped proxy network `(real, mapped)`. With `tun`
+    and `dns_domain` it is instead an independent EasyTier with a TUN and
+    Magic DNS under that domain (an external publisher). Test-owned values
+    only; its output is discarded."""
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
         bundle = root / "core"
@@ -74,13 +76,16 @@ def smol_peer(port, network_name, network_secret, hostname, *, groups=(), forwar
         binary = bundle / "easytier-core"
         require(digest(binary) == os.environ["ETD_G2_SHA"] == RELEASE_SHA256, "fixture-kernel-digest")
         content = [f'instance_name = "{uuid.uuid4()}"', f'instance_id = "{uuid.uuid4()}"',
-                   f'hostname = {json.dumps(hostname)}', f'ipv4 = "{PEER_IP}/28"',
+                   f'hostname = {json.dumps(hostname)}', f'ipv4 = "{ipv4}/28"',
                    f'listeners = ["tcp://127.0.0.1:{port}"]',
                    'stun_servers = []', 'stun_servers_v6 = []', 'tcp_stun_servers = []',
                    '[network_identity]', f'network_name = {json.dumps(network_name)}',
                    f'network_secret = {json.dumps(network_secret)}',
-                   '[flags]', 'no_tun = true', 'use_smoltcp = true', 'enable_ipv6 = false',
-                   'disable_udp_hole_punching = true', 'disable_upnp = true']
+                   '[flags]', f'no_tun = {json.dumps(not tun)}', f'use_smoltcp = {json.dumps(not tun)}',
+                   'enable_ipv6 = false', 'disable_udp_hole_punching = true', 'disable_upnp = true',
+                   f'accept_dns = {json.dumps(dns_domain is not None)}']
+        if dns_domain is not None:
+            content.extend(['[dns]', f'domain = {json.dumps(dns_domain)}'])
         if groups:
             content.extend(['[acl.acl_v1.group]',
                             f'members = {json.dumps([name for name, _ in groups])}'])
@@ -166,6 +171,38 @@ def wireguard(device):
                     process.wait(timeout=10)
 
 
+RESOLVER = Path("/etc/resolver")
+MARKER = b"# Added by easytier\n"
+
+
+def resolve(name):
+    """The system resolver's IPv4 answer for `name`, through Directory
+    Services (the path /etc/resolver feeds). Test-owned names only."""
+    command("/usr/bin/dscacheutil", "-flushcache", check=False)
+    command("/usr/bin/killall", "-HUP", "mDNSResponder", check=False)
+    result = command("/usr/bin/dscacheutil", "-q", "host", "-a", "name", name, check=False,
+                     timeout=30)
+    addresses = sorted(set(re.findall(r"^ip_address: (\S+)$", result.stdout, re.M)))
+    return {"status": "ok" if addresses else "none", "addresses": addresses}
+
+
+def resolver_file(name):
+    """`absent`, `marked` or `other` for /etc/resolver/<name>, never followed."""
+    path = RESOLVER / name
+    try:
+        if path.is_symlink() or not path.is_file():
+            return "other" if path.exists() or path.is_symlink() else "absent"
+        with path.open("rb") as stream:
+            return "marked" if stream.read(len(MARKER)) == MARKER else "other"
+    except FileNotFoundError:
+        return "absent"
+
+
+def file_bytes(name):
+    path = RESOLVER / name
+    return path.read_bytes() if path.is_file() and not path.is_symlink() else None
+
+
 def handshakes(name):
     result = command("wg", "show", name, "latest-handshakes", check=False)
     stamps = [int(line.split()[-1]) for line in result.stdout.splitlines() if line.split()]
@@ -200,7 +237,8 @@ class MacProof(Proof):
         self.publications.append((epoch, result["host_logs"], result["logs"], result["events"],
                                   files, size, epochs, epoch_size, int(result.get("resyncs", 0))))
 
-    def refuse(self, service, configuration, feature_count, label):
+    def refuse(self, service, configuration, feature_count, label,
+               feature="config.acl.inbound_icmp"):
         """An Apply the host must refuse before planning: a fixed label only."""
         revision = int(service.ctl("status")["revision"])
         body = probe("proof_cb_apply", str(uuid.uuid4()), str(uuid.uuid4()),
@@ -212,8 +250,8 @@ class MacProof(Proof):
         require(code_label(body) == "ERROR_CODE_FEATURE_REJECTED", f"refusal-{label}-code")
         require(len(body.get("features", [])) == feature_count, f"refusal-{label}-features")
         # The exact fixed name (astra msg#4309); printed only as a boolean.
-        require(body.get("features") == ["config.acl.inbound_icmp"], f"refusal-{label}-feature-name")
-        return refusal_label("apply", body) + "-inbound_icmp"
+        require(body.get("features") == [feature], f"refusal-{label}-feature-name")
+        return refusal_label("apply", body) + "-" + feature.rsplit(".", 1)[-1]
 
     # -- ACL -----------------------------------------------------------------
     def acl_case(self):
@@ -512,8 +550,197 @@ class MacProof(Proof):
             self.lifecycle(base, verify("A"), [(removed, verify("removed"))], after_stop=after_stop,
                            revision_moves=True)
 
+    # -- Magic DNS and DNS zones ----------------------------------------------
+    def dns_case(self):
+        """Peer names and zone records through /etc/resolver, a zone change on
+        restart, Magic DNS without zones, cleanup, and the resolver pre-check
+        refusals (lead ruling msg#4346)."""
+        peer_port = local_port()
+        peer_name = f"etd-peer-{secrets.token_hex(4)}"
+        base = {**self.base_spec(peer_port), "magic_dns": True,
+                "hostname": f"etd-host-{secrets.token_hex(4)}"}
+        suffix, zone = "etdproof.test", "etdzone.test"
+        names = {"peer": f"{peer_name}.{suffix}", "api": f"api.{zone}", "alias": f"alias.{zone}",
+                 "next": f"next.{zone}", "missing": f"missing.{zone}",
+                 "default": f"{peer_name}.et.net"}
+
+        def dns(stage):
+            records = [{"owner": "api", "type": "A", "value": PEER_IP if stage == "A" else "192.0.2.44"},
+                       {"owner": "alias", "type": "CNAME", "value": f"api.{zone}."}]
+            if stage == "B":
+                records.append({"owner": "next", "type": "A", "value": PEER_IP})
+            return {"domain": f"{suffix}.", "zones": [{"origin": f"{zone}.", "ttl_seconds": 1,
+                                                       "records": records}]}
+
+        def answer(name):
+            return resolve(names[name])
+
+        self.diagnostic[:] = ["dns-baseline"]
+        for name in names:
+            require(answer(name)["status"] != "ok", "dns-baseline-resolves")
+        for name in (suffix, zone, "et.net", "search.easytier"):
+            require(resolver_file(name) == "absent", "dns-baseline-resolver-file")
+
+        def verify(stage):
+            def run(host, instance, view, snapshot):
+                self.stage = f"dns {stage} epoch {view['epoch']}"
+                self.admitted()
+                domain = "et.net" if stage == "magic" else suffix
+                peer = "default" if stage == "magic" else "peer"
+                self.diagnostic[:] = ["peer-name"]
+                eventually("peer name through /etc/resolver", lambda: answer(peer),
+                           lambda result: result["addresses"] == [PEER_IP], timeout=120)
+                self.diagnostic[:] = ["resolver-files"]
+                files = {name: resolver_file(name) for name in (suffix, zone, "et.net", "search.easytier")}
+                require(files[domain] == "marked" and files["search.easytier"] == "marked",
+                        "dns-resolver-files-missing")
+                values = {"peer_name": "ok"}
+                if stage == "magic":
+                    # Zones and their suffix are gone with the configuration.
+                    require(files[suffix] == files[zone] == "absent", "dns-magic-stale-files")
+                    require(answer("api")["status"] != "ok", "dns-magic-zone-resolves")
+                else:
+                    require(files[zone] == "marked" and files["et.net"] == "absent",
+                            "dns-zone-files")
+                    want = {"api": [PEER_IP] if stage == "A" else ["192.0.2.44"],
+                            "alias": [PEER_IP] if stage == "A" else ["192.0.2.44"]}
+                    if stage == "B":
+                        want["next"] = [PEER_IP]
+                    for name, addresses in want.items():
+                        self.diagnostic[:] = [f"zone-{name}"]
+                        eventually(f"zone record {name}", lambda name=name: answer(name),
+                                   lambda result, addresses=addresses: result["addresses"] == addresses,
+                                   timeout=60)
+                    self.diagnostic[:] = ["zone-missing"]
+                    require(answer("missing")["status"] != "ok", "dns-missing-resolves")
+                    if stage == "A":
+                        require(answer("next")["status"] != "ok", "dns-next-before-restart")
+                    values.update(zone="ok", cname="ok", missing="none")
+                # The resolved peer name carries traffic to the peer.
+                self.diagnostic[:] = ["dns-traffic"]
+                values["ping"] = f"{ping(answer(peer)['addresses'][0])}/3"
+                require(values["ping"] != "0/3", "dns-traffic")
+                values["files"] = "/".join(f"{k}={v}" for k, v in sorted(files.items()))
+                self.observe(view, stage, **values)
+                self.publication(host, view, PEER_IP, False)
+            return run
+
+        refused = {}
+
+        def after_stop(service, instance):
+            self.stage = "dns after stop"
+            for name in names:
+                self.diagnostic[:] = [f"dns-cleared-{name}"]
+                eventually(f"{name} no longer resolves", lambda name=name: answer(name),
+                           lambda result: result["status"] != "ok", timeout=60)
+            for name in (suffix, zone, "et.net", "search.easytier"):
+                self.diagnostic[:] = [f"dns-files-cleared-{name}"]
+                require(resolver_file(name) == "absent", "dns-resolver-file-left")
+            # The pre-check: a predicted name that is not an EasyTier file
+            # refuses the Apply; nothing is written or touched.
+            self.stage = "dns refusals"
+            target = RESOLVER / zone
+            for label in ("unmarked", "symlink", "directory"):
+                self.diagnostic[:] = [f"dns-refusal-{label}"]
+                if label == "unmarked":
+                    target.write_bytes(b"nameserver 192.0.2.53\n")
+                elif label == "symlink":
+                    target.symlink_to("/etc/hosts")
+                else:
+                    target.mkdir()
+                before = (target.lstat().st_ino, file_bytes(zone))
+                try:
+                    refused[label] = self.refuse(service, {**base, "dns": dns("A")}, 1, label,
+                                                 feature="magic_dns")
+                    require((target.lstat().st_ino, file_bytes(zone)) == before, "dns-refusal-touched")
+                    require(all(resolver_file(name) == "absent"
+                                for name in (suffix, "et.net", "search.easytier")),
+                            "dns-refusal-wrote")
+                finally:
+                    if label == "directory":
+                        target.rmdir()
+                    else:
+                        target.unlink()
+
+        self.understood_extra = ["config.dns"]
+        with smol_peer(peer_port, base["network_name"], self.network_secret, peer_name):
+            self.lifecycle({**base, "dns": dns("A")}, verify("A"),
+                           [({**base, "dns": dns("B")}, verify("B")), (base, verify("magic"))],
+                           after_stop=after_stop)
+        self.observations.append((0, "refusals", refused))
+
+    def dns_external_case(self):
+        """A live external EasyTier owns the Magic DNS election (ruling
+        msg#4346): its resolver file survives our start, kernel crash, host
+        crash, stop and reclaim byte for byte; our domain joins its set and
+        leaves it again; our records are handed over, never held open."""
+        peer_port, external_port = local_port(), local_port()
+        peer_name = f"etd-peer-{secrets.token_hex(4)}"
+        external_host = f"etd-ext-{secrets.token_hex(4)}"
+        base = {**self.base_spec(peer_port), "magic_dns": True,
+                "hostname": f"etd-host-{secrets.token_hex(4)}",
+                "dns": {"domain": "etdproof.test."}}
+        ours, theirs = "etdproof.test", "extproof.test"
+        external_ip = "10.148.0.1"
+        held = {}
+
+        def verify(stage):
+            def run(host, instance, view, snapshot):
+                self.stage = f"dns-external {stage} epoch {view['epoch']}"
+                self.admitted()
+                self.diagnostic[:] = ["joined-domain"]
+                # Our domain joins the external winner's set.
+                eventually("our peer name through the external server",
+                           lambda: resolve(f"{peer_name}.{ours}"),
+                           lambda result: result["addresses"] == [PEER_IP], timeout=120)
+                require(resolver_file(ours) == "marked", "dns-external-joined-file")
+                self.diagnostic[:] = ["external-file"]
+                require(file_bytes(theirs) == held["bytes"], "dns-external-file-changed")
+                require(resolve(f"{external_host}.{theirs}")["addresses"] == [external_ip],
+                        "dns-external-name")
+                self.observe(view, stage, joined="ok", external_file="identical",
+                             external_name="ok")
+                self.publication(host, view, PEER_IP, False)
+            return run
+
+        def after_stop(service, instance):
+            self.stage = "dns-external after stop"
+            self.diagnostic[:] = ["joined-domain-left"]
+            eventually("our domain leaves the external set", lambda: resolver_file(ours),
+                       lambda state: state == "absent", timeout=120)
+            self.diagnostic[:] = ["external-file-after-stop"]
+            require(file_bytes(theirs) == held["bytes"], "dns-external-file-after-stop")
+            require(resolve(f"{external_host}.{theirs}")["addresses"] == [external_ip],
+                    "dns-external-name-after-stop")
+            # Records were handed to the live owner, not held open.
+            notes = json.dumps(service.ctl("reclaim-report"))
+            handed = notes.count("left to it")
+            self.observations.append((0, "after-stop", {"external_file": "identical",
+                                                        "handed_over_notes": int(handed)}))
+
+        with ExitStack() as stack:
+            # Started first, so it wins the election and is in the baseline.
+            stack.enter_context(smol_peer(external_port, f"ext-{uuid.uuid4()}", secrets.token_hex(16),
+                                          external_host, tun=True, dns_domain=f"{theirs}.",
+                                          ipv4=external_ip))
+            self.diagnostic[:] = ["external-winner"]
+            eventually("external resolver file", lambda: resolver_file(theirs),
+                       lambda state: state == "marked", timeout=120)
+            eventually("external name", lambda: resolve(f"{external_host}.{theirs}"),
+                       lambda result: result["addresses"] == [external_ip], timeout=120)
+            held["bytes"] = file_bytes(theirs)
+            stack.enter_context(smol_peer(peer_port, base["network_name"], self.network_secret,
+                                          peer_name))
+            self.understood_extra = ["config.dns"]
+            self.lifecycle(base, verify("A"), [], after_stop=after_stop)
+        # Once the external process stops, its own close removes its files.
+        self.diagnostic[:] = ["external-cleared"]
+        eventually("external files removed by their owner", lambda: resolver_file(theirs),
+                   lambda state: state == "absent", timeout=60)
+
     def run(self):
-        {"acl": self.acl_case, "wireguard": self.wireguard_case}[self.case]()
+        {"acl": self.acl_case, "wireguard": self.wireguard_case, "dns": self.dns_case,
+         "dns_external": self.dns_external_case}[self.case]()
 
 
 def observations(case, proof):
@@ -527,7 +754,7 @@ def run(case):
     require_runner()
     assert sys.platform == "darwin" and os.uname().machine == "arm64"
     assert os.environ.get("GITHUB_REF_NAME") == "wbs/CB-proof-2"
-    assert case in ("acl", "wireguard")
+    assert case in ("acl", "wireguard", "dns", "dns_external")
     require(os.environ.get("ETD_G2_SHA") == RELEASE_SHA256, "release-digest")
     sentinel_self_test()
     linux.batch_b_self_test()

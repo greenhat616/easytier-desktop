@@ -300,6 +300,10 @@ def compare_generation(base, live, records, instance, view, adapter_indices, wor
                 matches.update(children)
         elif key["type"] == "resolved_link":
             matches = {("resolver", key["interface"])}
+        elif kind == "macos.resolver_file":
+            # Written once the Magic DNS election settles, by whichever
+            # EasyTier wins it: counted only where it changed since baseline.
+            matches = {("resolver", key["path"])} & changed
         elif key["type"] == "fence":
             if kind == "linux.fence_rule":
                 matches = {("firewall", "inet/" + key["container"])}

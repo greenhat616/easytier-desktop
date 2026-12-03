@@ -11,7 +11,7 @@ on:
       macos_batch_b_case:
         description: Batch B macOS case
         type: choice
-        options: [q0, acl, wireguard]
+        options: [q0, acl, wireguard, dns, dns_external]
         default: q0
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells

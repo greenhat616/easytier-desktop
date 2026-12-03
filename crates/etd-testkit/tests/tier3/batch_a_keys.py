@@ -45,7 +45,7 @@ RPC_STAGES = (
     "transport", "handshake", "markers", "snapshot", "nodes", "redacted-spec",
     "routes", "traffic", "receipt", "reclaim", "typed-error", "log-stream-open",
     "log-stream-read", "log-stream-empty", "event-stream", "event-stream-open",
-    "event-stream-timeout", "event-stream-error", "event-stream-ended", "event-stream-empty", "event-stream-resync",
+    "event-stream-timeout", "event-stream-error", "event-stream-ended", "event-stream-empty", "event-stream-resync", "event-stream-gap",
 )
 
 # Fixed output categories the contract probe (desktop.rs) reports a hit count

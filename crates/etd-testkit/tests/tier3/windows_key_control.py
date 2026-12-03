@@ -218,7 +218,7 @@ def control():
                     events.verify("key-free-stopped", before_uninstall=True)
                 stage = "uninstall"
             stage = "post-uninstall event window"
-            events.verify("key-free-post-uninstall", full=True)
+            events.verify("key-free-post-uninstall", after_uninstall=True)
             print("Windows x64 System service: plain remote peer in Nodes, stop, uninstall and log controls passed",
                   flush=True)
     except Exception as error:

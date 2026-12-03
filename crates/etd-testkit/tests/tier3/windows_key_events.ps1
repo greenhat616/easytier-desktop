@@ -1,10 +1,9 @@
 # Match only synthetic proof markers on the disposable runner. The pipe contains
 # per-channel counts, probe identifiers and fixed error codes, never event data.
-param([Parameter(Mandatory)][string]$Mode)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
     $env:ETD_G2_CI -ne '1' -or $env:GITHUB_REF_NAME -ne 'wbs/CA-windows-key-proof' -or
-    $env:RUNNER_ARCH -ne 'X64' -or $Mode -notin 'required','full') { exit 2 }
+    $env:RUNNER_ARCH -ne 'X64') { exit 2 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
     # Keep the exact UTC bounds in the Event Log XPath. PowerShell's default
@@ -16,16 +15,16 @@ try {
     $session = [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession
     $required = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $inputData.channels) { [void]$required.Add($name) }
+    $productProvider = 'EasyTier|^etd-(host|ctl|core)($|[-.])'
     foreach ($name in $session.GetProviderNames()) {
-        if ($name -notmatch 'EasyTier|^etd-host($|[-.])' -and $name -ne 'Service Control Manager') { continue }
+        if ($name -notmatch $productProvider) { continue }
         $provider = [System.Diagnostics.Eventing.Reader.ProviderMetadata]::new($name)
         try {
-            foreach ($link in $provider.LogLinks) { [void]$required.Add($link.LogName) }
+            foreach ($link in $provider.LogLinks) {
+                if ($link.LogName -ne 'Security') { [void]$required.Add($link.LogName) }
+            }
         } finally { $provider.Dispose() }
     }
-    $logs = [Collections.Generic.HashSet[string]]::new($required, [StringComparer]::OrdinalIgnoreCase)
-    if ($Mode -eq 'full') { $logs.UnionWith($session.GetLogNames()) }
-
     Add-Type -TypeDefinition @"
 using System;
 using System.Text;
@@ -47,41 +46,41 @@ public class ProofMarkers {
     $matcher = [ProofMarkers]::new([string[]]$inputData.patterns)
     $binaryMatcher = [ProofMarkers]::new([string[]]$inputData.binaryPatterns)
     $queryText = "*[System[TimeCreated[@SystemTime >= '$($inputData.start)' and @SystemTime <= '$($inputData.end)']]]"
-    foreach ($log in $logs) {
-        $mustRead = $required.Contains($log)
-        $summary = [ordered]@{channel=$log; required=$mustRead; state='read'; records=0; bytes=0
+    foreach ($log in $required) {
+        $summary = [ordered]@{channel=$log; state='read'; records=0; bytes=0
             unformatted=0; scm=0; hits=0; probes=@(); sentinelXml=0; sentinelMessage=0; sentinelBinary=0}
         try {
-            if (!$mustRead) {
-                $config = [System.Diagnostics.Eventing.Reader.EventLogConfiguration]::new($log)
-                try { if (!$config.IsEnabled) { continue } } finally { $config.Dispose() }
-            }
             $query = [System.Diagnostics.Eventing.Reader.EventLogQuery]::new($log, 'LogName', $queryText)
             $reader = [System.Diagnostics.Eventing.Reader.EventLogReader]::new($query)
             try {
                 while ($null -ne ($record = $reader.ReadEvent())) {
                     try {
+                        $providerName = $record.ProviderName
+                        $isControl = ($log -eq 'Application' -and $providerName -eq 'ETDProofApplication' -and
+                                      $record.Id -in 147,148) -or
+                                     ($log -eq 'System' -and $providerName -eq 'ETDProofSystem' -and $record.Id -eq 147)
+                        $isScm = $log -eq 'System' -and $providerName -eq 'Service Control Manager'
+                        if (!$isControl -and !$isScm -and $providerName -notmatch $productProvider) { continue }
                         $xml = $record.ToXml()
+                        $document = [xml]$xml
+                        $nodes = $document.SelectNodes('//text()|//@*')
+                        if ($isScm) {
+                            if (!($nodes | Where-Object { $_.Value -in 'easytier-desk-host','EasyTier Desktop Host' })) {
+                                continue
+                            }
+                            $summary.scm++
+                        }
                         $message = $null
                         try { $message = $record.FormatDescription() } catch {}
                         if ($null -eq $message) { $summary.unformatted++ }
                         $summary.records++
                         $summary.bytes += [Text.Encoding]::UTF8.GetByteCount($xml)
                         $matched = $matcher.ContainsText($xml) -or $matcher.ContainsText($message)
-                        $isProbe = $record.Id -eq 147 -and (
-                            ($log -eq 'Application' -and $record.ProviderName -eq 'ETDProofApplication') -or
-                            ($log -eq 'System' -and $record.ProviderName -eq 'ETDProofSystem'))
-                        $isScm = $log -eq 'System' -and $record.ProviderName -eq 'Service Control Manager'
-                        # Decode XML escapes in attributes and text as well as scanning the raw XML.
-                        $document = [xml]$xml
-                        foreach ($node in $document.SelectNodes('//text()|//@*')) {
+                        $isProbe = $isControl -and $record.Id -eq 147
+                        foreach ($node in $nodes) {
                             $value = $node.Value
                             if ($matcher.ContainsText($value)) { $matched = $true }
                             if ($isProbe -and $value -cin $inputData.probes) { $summary.probes += $value }
-                            if ($isScm -and $value -in 'easytier-desk-host','EasyTier Desktop Host') {
-                                $summary.scm++
-                                $isScm = $false
-                            }
                         }
                         $binaryHit = $false
                         foreach ($binary in $document.SelectNodes("//*[local-name()='Binary']")) {

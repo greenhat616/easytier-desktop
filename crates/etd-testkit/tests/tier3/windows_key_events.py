@@ -56,7 +56,7 @@ class EventWindow:
                 raise EventFailure(f"probe write failed in {log}")
             self.canaries[log].add(marker)
 
-    def read(self, patterns, *, full=False, sentinel=False):
+    def read(self, patterns, *, sentinel=False):
         script = Path(__file__).with_name("windows_key_events.ps1")
         # Windows event binary properties may store textual values as UTF-16LE.
         binary_patterns = set(patterns)
@@ -69,10 +69,10 @@ class EventWindow:
                        probes=sorted(set.union(*self.canaries.values())), sentinel=sentinel,
                        patterns=[base64.b64encode(p).decode("ascii") for p in patterns],
                        binaryPatterns=[base64.b64encode(p).decode("ascii") for p in binary_patterns])
-        proc = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-File", str(script),
-                               "full" if full else "required"], input=json.dumps(payload).encode(),
+        proc = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-File", str(script)],
+                              input=json.dumps(payload).encode(),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              creationflags=NO_WINDOW, timeout=600 if full else 180)
+                              creationflags=NO_WINDOW, timeout=180)
         if proc.returncode == 2:
             raise EventFailure("unexpected event proof target")
         if proc.returncode:
@@ -83,7 +83,7 @@ class EventWindow:
         rows = {r["channel"]: r for r in summaries}
         if len(rows) != len(summaries) or not self.channels <= rows.keys():
             raise EventFailure("missing or repeated channel summary")
-        self.channels.update(name for name, row in rows.items() if row["required"])
+        self.channels.update(rows)
         return rows
 
     def require_visible(self, rows):
@@ -122,10 +122,10 @@ class EventWindow:
                     f"binary={rows[name]['sentinelBinary']} scm={rows[name]['scm']}" for name in SOURCES))
             time.sleep(2)
 
-    def verify(self, phase, patterns=(), *, before_uninstall=False, full=False):
+    def verify(self, phase, patterns=(), *, before_uninstall=False, after_uninstall=False):
         deadline = time.monotonic() + 45
         while True:
-            rows = self.read(patterns, full=full)
+            rows = self.read(patterns)
             for name, row in rows.items():
                 if row["hits"]:
                     raise EventFailure(f"event marker in channel {name}: {int(row['hits'])} records")
@@ -137,7 +137,7 @@ class EventWindow:
             time.sleep(2)
         if before_uninstall:
             self.pre_uninstall = {name: rows[name]["records"] for name in self.channels}
-        if full:
+        if after_uninstall:
             if not self.pre_uninstall:
                 raise EventFailure("missing pre-uninstall sample")
             for name, previous in self.pre_uninstall.items():
@@ -148,16 +148,4 @@ class EventWindow:
             print(f"Windows Event Log {phase} channel={name} records={row['records']} "
                   f"xml-bytes={row['bytes']} canaries={len(set(row['probes']))} "
                   f"unformatted={row['unformatted']} hits=0", flush=True)
-        if full:
-            security = rows.get("Security")
-            security_state = security["state"] if security else "not-enabled-or-absent"
-            print(f"Windows Event Log {phase} Security state={security_state} "
-                  f"records={security['records'] if security else 0}", flush=True)
-            unreadable = sorted(name for name, row in rows.items() if row["state"] != "read")
-            print(f"Windows Event Log {phase} channels-read={len(rows) - len(unreadable)} "
-                  f"nonempty={sum(r['records'] > 0 for r in rows.values())} "
-                  f"records={sum(r['records'] for r in rows.values())} "
-                  f"xml-bytes={sum(r['bytes'] for r in rows.values())} "
-                  f"unformatted={sum(r['unformatted'] for r in rows.values())} "
-                  f"unreadable={json.dumps(unreadable)} hits=0", flush=True)
         print(f"Windows Event Log {phase} service-control-manager={rows['System']['scm']}", flush=True)

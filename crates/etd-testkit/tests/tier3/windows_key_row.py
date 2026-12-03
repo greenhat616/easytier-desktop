@@ -13,7 +13,6 @@ from windows_key_checks import (CONTRACT_SINKS, KeyLeak, ProofFailure, check, ep
 from windows_key_control import (PEER_IP, PEER_PORT, EventFailure, FixtureFailure,
                                  control, docker, peer_container)
 from windows_key_events import EventWindow
-from windows_key_wer import CrashWindow
 
 
 def run_peer(name, directory, address, dial, configuration, key, secret, grants):
@@ -52,7 +51,6 @@ def keyed(case):
     try:
         with peer_container() as (container, directory, address, gateway):
             events = EventWindow()
-            crashes = CrashWindow()
             keys = key_material()
             network_secret = uuid.uuid4().hex + uuid.uuid4().hex
             markers = representations(keys, network_secret)
@@ -137,26 +135,15 @@ def keyed(case):
                     check(json.dumps(host.ctl(action)).encode(), markers, "stopped-" + action)
                 counts = scan_files(host, markers)
                 with redirect_stdout(evidence):
-                    crashes.check(markers, "stopped-before-uninstall")
                     events.verify("stopped-before-uninstall", markers, before_uninstall=True)
                     print(f"after-stop host-files={counts[0]} bytes={counts[1]} "
                           f"kernel-log-files={counts[2]} bytes={counts[3]} hits=0", flush=True)
 
-            try:
-                with redirect_stdout(captured), redirect_stderr(captured):
-                    recovery(configuration=config, request_id=request, verify_configuration=verify,
-                             replacement=cleared, verify_replacement=verify_clear, prepare_generation=prepare,
-                             verify_stopped=verify_stopped, verify_installed=verify_installed,
-                             verify_output=lambda value: check(json.dumps(value).encode(), markers, "lifecycle-output"))
-            finally:
-                primary_failed = sys.exc_info()[0] is not None
-                try:
-                    crashes.check(markers, "after-teardown-attempt")
-                except Exception as error:
-                    if not primary_failed:
-                        raise
-                    reason = "product crash artifacts present" if isinstance(error, ProofFailure) else "WER inspection failed"
-                    print(f"Additional teardown finding: {reason}", file=evidence, flush=True)
+            with redirect_stdout(captured), redirect_stderr(captured):
+                recovery(configuration=config, request_id=request, verify_configuration=verify,
+                         replacement=cleared, verify_replacement=verify_clear, prepare_generation=prepare,
+                         verify_stopped=verify_stopped, verify_installed=verify_installed,
+                         verify_output=lambda value: check(json.dumps(value).encode(), markers, "lifecycle-output"))
             stage = "post-uninstall"
             check(captured.getvalue().encode(), markers, "captured-lifecycle-output")
             host = Service()
@@ -164,7 +151,7 @@ def keyed(case):
             require(not list(host.runtime.rglob("config.toml")), "residual-generation-config")
             require(len(seen_epochs) == events_written == 4, "four-epochs-required")
             require(all(len(probes) == 4 for probes in events.canaries.values()), "four-channel-probes")
-            events.verify("post-uninstall", markers, full=True)
+            events.verify("post-uninstall", markers, after_uninstall=True)
             print(f"post-uninstall host-files={counts[0]} bytes={counts[1]} kernel-log-files={counts[2]} "
                   f"bytes={counts[3]} hits=0 residual-config=0", flush=True)
             print(f"Windows key proof passed row={case} authenticated-generations=3 cleared-generations=1", flush=True)

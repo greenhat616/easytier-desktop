@@ -506,18 +506,10 @@ pub(crate) async fn serve_with_deps_and(
         deps,
         managed_stop,
         start_blocker,
-        StartupHooks {
-            on_serving,
-            discover_orphans: None,
-        },
+        on_serving,
         std::convert::identity,
     )
     .await
-}
-
-pub(crate) struct StartupHooks {
-    pub on_serving: Option<Box<dyn FnOnce() + Send>>,
-    pub discover_orphans: Option<etd_proc::identity::DiscoverOrphans>,
 }
 
 pub(crate) async fn serve_configured(
@@ -526,7 +518,7 @@ pub(crate) async fn serve_configured(
     deps: Arc<HostDeps>,
     mut managed_stop: Option<watch::Receiver<bool>>,
     start_blocker: Option<String>,
-    hooks: StartupHooks,
+    on_serving: Option<Box<dyn FnOnce() + Send>>,
     configure: impl FnOnce(ContractService) -> ContractService + Send,
 ) -> Result<Stopped> {
     // Load the exact durable settings before publishing the endpoint; no
@@ -553,7 +545,7 @@ pub(crate) async fn serve_configured(
             },
         },
     );
-    if let Some(on_serving) = hooks.on_serving {
+    if let Some(on_serving) = on_serving {
         let mut view = handle.watch_view();
         tokio::spawn(async move {
             loop {
@@ -591,12 +583,11 @@ pub(crate) async fn serve_configured(
         connections: tracked.presence.clone(),
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
-    let orchestrator = Orchestrator::with_process_observers(
+    let orchestrator = Orchestrator::with_epoch_directory_identity(
         deps,
         port,
         Default::default(),
         Some(etd_sysfx_os::service::epoch_directory_identity),
-        hooks.discover_orphans,
     );
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();

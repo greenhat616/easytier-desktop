@@ -108,12 +108,10 @@ async fn a_failed_reclaim_quarantines_only_its_instance() {
     world
         .engine
         .set_liveness(&a_kernel, Some(Liveness::Uncertain));
-    // The installation-wide orphan scan sees nothing. The ledger still owns
-    // the uncertain kernel and its resources throughout the attempted restart.
-    let mut h = world.start_with_discovery(Some(|_, _, known| {
-        assert!(!known.is_empty());
-        Ok(Vec::new())
-    }));
+    // The unrelated owner-only entry produces no marker match. The ledger
+    // must still hold the uncertain recorded kernel and its resources.
+    *world.kernel.unreadable_image_argv.lock().unwrap() = Some(Vec::new());
+    let mut h = world.start();
     h.until("b restarted", |h| {
         h.status("b")
             .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
@@ -280,54 +278,16 @@ async fn a_failed_sweep_holds_every_start_until_a_retry_succeeds() {
 }
 
 #[tokio::test]
-async fn snapshot_failure_and_unattributed_positive_evidence_hold_restarts() {
-    use etd_proc::ProcessError::Enumeration;
-    use etd_proc::identity::{DiscoverOrphans, OrphanCandidate};
-
-    let scans: [DiscoverOrphans; 2] = [
-        |_, _, _| Err(Enumeration("installation snapshot unavailable".into())),
-        |_, _, _| {
-            Ok(vec![OrphanCandidate {
-                epoch_dir: None,
-                identity: Err(Enumeration(
-                    "installation image seen, arguments unreadable".into(),
-                )),
-            }])
-        },
-    ];
-    for scan in scans {
-        let world = World::new();
-        crashed_with(&world, &["a"]).await;
-        exit_all(&world);
-        let mut h = world.start_with_discovery(Some(scan));
-        h.wait_serving().await;
-        h.until_still("restart held", |h| {
-            h.status("a")
-                .is_some_and(|s| s.state() == S::Reclaiming && s.message.contains("sweep"))
-        })
-        .await;
-        assert_eq!(world.spawned().len(), 1);
-        assert!(!world.open_records("a").await.is_empty());
-    }
-}
-
-#[tokio::test]
-async fn partial_orphan_evidence_quarantines_only_the_identified_instance_without_a_kill() {
+async fn partial_orphan_quarantines_its_instance_and_owner_only_entry_allows_retry() {
     let world = World::new();
     crashed_with(&world, &["a", "b"]).await;
     exit_all(&world);
-    let calls_before = world.engine.calls().len();
-
-    let mut h = world.start_with_discovery(Some(|marker, dirs, _| {
-        let epoch = marker.cmdline_root.join("a").join("1");
-        assert!(dirs.contains(&epoch));
-        Ok(vec![etd_proc::identity::OrphanCandidate {
-            epoch_dir: Some(epoch),
-            identity: Err(etd_proc::ProcessError::Enumeration(
-                "candidate image unavailable".into(),
-            )),
-        }])
-    }));
+    let before = world.engine.calls().len();
+    *world.kernel.unreadable_image_argv.lock().unwrap() = Some(vec![
+        "kernel".into(),
+        world.dirs.run_dir.join("a/1/config").into_os_string(),
+    ]);
+    let mut h = world.start();
     h.until("b restarted", |h| {
         h.status("b")
             .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
@@ -335,10 +295,22 @@ async fn partial_orphan_evidence_quarantines_only_the_identified_instance_withou
     .await;
     h.wait_state("a", S::Quarantined).await;
     assert!(
-        !world.engine.calls()[calls_before..]
+        !world.engine.calls()[before..]
             .iter()
             .any(|c| matches!(c, Call::KillVerified(_)))
     );
+
+    // After the partial candidate exits, the same-owner container process
+    // still has neither an image nor argv. Retry traverses the real
+    // supervisor and process reclaimer using the same evidence predicate.
+    *world.kernel.unreadable_image_argv.lock().unwrap() = Some(Vec::new());
+    h.retry_reclaim("a").await;
+    h.until("a restarted", |h| {
+        h.status("a")
+            .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
+    })
+    .await;
+    assert_eq!(world.spawned().len(), 4);
 }
 
 #[tokio::test]

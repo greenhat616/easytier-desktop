@@ -5,7 +5,7 @@ mod orphan_discovery;
 use crate::console_host;
 use crate::{identity, parent_death, *};
 use async_trait::async_trait;
-pub use orphan_discovery::discover_orphans;
+pub use orphan_discovery::{MarkerEvidence, marker_evidence};
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -60,18 +60,21 @@ enum RegistryEntry {
     // Across host restart the durable generation ledger owns quarantine.
     Quarantined(Arc<processkit::ProcessGroup>),
 }
-type Registry = Mutex<HashMap<ProcessIdentity, RegistryEntry>>;
-fn registry() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct Registry {
+    containment: HashMap<ProcessIdentity, RegistryEntry>,
+    // Discovery and kill may use different engine facades. Keep the original
+    // marker for re-verification, including immediately before signalling on macOS.
+    markers: HashMap<ProcessIdentity, ProcessMarker>,
 }
-fn marker_registry() -> &'static Mutex<HashMap<ProcessIdentity, ProcessMarker>> {
-    static MARKERS: OnceLock<Mutex<HashMap<ProcessIdentity, ProcessMarker>>> = OnceLock::new();
-    MARKERS.get_or_init(|| Mutex::new(HashMap::new()))
+
+fn registry() -> &'static Mutex<Registry> {
+    static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REGISTRY.get_or_init(Mutex::default)
 }
 
 fn registry_entry(id: &ProcessIdentity) -> Option<RegistryEntry> {
-    registry().lock().unwrap().get(id).cloned()
+    registry().lock().unwrap().containment.get(id).cloned()
 }
 
 async fn retry_quarantine(
@@ -94,7 +97,7 @@ async fn retry_quarantine(
     if !confirmed {
         return Ok(KillOutcome::Uncertain);
     }
-    let mut registry = registry().lock().unwrap();
+    let registry = &mut registry().lock().unwrap().containment;
     if matches!(registry.get(&id), Some(RegistryEntry::Quarantined(current)) if Arc::ptr_eq(current, &group))
     {
         registry.remove(&id);
@@ -423,19 +426,68 @@ fn marked(marker: &ProcessMarker) -> Result<Vec<ProcessIdentity>, ProcessError> 
         .process(identity::pid(std::process::id()))
         .and_then(|p| p.user_id())
         .ok_or_else(|| ProcessError::Enumeration("cannot determine host user".into()))?;
-    let mut found = Vec::new();
+    let mut verified = Vec::new();
+    let mut unresolved = Vec::new();
+    let mut skipped = 0usize;
     for process in snapshot.processes().values() {
-        found.extend(marked_candidate(process, own, marker, MarkerUse::Strict)?);
+        if identity::minimal_process(process) {
+            continue;
+        }
+        match marker_evidence(
+            marker,
+            process.user_id().map(|u| u == own),
+            process.exe(),
+            process.cmd(),
+        ) {
+            MarkerEvidence::Foreign => continue,
+            MarkerEvidence::Unattributed => {
+                orphan_discovery::log_skipped(process.pid().as_u32(), process.name());
+                skipped += 1;
+            }
+            MarkerEvidence::Candidate => {
+                match marked_candidate(process, own, marker, MarkerUse::OrphanDiscovery) {
+                    Ok(id) => verified.extend(id),
+                    Err(error) => {
+                        let pid = process.pid().as_u32();
+                        unresolved.push(identity::UnconfirmedMarker::new(
+                            pid,
+                            read_token(pid).ok().flatten(),
+                            process.cmd(),
+                            &marker.cmdline_root,
+                            error,
+                        ));
+                    }
+                }
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     for pid in listed {
-        // PID 0 is kernel_task (see identity::minimal_process).
         if pid != 0 && snapshot.process(identity::pid(pid)).is_none() {
-            found.extend(unlisted_candidate(pid, own, marker)?);
+            let name = match identity::bsd_state(pid) {
+                Ok(None) => continue,
+                Ok(Some(s)) if s.zombie || s.ruid != **own => continue,
+                Ok(Some(s)) => s.name,
+                Err(_) => String::from("unknown"),
+            };
+            orphan_discovery::log_skipped(pid, OsStr::new(&name));
+            skipped += 1;
         }
     }
-    found.sort_by_key(|id| id.pid);
-    Ok(found)
+    tracing::info!(
+        count = skipped,
+        "processes skipped without installation evidence"
+    );
+    verified.sort_by_key(|id| id.pid);
+    if unresolved.is_empty() {
+        Ok(verified)
+    } else {
+        Err(io::Error::other(identity::IncompleteMarkerScan {
+            verified,
+            unresolved,
+        })
+        .into())
+    }
 }
 
 /// Verify one snapshot entry. `Ok(None)` only for a positive mismatch or a
@@ -522,45 +574,6 @@ fn marked_candidate(
     Ok(Some(current))
 }
 
-/// A kernel-listed PID that the full sysinfo snapshot omitted (it drops a
-/// PID whose image and argv are both unreadable: a zombie, or an exiting or
-/// exec'ing process). Absence from the snapshot is not absence of the
-/// process: only exit, zombie state or another owner excludes it; a live
-/// same-user process is re-observed and verified like any candidate.
-#[cfg(target_os = "macos")]
-fn unlisted_candidate(
-    pid: u32,
-    own: &sysinfo::Uid,
-    marker: &ProcessMarker,
-) -> Result<Option<ProcessIdentity>, ProcessError> {
-    const ATTEMPTS: usize = 20;
-    // Name the process so H1's notice tells the user what blocks the sweep.
-    let mut name = String::from("name unavailable");
-    let mut reason = String::from("not observed");
-    for attempt in 0..ATTEMPTS {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        match identity::bsd_state(pid) {
-            Ok(None) => return Ok(None),
-            Ok(Some(state)) if state.zombie || state.ruid != **own => return Ok(None),
-            Ok(Some(state)) => name = state.name,
-            Err(error) => {
-                reason = error.to_string();
-                continue;
-            }
-        }
-        let pids = [identity::pid(pid)];
-        let fresh = identity::snapshot(ProcessesToUpdate::Some(&pids))?;
-        if let Some(process) = fresh.process(pids[0]) {
-            return marked_candidate(process, own, marker, MarkerUse::Strict);
-        }
-        reason = "live same-user process whose image and argv stay unreadable".into();
-    }
-    Err(ProcessError::Enumeration(format!(
-        "PID {pid} ({name}) is missing from the process snapshot: {reason}"
-    )))
-}
 /// The children of a process that is about to be, or has just been, killed.
 #[derive(Default)]
 struct Children {
@@ -1013,7 +1026,7 @@ impl ProcessEngine for ProcessKitEngine {
                 Err(error) => Err(error),
             };
         }
-        let marker = marker_registry().lock().unwrap().get(id).cloned();
+        let marker = registry().lock().unwrap().markers.get(id).cloned();
         let id = id.clone();
         tokio::task::spawn_blocking(move || kill_orphan(&id, marker.as_ref()))
             .await
@@ -1026,13 +1039,24 @@ impl ProcessEngine for ProcessKitEngine {
         let query = marker.clone();
         let found = tokio::task::spawn_blocking(move || marked(&query))
             .await
-            .map_err(|e| ProcessError::Enumeration(e.to_string()))??;
-        let mut bindings = marker_registry().lock().unwrap();
-        bindings.retain(|_, existing| existing != marker);
-        for id in &found {
-            bindings.insert(id.clone(), marker.clone());
+            .map_err(|e| ProcessError::Enumeration(e.to_string()))?;
+        let verified = match &found {
+            Ok(ids) => ids,
+            Err(ProcessError::Io(error)) => match error
+                .get_ref()
+                .and_then(|e| e.downcast_ref::<identity::IncompleteMarkerScan>())
+            {
+                Some(scan) => &scan.verified,
+                None => return found,
+            },
+            Err(_) => return found,
+        };
+        let mut registry = registry().lock().unwrap();
+        registry.markers.retain(|_, existing| existing != marker);
+        for id in verified {
+            registry.markers.insert(id.clone(), marker.clone());
         }
-        Ok(found)
+        found
     }
 }
 
@@ -1378,7 +1402,7 @@ async fn run(
         terminal: terminal_rx,
     });
     let registered = {
-        let mut registry = registry().lock().unwrap();
+        let registry = &mut registry().lock().unwrap().containment;
         registry.retain(|_, entry| match entry {
             RegistryEntry::Live(live) => live.strong_count() != 0,
             _ => true,
@@ -1523,6 +1547,7 @@ async fn run(
         registry()
             .lock()
             .unwrap()
+            .containment
             .insert(id.clone(), RegistryEntry::Quarantined(Arc::new(group)));
         None
     } else {
@@ -1798,17 +1823,11 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
                 .is_none_or(|state| state.zombie)
         );
         assert!(identity::all_pids().unwrap().contains(&std::process::id()));
-        let snapshot = identity::snapshot(ProcessesToUpdate::All).unwrap();
-        let own = snapshot
-            .process(identity::pid(std::process::id()))
-            .and_then(|p| p.user_id())
-            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let marker = ProcessMarker {
             exe_root: std::env::current_exe().unwrap().parent().unwrap().into(),
             cmdline_root: dir.path().into(),
         };
-        assert!(unlisted_candidate(pid, own, &marker).unwrap().is_none());
         assert!(marked(&marker).unwrap().is_empty());
         child.wait().unwrap();
     }
@@ -1828,6 +1847,7 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
         registry()
             .lock()
             .unwrap()
+            .containment
             .insert(id.clone(), RegistryEntry::Quarantined(group.clone()));
         drop(group);
         let engine = ProcessKitEngine::new();
@@ -1843,7 +1863,7 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
             KillOutcome::Uncertain
         );
         assert!(weak.upgrade().is_none());
-        registry().lock().unwrap().remove(&id);
+        registry().lock().unwrap().containment.remove(&id);
     }
 
     #[tokio::test]
@@ -1853,6 +1873,7 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
         registry()
             .lock()
             .unwrap()
+            .containment
             .insert(id.clone(), RegistryEntry::Quarantined(group));
         let engine = ProcessKitEngine::new();
         assert_eq!(
@@ -1864,7 +1885,7 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
             registry_entry(&id),
             Some(RegistryEntry::Quarantined(_))
         ));
-        registry().lock().unwrap().remove(&id);
+        registry().lock().unwrap().containment.remove(&id);
     }
 
     #[tokio::test]

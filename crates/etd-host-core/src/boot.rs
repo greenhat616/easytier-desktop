@@ -113,6 +113,16 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
+    fn hold_candidate(&mut self, generation: Option<&(InstanceId, Epoch)>, reason: String) {
+        if let Some((instance, epoch)) = generation {
+            self.quarantine
+                .entry(instance.clone())
+                .or_insert((*epoch, reason));
+        } else {
+            self.failed.get_or_insert(reason);
+        }
+    }
+
     /// Every kernel of ours it found is verified dead.
     fn proved(&self) -> bool {
         self.failed.is_none() && self.quarantine.is_empty()
@@ -536,17 +546,15 @@ async fn persist_orphan_quarantine(
 
 /// Diagnose only: list, never kill.
 async fn list_orphans(ctx: &Ctx, log: &mut Vec<String>) {
-    match orphan_candidates(ctx, &BTreeSet::new(), Vec::new()).await {
+    let marker = kernel_marker(ctx, ctx.deps.dirs.run_dir.clone());
+    match ctx.deps.process.find_marked(&marker).await {
         Ok(found) => {
-            for candidate in found {
-                match candidate.identity {
-                    Ok(id) => log.push(format!(
-                        "self-check: kernel pid {} ({}) left running (diagnose only)",
-                        id.pid,
-                        id.exe.display()
-                    )),
-                    Err(err) => log.push(format!("self-check: process sweep failed: {err}")),
-                }
+            for id in found {
+                log.push(format!(
+                    "self-check: kernel pid {} ({}) left running (diagnose only)",
+                    id.pid,
+                    id.exe.display()
+                ));
             }
         }
         Err(e) => log.push(format!("self-check: process sweep failed: {e}")),
@@ -579,51 +587,9 @@ fn epoch_dirs(run: &std::path::Path) -> std::io::Result<Vec<(InstanceId, Epoch, 
     Ok(out)
 }
 
-/// Enumerate once when the engine supplies installation-wide discovery.
-/// Engines implementing only the strict marker port retain their per-directory scans.
-async fn orphan_candidates(
-    ctx: &Ctx,
-    known: &BTreeSet<(u32, String)>,
-    dirs: Vec<PathBuf>,
-) -> Result<Vec<etd_proc::identity::OrphanCandidate>, etd_proc::ProcessError> {
-    let marker = kernel_marker(ctx, ctx.deps.dirs.run_dir.clone());
-    if let Some(discover) = ctx.discover_orphans {
-        let known = known.clone();
-        return tokio::task::spawn_blocking(move || discover(&marker, &dirs, &known))
-            .await
-            .map_err(|err| etd_proc::ProcessError::Enumeration(err.to_string()))?;
-    }
-    let mut candidates = Vec::new();
-    for scope in dirs.into_iter().map(Some).chain([None]) {
-        let query = scope.as_ref().map(|dir| kernel_marker(ctx, dir.clone()));
-        match ctx
-            .deps
-            .process
-            .find_marked(query.as_ref().unwrap_or(&marker))
-            .await
-        {
-            Ok(found) => {
-                candidates.extend(
-                    found
-                        .into_iter()
-                        .map(|id| etd_proc::identity::OrphanCandidate {
-                            epoch_dir: scope.clone(),
-                            identity: Ok(id),
-                        }),
-                )
-            }
-            // An error from this port applies to the scan, not a particular PID.
-            Err(error) => candidates.push(etd_proc::identity::OrphanCandidate {
-                epoch_dir: None,
-                identity: Err(error),
-            }),
-        }
-    }
-    Ok(candidates)
-}
-
-/// Kill verified kernels not owned by a ledger record. An unconfirmed or
-/// surviving candidate holds its instance if attributable, all starts otherwise.
+/// Generation queries let us attribute verified survivors even on engines
+/// exposing only ProcessIdentity. The final installation-wide query resolves
+/// partial observations against the complete set of generation directories.
 pub(crate) async fn sweep_orphans(ctx: &Ctx, known: &BTreeSet<(u32, String)>) -> Sweep {
     let mut sweep = Sweep::default();
     let mut handled = known.clone();
@@ -642,37 +608,46 @@ pub(crate) async fn sweep_orphans(ctx: &Ctx, known: &BTreeSet<(u32, String)>) ->
             BTreeMap::new()
         }
     };
-    match orphan_candidates(ctx, known, scopes.keys().cloned().collect()).await {
-        Ok(found) => {
-            for candidate in found {
-                let reason = match candidate.identity {
-                    Ok(id) => {
-                        if !handled.insert((id.pid, id.start_token.clone())) {
+    for scope in scopes.keys().map(Some).chain([None]) {
+        let dir = scope.unwrap_or(&ctx.deps.dirs.run_dir);
+        let marker = kernel_marker(ctx, dir.clone());
+        let found = match ctx.deps.process.find_marked(&marker).await {
+            Ok(found) => found,
+            Err(error) => match etd_proc::identity::IncompleteMarkerScan::from_error(error) {
+                Ok(scan) => {
+                    for pending in scan.unresolved {
+                        if pending
+                            .start_token
+                            .is_some_and(|token| known.contains(&(pending.pid, token)))
+                        {
                             continue;
                         }
-                        match kill_orphan(ctx, &id, &mut sweep.log).await {
-                            Ok(()) => continue,
-                            Err(reason) => reason,
-                        }
+                        let directory = match scope {
+                            Some(dir) if pending.argument_under_root => Some(dir),
+                            Some(_) => None,
+                            None => pending.directory_hint.as_ref(),
+                        };
+                        sweep.hold_candidate(
+                            directory.and_then(|d| scopes.get(d)),
+                            format!("process sweep failed: {}", pending.error),
+                        );
                     }
-                    Err(error) => format!("process sweep failed: {error}"),
-                };
-                if let Some((instance, epoch)) =
-                    candidate.epoch_dir.as_ref().and_then(|d| scopes.get(d))
-                {
-                    sweep
-                        .quarantine
-                        .entry(instance.clone())
-                        .or_insert((*epoch, reason));
-                } else {
-                    sweep.failed.get_or_insert(reason);
+                    scan.verified
                 }
+                Err(error) => {
+                    sweep
+                        .failed
+                        .get_or_insert(format!("process sweep failed: {error}"));
+                    continue;
+                }
+            },
+        };
+        for id in found {
+            if handled.insert((id.pid, id.start_token.clone()))
+                && let Err(reason) = kill_orphan(ctx, &id, &mut sweep.log).await
+            {
+                sweep.hold_candidate(scope.and_then(|d| scopes.get(d)), reason);
             }
-        }
-        Err(error) => {
-            sweep
-                .failed
-                .get_or_insert(format!("process sweep failed: {error}"));
         }
     }
     if let Some(why) = &sweep.failed {

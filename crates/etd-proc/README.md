@@ -53,25 +53,21 @@ Not frozen:
   process pin, the orphan must first pass strict marker verification; all marker
   criteria are re-checked immediately before `SIGKILL`, leaving a narrow
   verify-to-signal window on that platform only. Other platforms answer `Uncertain`.
-- **Marker sweep.** `find_marked` matches processes of the host's user whose image is
-  under `exe_root` and whose arguments reference a path under `cmdline_root`. A
-  candidate whose fields cannot all be read (one caught starting or exiting) is looked
-  at again, up to 20 times 10 ms apart; it is excluded only on positive evidence (a
-  criterion read and not matching, or a confirmed exit). One still unreadable and alive
-  is an error, not a skip, naming the unreadable fields and, on Linux, the `/proc`
-  state, exiting flag and uid. It walks
-  processes, not threads (on Linux a thread is never a candidate of its own); a
-  zombie is skipped only once its thread list shows it alone or its exit is confirmed:
-  a leader whose other threads still run stays a candidate, and an unreadable thread
-  list is an error.
-- **Unregistered orphan discovery.** A process enters verification when its image
-  resolves under the installation's kernel store or an argument references its run
-  directory, with no observed mismatch. Discovery logs the PID and process name
-  of unreadable entries lacking either clue, plus the count per sweep. A candidate
-  still missing identity fields after verification stays alive and blocks the
-  matching instance when its arguments identify a single generation. An unattributed
-  candidate or a failed system snapshot holds all starts. Recorded kernels and
-  open effects keep their strict liveness and reclamation checks.
+- **Marker discovery.** Every `find_marked` query uses the same admission rule,
+  including startup, quarantine retry and process-record recovery. A process
+  enters verification when its image resolves under the installation's kernel
+  store or an argument references the requested run directory, with no observed
+  mismatch. Discovery logs the PID and process name of unreadable entries lacking
+  either clue, plus the count per sweep.
+- **Marker verification.** The process must run as the host's user, its image
+  must resolve under `exe_root`, and its arguments must reference a path under
+  `cmdline_root`. An admitted candidate with missing fields is observed up to
+  20 times, 10 ms apart. A mismatch or confirmed exit excludes it. If it stays
+  unreadable, the query reports the missing fields and, on Linux, process state,
+  exiting flag and uid. Verification checks Linux zombie leaders for surviving
+  threads. Startup quarantines the matching instance when arguments identify
+  a single generation. An unattributed candidate or a failed system snapshot
+  holds all starts. Recorded kernels still require a liveness check.
 - **Exit and cleanup.** Each handle emits output chunks (at most 16 KiB each; dropped
   with a warning if the consumer lags) and exactly one terminal event: `Exited` or
   `CleanupUncertain`. After any root exit the containment is killed and must be

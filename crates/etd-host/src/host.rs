@@ -611,10 +611,7 @@ async fn serve_locked(
         host,
         managed_stop,
         missing,
-        serving::StartupHooks {
-            on_serving,
-            discover_orphans: Some(etd_proc::processkit_engine::discover_orphans),
-        },
+        on_serving,
         move |s| {
             s.with_portable_codec(
                 Arc::new(etd_core_easytier::plan::portable::PortableCodec),

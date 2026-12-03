@@ -100,7 +100,6 @@ pub(crate) struct Ctx {
     pub deps: Arc<HostDeps>,
     pub config: LifecycleConfig,
     pub epoch_directory_identity: Option<EpochDirectoryIdentity>,
-    pub discover_orphans: Option<etd_proc::identity::DiscoverOrphans>,
     /// Set while the self-check's kernel sweep has not succeeded: no
     /// instance starts (the reason is shown while waiting).
     pub hold: std::sync::Mutex<Option<String>>,
@@ -256,23 +255,12 @@ impl Orchestrator {
         config: LifecycleConfig,
         epoch_directory_identity: Option<EpochDirectoryIdentity>,
     ) -> Self {
-        Self::with_process_observers(deps, port, config, epoch_directory_identity, None)
-    }
-
-    pub fn with_process_observers(
-        deps: Arc<HostDeps>,
-        port: OrchestratorPort,
-        config: LifecycleConfig,
-        epoch_directory_identity: Option<EpochDirectoryIdentity>,
-        discover_orphans: Option<etd_proc::identity::DiscoverOrphans>,
-    ) -> Self {
         Self {
             ctx: Arc::new(Ctx {
                 timeline: port.timeline.clone(),
                 deps,
                 config,
                 epoch_directory_identity,
-                discover_orphans,
                 hold: std::sync::Mutex::new(None),
                 excluded: std::sync::Mutex::new(Default::default()),
                 tasks: std::sync::Mutex::new(Vec::new()),

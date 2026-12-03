@@ -184,6 +184,20 @@ fn batch_b_netns_wireguard() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "proves batch B ACL with a loopback smoltcp peer on disposable hosted macOS"]
+fn batch_b_macos_acl() {
+    run_script("batch_b_macos.py", "acl");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves the batch B WireGuard portal with wireguard-go on disposable hosted macOS"]
+fn batch_b_macos_wireguard() {
+    run_script("batch_b_macos.py", "wireguard");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "proves the three key rows individually on disposable hosted macOS"]
 fn macos_key_row() {
     let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");

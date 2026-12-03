@@ -143,6 +143,9 @@ static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
         RELEASE_SYSTEM_ROWS
             .iter()
             .chain(KEY_ROWS)
+            // PROOF BRANCH ONLY (wbs/CB-proof-2, topic#120): the batch B rows
+            // under proof on macOS arm64.
+            .chain(&[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL])
             .copied()
             .collect()
     });
@@ -293,6 +296,10 @@ mod tests {
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         expected.extend(BATCH_B_ROWS);
                     }
+                    // PROOF BRANCH: ACL and the portal under proof on macOS arm64.
+                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                        expected.extend([capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]);
+                    }
                 }
                 assert_eq!(rows, expected);
                 for locked in [
@@ -326,9 +333,15 @@ mod tests {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
                     for row in BATCH_B_ROWS {
+                        // PROOF BRANCH: ACL and the portal under proof on macOS arm64.
+                        let macos = row != capability::CONFIG_DNS
+                            && platform == Platform::MacOs
+                            && cfg!(target_arch = "aarch64");
                         assert_eq!(
                             rows.contains(&row),
-                            release && platform == Platform::Linux && cfg!(target_arch = "x86_64"),
+                            release
+                                && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
+                                    || macos),
                             "{row} {platform:?}"
                         );
                     }
@@ -342,7 +355,10 @@ mod tests {
         // Structural, whatever the build target (topic#118 msg#4128).
         for row in BATCH_B_ROWS {
             assert!(!super::KEY_ROWS.contains(&row), "{row}");
-            assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&row), "{row}");
+            // PROOF BRANCH: ACL and the portal under proof on macOS arm64.
+            if row == capability::CONFIG_DNS {
+                assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&row), "{row}");
+            }
             assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");
         }
     }

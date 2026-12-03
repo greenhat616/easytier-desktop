@@ -57,12 +57,30 @@ fn profiled_release(entry: &CoreEntry, sha256: &str) -> bool {
         && entry.sha256 == sha256
 }
 
-pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
-    if !eligible(mode, entry) {
-        entry
-            .config_capabilities
-            .retain(|row| !RELEASE_ONLY_ROWS.contains(&row.as_str()));
+/// Release-only rows each exact release proves on this build target, on the
+/// service host (topic#120 H1: per row, never per platform).
+fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static str] {
+    if mode != HostMode::Service {
+        &[]
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && profiled_release(entry, RELEASE_SHA256)
+    {
+        RELEASE_ONLY_ROWS
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && profiled_release(entry, MACOS_ARM64_KEY_SHA256)
+    {
+        // PROOF BRANCH ONLY (wbs/CB-proof-2): the rows under proof.
+        &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+    } else {
+        &[]
     }
+}
+
+pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
+    let proven = proven_release_rows(mode, entry);
+    entry
+        .config_capabilities
+        .retain(|row| !RELEASE_ONLY_ROWS.contains(&row.as_str()) || proven.contains(&row.as_str()));
 }
 
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
@@ -80,15 +98,17 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
         entry
             .operation_capabilities
             .extend(ROWS.iter().map(|s| (*s).to_owned()));
-        if entry
+    }
+    // The portal row survives restrict_release_rows only where it is proven.
+    if mode == HostMode::Service
+        && entry
             .config_capabilities
             .iter()
             .any(|row| row == capability::CONFIG_VPN_PORTAL)
-        {
-            entry
-                .operation_capabilities
-                .extend(PORTAL_ROWS.iter().map(|s| (*s).to_owned()));
-        }
+    {
+        entry
+            .operation_capabilities
+            .extend(PORTAL_ROWS.iter().map(|s| (*s).to_owned()));
     }
     entry
 }

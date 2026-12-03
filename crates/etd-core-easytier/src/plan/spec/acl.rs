@@ -75,6 +75,33 @@ pub const UNPROVEN_SOURCE_PORTS: &str = "config.acl.source_ports";
 pub const UNPROVEN_FORWARD_PROTOCOL: &str = "config.acl.forward_protocol";
 pub const UNPROVEN_OUTBOUND_PROTOCOL: &str = "config.acl.outbound_protocol";
 pub const UNPROVEN_CHAIN_DEFAULT: &str = "config.acl.chain_default";
+/// macOS: no runner cell can send ICMP into the product over the overlay
+/// (topic#120 Q0, run 47066280188), so an in-chain shape that changes ICMP's
+/// fate is refused there (msg#4243): a Drop default, or an ICMP or Any rule
+/// that drops or is rate limited.
+pub const UNPROVEN_INBOUND_ICMP: &str = "config.acl.inbound_icmp";
+
+/// Whether an in chain (enabled or not, rules enabled or not) can drop ICMP.
+pub(crate) fn affects_inbound_icmp(spec: &NetworkSpec) -> bool {
+    let Some(policy) = &spec.acl else {
+        return false;
+    };
+    policy
+        .chains
+        .iter()
+        .filter(|chain| AclDirection::try_from(chain.direction) == Ok(AclDirection::In))
+        .any(|chain| {
+            AclVerdict::try_from(chain.default_action) != Ok(AclVerdict::Allow)
+                || chain.rules.iter().any(|rule| {
+                    matches!(
+                        AclProtocol::try_from(rule.protocol),
+                        Ok(AclProtocol::Icmp | AclProtocol::Icmpv6 | AclProtocol::Any)
+                    ) && (AclVerdict::try_from(rule.action) != Ok(AclVerdict::Allow)
+                        || rule.packets_per_second > 0
+                        || rule.burst > 0)
+                })
+        })
+}
 
 fn unproven(feature: &str, location: &str, reason: &str) -> CoreError {
     CoreError::FeatureRejected {

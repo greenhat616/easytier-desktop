@@ -318,6 +318,21 @@ def scan_log_files(paths, patterns, sink):
     return files, size
 
 
+def scan_journal(patterns, when, journal):
+    """Counts-only scan of the installed service unit's journal (Linux). The
+    bytes stay in this process's memory: never printed, written or uploaded."""
+    if sys.platform != "linux":
+        return
+    subprocess.run(["journalctl", "--sync"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+    result = subprocess.run(["journalctl", "--no-pager", "--all", "-o", "cat", "-u", SERVICE_UNIT],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
+    require(result.returncode == 0, "journald-read")
+    data = result.stdout
+    journal.append((when, data.count(b"\n"), len(data), hits(data, patterns)))
+    check(data, patterns, f"journald:{when}")
+
+
 class ServiceLog:
     """Cumulative since before launchd installation, including late-flushed events."""
 
@@ -392,7 +407,7 @@ class ServiceLog:
             size += len(data)
         return counts, size, seen
 
-    def scan_full_window(self, patterns):
+    def scan_full_window(self, patterns, epochs=4):
         # Only this disposable CI row's generated values are matched. Consume
         # OS records directly from a pipe, retaining only counts and canary IDs.
         with subprocess.Popen(["/usr/bin/log", "show", "--style", "ndjson", "--info", "--debug",
@@ -420,7 +435,7 @@ class ServiceLog:
                 timeout.cancel()
                 if proc.poll() is None:
                     proc.kill()
-        require(records > 0 and len(seen) == len(self.canaries) == 4, "unified-log-full-window-control")
+        require(records > 0 and len(seen) == len(self.canaries) == epochs, "unified-log-full-window-control")
         return records, size, len(seen)
 
 

@@ -694,6 +694,7 @@ const ACL_SHAPES: &[&str] = &[
     "config.acl.forward_protocol",
     "config.acl.outbound_protocol",
     "config.acl.chain_default",
+    "config.acl.inbound_icmp",
 ];
 
 /// The adapter's portal device address errors, fixed text only.

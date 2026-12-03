@@ -369,7 +369,9 @@ async fn qualify_plain_native_peer_fixture() {
     );
     let namespace = env::var("ETD_G2_NETNS").ok();
     if let Some(name) = &namespace {
-        assert!(cfg!(target_os = "linux"), "namespace control is Linux only");
+        if !cfg!(target_os = "linux") {
+            panic!("namespace control is Linux only");
+        }
         assert!(
             name.starts_with("etdqa-")
                 && name.len() == 14

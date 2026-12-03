@@ -1,4 +1,5 @@
 //! ProcessKit adapter. All backend types remain private to this module.
+mod marker_image;
 #[cfg(windows)]
 use crate::console_host;
 use crate::{identity, parent_death, *};
@@ -387,9 +388,7 @@ fn matches_marker_fields(
 ) -> Result<bool, ProcessError> {
     match_criteria(
         owner,
-        // A container image path may be visible in the snapshot but absent
-        // from the host filesystem. Only a missing observation is unknown.
-        image.map(|exe| identity::under(exe, &marker.exe_root)),
+        image.and_then(|exe| marker_image::under(exe, &marker.exe_root)),
         (!argv.is_empty()).then(|| {
             argv.iter()
                 .skip(1)
@@ -1549,6 +1548,28 @@ mod audit_tests {
             marker.cmdline_root.join("config.toml").into_os_string(),
         ];
         assert!(matches_marker_fields(&marker, Some(true), Some(&kernel), &argv).unwrap());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn same_missing_windows_image_in_plain_and_verbatim_form_stays_unconfirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().canonicalize().unwrap();
+        let marker = ProcessMarker {
+            exe_root: parent.join("Cores").join("Core.exe"),
+            cmdline_root: parent.join("run"),
+        };
+        let parent_text = parent.to_str().unwrap();
+        let plain = if let Some(unc) = parent_text.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{unc}"))
+        } else {
+            PathBuf::from(parent_text.strip_prefix(r"\\?\").unwrap())
+        };
+        let image = plain.join("CORES").join("core.EXE");
+        assert!(matches_marker_fields(&marker, None, Some(&image), &[]).is_err());
+        let foreign = plain.join("container").join("core.exe");
+        assert!(!matches_marker_fields(&marker, None, Some(&foreign), &[]).unwrap());
+        assert!(matches_marker_fields(&marker, None, Some(Path::new("core.exe")), &[]).is_err());
     }
 
     #[test]

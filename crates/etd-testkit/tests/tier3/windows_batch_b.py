@@ -1,5 +1,5 @@
 """ACL cells through the installed Windows service and a private container peer."""
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -105,6 +105,7 @@ class WindowsProof(WindowsDnsChecks, MacProof):
         self.out_proxy = (self.forward_address + "/32", self.out_target + "/32")
         self.events = EventWindow()
         self.checked_scanner = False
+        self.dns_samples = []
 
     def forward_tcp(self, port):
         return tcp(self.forward_address, port, 3)
@@ -215,9 +216,10 @@ class WindowsProof(WindowsDnsChecks, MacProof):
     def lifecycle(self, configuration, verify, stages, *, after_stop=None, revision_moves=False):
         def stopped(service, instance):
             self.events.verify("stopped", self.markers(), before_uninstall=True)
-        recovery(configuration=configuration, verify_configuration=verify, replacements=stages,
-                 request_id=self.request, apply=self.apply, verify_output=self.check_output,
-                 after_stop=after_stop, revision_moves=revision_moves, verify_stopped=stopped)
+        with self.observe_dns_generation() if self.case == "dns" else nullcontext():
+            recovery(configuration=configuration, verify_configuration=verify, replacements=stages,
+                     request_id=self.request, apply=self.apply, verify_output=self.check_output,
+                     after_stop=after_stop, revision_moves=revision_moves, verify_stopped=stopped)
 
 
 def main():
@@ -263,6 +265,9 @@ def main():
             observations(case, proof)
         raise SystemExit(1) from None
     finally:
+        if proof:
+            for sample in proof.dns_samples:
+                print("Windows DNS native sample " + json.dumps(sample, sort_keys=True), flush=True)
         group = "wfp-group/fwpm_provider_mpssvc_wf/fwpm_sublayer_mpssvc_quarantine"
         for match in re.finditer(rf"^uninstalled {group}: (\d+) -> (\d+), missing=(\d+) extra=(\d+)$",
                                  captured.getvalue(), re.MULTILINE):

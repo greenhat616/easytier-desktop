@@ -1,9 +1,16 @@
 """System DNS observations on the disposable Windows service runner."""
 from contextlib import contextmanager
 import json
+from pathlib import Path
+import re
 import socket
+import time
+import tomllib
 import uuid
 import winreg
+from unittest.mock import patch
+
+import psutil
 
 from batch_a_keys import require
 from windows_overlay_q0 import FixtureFailure, PRODUCT, attempts, shell
@@ -51,8 +58,73 @@ def local_rules():
     return {guid: read_key(POLICIES + "\\" + guid) for guid in root[1]} if root else {}
 
 
+def dns_sample(host, instance, epoch, summary):
+    from inventory import command
+
+    core_pids = {p.pid for p in psutil.process_iter(["exe"], ad_value=None)
+                 if p.info["exe"] and Path(p.info["exe"]) == host.core}
+    listeners = {c.pid for c in psutil.net_connections(kind="tcp4")
+                 if c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", 49813)}
+    summary.update(installed_processes=len(core_pids), kernel_owns_49813=bool(core_pids & listeners),
+                   other_owns_49813=bool(listeners - core_pids))
+    ranges = command("netsh.exe", "interface", "ipv4", "show", "excludedportrange", "protocol=tcp")
+    excluded = any(int(start) <= 49813 <= int(end) for start, end in
+                   re.findall(r"^\s*(\d+)\s+(\d+)\s*\*?\s*$", ranges.stdout, re.MULTILINE))
+    with (host.runtime / instance / str(epoch) / "config.toml").open("rb") as stream:
+        rendered = tomllib.load(stream)
+    summary.update(accept_dns=rendered.get("flags", {}).get("accept_dns") is True, port_excluded=excluded,
+                   product_v4_present=any(a.address == PRODUCT for rows in psutil.net_if_addrs().values()
+                                          for a in rows),
+                   recovery_key=read_key(RECOVERY) is not None, local_rules=len(local_rules()))
+    result = command(host.client, "--json", "logs", instance, "--tail", "1000", check=False)
+    summary["log_read_exit"] = result.returncode
+    if result.returncode == 0:
+        messages = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        lines = [m["text"].lower() for m in messages if str(m["epoch"]) == str(epoch)
+                 and m["source"] in ("core_stdout", "core_stderr") and m["instance_id"] == instance]
+        summary["kernel_log_lines"] = len(lines)
+        for name, phrase in (("system_dns_warning", "automatic system dns configuration failed"),
+                             ("retry_failed", "system dns retry failed"), ("dns_started", "dnsrunner::run_once: server started"),
+                             ("interface_missing", "interface not found"),
+                             ("bind_forbidden", "10013"), ("address_in_use", "10048"),
+                             ("policy_conflict", "existing nrpt policy"), ("gpo_ineffective", "check group policy"),
+                             ("invalid_ip_cast", "cannot convert"), ("access_denied", "access is denied"),
+                             ("dns_config_error", "windows dns configuration failed")):
+            summary[name] = any(phrase in line for line in lines)
+    policies = effective()
+    summary["effective_rows"] = len(policies)
+    summary["matched_namespaces"] = sum(ns.strip(".") in {"etdproof.test", "etdzone.test", "et.net"}
+                                        for names, _ in policies for ns in names)
+
+
 class WindowsDnsChecks:
     dns_conflicts = ("exact", "descendant")
+
+    @contextmanager
+    def observe_dns_generation(self):
+        """Sample the installed kernel while the native readback is still pending."""
+        import product
+        from service import Service
+
+        verify = product.check_generation
+        host = Service()
+        next_sample = {}
+
+        def observed(base, live, records, instance, view, adapter_indices, worker_keys):
+            epoch = int(view["epoch"])
+            if time.monotonic() >= next_sample.get(epoch, 0):
+                next_sample[epoch] = time.monotonic() + 45
+                sample = {"epoch": epoch}
+                try:
+                    dns_sample(host, instance, epoch, sample)
+                except Exception as error:
+                    # A diagnostic must preserve the original assertion and cleanup.
+                    sample["sample_error"] = type(error).__name__
+                self.dns_samples.append(sample)
+            return verify(base, live, records, instance, view, adapter_indices, worker_keys)
+
+        with patch.object(product, "check_generation", observed):
+            yield
 
     @staticmethod
     def dns_resolve(name):

@@ -471,6 +471,34 @@ async fn peer() -> anyhow::Result<()> {
                 ) {
                     resyncs += 1;
                     if resyncs > 1 {
+                        // Diagnosis only: which payload kinds flood the
+                        // journal, from a live tail. Variant names only;
+                        // the rest of each value is discarded unread.
+                        let mut live = client
+                            .subscribe(request(SubscribeRequest { after: None }))
+                            .await?
+                            .into_inner();
+                        let mut kinds = std::collections::BTreeMap::<String, u64>::new();
+                        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while let Ok(Ok(Some(event))) =
+                            tokio::time::timeout_at(end, live.message()).await
+                        {
+                            check_key_message("events", &event, &patterns);
+                            let kind = event.payload.as_ref().map_or("none".to_owned(), |p| {
+                                let text = format!("{p:?}");
+                                text.split(['(', ' ', '{'])
+                                    .next()
+                                    .unwrap_or_default()
+                                    .chars()
+                                    .filter(char::is_ascii_alphanumeric)
+                                    .take(40)
+                                    .collect()
+                            });
+                            *kinds.entry(kind).or_default() += 1;
+                        }
+                        for (kind, count) in kinds {
+                            eprintln!("KEY_PROOF_EVENT_KIND={kind}:{count}");
+                        }
                         eprintln!("KEY_PROOF_STAGE=event-stream-resync");
                         anyhow::bail!("event stream resynced twice");
                     }

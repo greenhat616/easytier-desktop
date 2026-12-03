@@ -104,6 +104,11 @@ def probe(action, instance, request, payload, patterns, user=None):
         # Only exact, compile-time stage markers; never status text or stderr.
         stages = [name for line in result.stderr.splitlines() for name in RPC_STAGES
                   if line.strip() == f"KEY_PROOF_STAGE={name}"]
+        # Event payload variant names and counts only (alphanumeric, bounded).
+        for line in result.stderr.splitlines():
+            found = re.fullmatch(r"KEY_PROOF_EVENT_KIND=([A-Za-z0-9]{1,40}):(\d{1,9})", line.strip())
+            if found:
+                print(f"event kind {found[1]}={int(found[2])}", file=sys.__stdout__, flush=True)
         require(result.returncode == 0 and path.is_file(),
                 f"probe-{action}" + (f"-at-{stages[-1]}" if stages else ""))
         data = path.read_bytes()

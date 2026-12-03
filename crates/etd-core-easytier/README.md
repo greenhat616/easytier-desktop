@@ -79,7 +79,35 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
 [credential join](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144279168901),
 [managed credentials](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144279168806).
 
-- ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64 only,
+- On the Windows x86_64 System service, the release with SHA-256
+  `f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9`
+  supports ACL configuration, the WireGuard portal, one-time client claims and
+  key regeneration. Planning and replay verify the kernel digest.
+  - With the relay running, paused and resumed, TCP replies numbered 1/0/1,
+    UDP 2/0/2 and outbound ICMP 1/0/1. The container had no inbound ICMP
+    route. The native WireGuard client selected the private peer's /32,
+    established a fresh handshake and delivered echo 1/0/1.
+    [Overlay control](https://github.com/greenhat616/easytier-desktop/actions/runs/47135029399/job/144354682147),
+    [WireGuard control](https://github.com/greenhat616/easytier-desktop/actions/runs/47135028926/job/144354681775).
+  - The installed service enforced the Linux ACL shape limits and refused six
+    inbound configurations under `config.acl.inbound_icmp`. Across six epochs,
+    the rate limit passed 3/40 replies, then 40/40 after removal. The final
+    generation checked CIDR and group matches, outbound traffic and subnet
+    forwarding. [Windows ACL proof](https://github.com/greenhat616/easytier-desktop/actions/runs/47162645147/job/144454089275).
+  - A CONTROL claim was refused, ADMIN claimed once, and replay returned zero
+    key bytes. The native client delivered 3/3 echoes before and after kernel
+    and host restarts. Removal and rotation rejected the old identity. The
+    new identity delivered 3/3. The stop check compared the final generation's
+    native firewall rules, and uninstall verified the retained shared driver
+    and its notice. The proof found zero marker matches across 22 retained
+    replies rescanned with 78 forms and in the attributable event records read.
+    [Windows portal proof](https://github.com/greenhat616/easytier-desktop/actions/runs/47162645147/job/144454089576).
+  - Docker created the two WSH filter groups described above before product
+    installation. Separately, Windows updated its MpsSvc Quarantine filters
+    as interfaces appeared. Both jobs reported two additions and zero missing
+    filters in that group at uninstall. Product firewall rules were checked
+    against their native identities in each generation.
+- ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64,
   for the exact release binary, on the system service host only (topic#118,
   reviewed by opus and astra). The proof ran on x86_64 runners only; other
   architectures stay locked until their own proof. Each row's
@@ -130,7 +158,7 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
 - ACL, the WireGuard portal, DNS zones and Magic DNS on macOS arm64, for the
   exact `aarch64-apple-darwin` release binary (SHA-256 `08824503…cb77`,
   asserted at runtime), on the launchd system service host only (topic#120,
-  reviewed by opus and astra). Intel macOS and Windows stay locked. The effect source is a `no_tun` peer on the
+  reviewed by opus and astra). The effect source is a `no_tun` peer on the
   same runner whose `port_forward` carries TCP and UDP across the overlay
   into the product's virtual address. Every epoch scans contract outputs,
   StreamLogs, events, etd-ctl, `host.log*`, the epoch log directory (file

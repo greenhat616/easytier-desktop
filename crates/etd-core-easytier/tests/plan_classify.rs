@@ -472,7 +472,7 @@ fn invalid_specs() {
 }
 
 #[test]
-fn macos_names_each_icmp_dropping_in_chain_exactly() {
+fn macos_and_windows_name_each_icmp_dropping_in_chain_exactly() {
     use etd_contract::v1::{AclChain, AclDirection, AclPolicy, AclProtocol, AclRule, AclVerdict};
     let release = |spec| {
         let mut launch = ctx(spec);
@@ -528,29 +528,33 @@ fn macos_names_each_icmp_dropping_in_chain_exactly() {
         ("default-drop", chain(drop, true, vec![])),
         ("disabled-default-drop", chain(drop, false, vec![])),
     ];
-    // Where the ACL row is proven for macOS, the ICMP refusal is the only
-    // one; elsewhere the row itself is refused first.
-    let proven = cfg!(target_arch = "aarch64");
+    let targets = [
+        (Platform::MacOs, cfg!(target_arch = "aarch64")),
+        (Platform::Windows, cfg!(target_arch = "x86_64")),
+    ];
     for (label, shape) in shapes {
-        let error = plan_for(&release(with(shape.clone())), Platform::MacOs).unwrap_err();
-        let CoreError::FeatureRejected { feature, .. } = error else {
-            panic!("{label}: {error:?}");
-        };
-        let expected = if proven {
-            "config.acl.inbound_icmp"
-        } else {
-            etd_contract::capability::CONFIG_ACL
-        };
-        assert_eq!(feature, expected, "{label}");
+        for (platform, proven) in targets {
+            let error = plan_for(&release(with(shape.clone())), platform).unwrap_err();
+            let CoreError::FeatureRejected { feature, .. } = error else {
+                panic!("{platform:?} {label}: {error:?}");
+            };
+            let expected = if proven {
+                "config.acl.inbound_icmp"
+            } else {
+                etd_contract::capability::CONFIG_ACL
+            };
+            assert_eq!(feature, expected, "{platform:?} {label}");
+        }
         // Linux plans the same policy.
         if cfg!(target_arch = "x86_64") {
             plan_for(&release(with(shape)), Platform::Linux)
                 .unwrap_or_else(|e| panic!("{label}: {e:?}"));
         }
     }
-    // Unlimited Allow for Any keeps ICMP open: planned on macOS.
-    if proven {
-        let open = chain(allow, true, vec![rule(AclProtocol::Any, allow, 0, 0)]);
-        plan_for(&release(with(open)), Platform::MacOs).expect("unlimited Any+Allow");
+    for (platform, proven) in targets {
+        if proven {
+            let open = chain(allow, true, vec![rule(AclProtocol::Any, allow, 0, 0)]);
+            plan_for(&release(with(open)), platform).expect("unlimited Any+Allow");
+        }
     }
 }

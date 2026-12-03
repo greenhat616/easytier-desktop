@@ -148,11 +148,15 @@ const MACOS_ARM64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
 ];
+// Installed Windows x64 service, runs 47158412275 (ACL) and 47162645147
+// (portal). The host verifies the release digest at plan and replay.
+const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
 static RELEASE_SYSTEM_WINDOWS_X64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
             .iter()
             .chain(KEY_ROWS)
+            .chain(WINDOWS_X64_BATCH_B_ROWS)
             .copied()
             .collect()
     });
@@ -318,6 +322,9 @@ mod tests {
                     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
                         expected.extend(BATCH_B_ROWS);
                     }
+                    if cfg!(all(windows, target_arch = "x86_64")) {
+                        expected.extend([capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]);
+                    }
                 }
                 assert_eq!(rows, expected);
                 for locked in [
@@ -353,11 +360,15 @@ mod tests {
                     }
                     for row in BATCH_B_ROWS {
                         let macos = platform == Platform::MacOs && cfg!(target_arch = "aarch64");
+                        let windows = platform == Platform::Windows
+                            && cfg!(target_arch = "x86_64")
+                            && row != capability::CONFIG_DNS;
                         assert_eq!(
                             rows.contains(&row),
                             release
                                 && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
-                                    || macos),
+                                    || macos
+                                    || windows),
                             "{row} {platform:?}"
                         );
                     }

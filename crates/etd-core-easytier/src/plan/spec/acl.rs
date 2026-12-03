@@ -75,7 +75,7 @@ pub const UNPROVEN_SOURCE_PORTS: &str = "config.acl.source_ports";
 pub const UNPROVEN_FORWARD_PROTOCOL: &str = "config.acl.forward_protocol";
 pub const UNPROVEN_OUTBOUND_PROTOCOL: &str = "config.acl.outbound_protocol";
 pub const UNPROVEN_CHAIN_DEFAULT: &str = "config.acl.chain_default";
-/// macOS: no runner cell can send ICMP into the product over the overlay
+/// On macOS and Windows no runner cell can send ICMP into the product over the overlay
 /// (topic#120 Q0, run 47066280188), so an in-chain shape that changes ICMP's
 /// fate is refused there (msg#4243): a Drop default, or an ICMP, ICMPv6 or
 /// Any rule that drops or is rate limited. Disabled chains and rules count:
@@ -634,7 +634,8 @@ mod tests {
                         && privilege == Privilege::System;
                     let unlocked = release
                         && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
-                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64"));
+                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64")
+                            || platform == Platform::Windows && cfg!(target_arch = "x86_64"));
                     assert_eq!(
                         classify::enforce(&verdicts).is_ok(),
                         unlocked,

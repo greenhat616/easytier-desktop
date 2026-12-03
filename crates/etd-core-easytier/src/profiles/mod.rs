@@ -133,12 +133,15 @@ const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
-    // Batch B: Linux native proof (topic#118, runs 46967952722, 46967961058,
-    // 46967971487 and 46987578148, reviewed by opus and astra). The adapter
-    // refuses the ACL shapes no proof covers, the host requires
-    // systemd-resolved for DNS and a Service host for all three.
+    // Batch B: Linux x86_64 native proof (topic#118, runs 46967952722,
+    // 46967961058, 46967971487 and 46987578148, reviewed by opus and astra).
+    // The adapter refuses the ACL shapes no proof covers; the host requires
+    // the exact release binary, a Service host and, for DNS, systemd-resolved.
+    #[cfg(target_arch = "x86_64")]
     capability::CONFIG_ACL,
+    #[cfg(target_arch = "x86_64")]
     capability::CONFIG_DNS,
+    #[cfg(target_arch = "x86_64")]
     capability::CONFIG_VPN_PORTAL,
 ];
 static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
@@ -241,10 +244,13 @@ mod tests {
         assert!(by_id("9.9.9-0000000").is_none());
     }
 
-    const KEY_ROWS: [&str; 6] = [
+    const KEY_ROWS: [&str; 3] = [
         capability::CONFIG_SECURE_MODE,
         capability::CONFIG_CREDENTIAL,
         capability::CONFIG_MANAGED_CREDENTIALS,
+    ];
+    /// Batch B: Linux x86_64 only, like the console log level.
+    const BATCH_B_ROWS: [&str; 3] = [
         capability::CONFIG_ACL,
         capability::CONFIG_DNS,
         capability::CONFIG_VPN_PORTAL,
@@ -270,9 +276,12 @@ mod tests {
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         expected.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
                     }
-                    // The key and batch B rows: Linux native proof only.
+                    // The key rows: Linux native proof only.
                     if cfg!(target_os = "linux") {
                         expected.extend(KEY_ROWS);
+                    }
+                    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        expected.extend(BATCH_B_ROWS);
                     }
                 }
                 assert_eq!(rows, expected);
@@ -311,6 +320,13 @@ mod tests {
                     );
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
+                    }
+                    for row in BATCH_B_ROWS {
+                        assert_eq!(
+                            rows.contains(&row),
+                            unlocked && cfg!(target_arch = "x86_64"),
+                            "{row} {platform:?}"
+                        );
                     }
                 }
             }

@@ -123,6 +123,20 @@ impl Publisher {
         );
     }
 
+    /// A durable ticket can advance the revision without an instance event.
+    /// Subscribers need a fresh snapshot to see that change as well.
+    pub(crate) fn committed_revision(&mut self, at: i64, revision: u64) {
+        if revision > self.view.snapshot.revision {
+            self.publish(
+                at,
+                event::Payload::ResyncRequired(v1::ResyncRequired {
+                    reason: "Host configuration changed; take a new snapshot".into(),
+                }),
+                |s| s.revision = revision,
+            );
+        }
+    }
+
     /// Desired state learnt without an event of its own (host start).
     pub(crate) fn seed_desired(&mut self, revision: u64, instances: Vec<DesiredInstance>) {
         self.view.snapshot.revision = revision;

@@ -50,8 +50,10 @@ rows. A few more rows are verified only for the exact bundled release
   marker in any contract output, StreamLogs, events, `host.log*` or the service
   unit's journal. The host advertises and accepts them on the system service
   host only. macOS and Windows stay locked until their own proof.
-- ACL, DNS zones and the WireGuard portal (batch B), on Linux only, on the
-  system service host only (topic#118, reviewed by opus and astra). Each row's
+- ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64 only,
+  for the exact release binary, on the system service host only (topic#118,
+  reviewed by opus and astra). The proof ran on x86_64 runners only; other
+  architectures stay locked until their own proof. Each row's
   native proof ran four or five host epochs (kernel crash, host crash, a
   changed generation), with the effect observed from a peer in a test network
   namespace, the native cleanup comparison, and no marker of any secret in any
@@ -65,16 +67,22 @@ rows. A few more rows are verified only for the exact bundled release
     pass an inbound drop; `stateful` only records statistics. Not proven and
     refused by name: `destination_groups` (`config.acl.destination_groups`),
     source ports (`config.acl.source_ports`), and any non-TCP rule in a
-    forward chain (`config.acl.forward_protocol`). A forward chain's default
-    action applies to all protocols. Relayed peer-to-peer traffic never meets
-    the forward chain in 2.7.1; only subnet-proxy traffic does.
+    forward chain (`config.acl.forward_protocol`) or out chain
+    (`config.acl.outbound_protocol`), and any default action other than Allow
+    on an out or forward chain (`config.acl.chain_default`), since a Drop
+    default there would act on protocols no proof observed. Launch and the
+    live policy path refuse the same configurations. Relayed peer-to-peer
+    traffic never meets the forward chain in 2.7.1; only subnet-proxy traffic
+    does.
   - DNS zones (runs 46960757516, 46967961058, 46967971487, 46970545361): a peer
     name under the suffix, A and CNAME records, NXDOMAIN for a missing name,
     changes on restart, nothing after stop. Only with systemd-resolved in the
     system query path (the resolved stub in `/etc/resolv.conf`, or `resolve`
     on the `hosts:` line of `/etc/nsswitch.conf`), which is the only Linux
     method upstream 2.7.1 supports; the host neither advertises nor plans
-    `config.dns` otherwise. A zone takes over its whole suffix: with a zone
+    `config.dns` otherwise, and an unreadable `/etc/resolv.conf` counts as
+    otherwise. The check runs at every start and replay, so a later resolver
+    change stops such an instance with a `config.dns` prerequisite error. A zone takes over its whole suffix: with a zone
     at `example.com.`, the public `www.example.com` returns NXDOMAIN until the
     zone is cleared (accepted design, msg#3982).
   - WireGuard portal (run 46987578148): a device file is claimed once by an

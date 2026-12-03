@@ -316,16 +316,22 @@ mod tests {
             "10.0.0.2/32",
         ] {
             let err = require_in_network(&row(refused), &fixed).unwrap_err();
-            assert!(matches!(err, CoreError::InvalidSpec(_)), "{refused}");
-            let text = err.to_string();
-            assert!(text.contains("vpn_portal.devices[0].virtual_ipv4_cidr"));
-            assert!(!text.contains(refused));
+            // etd-host-core rebuilds this exact text for key-bearing specs
+            // (lifecycle::plan::portal_device_error); keep them in step.
+            assert!(
+                matches!(&err, CoreError::InvalidSpec(m) if m == "vpn_portal.devices[0].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range"),
+                "{refused}"
+            );
+            assert!(!err.to_string().contains(refused));
         }
         let dhcp = net(Some(Ipv4::Dhcp(true)), Some("10.126.0.0/24"));
         assert!(require_in_network(&row("10.126.0.9/24"), &dhcp).is_ok());
         assert!(require_in_network(&row("10.127.0.9/24"), &dhcp).is_err());
         for unknown in [net(Some(Ipv4::Dhcp(true)), None), net(None, None)] {
-            assert!(require_in_network(&row("10.126.0.9/24"), &unknown).is_err());
+            assert!(matches!(
+                require_in_network(&row("10.126.0.9/24"), &unknown),
+                Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
+            ));
         }
     }
 

@@ -588,7 +588,7 @@ impl ContractService {
                 version == Some(entry.version.as_str()) && entry.support() == CoreSupport::Profiled
             })
             .map(|entry| {
-                operations::restrict_console_level(self.inner.mode, entry);
+                operations::restrict_release_rows(self.inner.mode, entry);
                 entry.config_capabilities.as_slice()
             })
             .unwrap_or_default();
@@ -1293,7 +1293,7 @@ impl HostService for ContractService {
                 .into_iter()
                 .filter(|entry| entry.support() == CoreSupport::Profiled)
                 .flat_map(|mut entry| {
-                    operations::restrict_console_level(self.inner.mode, &mut entry);
+                    operations::restrict_release_rows(self.inner.mode, &mut entry);
                     portable::hide_unproved(&mut entry.config_capabilities);
                     diagnostics::hide_unproved_capabilities(&mut entry.config_capabilities);
                     entry.config_capabilities.extend(
@@ -1658,7 +1658,7 @@ impl HostService for ContractService {
             .await
             .map_err(|_| rejection(ErrorCode::CoreUnavailable, "Kernel store unavailable"))?;
         for core in &mut cores {
-            operations::restrict_console_level(self.inner.mode, core);
+            operations::restrict_release_rows(self.inner.mode, core);
             portal::hide_unproved_capabilities(&mut core.config_capabilities, self.inner.mode);
             portable::hide_unproved(&mut core.config_capabilities);
             let available =

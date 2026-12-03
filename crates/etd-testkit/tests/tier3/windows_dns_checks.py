@@ -66,40 +66,44 @@ def port_excluded():
                re.findall(r"^\s*(\d+)\s+(\d+)\s*\*?\s*$", output, re.MULTILINE))
 
 
-def reserved_port_case():
+def check_reserved_port(host):
     from batch_b_netns import probe, wire
     from inventory import command
     from product import spec
-    from service import Service
 
-    host = Service()
     preexisting = port_excluded()
     flags = ("protocol=tcp", "startport=49813", "numberofports=1", "store=active")
-    with host.installed():
+    if not preexisting:
+        command("netsh.exe", "interface", "ipv4", "add", "excludedportrange", *flags)
+    try:
+        require(port_excluded(), "dns-reservation-missing")
+        revision = int(host.ctl("status")["revision"])
+        before = (local_rules(), read_key(RECOVERY), search_lists(), effective())
+        request = str(uuid.uuid4())
+        markers = [b"etd-port-proof-output-marker"]
+        body = probe("proof_cb_apply", str(uuid.uuid4()), request,
+                     {"spec": {**spec(), "magic_dns": True}, "desired": "running",
+                      "revision": revision, "patterns": wire(markers)}, markers)
+        require(body.get("error_code") == "ERROR_CODE_FEATURE_REJECTED"
+                and body.get("features") == ["magic_dns"], "dns-reservation-refusal")
+        require(b"Windows reserved the Magic DNS port" in bytes.fromhex(body["details_hex"]),
+                "dns-reservation-reason")
+        require(int(host.ctl("status")["revision"]) == revision and host.receipt(request) is None,
+                "dns-reservation-committed")
+        require(before == (local_rules(), read_key(RECOVERY), search_lists(), effective()),
+                "dns-reservation-native-state-changed")
+    finally:
         if not preexisting:
-            command("netsh.exe", "interface", "ipv4", "add", "excludedportrange", *flags)
-        try:
-            require(port_excluded(), "dns-reservation-missing")
-            revision = int(host.ctl("status")["revision"])
-            before = (local_rules(), read_key(RECOVERY), search_lists(), effective())
-            request = str(uuid.uuid4())
-            markers = [b"etd-port-proof-output-marker"]
-            body = probe("proof_cb_apply", str(uuid.uuid4()), request,
-                         {"spec": {**spec(), "magic_dns": True}, "desired": "running",
-                          "revision": revision, "patterns": wire(markers)}, markers)
-            require(body.get("error_code") == "ERROR_CODE_FEATURE_REJECTED"
-                    and body.get("features") == ["magic_dns"], "dns-reservation-refusal")
-            require(b"Windows reserved the Magic DNS port" in bytes.fromhex(body["details_hex"]),
-                    "dns-reservation-reason")
-            require(int(host.ctl("status")["revision"]) == revision and host.receipt(request) is None,
-                    "dns-reservation-committed")
-            require(before == (local_rules(), read_key(RECOVERY), search_lists(), effective()),
-                    "dns-reservation-native-state-changed")
-        finally:
-            if not preexisting:
-                command("netsh.exe", "interface", "ipv4", "delete", "excludedportrange", *flags)
-        require(port_excluded() == preexisting, "dns-reservation-cleanup")
+            command("netsh.exe", "interface", "ipv4", "delete", "excludedportrange", *flags)
+    require(port_excluded() == preexisting, "dns-reservation-cleanup")
     return preexisting
+
+
+def reserved_port_case():
+    from service import Service
+    host = Service()
+    with host.installed():
+        return check_reserved_port(host)
 
 
 def owned_rule_ids():

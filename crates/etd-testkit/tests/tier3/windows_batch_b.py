@@ -22,7 +22,7 @@ from service import Service
 from windows_key_checks import epoch_file_log_dir, scan_files
 from windows_key_events import EventWindow
 from windows_key_control import safe_failure
-from windows_dns_checks import WindowsDnsChecks, port_excluded, reserved_port_case
+from windows_dns_checks import WindowsDnsChecks, check_reserved_port, port_excluded, reserved_port_case
 from batch_a_keys import check, require, sentinel_self_test
 
 
@@ -106,6 +106,15 @@ class WindowsProof(WindowsDnsChecks, MacProof):
         self.events = EventWindow()
         self.checked_scanner = False
         self.dns_samples = []
+
+    def apply(self, configuration, instance, request, revision):
+        if self.case == "dns" and self.instance is None:
+            self.diagnostic[:] = ["controlled-port-reservation"]
+            preexisting = check_reserved_port(Service())
+            require(not preexisting, "positive-dns-port-was-reserved")
+            self.dns_samples.append({"stage": "controlled-reservation", "created": True, "refused": True,
+                                     "revision_unchanged": True, "native_unchanged": True, "restored": True})
+        return super().apply(configuration, instance, request, revision)
 
     def forward_tcp(self, port):
         return tcp(self.forward_address, port, 3)

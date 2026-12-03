@@ -52,11 +52,14 @@ async fn rejected_magic_dns_preserves_foreign_resolvers() {
         .enumerate(SystemClass::DnsPolicy)
         .await
         .unwrap();
-    // Run E1's actual launch planner refusal while the foreign files exist.
+    // Run E1's actual launch planner while the foreign files exist. It
+    // classifies Magic DNS as a single writer; the host gates the binary and
+    // pre-checks the predicted names (topic#120). Planning and the sweep
+    // touch neither file.
     let planner =
         std::env::var_os("ETD_O3_PLAN_TEST").expect("path to the plan_classify test executable");
     let result = Command::new(planner)
-        .args(["--exact", "macos_magic_dns_is_refused_on_a_privileged_host"])
+        .args(["--exact", "macos_magic_dns_is_single_writer"])
         .output()
         .unwrap();
     assert!(

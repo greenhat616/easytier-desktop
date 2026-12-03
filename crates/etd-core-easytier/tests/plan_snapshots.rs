@@ -705,7 +705,7 @@ fn deterministic_for_replay() {
     for spec in [basic(), dhcp(), full(), magic_dns()] {
         let ctx = ctx(spec);
         for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-            // Refusals (macOS Magic DNS) must be just as repeatable.
+            // Plans and refusals must be just as repeatable.
             assert_eq!(plan_for(&ctx, platform), plan_for(&ctx, platform));
         }
     }

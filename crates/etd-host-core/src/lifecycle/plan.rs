@@ -681,7 +681,72 @@ async fn launch_for(
     } else {
         driver.plan_launch(lctx)
     };
-    result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))
+    let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {
+        // The adapter admits macOS Magic DNS as a single writer; only the
+        // exact arm64 release on the system service has its proof
+        // (topic#120), checked at every plan and replay.
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || ctx.deps.mode != HostMode::Service
+            || !matches!(core.usage, CoreUsage::Profiled(_))
+            || !crate::core_store::manifest::operations::macos_arm64_release(&core.sha256)
+        {
+            return Err(PlanFailure::Prerequisite {
+                feature: "magic_dns".into(),
+                reason: "requires the verified system service release".into(),
+            });
+        }
+        check_resolver_files(&plan.effects)?;
+    }
+    Ok(plan)
+}
+
+/// The adapter's macOS Magic DNS resource name (`plan::classify`).
+const MACOS_MAGIC_DNS: &str = "macos.magic_dns";
+/// Upstream's resolver file marker (`system_config/darwin.rs`).
+const RESOLVER_MARKER: &[u8] = b"# Added by easytier\n";
+
+/// Each predicted `/etc/resolver` file must be absent or an EasyTier file
+/// (a regular file starting with the marker): upstream would otherwise take
+/// over a symlink target, a directory entry or someone else's file of the
+/// same name. `lstat` on the path lets the case-insensitive filesystem match
+/// names itself. The reason is fixed: it never names a domain.
+fn check_resolver_files(effects: &[EffectIntent]) -> Result<(), PlanFailure> {
+    let refused = || PlanFailure::Prerequisite {
+        feature: "magic_dns".into(),
+        reason: "an existing /etc/resolver file for this network's domains is not an \
+                 EasyTier file"
+            .into(),
+    };
+    for effect in effects {
+        if effect.kind != EffectKind::MacResolverFile {
+            continue;
+        }
+        let ObjectKey::Path { path } = &effect.key else {
+            return Err(refused());
+        };
+        if !resolver_file_admissible(path).map_err(|_| refused())? {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+fn resolver_file_admissible(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    if !meta.file_type().is_file() {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(RESOLVER_MARKER.len());
+    std::fs::File::open(path)?
+        .take(RESOLVER_MARKER.len() as u64)
+        .read_to_end(&mut head)?;
+    Ok(head == RESOLVER_MARKER)
 }
 
 /// The adapter's fixed ACL shape refusals (`etd-core-easytier`
@@ -1020,6 +1085,80 @@ fn is_placeholder(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolver_files_must_be_absent_or_marked() {
+        use etd_sysfx::{EffectIntent, EffectKind, EffectScope, ObjectKey, Persistence, Undo};
+        // No tempfile dev-dependency here (frozen Cargo.toml): a unique
+        // directory under the system temp dir, removed at the end.
+        let root = std::env::temp_dir().join(format!(
+            "etd-resolver-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Dir(std::path::PathBuf);
+        impl Dir {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(root);
+        let intent = |name: &str| EffectIntent {
+            scope: EffectScope::Product,
+            kind: EffectKind::MacResolverFile,
+            key: ObjectKey::Path {
+                path: dir.path().join(name),
+            },
+            undo: Undo::ReplayUpstreamRecovery,
+            persistence: Persistence::Persistent,
+        };
+        std::fs::write(
+            dir.path().join("marked"),
+            b"# Added by easytier
+nameserver 100.100.100.101
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("plain"),
+            b"nameserver 192.0.2.53
+",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("empty"), b"").unwrap();
+        std::fs::write(dir.path().join("partial"), b"# Added by").unwrap();
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
+        assert!(super::check_resolver_files(&[intent("missing"), intent("marked")]).is_ok());
+        for refused in ["plain", "empty", "partial", "dir"] {
+            let Err(super::PlanFailure::Prerequisite { feature, reason }) =
+                super::check_resolver_files(&[intent("marked"), intent(refused)])
+            else {
+                panic!("{refused}");
+            };
+            assert_eq!(feature, "magic_dns");
+            assert!(!reason.contains(refused));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("marked"), dir.path().join("link")).unwrap();
+            assert!(super::check_resolver_files(&[intent("link")]).is_err());
+        }
+        // Other records are not inspected.
+        let other = EffectIntent {
+            kind: EffectKind::MacUtun,
+            ..intent("plain")
+        };
+        assert!(super::check_resolver_files(&[other]).is_ok());
+    }
+
     #[test]
     fn dns_zones_need_systemd_resolved_in_the_query_path() {
         use super::resolved_in_query_path as resolved;

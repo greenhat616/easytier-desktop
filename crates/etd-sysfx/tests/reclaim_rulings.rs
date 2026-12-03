@@ -709,3 +709,69 @@ impl Reclaimer for NoopReclaimer {
         Ok(Reclaimed::Removed)
     }
 }
+
+/// A macOS resolver file while a live Magic DNS server owns the directory.
+struct HandedOverReclaimer;
+
+#[async_trait::async_trait]
+impl Reclaimer for HandedOverReclaimer {
+    fn kind(&self) -> EffectKind {
+        EffectKind::MacResolverFile
+    }
+    fn rank(&self) -> u8 {
+        EffectKind::MacResolverFile.default_rank()
+    }
+    async fn probe(&self, e: &Effect) -> Probe {
+        Probe::Present(Observation {
+            credential: None,
+            key: Some(e.key.clone()),
+            observed_at: jiff::Timestamp::now(),
+            detail: None,
+        })
+    }
+    async fn reclaim(&self, _: &Effect) -> Result<Reclaimed, ReclaimError> {
+        Ok(Reclaimed::HandedOver("the live owner".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_handed_over_resolver_file_closes_with_a_note() {
+    // topic#120 msg#4346: the live election winner manages the files; the
+    // record must not hold the generation open (that would block a restart).
+    let w = World::new();
+    w.add_instance("a").await;
+    let file = EffectIntent {
+        scope: scope("a", 1),
+        kind: EffectKind::MacResolverFile,
+        key: ObjectKey::Path {
+            path: "/etc/resolver/et.net".into(),
+        },
+        undo: Undo::ReplayUpstreamRecovery,
+        persistence: Persistence::Persistent,
+    };
+    w.begin("a", vec![file]).await;
+    let engine = w.engine_with(
+        EffectKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| *k != EffectKind::MacResolverFile)
+            .map(|k| w.sys.reclaimer(k))
+            .chain(std::iter::once(
+                std::sync::Arc::new(HandedOverReclaimer) as std::sync::Arc<dyn Reclaimer>
+            ))
+            .collect(),
+    );
+    let report = engine
+        .reclaim_generation(&InstanceId::from("a"), Epoch(1))
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, GenerationOutcome::Closed);
+    let all = engine.report().await.unwrap();
+    assert!(
+        all.notes
+            .iter()
+            .any(|n| n.contains("managed by the live owner; left to it")),
+        "{:?}",
+        all.notes
+    );
+}

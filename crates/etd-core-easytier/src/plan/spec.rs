@@ -317,6 +317,56 @@ impl Settings {
         })
     }
 
+    /// macOS resolver file names upstream writes for this instance's own
+    /// domains (`dns_server/system_config/darwin.rs`): the magic domain
+    /// (`dns.domain`, else `et.net.`), each zone origin, and
+    /// `search.easytier`. Names learned from peers or other publishers at
+    /// run time are not predicted.
+    ///
+    /// Each name must pass the pinned kernel's own file name rule
+    /// (`DarwinConfigurator::resolver_name`: labels of ASCII letters, digits,
+    /// `-` and `_`) and must not be the reserved `search.easytier`; otherwise
+    /// the kernel would fail to write it and the reclaimer could never
+    /// settle its record (astra msg#4397). The error names the field by
+    /// index only, never the domain.
+    pub fn resolver_names(&self) -> Result<Vec<String>, CoreError> {
+        use easytier_core::config::{dns::parse_origin, toml::DEFAULT_ET_DNS_ZONE};
+        const SEARCH: &str = "search.easytier";
+        let raw = self.dns.as_ref().map(dns::KernelDns::raw);
+        let domain = (
+            "dns.domain".to_owned(),
+            raw.and_then(|raw| raw.domain.as_deref())
+                .unwrap_or(DEFAULT_ET_DNS_ZONE),
+        );
+        let zones = raw
+            .and_then(|raw| raw.zone.as_ref())
+            .into_iter()
+            .flat_map(|zones| &zones.items)
+            .enumerate()
+            .map(|(i, zone)| (format!("dns.zones[{i}].origin"), zone.origin.as_str()));
+        let mut names = std::collections::BTreeSet::new();
+        for (field, origin) in std::iter::once(domain).chain(zones) {
+            let refused = || {
+                CoreError::InvalidSpec(format!("{field}: not usable as a macOS resolver file name"))
+            };
+            let name = parse_origin(origin).map_err(|_| refused())?.to_string();
+            let name = name.trim_end_matches('.');
+            let valid = !name.is_empty()
+                && name.split('.').all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                });
+            if !valid || name.eq_ignore_ascii_case(SEARCH) {
+                return Err(refused());
+            }
+            names.insert(name.to_owned());
+        }
+        names.insert(SEARCH.to_owned());
+        Ok(names.into_iter().collect())
+    }
+
     /// Listener and peer schemes in use.
     pub fn uses_scheme(&self, scheme: &str) -> bool {
         self.listeners

@@ -91,9 +91,10 @@ fn kind(code: &str) -> &'static str {
         | "win.fence_filter"
         | "linux.fence_rule"
         | "macos.fence_rule" => t!("UI3-reclaim.kind.firewall"),
-        "win.nrpt_rule" | "linux.resolved_link" | "win.magic_dns_recovery" => {
-            t!("UI3-reclaim.kind.dns")
-        }
+        "win.nrpt_rule"
+        | "linux.resolved_link"
+        | "win.magic_dns_recovery"
+        | "macos.resolver_file" => t!("UI3-reclaim.kind.dns"),
         "upnp_mapping" => t!("UI3-reclaim.kind.port"),
         "run_dir" => t!("UI3-reclaim.kind.folder"),
         "process" => t!("UI3-reclaim.kind.process"),

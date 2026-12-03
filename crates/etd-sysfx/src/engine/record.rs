@@ -325,6 +325,16 @@ impl Ctx<'_> {
         r: &dyn Reclaimer,
         done: Reclaimed,
     ) -> Result<RecordOutcome, LedgerError> {
+        if let Reclaimed::HandedOver(owner) = &done
+            && e.undo == Undo::ReplayUpstreamRecovery
+        {
+            self.notes.push(format!(
+                "{} {:?}: managed by {owner}; left to it",
+                e.kind,
+                report::lookup_key(e)
+            ));
+            return self.close(e).await;
+        }
         if let Undo::RestoreIfOurs { .. } = e.undo {
             if done == Reclaimed::LeftModified {
                 self.notes.push(format!(

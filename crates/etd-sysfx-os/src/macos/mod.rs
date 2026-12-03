@@ -4,6 +4,7 @@ mod holders;
 mod observe;
 mod pf;
 mod reclaim;
+mod resolver;
 
 use crate::{OsAdapters, OsConfig, OsError};
 use etd_sysfx::*;
@@ -155,6 +156,9 @@ pub(crate) fn adapters(config: &OsConfig) -> Result<OsAdapters, OsError> {
             cores: cores.clone(),
         }) as Arc<dyn Reclaimer>
     })
+    .chain(std::iter::once(
+        Arc::new(resolver::ResolverReclaimer) as Arc<dyn Reclaimer>
+    ))
     .collect();
     Ok(OsAdapters {
         reclaimers,

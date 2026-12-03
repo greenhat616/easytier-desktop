@@ -28,7 +28,7 @@ The adapter profile for the pinned upstream revision predicts these objects:
 | Tcpip / Tcpip6 / NetBT values | Windows | Key path contains the adapter GUID | Not restored upstream | Remove once the adapter is confirmed gone |
 | Magic DNS | Windows | Upstream's own recovery record under `HKLM\SOFTWARE\EasyTier\MagicDNS` | Remains until the next instance enables it | Replay upstream's recovery only when no other EasyTier process runs |
 | | Linux | systemd-resolved per-link configuration | Not verified | Re-check, restore over D-Bus |
-| | macOS | `/etc/resolver/` files | Upstream also deletes files it does not own | Not supported: Magic DNS system writes are disabled on macOS |
+| | macOS | `/etc/resolver/` files | Upstream deletes every file carrying its marker, from any EasyTier | Single writer on the exact arm64 release only; predicted names pre-checked; recorded per file and removed only while marked and no Magic DNS server runs (topic#120) |
 | Public IPv6 neighbour proxy | Linux | Only known at run time | Remains on the WAN interface | Not supported: a privileged host refuses the feature |
 | Management-port fence | All | Created by the host in a product container: WFP provider and sublayer, nftables table, PF anchor | n/a (ours, not the kernel's) | Removed with the instance after the kernel is dead |
 | Runtime directory | All | The host's `run/<instance>/<epoch>/`, holding the configuration with secrets | Remains | Delete the directory |
@@ -37,8 +37,8 @@ The adapter profile for the pinned upstream revision predicts these objects:
 
 Configuration features are classified per platform by the adapter profile:
 *supported* (effects computable before launch), *single writer* (machine-wide objects
-such as Windows Magic DNS: one instance at a time), *disabled* on a platform where they
-would destroy objects we do not own (macOS Magic DNS system writes), and *rejected* by a
+such as Windows and macOS Magic DNS: one instance at a time), *disabled* on a platform
+where they would destroy objects we do not own, and *rejected* by a
 privileged host when the write set is only known at run time or not yet modelled
 (Linux public IPv6 provider). A kernel version without a profile cannot run in a
 privileged host; a user host may run it in lifecycle-only mode (start, stop, logs, no

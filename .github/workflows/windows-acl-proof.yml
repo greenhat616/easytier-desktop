@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 6c42138d4e8e10a317a383f86fb942ceaab5d6f9
+          ref: 07dc69ad8d090acfc715fc35891fe03b752f3046
           path: key-fixtures
           persist-credentials: false
       - uses: actions/checkout@v7.0.1

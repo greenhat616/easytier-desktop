@@ -469,10 +469,15 @@ fn marked_candidate(
             let fresh = identity::snapshot(ProcessesToUpdate::Some(&pids))?;
             Ok(match fresh.process(pids[0]) {
                 None => Observed::Missing,
-                Some(p) => match candidate_matches(p, own, marker) {
-                    Ok(matches) => Observed::Matches(matches),
-                    Err(error) => Observed::Unobservable(error),
-                },
+                Some(p) => {
+                    let verdict = candidate_matches(p, own, marker);
+                    #[cfg(windows)]
+                    let verdict = pin.check_marker_silo(verdict);
+                    match verdict {
+                        Ok(matches) => Observed::Matches(matches),
+                        Err(error) => Observed::Unobservable(error),
+                    }
+                }
             })
         },
         || Ok(read_token(pid)?.is_none()),

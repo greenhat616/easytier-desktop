@@ -1,4 +1,6 @@
 //! Start-token based process identity and liveness checks. Owned by P1.
+#[cfg(windows)]
+mod server_silo;
 use crate::ProcessError;
 use std::{
     io,

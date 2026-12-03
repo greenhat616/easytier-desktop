@@ -16,11 +16,13 @@ jobs:
       fail-fast: false
       matrix:
         case: [dns]
+        scenario: [lifecycle, first-epoch-uninstall]
     runs-on: windows-2025
     timeout-minutes: 110
     env:
       ETD_G2_CI: '1'
       ETD_WINDOWS_BATCH_B_CASE: ${{ matrix.case }}
+      ETD_WINDOWS_DNS_SCENARIO: ${{ matrix.scenario }}
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:

@@ -256,6 +256,11 @@ def main():
             if case == "dns" and port_excluded():
                 raise FixtureFailure("positive DNS fixture unavailable: TCP port 49813 excluded")
             proof = WindowsProof(fixture, case)
+            if os.environ.get("ETD_WINDOWS_DNS_SCENARIO") == "first-epoch-uninstall":
+                with redirect_stdout(captured), redirect_stderr(captured):
+                    proof.first_epoch_uninstall()
+                    check(captured.getvalue().encode(), proof.markers(), "captured-product-output")
+                return
             if case == "wireguard":
                 from windows_wg_client import service_client
                 proof.wg_client = stack.enter_context(service_client(proof.portal_address, DEVICE_IP))

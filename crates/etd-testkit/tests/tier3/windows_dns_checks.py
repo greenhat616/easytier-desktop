@@ -221,6 +221,79 @@ def dns_sample(host, instance, epoch, summary):
 class WindowsDnsChecks:
     dns_conflicts = ("exact", "descendant")
 
+    def first_epoch_uninstall(self):
+        """Leave a live first generation by exception, as in the original failing run."""
+        from batch_b_macos import local_port
+        from consistency import record_windows_adapter
+        import foreign
+        from service import Service, eventually
+        from windows_key_control import docker
+
+        class FirstEpochInterrupted(Exception):
+            pass
+
+        host, port = Service(), local_port()
+        config = {**self.base_spec(port), "magic_dns": True,
+                  "dns": {"domain": "etdproof.test.", "zones": [{"origin": "etdzone.test.", "ttl_seconds": 1,
+                          "records": [{"type": "A", "owner": "api", "value": "192.0.2.42"}]}]}}
+        self.understood_extra = ["config.dns"]
+        instance = str(uuid.uuid4())
+        summary = {"stage": "first-epoch-uninstall"}
+        self.dns_samples.append(summary)
+        def uninstall():
+            result = host.uninstall()
+            cleanup_sample(host, summary, result, self.container)
+            return result
+
+        def peer_pid():
+            raw = docker("exec", self.container, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                         r"@(Get-Process easytier-core -ErrorAction Stop | Where-Object Path -eq 'C:\core\easytier-core.exe').Id")
+            return int(raw)
+
+        # Keep the independent peer and unrelated native objects alive through
+        # the entire uninstall. Only the client's exception initiates teardown.
+        with self.peer(port, config["network_name"], self.network_secret, "etd-dns-peer"), foreign.windows(product_marked=False):
+            before_rules = local_rules()
+            before_search = search_lists()
+            require(read_key(RECOVERY) is None, "recovery-starts-empty")
+            try:
+                with host.installed(fixture_tunnel=True, uninstall=uninstall):
+                    baseline = host.inventory()
+                    revision = host.ctl("status")["revision"]
+                    self.apply(config, instance, self.request, revision)
+                    require(host.ready(instance)["epoch"] == 1, "recovery-first-epoch")
+                    self.admitted()
+                    self.diagnostic[:] = ["two-owned-rules"]
+                    def active_rules():
+                        ids, rules = owned_rule_ids()
+                        return ids if len(ids) == 2 and ids <= rules else set()
+                    first_ids = eventually("two recorded product rules", active_rules, bool, timeout=180)
+                    prior = host.effects()
+                    summary["active_dns_records"] = sum(r["kind"] == "win.magic_dns_recovery" and
+                                                        r["state"] != "reclaimed" for r in prior)
+                    require(summary["active_dns_records"] == 1, "recovery-ledger-not-open")
+                    first_pid = peer_pid()
+                    snapshot = host.inventory()
+                    [tun] = [r["key"] for r in prior if r["kind"] == "win.tun" and r["state"] != "reclaimed"]
+                    record_windows_adapter(baseline, snapshot, tun, tun["name"], host.adapter_indices)
+                    host.retained_drivers = {name: snapshot.rows["service", name] for name in ("wintun", "windivert")
+                                             if ("service", name) in snapshot.rows and ("service", name) not in baseline.rows}
+                    summary["active_recorded_rules"] = len(first_ids)
+                    self.diagnostic[:] = ["uninstall-live-first-generation"]
+                    raise FirstEpochInterrupted()
+            except FirstEpochInterrupted:
+                # Other exceptions from uninstall or the full inventory remain failures.
+                pass
+            require(summary["exit"] == 0 and summary["phase"] == "closed", "recovery-uninstall-incomplete")
+            after_rules = local_rules()
+            require(not first_ids.intersection(uuid.UUID(guid) for guid in after_rules), "recovery-left-recorded-rule")
+            require(before_rules == after_rules and before_search == search_lists() and read_key(RECOVERY) is None,
+                    "recovery-native-state")
+            summary["ledger_removed"] = not (host.state / "ledger.sqlite3").exists()
+            require(summary["ledger_removed"] or summary.get("open_dns_records") == 0, "recovery-open-ledger")
+            require(peer_pid() == first_pid, "recovery-peer-exited")
+            summary.update(recorded_rules_remaining=0, peer_survived=True, foreign_rules_restored=True)
+
     @contextmanager
     def observe_dns_generation(self):
         """Sample the installed kernel while the native readback is still pending."""

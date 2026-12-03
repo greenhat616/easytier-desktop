@@ -1,5 +1,20 @@
 //! Start-token based process identity and liveness checks. Owned by P1.
-use crate::ProcessError;
+use crate::{ProcessError, ProcessIdentity, ProcessMarker};
+use std::collections::BTreeSet;
+
+/// One unregistered kernel candidate. Only a verified identity can be killed.
+pub struct OrphanCandidate {
+    pub epoch_dir: Option<PathBuf>,
+    pub identity: Result<ProcessIdentity, ProcessError>,
+}
+
+/// Scan the installation once, attributing candidates to observed epoch directories.
+/// The outer error means the installation-wide snapshot could not be obtained.
+pub type DiscoverOrphans = fn(
+    &ProcessMarker,
+    &[PathBuf],
+    &BTreeSet<(u32, String)>,
+) -> Result<Vec<OrphanCandidate>, ProcessError>;
 use std::{
     io,
     path::{Path, PathBuf},

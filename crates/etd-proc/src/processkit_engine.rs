@@ -1,9 +1,11 @@
 //! ProcessKit adapter. All backend types remain private to this module.
 mod marker_image;
+mod orphan_discovery;
 #[cfg(windows)]
 use crate::console_host;
 use crate::{identity, parent_death, *};
 use async_trait::async_trait;
+pub use orphan_discovery::discover_orphans;
 use std::{
     collections::HashMap,
     ffi::{OsStr, OsString},
@@ -353,10 +355,17 @@ fn diagnosed(pid: u32, observations: usize, error: ProcessError) -> ProcessError
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkerUse {
+    Strict,
+    OrphanDiscovery,
+}
+
 fn candidate_matches(
     process: &sysinfo::Process,
     own: &sysinfo::Uid,
     marker: &ProcessMarker,
+    _usage: MarkerUse,
 ) -> Result<bool, ProcessError> {
     if matches!(
         process.status(),
@@ -375,8 +384,10 @@ fn candidate_matches(
     }
     let owner = process.user_id().map(|user| user == own);
     #[cfg(windows)]
-    let owner =
-        owner.or_else(|| identity::query_access_denied(process.pid().as_u32()).then_some(false));
+    let owner = owner.or_else(|| {
+        (_usage == MarkerUse::Strict && identity::query_access_denied(process.pid().as_u32()))
+            .then_some(false)
+    });
     matches_marker_fields(marker, owner, process.exe(), process.cmd())
 }
 
@@ -389,12 +400,16 @@ fn matches_marker_fields(
     match_criteria(
         owner,
         image.and_then(|exe| marker_image::under(exe, &marker.exe_root)),
-        (!argv.is_empty()).then(|| {
-            argv.iter()
-                .skip(1)
-                .any(|arg| identity::under(Path::new(arg), &marker.cmdline_root))
-        }),
+        argv_under(argv, &marker.cmdline_root),
     )
+}
+
+fn argv_under(argv: &[OsString], dir: &Path) -> Option<bool> {
+    (!argv.is_empty()).then(|| {
+        argv.iter()
+            .skip(1)
+            .any(|arg| identity::under(Path::new(arg), dir))
+    })
 }
 
 fn marked(marker: &ProcessMarker) -> Result<Vec<ProcessIdentity>, ProcessError> {
@@ -410,7 +425,7 @@ fn marked(marker: &ProcessMarker) -> Result<Vec<ProcessIdentity>, ProcessError> 
         .ok_or_else(|| ProcessError::Enumeration("cannot determine host user".into()))?;
     let mut found = Vec::new();
     for process in snapshot.processes().values() {
-        found.extend(marked_candidate(process, own, marker)?);
+        found.extend(marked_candidate(process, own, marker, MarkerUse::Strict)?);
     }
     #[cfg(target_os = "macos")]
     for pid in listed {
@@ -429,12 +444,13 @@ fn marked_candidate(
     process: &sysinfo::Process,
     own: &sysinfo::Uid,
     marker: &ProcessMarker,
+    usage: MarkerUse,
 ) -> Result<Option<ProcessIdentity>, ProcessError> {
     // Both passes use the same tri-state predicate. A positive mismatch
     // is a negative candidate; a missing field is not. Kernel-defined
     // minimal processes are exempt because they cannot execute our core.
     if identity::minimal_process(process)
-        || matches!(candidate_matches(process, own, marker), Ok(false))
+        || matches!(candidate_matches(process, own, marker, usage), Ok(false))
     {
         return Ok(None);
     }
@@ -469,7 +485,7 @@ fn marked_candidate(
             let fresh = identity::snapshot(ProcessesToUpdate::Some(&pids))?;
             Ok(match fresh.process(pids[0]) {
                 None => Observed::Missing,
-                Some(p) => match candidate_matches(p, own, marker) {
+                Some(p) => match candidate_matches(p, own, marker, usage) {
                     Ok(matches) => Observed::Matches(matches),
                     Err(error) => Observed::Unobservable(error),
                 },
@@ -537,7 +553,7 @@ fn unlisted_candidate(
         let pids = [identity::pid(pid)];
         let fresh = identity::snapshot(ProcessesToUpdate::Some(&pids))?;
         if let Some(process) = fresh.process(pids[0]) {
-            return marked_candidate(process, own, marker);
+            return marked_candidate(process, own, marker, MarkerUse::Strict);
         }
         reason = "live same-user process whose image and argv stay unreadable".into();
     }
@@ -693,7 +709,7 @@ fn verify_marked_identity(
     let p = all
         .process(identity::pid(id.pid))
         .ok_or_else(|| ProcessError::Enumeration("candidate missing from snapshot".into()))?;
-    Ok(candidate_matches(p, own, marker)? && liveness(id) == Liveness::Same)
+    Ok(candidate_matches(p, own, marker, MarkerUse::Strict)? && liveness(id) == Liveness::Same)
 }
 
 enum OrphanDomain {
@@ -1577,7 +1593,7 @@ mod audit_tests {
     }
 
     #[test]
-    fn missing_marker_metadata_is_not_a_negative_match() {
+    fn strict_marker_verification_requires_every_field() {
         assert!(match_criteria(None, None, None).is_err());
         assert!(match_criteria(Some(true), None, Some(true)).is_err());
         assert!(match_criteria(None, Some(true), Some(true)).is_err());
@@ -1742,8 +1758,8 @@ ctypes.CDLL(None).syscall(nr, 0)\n";
                 exe_root: "/usr".into(),
                 cmdline_root: dir.path().into(),
             };
-            assert!(candidate_matches(process, &own, &marker).is_err());
-            assert!(marked_candidate(process, &own, &marker).is_err());
+            assert!(candidate_matches(process, &own, &marker, MarkerUse::Strict).is_err());
+            assert!(marked_candidate(process, &own, &marker, MarkerUse::Strict).is_err());
         });
         // SAFETY: signals our own child; SIGKILL ends every thread of it.
         unsafe { libc::kill(i32::try_from(pid).unwrap(), libc::SIGKILL) };

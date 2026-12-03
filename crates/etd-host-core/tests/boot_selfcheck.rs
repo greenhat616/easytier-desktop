@@ -108,7 +108,12 @@ async fn a_failed_reclaim_quarantines_only_its_instance() {
     world
         .engine
         .set_liveness(&a_kernel, Some(Liveness::Uncertain));
-    let mut h = world.start();
+    // The installation-wide orphan scan sees nothing. The ledger still owns
+    // the uncertain kernel and its resources throughout the attempted restart.
+    let mut h = world.start_with_discovery(Some(|_, _, known| {
+        assert!(!known.is_empty());
+        Ok(Vec::new())
+    }));
     h.until("b restarted", |h| {
         h.status("b")
             .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
@@ -272,6 +277,68 @@ async fn a_failed_sweep_holds_every_start_until_a_retry_succeeds() {
     })
     .await;
     assert_eq!(notices(&mut h, "selfcheck.complete").len(), 1);
+}
+
+#[tokio::test]
+async fn snapshot_failure_and_unattributed_positive_evidence_hold_restarts() {
+    use etd_proc::ProcessError::Enumeration;
+    use etd_proc::identity::{DiscoverOrphans, OrphanCandidate};
+
+    let scans: [DiscoverOrphans; 2] = [
+        |_, _, _| Err(Enumeration("installation snapshot unavailable".into())),
+        |_, _, _| {
+            Ok(vec![OrphanCandidate {
+                epoch_dir: None,
+                identity: Err(Enumeration(
+                    "installation image seen, arguments unreadable".into(),
+                )),
+            }])
+        },
+    ];
+    for scan in scans {
+        let world = World::new();
+        crashed_with(&world, &["a"]).await;
+        exit_all(&world);
+        let mut h = world.start_with_discovery(Some(scan));
+        h.wait_serving().await;
+        h.until_still("restart held", |h| {
+            h.status("a")
+                .is_some_and(|s| s.state() == S::Reclaiming && s.message.contains("sweep"))
+        })
+        .await;
+        assert_eq!(world.spawned().len(), 1);
+        assert!(!world.open_records("a").await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn partial_orphan_evidence_quarantines_only_the_identified_instance_without_a_kill() {
+    let world = World::new();
+    crashed_with(&world, &["a", "b"]).await;
+    exit_all(&world);
+    let calls_before = world.engine.calls().len();
+
+    let mut h = world.start_with_discovery(Some(|marker, dirs, _| {
+        let epoch = marker.cmdline_root.join("a").join("1");
+        assert!(dirs.contains(&epoch));
+        Ok(vec![etd_proc::identity::OrphanCandidate {
+            epoch_dir: Some(epoch),
+            identity: Err(etd_proc::ProcessError::Enumeration(
+                "candidate image unavailable".into(),
+            )),
+        }])
+    }));
+    h.until("b restarted", |h| {
+        h.status("b")
+            .is_some_and(|s| s.epoch == 2 && s.state() == S::ReadyFull)
+    })
+    .await;
+    h.wait_state("a", S::Quarantined).await;
+    assert!(
+        !world.engine.calls()[calls_before..]
+            .iter()
+            .any(|c| matches!(c, Call::KillVerified(_)))
+    );
 }
 
 #[tokio::test]

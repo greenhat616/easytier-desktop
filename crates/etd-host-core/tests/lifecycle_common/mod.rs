@@ -879,9 +879,22 @@ impl World {
 
     /// Start a host on this world.
     pub fn start(&self) -> Host<'_> {
+        self.start_with_discovery(None)
+    }
+
+    pub fn start_with_discovery(
+        &self,
+        discover: Option<etd_proc::identity::DiscoverOrphans>,
+    ) -> Host<'_> {
         let (handle, port) = orchestrator_channel(1024, Default::default());
         let events = handle.subscribe();
-        let orchestrator = Orchestrator::with_config(self.deps(), port, self.config.clone());
+        let orchestrator = Orchestrator::with_process_observers(
+            self.deps(),
+            port,
+            self.config.clone(),
+            None,
+            discover,
+        );
         // The host gets its own runtime, so a crash can drop every task of
         // it (orchestrator and supervisors) without any cleanup.
         let rt = tokio::runtime::Builder::new_multi_thread()

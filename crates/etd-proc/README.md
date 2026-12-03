@@ -50,7 +50,7 @@ Not frozen:
   checks, only if it runs as the host's user and has no descendant outside
   containment (the one exception is the system `conhost.exe` of that very process,
   checked by image, parent and creation time). On macOS, which has no race-free
-  process pin, the orphan must first be found with `find_marked`; all marker
+  process pin, the orphan must first pass strict marker verification; all marker
   criteria are re-checked immediately before `SIGKILL`, leaving a narrow
   verify-to-signal window on that platform only. Other platforms answer `Uncertain`.
 - **Marker sweep.** `find_marked` matches processes of the host's user whose image is
@@ -64,6 +64,14 @@ Not frozen:
   zombie is skipped only once its thread list shows it alone or its exit is confirmed:
   a leader whose other threads still run stays a candidate, and an unreadable thread
   list is an error.
+- **Unregistered orphan discovery.** A process enters verification when its image
+  resolves under the installation's kernel store or an argument references its run
+  directory, with no observed mismatch. Discovery logs the PID and process name
+  of unreadable entries lacking either clue, plus the count per sweep. A candidate
+  still missing identity fields after verification stays alive and blocks the
+  matching instance when its arguments identify a single generation. An unattributed
+  candidate or a failed system snapshot holds all starts. Recorded kernels and
+  open effects keep their strict liveness and reclamation checks.
 - **Exit and cleanup.** Each handle emits output chunks (at most 16 KiB each; dropped
   with a warning if the consumer lags) and exactly one terminal event: `Exited` or
   `CleanupUncertain`. After any root exit the containment is killed and must be

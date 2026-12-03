@@ -2,7 +2,7 @@
 # per-channel counts, probe identifiers and fixed error codes, never event data.
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
-    $env:ETD_G2_CI -ne '1' -or $env:GITHUB_REF_NAME -ne 'wbs/CA-windows-key-proof' -or
+    $env:ETD_G2_CI -ne '1' -or $env:GITHUB_REF_NAME -cnotin @('wbs/CA-windows-key-proof','wbs/CB-windows-network-proof') -or
     $env:RUNNER_ARCH -ne 'X64') { exit 2 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {

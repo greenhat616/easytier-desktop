@@ -25,7 +25,9 @@ def timestamp():
 class EventWindow:
     def __init__(self):
         require_runner()
-        if os.name != "nt" or os.environ.get("GITHUB_REF_NAME") != "wbs/CA-windows-key-proof":
+        if os.name != "nt" or os.environ.get("GITHUB_REF_NAME") not in (
+            "wbs/CA-windows-key-proof", "wbs/CB-windows-network-proof",
+        ):
             raise EventFailure("unexpected event proof target")
         self.pwsh = Path(os.environ["ETD_PROOF_PWSH"])
         if not self.pwsh.is_absolute() or not self.pwsh.is_file():

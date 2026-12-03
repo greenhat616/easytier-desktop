@@ -19,6 +19,29 @@ pub enum LogTarget {
     Instance(InstanceId),
 }
 
+impl LogTarget {
+    /// The log stream has no suppression flag. Read only the saved key rows
+    /// on this target's host-reported configuration.
+    pub fn has_saved_key_rows(&self, store: &crate::StateStore) -> bool {
+        let Self::Instance(id) = self else {
+            return false;
+        };
+        let Some(spec) = store
+            .instance(id)
+            .and_then(|e| e.desired.as_ref()?.spec.as_ref())
+        else {
+            return false;
+        };
+        spec.secure_mode
+            .as_ref()
+            .is_some_and(|mode| mode.key_source.is_some())
+            || spec
+                .managed_credentials
+                .as_ref()
+                .is_some_and(|list| !list.values.is_empty())
+    }
+}
+
 /// Maximum retained lines (including the initial tail).
 pub const LOG_LIMIT: usize = 500;
 

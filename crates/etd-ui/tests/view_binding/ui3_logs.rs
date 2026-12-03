@@ -131,6 +131,76 @@ fn filter_copy_and_target_switch_use_only_the_visible_snapshot(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn kernel_source_explains_empty_logs_for_saved_managed_credentials(cx: &mut TestAppContext) {
+    use etd_contract::v1::{InstanceState, ManagedCredentials, ManagementAccess};
+
+    let mut store = connected_store(&[etd_contract::capability::LOGS]);
+    let mut entry = super::harness::make_entry(
+        "a",
+        "Workshop",
+        InstanceState::ReadyFull,
+        ManagementAccess::Available,
+        false,
+    );
+    entry
+        .desired
+        .as_mut()
+        .unwrap()
+        .spec
+        .as_mut()
+        .unwrap()
+        .managed_credentials = Some(ManagedCredentials {
+        values: vec![Default::default()],
+    });
+    store.instances.insert(entry.id.clone(), entry);
+    store.logs = Some(LogBuffer {
+        target: network("a"),
+        lines: [line("a", 1, LogSource::Host, "network ready")].into(),
+        error: None,
+    });
+    let (window, page) = open(cx, store, network("a"));
+    cx.update_window(window, |_, w, cx| {
+        for (locale, expected) in [
+            (
+                "en",
+                "This network carries keys, so only host events are shown, not raw kernel output",
+            ),
+            (
+                "zh-CN",
+                "这个网络含密钥，只显示后台服务事件，不显示内核原始输出",
+            ),
+        ] {
+            etd_ui::i18n::init(Some(locale));
+            for item in ["logs-source-item-2", "logs-source-item-3"] {
+                w.render_frame(cx);
+                w.click("logs-source", cx);
+                w.click(item, cx);
+                w.render_frame(cx);
+                assert_eq!(w.find("logs-empty").label(), Some(expected));
+                assert!(w.try_find("logs-key-network").is_none());
+            }
+            w.click("logs-source", cx);
+            w.click("logs-source-item-1", cx);
+            assert!(copy(w, cx).contains("network ready"));
+            assert!(w.try_find("logs-empty").is_none());
+        }
+        etd_ui::i18n::init(Some("en"));
+        page.read(cx).model.clone().update(cx, |m, cx| {
+            m.store.instances.clear();
+            cx.notify();
+        });
+        w.click("logs-source", cx);
+        w.click("logs-source-item-2", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("logs-empty").label(),
+            Some("No lines from this source.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn rolling_buffer_replaces_expired_lines_and_preserves_paused_follow(cx: &mut TestAppContext) {
     let mut store = connected_store(&[]);
     store.logs = Some(LogBuffer {

@@ -60,7 +60,9 @@ def run(*args, ns=None, check=True, capture=False):
     argv = ([IP, "netns", "exec", NS[ns]] if ns else []) + [str(a) for a in args]
     result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if check and result.returncode != 0:
-        raise RuntimeError(f"command failed: {args[0]} {args[1] if len(args) > 1 else ''}")
+        # Topology commands carry no secret: show them and the first error line.
+        detail = (result.stderr.strip().splitlines() or [""])[0][:200]
+        raise RuntimeError(f"{ns or 'root'}: {' '.join(str(a) for a in args)[:200]}: {detail}")
     return result.stdout if capture else result.returncode
 
 
@@ -395,8 +397,10 @@ def main():
             scenario(name, **plans[name])
         except Exception as error:  # report and continue with the next scenario
             failures.append(name)
-            label(f"{name}.error", type(error).__name__)
+            label(f"{name}.error", f"{type(error).__name__}: {error}")
     label("failures", ",".join(failures) or "none")
+    if failures:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

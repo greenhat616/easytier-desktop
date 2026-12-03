@@ -24,11 +24,18 @@ pub(crate) fn configuration_for_privilege(
         spec,
         crate::profiles::config_capabilities_for_platform(profile, privilege, platform),
     );
-    if platform == Platform::MacOs && super::spec::acl::affects_inbound_icmp(spec) {
+    if matches!(platform, Platform::MacOs | Platform::Windows)
+        && super::spec::acl::affects_inbound_icmp(spec)
+    {
         verdicts.push(FeatureVerdict {
             feature: super::spec::acl::UNPROVEN_INBOUND_ICMP.to_owned(),
             class: FeatureClass::Disabled {
-                reason: "an in chain that can drop ICMP is not verified on macOS".into(),
+                reason: if platform == Platform::MacOs {
+                    "an in chain that can drop ICMP is not verified on macOS"
+                } else {
+                    "an in chain that can drop ICMP is not verified on Windows"
+                }
+                .into(),
             },
         });
     }

@@ -182,7 +182,9 @@ target, on the System service only, for the exact bundled binary digest. Linux
 x86_64 keeps the console log level, ACL, DNS zones and the WireGuard portal.
 macOS arm64 (`aarch64-apple-darwin`, SHA-256 `08824503…cb77`) keeps ACL, DNS
 zones and the portal (topic#120); Magic DNS there needs the same binary on the
-System service and passes the `/etc/resolver` pre-check at every launch. Portal claim and regenerate are offered with any entry
+System service and passes the `/etc/resolver` pre-check at every launch.
+Windows x86_64 (`x86_64-pc-windows-msvc`, SHA-256 `f0ebba93…0daa9`) keeps
+ACL and the portal. Portal claim and regenerate are offered with any entry
 that keeps the portal row. The TOML, timeline and diagnostic operations below
 stay Linux x86_64 only. The catalog, each running entry, launch and replay
 apply the same grant.

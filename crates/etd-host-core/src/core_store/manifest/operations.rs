@@ -17,10 +17,7 @@ pub(crate) const ROWS: &[&str] = &[
     capability::EVENTS_KERNEL,
 ];
 /// Configuration rows proven only for an exact release binary on the service
-/// host, granted per row and per target (topic#120 H1): the console log level
-/// (Linux x86_64, topic#119) and batch B (Linux x86_64, topic#118; ACL and
-/// the portal on macOS arm64, topic#120). Every other entry loses them, in
-/// the catalog and in the running profile alike.
+/// host. The catalog and the running profile use the same per-target grant.
 pub(crate) const RELEASE_ONLY_ROWS: &[&str] = &[
     capability::CONFIG_CONSOLE_LOG_LEVEL,
     capability::CONFIG_ACL,
@@ -86,6 +83,10 @@ fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static 
         && profiled_release(entry, MACOS_ARM64_KEY_SHA256)
     {
         MACOS_ARM64_RELEASE_ROWS
+    } else if cfg!(all(windows, target_arch = "x86_64"))
+        && profiled_release(entry, WINDOWS_X64_KEY_SHA256)
+    {
+        &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
     } else {
         &[]
     }
@@ -331,6 +332,60 @@ mod tests {
             assert!(entry.operation_capabilities.is_empty());
         }
     }
+    #[test]
+    fn windows_acl_and_portal_require_the_pinned_service_release() {
+        let core = CoreEntry {
+            support: CoreSupport::Profiled as i32,
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            sha256: WINDOWS_X64_KEY_SHA256.into(),
+            config_capabilities: RELEASE_ONLY_ROWS.iter().map(|s| (*s).to_owned()).collect(),
+            ..Default::default()
+        };
+        let service = for_entry(HostMode::Service, core.clone());
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            assert_eq!(
+                service.config_capabilities,
+                [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+            );
+            assert_eq!(service.operation_capabilities, PORTAL_ROWS);
+        } else {
+            assert!(
+                service.config_capabilities.is_empty() && service.operation_capabilities.is_empty()
+            );
+        }
+        for (mode, entry) in [
+            (HostMode::User, core.clone()),
+            (HostMode::ElevatedSession, core.clone()),
+            (
+                HostMode::Service,
+                CoreEntry {
+                    sha256: "different".into(),
+                    ..core.clone()
+                },
+            ),
+            (
+                HostMode::Service,
+                CoreEntry {
+                    proto_revision: "different".into(),
+                    ..core.clone()
+                },
+            ),
+            (
+                HostMode::Service,
+                CoreEntry {
+                    support: CoreSupport::LifecycleOnly as i32,
+                    ..core
+                },
+            ),
+        ] {
+            let gated = for_entry(mode, entry);
+            assert!(
+                gated.config_capabilities.is_empty() && gated.operation_capabilities.is_empty()
+            );
+        }
+    }
+
     #[test]
     fn macos_arm64_release_keeps_batch_b_but_not_the_log_level() {
         let rows = [

@@ -52,6 +52,41 @@ fn store(role: Role) -> StateStore {
 }
 
 #[test]
+fn log_key_note_follows_only_the_targets_saved_key_rows() {
+    use etd_app::pro::telemetry::LogTarget;
+    use etd_contract::v1::{ManagedCredentials, SecureMode, secure_mode::KeySource};
+
+    let mut store = store(Role::Viewer);
+    let target = LogTarget::Instance(InstanceId(id(1)));
+    assert!(!target.has_saved_key_rows(&store));
+    for (source, managed, expected) in [
+        (Some(KeySource::OwnKeys(Default::default())), None, true),
+        (Some(KeySource::Credential(Default::default())), None, true),
+        (
+            None,
+            Some(ManagedCredentials {
+                values: vec![Default::default()],
+            }),
+            true,
+        ),
+        (None, Some(ManagedCredentials::default()), false),
+        (None, None, false),
+    ] {
+        let mut instance = view(1, Desired::Running, InstanceState::ReadyFull);
+        let spec = instance.desired.as_mut().unwrap().spec.as_mut().unwrap();
+        spec.secure_mode = source.map(|key_source| SecureMode {
+            key_source: Some(key_source),
+        });
+        spec.managed_credentials = managed;
+        spec.network_secret_set = true;
+        reducer::apply_snapshot(&mut store, snapshot(1, 0, vec![instance]));
+        assert_eq!(target.has_saved_key_rows(&store), expected);
+        assert!(!LogTarget::Host.has_saved_key_rows(&store));
+        assert!(!LogTarget::Instance(InstanceId(id(2))).has_saved_key_rows(&store));
+    }
+}
+
+#[test]
 fn lifecycle_status_and_actions_follow_the_table() {
     use InstanceState as S;
     use NetworkAction as A;

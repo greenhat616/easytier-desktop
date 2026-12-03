@@ -211,6 +211,8 @@ impl Render for LivePage {
                 .child(super::host_logs::events(store, target, cx))
                 .into_any_element();
         }
+        let key_network = target.has_saved_key_rows(&model.read(cx).store);
+        let kernel_source = matches!(source, Some(LogSource::CoreStdout | LogSource::CoreStderr));
         let (err, empty) = self.logs.update(cx, |view, cx| {
             let store = &model.read(cx).store;
             let buffer = store.logs.as_ref().filter(|logs| &logs.target == target);
@@ -230,7 +232,9 @@ impl Render for LivePage {
                     t!("UI3-logs.waiting")
                 })
             } else if lines.clone().next().is_none() && err.is_none() {
-                Some(if source.is_some() {
+                Some(if key_network && kernel_source {
+                    t!("UI3-logs.key_source_empty")
+                } else if source.is_some() {
                     t!("UI3-logs.no_matches")
                 } else {
                     t!("UI3-logs.empty")
@@ -262,34 +266,15 @@ impl Render for LivePage {
                     .child(toggle),
             )
             .children(levels(&self.page.target, &self.page.model.read(cx).store))
-            .children(match &self.page.target {
-                LogTarget::Instance(id) => self
-                    .page
-                    .model
-                    .read(cx)
-                    .store
-                    .instance(id)
-                    .and_then(|e| {
-                        e.desired
-                            .as_ref()?
-                            .spec
-                            .as_ref()?
-                            .secure_mode
-                            .as_ref()?
-                            .key_source
-                            .as_ref()
-                    })
-                    .map(|_| {
-                        FluentInfoBar::new(
-                            "logs-key-network",
-                            InfoSeverity::Informational,
-                            t!("POLISH.key_logs"),
-                        )
-                        .status()
-                        .render(cx)
-                    }),
-                LogTarget::Host => None,
-            })
+            .children((key_network && !kernel_source).then(|| {
+                FluentInfoBar::new(
+                    "logs-key-network",
+                    InfoSeverity::Informational,
+                    t!("POLISH.key_logs"),
+                )
+                .status()
+                .render(cx)
+            }))
             .children(err.map(|diag| {
                 FluentInfoBar::new("logs-error", InfoSeverity::Error, diag.summary)
                     .title(t!("UI3-logs.error"))

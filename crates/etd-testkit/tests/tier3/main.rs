@@ -1,6 +1,7 @@
 //! Each case uses the installed product service on a fresh hosted runner.
 use etd_testkit::no_window::NoWindow;
 use std::{path::Path, process::Command};
+mod batch_b;
 mod desktop;
 mod takeover_management;
 #[cfg(target_os = "macos")]
@@ -151,4 +152,72 @@ fn batch_a_static_ipv6() {
 #[ignore = "requires native IPv6 and elevated session recovery on a disposable hosted runner"]
 fn batch_a_session_static_ipv6() {
     run_script("batch_a.py", "session");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a TUN peer on a disposable hosted runner"]
+fn batch_b_netns_acl() {
+    run_script("batch_b_netns.py", "acl");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a TUN peer on a disposable hosted runner"]
+fn batch_b_netns_dns() {
+    run_script("batch_b_netns.py", "dns");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace and public DNS on a disposable hosted runner"]
+fn batch_b_netns_dns_overlap() {
+    run_script("batch_b_netns.py", "dns_overlap");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a WireGuard device on a disposable hosted runner"]
+fn batch_b_netns_wireguard() {
+    run_script("batch_b_netns.py", "wireguard");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves batch B ACL with a loopback smoltcp peer on disposable hosted macOS"]
+fn batch_b_macos_acl() {
+    run_script("batch_b_macos.py", "acl");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves the batch B WireGuard portal with wireguard-go on disposable hosted macOS"]
+fn batch_b_macos_wireguard() {
+    run_script("batch_b_macos.py", "wireguard");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves batch B Magic DNS and DNS zones through /etc/resolver on disposable hosted macOS"]
+fn batch_b_macos_dns() {
+    run_script("batch_b_macos.py", "dns");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves Magic DNS beside a live external EasyTier on disposable hosted macOS"]
+fn batch_b_macos_dns_external() {
+    run_script("batch_b_macos.py", "dns_external");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves the three key rows individually on disposable hosted macOS"]
+fn macos_key_row() {
+    let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");
+    assert!(matches!(
+        case.as_str(),
+        "own_keys" | "credential" | "managed_credentials" | "keyless_log"
+    ));
+    run_script("macos_key_row.py", &case);
 }

@@ -682,7 +682,8 @@ async fn launch_for(
         driver.plan_launch(lctx)
     };
     let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
-    if plan.exclusive.iter().any(|r| r == "windows.magic_dns") {
+    if ctx.deps.mode == HostMode::Service && plan.exclusive.iter().any(|r| r == "windows.magic_dns")
+    {
         super::prereq::check_nrpt(ctx.dns_policy.as_deref(), lctx.inputs.spec.dns.as_ref()).await?;
     }
     if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {

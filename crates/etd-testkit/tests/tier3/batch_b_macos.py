@@ -570,8 +570,43 @@ class MacProof(Proof):
                            revision_moves=True)
 
     # -- Magic DNS and DNS zones ----------------------------------------------
+    dns_resolve = staticmethod(resolve)
+    dns_ping = staticmethod(ping)
+    dns_conflicts = ("unmarked", "symlink", "directory")
+
+    def dns_entries(self, stage, suffix, zone):
+        expected = {suffix: "absent", zone: "absent", "et.net": "absent", "search.easytier": "absent"}
+        if stage in ("A", "B"):
+            expected.update({suffix: "marked", zone: "marked", "search.easytier": "marked"})
+        elif stage == "magic":
+            expected.update({"et.net": "marked", "search.easytier": "marked"})
+        actual = {name: resolver_file(name) for name in expected}
+        require(actual == expected, "dns-resolver-files")
+        return {"files": "/".join(f"{k}={v}" for k, v in sorted(actual.items()))}
+
+    @contextmanager
+    def dns_conflict(self, label, suffix, zone):
+        target = RESOLVER / zone
+        if label == "unmarked":
+            target.write_bytes(b"nameserver 192.0.2.53\n")
+        elif label == "symlink":
+            target.symlink_to("/etc/hosts")
+        else:
+            target.mkdir()
+        try:
+            before = (target.lstat().st_ino, file_bytes(zone))
+            yield
+            require((target.lstat().st_ino, file_bytes(zone)) == before, "dns-refusal-touched")
+            require(all(resolver_file(name) == "absent" for name in (suffix, "et.net", "search.easytier")),
+                    "dns-refusal-wrote")
+        finally:
+            if label == "directory":
+                target.rmdir()
+            else:
+                target.unlink()
+
     def dns_case(self):
-        """Peer names and zone records through /etc/resolver, a zone change on
+        """Peer names and zone records through the system resolver, a zone change on
         restart, Magic DNS without zones, cleanup, and the resolver pre-check
         refusals (lead ruling msg#4346)."""
         peer_port = local_port()
@@ -592,7 +627,7 @@ class MacProof(Proof):
                                                        "records": records}]}
 
         def answer(name):
-            return resolve(names[name])
+            return self.dns_resolve(names[name])
 
         def ours(result):
             # et.net is a public domain that may answer any name: only our
@@ -605,30 +640,23 @@ class MacProof(Proof):
             result = answer(name)
             require(not ours(result) and (name == "default" or result["status"] != "ok"),
                     "dns-baseline-resolves")
-        for name in (suffix, zone, "et.net", "search.easytier"):
-            require(resolver_file(name) == "absent", "dns-baseline-resolver-file")
+        self.dns_entries("baseline", suffix, zone)
 
         def verify(stage):
             def run(host, instance, view, snapshot):
                 self.stage = f"dns {stage} epoch {view['epoch']}"
                 self.admitted()
-                domain = "et.net" if stage == "magic" else suffix
                 peer = "default" if stage == "magic" else "peer"
                 self.diagnostic[:] = ["peer-name"]
-                eventually("peer name through /etc/resolver", lambda: answer(peer),
+                eventually("peer name through system DNS", lambda: answer(peer),
                            lambda result: result["addresses"] == [PEER_IP], timeout=120)
-                self.diagnostic[:] = ["resolver-files"]
-                files = {name: resolver_file(name) for name in (suffix, zone, "et.net", "search.easytier")}
-                require(files[domain] == "marked" and files["search.easytier"] == "marked",
-                        "dns-resolver-files-missing")
+                self.diagnostic[:] = ["native-dns-entries"]
+                entries = self.dns_entries(stage, suffix, zone)
                 values = {"peer_name": "ok"}
                 if stage == "magic":
                     # Zones and their suffix are gone with the configuration.
-                    require(files[suffix] == files[zone] == "absent", "dns-magic-stale-files")
                     require(answer("api")["status"] != "ok", "dns-magic-zone-resolves")
                 else:
-                    require(files[zone] == "marked" and files["et.net"] == "absent",
-                            "dns-zone-files")
                     want = {"api": [PEER_IP] if stage == "A" else ["192.0.2.44"],
                             "alias": [PEER_IP] if stage == "A" else ["192.0.2.44"]}
                     if stage == "B":
@@ -645,9 +673,9 @@ class MacProof(Proof):
                     values.update(zone="ok", cname="ok", missing="none")
                 # The resolved peer name carries traffic to the peer.
                 self.diagnostic[:] = ["dns-traffic"]
-                values["ping"] = f"{ping(answer(peer)['addresses'][0])}/3"
+                values["ping"] = f"{self.dns_ping(answer(peer)['addresses'][0], 3)}/3"
                 require(values["ping"] != "0/3", "dns-traffic")
-                values["files"] = "/".join(f"{k}={v}" for k, v in sorted(files.items()))
+                values.update(entries)
                 self.observe(view, stage, **values)
                 self.publication(host, view, PEER_IP, False)
             return run
@@ -661,37 +689,17 @@ class MacProof(Proof):
                 eventually(f"{name} no longer resolves", lambda name=name: answer(name),
                            lambda result, name=name: not ours(result)
                            and (name == "default" or result["status"] != "ok"), timeout=60)
-            for name in (suffix, zone, "et.net", "search.easytier"):
-                self.diagnostic[:] = [f"dns-files-cleared-{name}"]
-                require(resolver_file(name) == "absent", "dns-resolver-file-left")
-            # The pre-check: a predicted name that is not an EasyTier file
-            # refuses the Apply; nothing is written or touched.
+            self.diagnostic[:] = ["dns-entries-cleared"]
+            self.dns_entries("stopped", suffix, zone)
             self.stage = "dns refusals"
-            target = RESOLVER / zone
-            for label in ("unmarked", "symlink", "directory"):
+            for label in self.dns_conflicts:
                 self.diagnostic[:] = [f"dns-refusal-{label}"]
-                if label == "unmarked":
-                    target.write_bytes(b"nameserver 192.0.2.53\n")
-                elif label == "symlink":
-                    target.symlink_to("/etc/hosts")
-                else:
-                    target.mkdir()
-                before = (target.lstat().st_ino, file_bytes(zone))
-                try:
+                with self.dns_conflict(label, suffix, zone):
                     refused[label] = self.refuse(service, {**base, "dns": dns("A")}, 1, label,
                                                  feature="magic_dns")
-                    require((target.lstat().st_ino, file_bytes(zone)) == before, "dns-refusal-touched")
-                    require(all(resolver_file(name) == "absent"
-                                for name in (suffix, "et.net", "search.easytier")),
-                            "dns-refusal-wrote")
-                finally:
-                    if label == "directory":
-                        target.rmdir()
-                    else:
-                        target.unlink()
 
         self.understood_extra = ["config.dns"]
-        with smol_peer(peer_port, base["network_name"], self.network_secret, peer_name):
+        with self.peer(peer_port, base["network_name"], self.network_secret, peer_name):
             self.lifecycle({**base, "dns": dns("A")}, verify("A"),
                            [({**base, "dns": dns("B")}, verify("B")), (base, verify("magic"))],
                            after_stop=after_stop)

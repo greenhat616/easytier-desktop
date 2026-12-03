@@ -17,7 +17,7 @@ jobs:
       matrix:
         case: [dns]
         scenario: [lifecycle, first-epoch-uninstall]
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 110
     env:
       ETD_G2_CI: '1'

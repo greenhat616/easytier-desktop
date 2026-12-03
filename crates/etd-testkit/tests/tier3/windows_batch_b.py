@@ -252,6 +252,11 @@ def main():
                   "reservation_restored=True uninstall=passed", flush=True)
             return
         with ExitStack() as stack:
+            if sys.getwindowsversion().build == 20348:
+                # Server 2022 needs its matching Server Core image for process isolation.
+                stack.enter_context(patch("windows_key_control.IMAGE",
+                    "mcr.microsoft.com/windows/servercore@sha256:1684c76f7eb7c8de20262f0779439637d1a8362cb91d3e861437397a4840a97a"))
+            print(f"Windows DNS runner build={sys.getwindowsversion().build}", flush=True)
             fixture = stack.enter_context(peer_container())
             if case == "dns" and port_excluded():
                 raise FixtureFailure("positive DNS fixture unavailable: TCP port 49813 excluded")

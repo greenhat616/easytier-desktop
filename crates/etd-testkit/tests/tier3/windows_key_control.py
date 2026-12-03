@@ -15,6 +15,7 @@ import uuid
 from product import spec
 from service import Desktop, Service, UninstallInventoryMismatch, command, eventually, require_runner
 from consistency import record_windows_adapter, scope
+from inventory import WINDOWS_PEER_CONTAINER_ACTIVE
 from windows_key_events import EventFailure, EventWindow, NO_WINDOW
 
 IMAGE = "mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e"
@@ -71,7 +72,11 @@ def peer_container():
             private = [ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
             if not any(local.subnet_of(block) for block in private) or gateway not in local or address == gateway:
                 raise FixtureFailure("fixture is not on the runner's private NAT subnet")
-            yield name, Path(directory), str(address), str(gateway)
+            token = WINDOWS_PEER_CONTAINER_ACTIVE.set(True)
+            try:
+                yield name, Path(directory), str(address), str(gateway)
+            finally:
+                WINDOWS_PEER_CONTAINER_ACTIVE.reset(token)
         finally:
             if docker("ps", "--all", "--quiet", "--filter", f"name=^/{name}$"):
                 docker("rm", "--force", name, timeout=90)
@@ -165,7 +170,6 @@ def control():
     stage = "private peer network"
     try:
         service = Service()
-        empty = service.inventory()
         with preserve_test_failure(peer_container(), evidence) as (container, directory, address, _):
             instance, request = str(uuid.uuid4()), str(uuid.uuid4())
             network = f"key-free-{uuid.uuid4()}"
@@ -173,8 +177,6 @@ def control():
             configuration = spec()
             configuration.update(network_name=network, peers=[f"tcp://{address}:{PEER_PORT}"],
                                  stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
-            peer_only = service.inventory()
-            print(f"WSH fixture-only changes={json.dumps(empty.wsh_changes(peer_only))}", file=evidence, flush=True)
             events = EventWindow()
             stage = "install"
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), preserve_test_failure(service.installed(), evidence):

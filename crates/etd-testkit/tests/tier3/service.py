@@ -296,8 +296,7 @@ class Service:
             if delta or files:
                 objects = [*sorted(delta), *(("installed-file", path) for path in files)]
                 raise UninstallInventoryMismatch(
-                    f"uninstall exit={result.returncode} inventory class/name={json.dumps(objects)} "
-                    f"WSH install-to-uninstall={json.dumps(before.wsh_changes(after))}"
+                    f"uninstall exit={result.returncode} inventory class/name={json.dumps(objects)}"
                 )
             assert result.returncode == 0, f"service uninstall exited {result.returncode}"
 

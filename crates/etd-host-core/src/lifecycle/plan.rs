@@ -714,6 +714,7 @@ const PORTAL_FIXED: &[&str] = &[
 const PORTAL_DEVICE_FIXED: &[&str] = &[
     PORTAL_DEVICE_OUTSIDE,
     "name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit",
+    "name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens",
     "name duplicates another device",
     "virtual_ipv4_cidr requires IPv4 address/prefix",
     "virtual_ipv4_cidr requires a unique unicast device address",
@@ -1483,6 +1484,7 @@ nameserver 192.0.2.1
             "vpn_portal.listen_socket requires a UDP socket address with a nonzero port".to_owned(),
             "vpn_portal.devices[1].name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit".to_owned(),
             "vpn_portal.devices[0].name duplicates another device".to_owned(),
+            "vpn_portal.devices[0].name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens".to_owned(),
             "vpn_portal.devices[1].virtual_ipv4_cidr requires IPv4 address/prefix".to_owned(),
             "vpn_portal.devices[1].virtual_ipv4_cidr requires a unique unicast device address".to_owned(),
             "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares".to_owned(),

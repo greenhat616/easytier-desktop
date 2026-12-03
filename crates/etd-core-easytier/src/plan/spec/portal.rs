@@ -56,7 +56,10 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
             ));
         }
     }
-    if portal.devices.len() > MAX_DEVICES {
+    // Upstream's start rules hold only for a portal that starts: a disabled
+    // portal is not rendered, and saved drafts from before must still
+    // replay (topic#120 msg#4487).
+    if portal.enabled && portal.devices.len() > MAX_DEVICES {
         return Err(CoreError::InvalidSpec(format!(
             "vpn_portal.devices supports at most {MAX_DEVICES} devices"
         )));
@@ -65,7 +68,18 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     let mut addresses = BTreeSet::new();
     for (i, device) in portal.devices.iter().enumerate() {
         let location = format!("vpn_portal.devices[{i}]");
-        if !upstream_device_name(&device.name) {
+        if device.name.is_empty()
+            || device.name.len() > 64
+            || !device
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(CoreError::InvalidSpec(format!(
+                "{location}.name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens"
+            )));
+        }
+        if portal.enabled && !upstream_device_name(&device.name) {
             return Err(CoreError::InvalidSpec(format!(
                 "{location}.name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit"
             )));
@@ -157,9 +171,9 @@ pub(super) fn require_runtime_compatible(
 /// static `ipv4_cidr`, or `dhcp_ipv4_cidr` with DHCP) and must not be the
 /// host's own, network or broadcast address. The native proof showed a device
 /// outside the network handshakes but gets no replies, so it is refused
-/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046). Upstream
-/// also refuses the network and broadcast address of the device's own
-/// prefix, so a /31 or /32 device address is refused too.
+/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046). For an
+/// enabled portal, upstream also refuses the network and broadcast address
+/// of the device's own prefix, so a /31 or /32 device address is refused.
 pub(super) fn require_in_network(
     portal: &PortalSpec,
     spec: &etd_contract::NetworkSpec,
@@ -193,8 +207,7 @@ pub(super) fn require_in_network(
         let own = self::mask(own_prefix);
         if address & mask != first
             || (prefix < 31 && (address == first || address == last))
-            || address == address & own
-            || address == address | !own
+            || (portal.enabled && (address == address & own || address == address | !own))
             || host == Some(ip)
         {
             return Err(CoreError::InvalidSpec(format!(
@@ -334,7 +347,7 @@ mod tests {
     #[test]
     fn device_validation_reports_positions_without_echoing_input() {
         let mut row = PortalSpec {
-            devices: vec![device(&"d".repeat(63), "192.0.2.31/32")],
+            devices: vec![device(&"d".repeat(64), "192.0.2.31/32")],
             ..Default::default()
         };
         assert!(validate(&row).is_ok());
@@ -361,10 +374,17 @@ mod tests {
             ..Default::default()
         };
         let row = |address: &str| PortalSpec {
+            enabled: true,
             devices: vec![device("phone", address)],
             ..Default::default()
         };
         let fixed = net(Some(Ipv4::Ipv4Cidr("192.0.2.41/28".into())), None);
+        // A disabled portal keeps the instance-range rule only.
+        let draft = PortalSpec {
+            enabled: false,
+            ..row("192.0.2.45/32")
+        };
+        assert!(require_in_network(&draft, &fixed).is_ok());
         // The native proof's address, and a narrower prefix around it.
         assert!(require_in_network(&row("192.0.2.45/28"), &fixed).is_ok());
         assert!(require_in_network(&row("192.0.2.45/29"), &fixed).is_ok());
@@ -447,6 +467,42 @@ mod tests {
         assert!(require_runtime_compatible(&draft, &spec(None, &[])).is_ok());
     }
 
+    /// topic#120 msg#4487: a draft saved before upstream's start rules were
+    /// enforced still replays while disabled, and names the field once it is
+    /// enabled.
+    #[test]
+    fn legacy_disabled_portals_still_replay() {
+        use etd_contract::v1::network_spec::Ipv4;
+        let draft = PortalSpec {
+            listen_socket: "192.168.1.2:51820".into(),
+            devices: vec![device("office_pc", "10.144.144.4/32")],
+            ..Default::default()
+        };
+        let spec = |portal: PortalSpec| NetworkSpec {
+            network_name: "test".into(),
+            ipv4: Some(Ipv4::Ipv4Cidr("10.144.144.1/24".into())),
+            vpn_portal: Some(portal),
+            ..Default::default()
+        };
+        assert!(Settings::from_spec(&spec(draft.clone())).is_ok());
+        let enabled = PortalSpec {
+            enabled: true,
+            ..draft.clone()
+        };
+        assert!(matches!(
+            validate(&enabled),
+            Err(CoreError::InvalidSpec(m)) if m.starts_with("vpn_portal.devices[0].name must be 1–63")
+        ));
+        let enabled = PortalSpec {
+            devices: vec![device("office-pc", "10.144.144.4/32")],
+            ..enabled
+        };
+        assert!(matches!(
+            require_in_network(&enabled, &spec(draft).clone()),
+            Err(CoreError::InvalidSpec(m)) if m.starts_with("vpn_portal.devices[0].virtual_ipv4_cidr must be a free host")
+        ));
+    }
+
     #[test]
     fn portal_devices_are_limited_like_upstream() {
         let row = |count: usize| PortalSpec {
@@ -458,9 +514,19 @@ mod tests {
                     )
                 })
                 .collect(),
+            enabled: true,
+            listen_socket: "192.168.1.2:51820".into(),
             ..Default::default()
         };
         assert!(validate(&row(64)).is_ok());
+        // A disabled portal is not started: no limit (msg#4487).
+        assert!(
+            validate(&PortalSpec {
+                enabled: false,
+                ..row(65)
+            })
+            .is_ok()
+        );
         assert!(matches!(
             validate(&row(65)),
             Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices supports at most 64 devices"

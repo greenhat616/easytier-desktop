@@ -97,8 +97,11 @@ def query_peer(instance, request):
 
 
 def safe_failure(error):
-    frame = traceback.extract_tb(error.__traceback__, limit=-1)
-    site = f"{Path(frame[0].filename).name}:{frame[0].lineno}" if frame else "unknown-site"
+    testkit = Path(__file__).resolve().parents[2]
+    sites = [f"{Path(frame.filename).name}:{frame.lineno}"
+             for frame in traceback.extract_tb(error.__traceback__)
+             if Path(frame.filename).is_relative_to(testkit)]
+    site = " -> ".join(sites) or "unknown-site"
     detail = str(error) if isinstance(error, (EventFailure, FixtureFailure)) else type(error).__name__
     return f"{detail} [{site}]"
 

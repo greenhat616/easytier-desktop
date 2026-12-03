@@ -7,7 +7,12 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
     $env:RUNNER_ARCH -ne 'X64' -or $Mode -notin 'required','full') { exit 2 }
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
-    $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    # Keep the exact UTC bounds in the Event Log XPath. PowerShell's default
+    # JSON date conversion interpolates DateTime using a locale-specific format.
+    $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json -DateKind String
+    $utcBound = '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$'
+    if ($inputData.start -cnotmatch $utcBound -or $inputData.end -cnotmatch $utcBound -or
+        [string]::CompareOrdinal($inputData.start, $inputData.end) -gt 0) { throw 'Invalid UTC window' }
     $session = [System.Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession
     $required = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $inputData.channels) { [void]$required.Add($name) }

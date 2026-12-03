@@ -424,16 +424,34 @@ async fn peer() -> anyhow::Result<()> {
                 }))
                 .await?
                 .into_inner();
+            eprintln!("KEY_PROOF_STAGE=event-stream-open");
             let mut event_count = 0;
             let mut observed = 0;
             while observed < cursor.seq {
-                let event =
+                let next =
                     tokio::time::timeout(std::time::Duration::from_secs(15), events.message())
-                        .await??
-                        .expect("event before snapshot cursor");
+                        .await;
+                let event = match next {
+                    Err(_) => {
+                        eprintln!("KEY_PROOF_STAGE=event-stream-timeout");
+                        anyhow::bail!("event stream stalled");
+                    }
+                    Ok(Err(_)) => {
+                        eprintln!("KEY_PROOF_STAGE=event-stream-error");
+                        anyhow::bail!("event stream refused");
+                    }
+                    Ok(Ok(None)) => {
+                        eprintln!("KEY_PROOF_STAGE=event-stream-ended");
+                        anyhow::bail!("event stream ended");
+                    }
+                    Ok(Ok(Some(event))) => event,
+                };
                 check_key_message("events", &event, &patterns);
                 observed = event.cursor.expect("event cursor").seq;
                 event_count += 1;
+            }
+            if event_count == 0 {
+                eprintln!("KEY_PROOF_STAGE=event-stream-empty");
             }
             assert!(event_count > 0, "empty publication event sample");
             fs::write(

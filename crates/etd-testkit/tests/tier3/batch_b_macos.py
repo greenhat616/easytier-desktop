@@ -514,6 +514,13 @@ class MacProof(Proof):
         {"acl": self.acl_case, "wireguard": self.wireguard_case}[self.case]()
 
 
+def observations(case, proof):
+    """Fixed labels, booleans and counts recorded by the cells."""
+    for epoch, stage, values in (proof.observations if proof else []):
+        fields = " ".join(f"{key}={value}" for key, value in values.items())
+        print(f"{case} epoch {int(epoch)} stage {stage}: {fields}", flush=True)
+
+
 def run(case):
     require_runner()
     assert sys.platform == "darwin" and os.uname().machine == "arm64"
@@ -546,6 +553,7 @@ def run(case):
         stage, diagnostic = (proof.stage, proof.diagnostic[0]) if proof else ("initialization", "-")
         print(f"batch B {case} failed at {stage}: {diagnostic} / {error}", flush=True)
         failure_context(error, captured, proof)
+        observations(case, proof)
         raise SystemExit(1) from None
     except Exception as error:
         kinds = (AssertionError, TimeoutError, FileNotFoundError, PermissionError,
@@ -554,12 +562,11 @@ def run(case):
         stage, diagnostic = (proof.stage, proof.diagnostic[0]) if proof else ("initialization", "-")
         print(f"batch B {case} failed at {stage}: {diagnostic} / {kind}", flush=True)
         failure_context(error, captured, proof)
+        observations(case, proof)
         raise SystemExit(1) from None
     finally:
         captured.close()
-    for epoch, stage, values in proof.observations:
-        fields = " ".join(f"{key}={value}" for key, value in values.items())
-        print(f"{case} epoch {int(epoch)} stage {stage}: {fields}", flush=True)
+    observations(case, proof)
     for epoch, host_logs, logs, events, files, size, epochs, epoch_size in proof.publications:
         print(f"publication verified epoch {int(epoch)}: contract {'/'.join(CONTRACT_SINKS[:-2])} "
               f"hits=0, host-stream={int(host_logs)} instance-stream={int(logs)} hits=0, "

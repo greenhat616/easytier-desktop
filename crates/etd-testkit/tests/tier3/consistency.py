@@ -14,8 +14,13 @@ class UnpredictedChanges(AssertionError):
     """All expected objects were verified, but there were additional changes."""
 
 
-class FirewallReadbackPending(AssertionError):
-    """The native program rule and its asynchronous ledger readback differ."""
+class NativeReadbackPending(AssertionError):
+    """A native provider has not finished publishing the generation's state."""
+
+
+# The pinned shared recovery loop catches this name and retries a fresh
+# complete inventory with a deadline. DNS can publish after basic readiness.
+FirewallReadbackPending = NativeReadbackPending
 
 
 def scope(instance, epoch):
@@ -238,6 +243,71 @@ def record_windows_adapter(base, live, key, name, adapter_indices):
     adapter_indices[guid] = adapter["index"]
 
 
+def windows_dns_recovery(base, live, record, interface):
+    """Attribute native rules and search lists to this exact recovery record."""
+    root = r"HKLM\SOFTWARE\EasyTier\MagicDNS"
+    services = r"HKLM\SYSTEM\CurrentControlSet\Services"
+    policies = services + r"\Dnscache\Parameters\DnsPolicyConfig"
+    assert record["key"]["key"] == root and not record["key"].get("value")
+    guid = UUID(live.rows["interface", interface]["guid"])
+    keys = {(kind, path.casefold()): (kind, path) for kind, path in live.rows
+            if kind in ("registry", "resolver")}
+    matches = set()
+
+    def track(path, kind="registry"):
+        key = keys.get((kind, path.casefold()))
+        if key is None:
+            raise NativeReadbackPending("waiting for the DNS recovery record and its native objects")
+        matches.add(key)
+        return live.registry_values.get(key[1])
+
+    def directory(path):
+        return track("key/" + path)
+
+    directory(root)
+    ids_type, ids = track(root + r"\NRPTRuleIDs")
+    assert ids_type == "MultiString" and ids and len(set(ids)) == len(ids)
+    for rule in ids:
+        UUID(rule)
+        track(rule, "resolver")
+        path = policies + "\\" + rule
+        directory(path)
+        assert track(path + r"\Version") == ["DWord", 1]
+        assert track(path + r"\ConfigOptions") == ["DWord", 8]
+        assert track(path + r"\GenericDNSServers") == ["String", "100.100.100.101"]
+        assert track(path + r"\Comment") == ["String", "EasyTier Magic DNS"]
+        kind, namespaces = track(path + r"\Name")
+        assert kind == "MultiString" and len(namespaces) == 2
+        assert namespaces[0] and namespaces[1] == "." + namespaces[0]
+    search = root + r"\SearchLists"
+    owned = search + "\\{" + str(guid) + "}"
+    directory(search)
+    directory(owned)
+    count = 0
+    for protocol, stack in (("IPv4", "Tcpip"), ("IPv6", "Tcpip6")):
+        backup = owned + "\\" + protocol
+        if ("registry", ("key/" + backup).casefold()) not in keys:
+            continue
+        directory(backup)
+        assert track(backup + r"\Ready") == ["DWord", 1]
+        original = backup + r"\OriginalSearchList"
+        if ("registry", original.casefold()) in keys:
+            # A newly created TUN may start with an empty SearchList.
+            assert track(original) == ["String", ""]
+        target = services + "\\" + stack + r"\Parameters\Interfaces\{" + str(guid) + r"}\SearchList"
+        search_type, suffix = track(target)
+        assert search_type == "String" and suffix in ("etdproof.test", "et.net")
+        count += 1
+    if not count:
+        raise NativeReadbackPending("waiting for the adapter search-list backup")
+    # Key creation can also materialize these two previously absent parents.
+    for parent in (root.rsplit("\\", 1)[0], policies):
+        key = keys["registry", ("key/" + parent).casefold()]
+        if key not in base.rows:
+            matches.add(key)
+    return matches
+
+
 def compare_generation(base, live, records, instance, view, adapter_indices, worker_keys):
     changed = base.delta(live)
     expected = set(worker_keys)
@@ -355,6 +425,9 @@ def compare_generation(base, live, records, instance, view, adapter_indices, wor
                     )
             else:
                 assert value == rule_id, f"stale interface rule credential for {key['name']}"
+        elif kind == "win.magic_dns_recovery":
+            assert record["scope"] == scope(instance, view["epoch"])
+            matches = windows_dns_recovery(base, live, record, name)
         elif kind == "win.registry_value":
             path = key["key"] + "\\" + key["value"]
             matches = {k for k in live.rows if k[0] == "registry" and k[1].casefold() == path.casefold()}

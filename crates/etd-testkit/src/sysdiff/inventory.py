@@ -451,7 +451,8 @@ def windows_registry(inv):
     services = r"SYSTEM\CurrentControlSet\Services"
     network_list = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkList"
     signatures = network_list + r"\Signatures"
-    key_trees = (r"SOFTWARE\EasyTier", r"SOFTWARE\EasyTierDesk", signatures)
+    policy = services + r"\Dnscache\Parameters\DnsPolicyConfig"
+    key_trees = (r"SOFTWARE\EasyTier", r"SOFTWARE\EasyTierDesk", signatures, policy)
     trees = [*key_trees, network_list + r"\Profiles",
              *(services + "\\" + stack + r"\Parameters\Interfaces" for stack in ("Tcpip", "Tcpip6", "NetBT"))]
 
@@ -486,13 +487,18 @@ def windows_registry(inv):
             elif kind.value == winreg.REG_SZ:
                 if raw in (b"", b"\x00\x00"):
                     inv.registry_values[key_name] = ["String", ""]
-                elif name == "ProfileName":
+                elif (name in ("ProfileName", "SearchList") or
+                      root == policy and name in ("GenericDNSServers", "Comment")):
                     inv.registry_values[key_name] = ["String", raw.decode("utf-16-le").removesuffix("\0")]
                 elif root == signatures and name.casefold() == "profileguid":
                     try:
                         inv.signature_profiles[key_name] = UUID(raw.decode("utf-16-le").removesuffix("\0"))
                     except ValueError:
                         pass  # Malformed references still have a typed fingerprint.
+            elif kind.value == winreg.REG_MULTI_SZ and (
+                    root == policy and name == "Name" or
+                    path == r"SOFTWARE\EasyTier\MagicDNS" and name == "NRPTRuleIDs"):
+                inv.registry_values[key_name] = ["MultiString", raw.decode("utf-16-le").rstrip("\0").split("\0")]
             elif name == "NameServerList" and kind.value == winreg.REG_MULTI_SZ and raw in (b"", b"\0\0", b"\0\0\0\0"):
                 inv.registry_values[key_name] = ["MultiString", []]
             elif name in ("DateCreated", "DateLastConnected") and kind.value == winreg.REG_BINARY and len(raw) == 16:

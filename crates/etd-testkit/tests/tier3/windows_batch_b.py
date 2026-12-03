@@ -1,5 +1,7 @@
 """ACL cells through the installed Windows service and a private container peer."""
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr, redirect_stdout
+import ast
+from collections import Counter
 import io
 import json
 import os
@@ -24,6 +26,32 @@ from windows_key_events import EventWindow
 from windows_key_control import safe_failure
 from windows_dns_checks import WindowsDnsChecks, check_reserved_port, port_excluded, reserved_port_case
 from batch_a_keys import check, require, sentinel_self_test
+
+
+def inventory_differences(output):
+    """Report only known categories from the shared fixture's difference lists."""
+    from inventory import WINDOWS_POLICY_GROUPS
+
+    pattern = (r"^(?:epoch ([0-9]+): unpredicted native changes|"
+               r"unreclaimed native objects or changed baseline): (\[.*\])$")
+    for match in re.finditer(pattern, output, re.MULTILINE):
+        counts = Counter()
+        for kind, name in ast.literal_eval(match[2]):
+            category = kind if kind in {"firewall", "registry", "resolver", "interface", "process",
+                                        "route", "runtime", "service"} else "other"
+            if kind == "firewall" and name in WINDOWS_POLICY_GROUPS:
+                category = name
+            elif kind == "registry":
+                path = name.lower().split("\\")
+                for segment in ("magicdns", "dnspolicyconfig", "interfaces", "profiles", "signatures"):
+                    if segment in path:
+                        category = "registry/" + segment
+                        break
+            elif kind == "service" and name in {"wintun", "windivert"}:
+                category = "service/" + name
+            counts[category] += 1
+        yield {"stage": "inventory-difference", "epoch": int(match[1]) if match[1] else "stopped",
+               "counts": dict(counts)}
 
 
 class EchoPorts:
@@ -294,6 +322,8 @@ def main():
             prior = prior.__context__
         if proof:
             observations(case, proof)
+            if case == "dns":
+                proof.dns_samples.extend(inventory_differences(captured.getvalue()))
         raise SystemExit(1) from None
     finally:
         if proof:

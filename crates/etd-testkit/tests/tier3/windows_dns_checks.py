@@ -480,3 +480,5 @@ class WindowsDnsChecks:
         finally:
             shell(f"Remove-DnsClientNrptRule -Name '{rule}' -Force -ErrorAction Stop")
         require(attempts(lambda: effective() == self.dns_baseline[0], 30), "dns-conflict-cleanup")
+        self.dns_samples.append({"stage": "conflict-refused", "conflict": label,
+                                 "native_unchanged": True, "fixture_removed": True})

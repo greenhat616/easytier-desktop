@@ -173,6 +173,7 @@ fn production_plans_accept_dns_only_on_the_linux_system_release() {
                 // form and the systemd-resolved prerequisite.
                 if system
                     && platform == Platform::Linux
+                    && cfg!(target_arch = "x86_64")
                     && *profile == etd_core_easytier::profiles::EASYTIER_2_7_1_0D9C52B
                 {
                     assert!(result.is_ok(), "{}", profile.id);

@@ -10,8 +10,8 @@ from service import Service, eventually
 from windows_key_checks import (CONTRACT_SINKS, KeyLeak, ProofFailure, check, epoch_file_log_dir,
                                fixture_configuration, key_material, public_check, representations,
                                require, scan_files, sentinel_self_test, verify_rendered)
-from windows_key_control import (PEER_IP, PEER_PORT, EventFailure, FixtureFailure,
-                                 control, docker, peer_container)
+from windows_key_control import (PEER_IP, PEER_PORT, EventFailure,
+                                 docker, peer_container, safe_failure)
 from windows_key_events import EventWindow
 
 
@@ -40,16 +40,17 @@ def run_peer(name, directory, address, dial, configuration, key, secret, grants)
 
 def keyed(case):
     require(case in ("own_keys", "credential", "managed_credentials"), "unknown proof row")
-    # The same runner must first establish admission and qualify every log control
-    # with the plain service. Only then can the native generator create fixture keys.
-    control()
+    # The prerequisite job validates plain admission and uninstall on the same
+    # revision. Each keyed recovery needs a fresh SCM driver baseline.
     sentinel_self_test()
     evidence = sys.stdout
     stage = "fresh installation"
     diag = ["initialization"]
     captured = io.StringIO()
+    markers = ()
     try:
         with peer_container() as (container, directory, address, gateway):
+            controls = EventWindow()
             events = EventWindow()
             keys = key_material()
             network_secret = uuid.uuid4().hex + uuid.uuid4().hex
@@ -67,6 +68,9 @@ def keyed(case):
             events_written = 0
 
             def verify_installed():
+                nonlocal stage
+                stage = "installed scanner qualification"
+                controls.qualify_scanner()
                 rows = events.read(markers)
                 for name, result in rows.items():
                     if result["state"] != "read" or result["hits"]:
@@ -76,6 +80,8 @@ def keyed(case):
                 run_peer(container, directory, address, dial, config, peer_key, peer_secret, grants)
 
             def prepare():
+                nonlocal stage
+                stage = "prepare generation and await readiness"
                 if not owner_listens:
                     start_peer()
 
@@ -155,12 +161,27 @@ def keyed(case):
             print(f"post-uninstall host-files={counts[0]} bytes={counts[1]} kernel-log-files={counts[2]} "
                   f"bytes={counts[3]} hits=0 residual-config=0", flush=True)
             print(f"Windows key proof passed row={case} authenticated-generations=3 cleared-generations=1", flush=True)
-    except KeyLeak as error:
-        raise SystemExit(f"fixture marker found: sink={error.sink} hits={error.hits}") from None
-    except (EventFailure, ProofFailure, FixtureFailure) as error:
-        raise SystemExit(f"Windows key proof failed at {stage}: {error}") from None
     except Exception as error:
-        raise SystemExit(f"Windows key proof failed at {stage}: {diag[0]} / {type(error).__name__}") from None
+        # ExitStack cleanup can replace an earlier exception. Report both sites,
+        # allowing only fixed proof diagnostics and checked inventory names.
+        chain = []
+        seen = set()
+        while error is not None and id(error) not in seen:
+            seen.add(id(error))
+            if isinstance(error, KeyLeak):
+                detail = f"fixture marker found: sink={error.sink} hits={error.hits}"
+            elif isinstance(error, ProofFailure):
+                detail = str(error)
+            else:
+                detail = safe_failure(error)
+            try:
+                check(detail.encode(), markers, "failure-diagnostic")
+            except KeyLeak as leak:
+                detail = f"fixture marker found: sink={leak.sink} hits={leak.hits}"
+            chain.append(detail)
+            error = error.__cause__ or error.__context__
+        raise SystemExit(f"Windows key proof failed at {stage}: {diag[0]} / "
+                         + " | then ".join(reversed(chain))) from None
     finally:
         captured.close()
 

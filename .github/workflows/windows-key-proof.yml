@@ -1,0 +1,97 @@
+name: Windows service key proof
+on:
+  workflow_call:
+    inputs:
+      row:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    if: ${{ github.ref_name == 'wbs/CA-windows-key-proof' }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      ETD_G2_CI: '1'
+      ETD_WINDOWS_KEY_ROW: ${{ inputs.row }}
+      ETD_WINDOWS_KEY_PROOF: CA-windows-key-proof
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the hosted Windows container engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $engine = Get-Service -Name docker
+          if ($engine.Status -ne 'Running') { Start-Service -InputObject $engine }
+          docker info --format 'Engine={{.OSType}} version={{.ServerVersion}}'
+          docker network ls --format 'network={{.Name}} driver={{.Driver}}'
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Download the host and client that passed the control
+        if: inputs.row != 'keyless'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-control-binaries
+          path: target/debug
+      - name: Prepare the verified release and control client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+          "ETD_PROOF_PWSH=$(Join-Path $PSHOME 'pwsh.exe')" >> $env:GITHUB_ENV
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          if ($env:ETD_WINDOWS_KEY_ROW -eq 'keyless') {
+            cargo build --locked -p etd-host -p etd-ctl
+          }
+          Get-FileHash -Algorithm SHA256 -LiteralPath target/debug/etd-host.exe,target/debug/etd-ctl.exe |
+            ForEach-Object { "Qualified binary: $(Split-Path -Leaf $_.Path) sha256=$($_.Hash)" }
+          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          if ($env:ETD_WINDOWS_KEY_ROW -ne 'keyless') {
+            $artifacts = cargo test --locked -p etd-core-easytier --test key_fixture --no-run --message-format=json
+            $images = @($artifacts | ForEach-Object { ConvertFrom-Json $_ } |
+              Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'key_fixture' -and $_.executable })
+            if ($images.Count -ne 1 -or !(Test-Path -LiteralPath $images[0].executable)) { throw 'Missing proof fixture' }
+            "ETD_G2_KEY_FIXTURE=$($images[0].executable)" >> $env:GITHUB_ENV
+          }
+      - name: Qualify the plain peer and Windows event channels
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ETD_G2_SHA = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:RUNNER_ARCH -ne 'X64' -or $env:ETD_G2_SHA -ne 'f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9') { throw 'Unexpected runner or kernel identity' }
+          @'
+
+          [[profile.privileged.overrides]]
+          filter = 'test(=windows_key_control) | test(=windows_key_row)'
+          slow-timeout = { period = "120s", terminate-after = 45 }
+          '@ >> .config/nextest.toml
+          $filter = if ($env:ETD_WINDOWS_KEY_ROW -eq 'keyless') { 'test(=windows_key_control)' } else { 'test(=windows_key_row)' }
+          cargo nextest run --locked -p etd-testkit --test tier3 --profile privileged --run-ignored only -E $filter --success-output immediate
+      - name: Share only the qualified host and control client
+        if: inputs.row == 'keyless'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-control-binaries
+          path: |
+            target/debug/etd-host.exe
+            target/debug/etd-ctl.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3

@@ -70,8 +70,10 @@ def peer_container():
             address, gateway = [ipaddress.IPv4Address(net["nat"][key]) for key in ("IPAddress", "Gateway")]
             local = ipaddress.IPv4Network((address, net["nat"]["IPPrefixLen"]), strict=False)
             private = [ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-            if not any(local.subnet_of(block) for block in private) or gateway not in local or address == gateway:
-                raise FixtureFailure("fixture is not on the runner's private NAT subnet")
+            if not any(local.subnet_of(block) for block in private):
+                raise FixtureFailure(f"fixture NAT subnet is outside RFC1918 (prefix length {local.prefixlen})")
+            if gateway not in local or address == gateway:
+                raise FixtureFailure("fixture NAT gateway is outside the subnet or equals the peer")
             token = WINDOWS_PEER_CONTAINER_ACTIVE.set(True)
             try:
                 yield name, Path(directory), str(address), str(gateway)

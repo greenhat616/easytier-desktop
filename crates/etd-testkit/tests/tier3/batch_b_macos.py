@@ -210,9 +210,40 @@ def handshakes(name):
 
 
 class MacProof(Proof):
+    portal_address = PORTAL_ADDRESS
+    forward_address = "127.0.0.1"
+    forward_subnet, forward_target = FORWARD_SUBNET, FORWARD_TARGET
+    out_proxy, out_target = (OUT_REAL, OUT_MAPPED), OUT_TARGET
+    aliases = staticmethod(loopback_aliases)
+    peer = staticmethod(smol_peer)
+    wg_client = staticmethod(wireguard)
+    echo = staticmethod(ping)
+    handshake = staticmethod(handshakes)
+    forward_tcp = staticmethod(local_tcp)
+    service_log_type = ServiceLog
+
+    # Each value updates the otherwise enabled inbound chain with Allow default.
+    icmp_refusal_shapes = {
+        "icmp-drop": {"rules": [{"name": "r", "priority": 10, "enabled": True,
+                                 "protocol": "icmp", "action": "drop"}]},
+        "any-drop": {"rules": [{"name": "r", "priority": 10, "enabled": True,
+                                "protocol": "any", "action": "drop"}]},
+        "icmp-rate": {"rules": [{"name": "r", "priority": 10, "enabled": True, "protocol": "icmp",
+                                 "action": "allow", "packets_per_second": 2, "burst": 3}]},
+        "any-rate": {"rules": [{"name": "r", "priority": 10, "enabled": True, "protocol": "any",
+                                "action": "allow", "packets_per_second": 2, "burst": 3}]},
+        "default-drop": {"default_action": "drop"},
+        "disabled-default-drop": {"default_action": "drop", "enabled": False},
+    }
+
+    def acl_servers(self, stack, ports, inbound):
+        stack.enter_context(servers(None, [ports[name] for name in inbound], [ports["rate"]]))
+        stack.enter_context(servers(None, [ports["out_ok"], ports["out"],
+                                           ports["fwd_ok"], ports["fwd_drop"]]))
+
     def __init__(self, case):
-        super().__init__(case, None, (PORTAL_ADDRESS, "127.0.0.1"))
-        self.service_log = ServiceLog(Service())
+        super().__init__(case, None, (self.portal_address, self.forward_address))
+        self.service_log = self.service_log_type(Service())
         self.unified = []
 
     def publication(self, host, view, peer, active):
@@ -316,18 +347,18 @@ class MacProof(Proof):
                     {"name": "proof-outbound", "direction": "out", "enabled": True,
                      "default_action": "allow",
                      "rules": [rule("out-drop", 100, "tcp", "drop", ports["out"],
-                                    destination_cidrs=[f"{OUT_TARGET}/32"])]},
+                                    destination_cidrs=[f"{self.out_target}/32"])]},
                     {"name": "proof-forward", "direction": "forward", "enabled": True,
                      "default_action": "allow",
                      "rules": [rule("fwd-drop", 100, "tcp", "drop", ports["fwd_drop"],
-                                    destination_cidrs=[f"{FORWARD_TARGET}/32"])]},
+                                    destination_cidrs=[f"{self.forward_target}/32"])]},
                 ]
             return {"chains": chains,
                     "declares": [{"name": "etd-proof", "secret": acl_secret},
                                  {"name": "etd-other", "secret": other_secret}],
                     "members": ["etd-proof"]}
 
-        base = {**self.base_spec(peer_port), "proxy_cidrs": [FORWARD_SUBNET]}
+        base = {**self.base_spec(peer_port), "proxy_cidrs": [self.forward_subnet]}
         stages = {stage: {**base, "acl": policy(stage)} for stage in "ABCD"}
         shut = {"cidr": 1, "cidr_miss": 1, "group": 1, "group_miss": 1, "any_group": 1,
                 "any_group_miss": 1}
@@ -350,20 +381,20 @@ class MacProof(Proof):
                 self.admitted()
                 self.diagnostic[:] = ["data-path"]
                 eventually("peer reaches the host over the overlay",
-                           lambda: local_tcp(forwards["other"]), lambda n: n == 1, timeout=90)
+                           lambda: self.forward_tcp(forwards["other"]), lambda n: n == 1, timeout=90)
                 seen = {}
                 for name in inbound:
                     self.diagnostic[:] = [f"tcp-{name}"]
                     want = expected[stage][name]
 
                     def attempt(name=name):
-                        return local_tcp(forwards[name])
+                        return self.forward_tcp(forwards[name])
                     seen[name] = (eventually("group-matched rule", attempt, lambda n: n == 1,
                                              timeout=60)
                                   if name in ("group", "any_group") and want == 1 else attempt())
                     require(seen[name] == want, f"acl-{stage}-{name}")
                 self.diagnostic[:] = ["udp-rate"]
-                replies = traffic(None, "udp", "127.0.0.1", str(forwards["rate"]), str(burst), "3")
+                replies = traffic(None, "udp", self.forward_address, str(forwards["rate"]), str(burst), "3")
                 if stage == "A":
                     require(1 <= replies <= 13, "acl-rate-limited")
                 else:
@@ -372,18 +403,18 @@ class MacProof(Proof):
                 self.diagnostic[:] = ["outbound-open"]
                 seen["out_ok"] = eventually(
                     "outbound open port",
-                    lambda: traffic(None, "tcp", OUT_TARGET, str(ports["out_ok"]), TCP_TIMEOUT),
+                    lambda: traffic(None, "tcp", self.out_target, str(ports["out_ok"]), TCP_TIMEOUT),
                     lambda n: n == 1, timeout=90)
                 self.diagnostic[:] = ["outbound"]
-                seen["out"] = traffic(None, "tcp", OUT_TARGET, str(ports["out"]), TCP_TIMEOUT)
+                seen["out"] = traffic(None, "tcp", self.out_target, str(ports["out"]), TCP_TIMEOUT)
                 require(seen["out"] == (0 if stage == "D" else 1), f"acl-{stage}-out")
                 # Forwarded: from the peer to the host's proxied subnet.
                 self.diagnostic[:] = ["forward-open"]
                 seen["fwd_ok"] = eventually("forwarded open port",
-                                            lambda: local_tcp(forwards["fwd_ok"]),
+                                            lambda: self.forward_tcp(forwards["fwd_ok"]),
                                             lambda n: n == 1, timeout=90)
                 self.diagnostic[:] = ["forward-dropped"]
-                seen["fwd_drop"] = local_tcp(forwards["fwd_drop"])
+                seen["fwd_drop"] = self.forward_tcp(forwards["fwd_drop"])
                 require(seen["fwd_drop"] == (0 if stage == "D" else 1), f"acl-{stage}-forward")
                 self.observe(view, stage, **seen, rate=f"{replies}/{burst}")
                 self.publication(host, view, PEER_IP, True)
@@ -395,31 +426,19 @@ class MacProof(Proof):
                 return {**base, "acl": {"chains": [{"name": "refused", "direction": "in",
                                                     "enabled": True, "default_action": "allow",
                                                     "rules": [], **chain}]}}
-            cells = {
-                "icmp-drop": inbound(rules=[rule("r", 10, "icmp", "drop")]),
-                "any-drop": inbound(rules=[rule("r", 10, "any", "drop")]),
-                "icmp-rate": inbound(rules=[rule("r", 10, "icmp", "allow",
-                                                 packets_per_second=2, burst=3)]),
-                "any-rate": inbound(rules=[rule("r", 10, "any", "allow",
-                                                packets_per_second=2, burst=3)]),
-                "default-drop": inbound(default_action="drop"),
-                "disabled-default-drop": inbound(default_action="drop", enabled=False),
-            }
-            return {name: self.refuse(service, configuration, 1, name)
-                    for name, configuration in cells.items()}
+            return {name: self.refuse(service, inbound(**chain), 1, name)
+                    for name, chain in self.icmp_refusal_shapes.items()}
 
         with ExitStack() as stack:
-            stack.enter_context(servers(None, [ports[name] for name in inbound], [ports["rate"]]))
-            stack.enter_context(servers(None, [ports["out_ok"], ports["out"],
-                                               ports["fwd_ok"], ports["fwd_drop"]]))
+            self.acl_servers(stack, ports, inbound)
             peer_forwards = [("tcp", forwards[name], f"{HOST_IP}:{ports[name]}") for name in inbound]
-            peer_forwards += [("tcp", forwards[name], f"{FORWARD_TARGET}:{ports[name]}")
+            peer_forwards += [("tcp", forwards[name], f"{self.forward_target}:{ports[name]}")
                               for name in ("fwd_ok", "fwd_drop")]
             peer_forwards.append(("udp", forwards["rate"], f"{HOST_IP}:{ports['rate']}"))
-            stack.enter_context(smol_peer(peer_port, base["network_name"], self.network_secret,
-                                          f"etd-peer-{secrets.token_hex(4)}",
-                                          groups=[("etd-proof", acl_secret)],
-                                          forwards=peer_forwards, proxy=(OUT_REAL, OUT_MAPPED)))
+            stack.enter_context(self.peer(peer_port, base["network_name"], self.network_secret,
+                                         f"etd-peer-{secrets.token_hex(4)}",
+                                         groups=[("etd-proof", acl_secret)],
+                                         forwards=peer_forwards, proxy=self.out_proxy))
             refused = {}
 
             def after_stop(service, instance):
@@ -435,7 +454,7 @@ class MacProof(Proof):
         port = free_udp_port()
         peer_port = local_port()
         base = {**self.base_spec(peer_port), "vpn_portal": {
-            "enabled": True, "listen_socket": f"{PORTAL_ADDRESS}:{port}",
+            "enabled": True, "listen_socket": f"{self.portal_address}:{port}",
             "devices": [{"name": DEVICE, "virtual_ipv4_cidr": f"{DEVICE_IP}/28"}]}}
         removed = {**base, "vpn_portal": {**base["vpn_portal"], "devices": []}}
         state = {"master": None, "device": None, "claim": str(uuid.uuid4())}
@@ -449,23 +468,23 @@ class MacProof(Proof):
             return raw
 
         def accepted(device):
-            with wireguard(device) as name:
+            with self.wg_client(device) as name:
                 self.diagnostic[:] = ["wireguard-handshake"]
-                eventually("device handshake", lambda: handshakes(name), lambda stamp: stamp > 0,
+                eventually("device handshake", lambda: self.handshake(name), lambda stamp: stamp > 0,
                            timeout=90)
                 self.diagnostic[:] = ["wireguard-traffic"]
                 # The smoltcp peer answers echo over the overlay (Q0).
-                return eventually("device traffic", lambda: ping(PEER_IP, 3),
+                return eventually("device traffic", lambda: self.echo(PEER_IP, 3),
                                   lambda n: n > 0, timeout=60)
 
         def refused(device):
-            with wireguard(device) as name:
+            with self.wg_client(device) as name:
                 self.diagnostic[:] = ["wireguard-refused"]
                 end = time.monotonic() + 20
                 replies = 0
                 while time.monotonic() < end:
-                    replies += ping(PEER_IP, 2)
-                stamp = handshakes(name)
+                    replies += self.echo(PEER_IP, 2)
+                stamp = self.handshake(name)
             require(replies == 0 and stamp == 0, "old-identity-accepted")
 
         def claim_new(revision=None):
@@ -543,9 +562,9 @@ class MacProof(Proof):
             check_closed(service, instance, view["epoch"])
             self.diagnostic[:] = ["portal-socket-closed"]
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                sock.bind((PORTAL_ADDRESS, port))
+                sock.bind((self.portal_address, port))
 
-        with smol_peer(peer_port, base["network_name"], self.network_secret,
+        with self.peer(peer_port, base["network_name"], self.network_secret,
                        f"etd-peer-{secrets.token_hex(4)}"):
             self.lifecycle(base, verify("A"), [(removed, verify("removed"))], after_stop=after_stop,
                            revision_moves=True)
@@ -777,7 +796,7 @@ def run(case):
     proof = None
     try:
         with redirect_stdout(captured), redirect_stderr(captured):
-            with loopback_aliases():
+            with MacProof.aliases():
                 proof = MacProof(case)
                 proof.run()
             proof.stage = "rescan of kept replies with the final marker set"

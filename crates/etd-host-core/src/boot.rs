@@ -592,7 +592,7 @@ fn epoch_dirs(run: &std::path::Path) -> std::io::Result<Vec<(InstanceId, Epoch, 
 /// partial observations against the complete set of generation directories.
 pub(crate) async fn sweep_orphans(ctx: &Ctx, known: &BTreeSet<(u32, String)>) -> Sweep {
     let mut sweep = Sweep::default();
-    let mut handled = known.clone();
+    let mut attempts = BTreeMap::new();
     let run = ctx.deps.dirs.run_dir.clone();
     let dirs = tokio::task::spawn_blocking(move || epoch_dirs(&run))
         .await
@@ -643,12 +643,34 @@ pub(crate) async fn sweep_orphans(ctx: &Ctx, known: &BTreeSet<(u32, String)>) ->
             },
         };
         for id in found {
-            if handled.insert((id.pid, id.start_token.clone()))
-                && let Err(reason) = kill_orphan(ctx, &id, &mut sweep.log).await
+            let identity = (id.pid, id.start_token.clone());
+            if known.contains(&identity) {
+                continue;
+            }
+            // Attempt a verified kill once per identity. A surviving process
+            // can match more than one generation in subsequent queries.
+            let attempt = match attempts.entry(identity) {
+                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                    kill_orphan(ctx, &id, &mut sweep.log)
+                        .await
+                        .err()
+                        .map(|reason| (BTreeSet::new(), reason)),
+                ),
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            };
+            if let Some((generations, _)) = attempt
+                && let Some(generation) = scope.and_then(|d| scopes.get(d))
             {
-                sweep.hold_candidate(scope.and_then(|d| scopes.get(d)), reason);
+                generations.insert(generation);
             }
         }
+    }
+    for (generations, reason) in attempts.into_values().flatten() {
+        let unique = generations
+            .first()
+            .copied()
+            .filter(|_| generations.len() == 1);
+        sweep.hold_candidate(unique, reason);
     }
     if let Some(why) = &sweep.failed {
         sweep.log.push(format!("self-check: {why}"));

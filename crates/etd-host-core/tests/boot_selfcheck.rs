@@ -314,6 +314,56 @@ async fn partial_orphan_quarantines_its_instance_and_owner_only_entry_allows_ret
 }
 
 #[tokio::test]
+async fn an_uncertain_kill_matching_two_epochs_holds_all_starts() {
+    let world = World::new();
+    crashed_with(&world, &["a", "b"]).await;
+    exit_all(&world);
+    let stray = world
+        .engine
+        .spawn(Command {
+            executable: world.store.binary.clone(),
+            args: ["a", "b"]
+                .iter()
+                .map(|instance| {
+                    world
+                        .dirs
+                        .run_dir
+                        .join(instance)
+                        .join("1/config.toml")
+                        .into_os_string()
+                })
+                .collect(),
+            env: Vec::new(),
+            cwd: None,
+        })
+        .await
+        .unwrap()
+        .identity()
+        .clone();
+    world.engine.set_liveness(&stray, Some(Liveness::Uncertain));
+    let mut h = world.start();
+    h.wait_serving().await;
+    h.until_still("both instances held", |h| {
+        ["a", "b"]
+            .iter()
+            .all(|i| h.status(i).is_some_and(|s| s.state() == S::Reclaiming))
+    })
+    .await;
+    assert_eq!(notices(&mut h, "selfcheck.incomplete").len(), 1);
+    assert_eq!(world.spawned().len(), 2);
+    assert!(world.sys.deleted().is_empty());
+    assert_eq!(
+        world
+            .engine
+            .calls()
+            .iter()
+            .filter(|c| **c == Call::KillVerified(stray.clone()))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_unkillable_orphan_quarantines_its_instance_only() {
     let world = World::new();
     crashed_with(&world, &["a", "b"]).await;

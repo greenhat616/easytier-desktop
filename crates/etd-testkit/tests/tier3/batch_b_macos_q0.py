@@ -119,9 +119,9 @@ def utun_for(ip, timeout=60):
 class Capture:
     """Count packets matching a filter on one interface (no payloads kept)."""
 
-    def __init__(self, interface, expression):
+    def __init__(self, interface, expression, direction="inout"):
         self.process = subprocess.Popen(
-            ["/usr/sbin/tcpdump", "-n", "-l", "-q", "-i", interface, expression],
+            ["/usr/sbin/tcpdump", "-n", "-l", "-q", "-Q", direction, "-i", interface, expression],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.count = 0
         self.thread = threading.Thread(target=self._read, daemon=True)
@@ -243,15 +243,30 @@ def main():
         while time.time() < deadline and not tcp_probe(forward_tcp, seen):
             time.sleep(2)
 
-        # 1. TUN peer to product, socket bound to the peer's utun.
-        on_p, on_lo = Capture(p_if, f"icmp and src host {T_IP}"), Capture("lo0", "icmp")
-        replies = bound_ping(t_if, P_IP)
-        p_count, lo_count = on_p.close(), on_lo.close()
-        with product.paused():
-            stopped = bound_ping(t_if, P_IP)
-        label("bound_ping.product_utun_packets", p_count)
-        label("bound_ping.lo0_packets", lo_count)
-        expect("bound_ping", replies > 0 and p_count > 0, stopped > 0)
+        # 1. TUN peer to product, socket bound to the peer's utun. The reply
+        # to a local source is delivered locally, so the measure is the echo
+        # requests the product kernel writes into its utun (direction in).
+        echo = f"icmp[icmptype] == icmp-echo and src host {T_IP}"
+
+        def requests(pause=None, count=10):
+            on_p, on_lo = Capture(p_if, echo, "in"), Capture("lo0", echo)
+            if pause:
+                with pause.paused():
+                    replies = bound_ping(t_if, P_IP, count)
+            else:
+                replies = bound_ping(t_if, P_IP, count)
+            return on_p.close(), on_lo.close(), replies
+
+        arrived, lo_count, replies = requests()
+        label("bound_ping.sent", 10)
+        label("bound_ping.product_utun_in", arrived)
+        label("bound_ping.lo0", lo_count)
+        label("bound_ping.replies", replies)
+        stopped_p = requests(product)[0]
+        stopped_t = requests(tun_peer)[0]
+        label("bound_ping.product_stopped.product_utun_in", stopped_p)
+        label("bound_ping.peer_stopped.product_utun_in", stopped_t)
+        expect("bound_ping", arrived >= 8, stopped_p > 0 or stopped_t > 0)
 
         # 2. Does the smoltcp peer answer echo? (portal data-plane target)
         on_p = Capture(p_if, f"icmp and host {N_IP}")
@@ -284,10 +299,10 @@ def main():
         expect("forward_udp", ok and p_count > 0, stopped)
 
         # 4. Unbound ping to the product's own address is local: control.
-        on_p = Capture(p_if, "icmp")
-        replies = bound_ping("lo0", P_IP)
+        on_p = Capture(p_if, "icmp", "in")
+        replies = bound_ping("lo0", P_IP, 10)
         label("local_control.replies", replies)
-        label("local_control.product_utun_packets", on_p.close())
+        label("local_control.product_utun_in", on_p.close())
         for kernel in (product, tun_peer, smol):
             label("kernel_alive", kernel.process.poll() is None)
     label("failed", ",".join(failures) or "none")

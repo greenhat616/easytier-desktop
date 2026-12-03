@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [dns]
+        case: [dns, dns_reserved]
     runs-on: windows-2025
     timeout-minutes: 110
     env:
@@ -48,7 +48,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          Start-Service docker
+          & ./crates/etd-sysfx-os/tests/windows_magic_dns_ports.ps1
+          if ($env:ETD_WINDOWS_BATCH_B_CASE -ne 'dns_reserved') { Start-Service docker }
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           $python = mise which python
           & $python -m pip install psutil==7.0.0 pywin32==311

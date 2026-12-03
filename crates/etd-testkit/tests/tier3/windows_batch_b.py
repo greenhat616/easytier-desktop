@@ -22,7 +22,7 @@ from service import Service
 from windows_key_checks import epoch_file_log_dir, scan_files
 from windows_key_events import EventWindow
 from windows_key_control import safe_failure
-from windows_dns_checks import WindowsDnsChecks
+from windows_dns_checks import WindowsDnsChecks, port_excluded, reserved_port_case
 from batch_a_keys import check, require, sentinel_self_test
 
 
@@ -229,14 +229,23 @@ def main():
             or os.environ.get("ETD_G2_SHA") != RELEASE):
         raise FixtureFailure("unexpected Windows service target")
     case = os.environ["ETD_WINDOWS_BATCH_B_CASE"]
-    if case not in ("acl", "wireguard", "dns"):
+    if case not in ("acl", "wireguard", "dns", "dns_reserved"):
         raise FixtureFailure("unexpected service case")
     sentinel_self_test()
     captured = io.StringIO()
     proof = None
     try:
+        if case == "dns_reserved":
+            with redirect_stdout(captured), redirect_stderr(captured):
+                preexisting = reserved_port_case()
+            print(f"Windows DNS reserved port created={not preexisting} preexisting={preexisting} "
+                  "feature=magic_dns reason=reserved revision_unchanged=True native_unchanged=True "
+                  "reservation_restored=True uninstall=passed", flush=True)
+            return
         with ExitStack() as stack:
             fixture = stack.enter_context(peer_container())
+            if case == "dns" and port_excluded():
+                raise FixtureFailure("positive DNS fixture unavailable: TCP port 49813 excluded")
             proof = WindowsProof(fixture, case)
             if case == "wireguard":
                 from windows_wg_client import service_client

@@ -45,13 +45,23 @@ class EventWindow:
 
     def read(self, patterns, *, full=False, sentinel=False):
         script = Path(__file__).with_name("windows_key_events.ps1")
+        # Windows event binary properties may store textual values as UTF-16LE.
+        binary_patterns = set(patterns)
+        for value in patterns:
+            try:
+                binary_patterns.add(value.decode("utf-8").encode("utf-16le"))
+            except UnicodeDecodeError:
+                pass
         payload = dict(start=self.start, end=timestamp(), channels=sorted(self.channels),
                        probes=sorted(set.union(*self.canaries.values())), sentinel=sentinel,
-                       patterns=[base64.b64encode(p).decode("ascii") for p in patterns])
+                       patterns=[base64.b64encode(p).decode("ascii") for p in patterns],
+                       binaryPatterns=[base64.b64encode(p).decode("ascii") for p in binary_patterns])
         proc = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script),
                                "full" if full else "required"], input=json.dumps(payload).encode(),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               creationflags=NO_WINDOW, timeout=600 if full else 180)
+        if proc.returncode == 2:
+            raise EventFailure("unexpected event proof target")
         if proc.returncode:
             raise EventFailure("Windows event enumeration failed")
         summaries = [json.loads(line) for line in proc.stdout.splitlines()]
@@ -74,16 +84,26 @@ class EventWindow:
         # These UUIDs are public test messages. Exercise the actual leak matcher
         # on both raw event XML and formatted messages before creating any keys.
         self.mark()
-        markers = [p.encode() for probes in self.canaries.values() for p in probes]
+        raw_probe = f"etd-raw-{uuid.uuid4()}"
+        # Only this public control appears in event data, never a key marker.
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                 "$b=[Text.Encoding]::Unicode.GetBytes([Console]::In.ReadToEnd()); "
+                                 "[Diagnostics.EventLog]::WriteEntry('ETDProofApplication','Binary control',"
+                                 "[Diagnostics.EventLogEntryType]::Information,148,0,$b)"],
+                                input=raw_probe.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=30, creationflags=NO_WINDOW)
+        if result.returncode:
+            raise EventFailure("public binary probe write failed")
+        markers = [raw_probe.encode(), *(p.encode() for probes in self.canaries.values() for p in probes)]
         deadline = time.monotonic() + 45
         while True:
             rows = self.read(markers, sentinel=True)
-            if (self.require_visible(rows)
+            if (self.require_visible(rows) and rows["Application"]["sentinelBinary"] > 0
                     and all(rows[name]["hits"] > 0 and rows[name]["sentinelXml"] > 0
                             and rows[name]["sentinelMessage"] > 0 for name in SOURCES)):
                 return
             if time.monotonic() >= deadline:
-                raise EventFailure("public scanner controls missing in XML or formatted message")
+                raise EventFailure("public scanner controls missing in XML, formatted message or binary property")
             time.sleep(2)
 
     def verify(self, phase, patterns=(), *, before_uninstall=False, full=False):
@@ -113,6 +133,10 @@ class EventWindow:
                   f"xml-bytes={row['bytes']} canaries={len(set(row['probes']))} "
                   f"unformatted={row['unformatted']} hits=0", flush=True)
         if full:
+            security = rows.get("Security")
+            security_state = security["state"] if security else "not-enabled-or-absent"
+            print(f"Windows Event Log {phase} Security state={security_state} "
+                  f"records={security['records'] if security else 0}", flush=True)
             unreadable = sorted(name for name, row in rows.items() if row["state"] != "read")
             print(f"Windows Event Log {phase} channels-read={len(rows) - len(unreadable)} "
                   f"nonempty={sum(r['records'] > 0 for r in rows.values())} "

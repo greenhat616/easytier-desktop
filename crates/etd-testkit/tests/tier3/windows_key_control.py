@@ -14,17 +14,32 @@ from product import spec
 from service import Desktop, Service, command, eventually, require_runner
 from windows_key_events import EventFailure, EventWindow, NO_WINDOW
 
-IMAGE = "mcr.microsoft.com/windows/servercore@sha256:a43c2d41a3d6e940dec865731e2f5db5c3e03f705f5300ef0b5817d3e01ecfb1"
+IMAGE = "mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e"
 PEER_IP = "192.0.2.42"
 PEER_PORT = 21477
 RELEASE = "f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9"
+
+
+class FixtureFailure(RuntimeError):
+    """Fixed infrastructure stage/code, with no command or kernel output."""
 
 
 def docker(*args, timeout=60):
     result = subprocess.run(["docker.exe", *args], stdin=subprocess.DEVNULL, capture_output=True,
                             timeout=timeout, creationflags=NO_WINDOW)
     if result.returncode:
-        raise RuntimeError(f"fixture container {args[0]} failed")
+        detail = result.stderr.decode("utf-8", "replace").lower()
+        code = next((label for phrase, label in (
+            ("cannot find the file", "missing-path-or-daemon"),
+            ("cannot connect", "daemon-unavailable"), ("pipe/docker", "daemon-pipe"),
+            ("no matching manifest", "image-platform"), ("manifest unknown", "image-not-found"),
+            ("no such network", "network-missing"), ("network nat not found", "network-missing"),
+            ("no space", "disk-full"), ("not enough space", "disk-full"),
+            ("operating system", "image-os"), ("hcs::", "host-compute-service"),
+            ("access is denied", "access-denied"), ("not found", "not-found"),
+            ("timeout", "timeout"), ("tls", "tls"), ("lookup", "dns"),
+        ) if phrase in detail), "unclassified")
+        raise FixtureFailure(f"docker {args[0]} rc={int(result.returncode)} cause={code}")
     return result.stdout.decode("utf-8").strip()
 
 
@@ -35,6 +50,8 @@ def peer_container():
     bundle = Path(os.environ["ETD_G2_CORE"]).resolve(strict=True).parent
     with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
         name = f"etd-key-proof-{uuid.uuid4().hex}"
+        if docker("info", "--format", "{{.OSType}}").lower() != "windows":
+            raise FixtureFailure("Docker is not using a Windows engine")
         docker("pull", IMAGE, timeout=900)
         try:
             docker("run", "--detach", "--name", name, "--isolation", "process", "--network", "nat",
@@ -42,12 +59,12 @@ def peer_container():
                    "ping.exe", "-t", "127.0.0.1", timeout=240)
             net = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", name))
             if list(net) != ["nat"]:
-                raise RuntimeError("unexpected container networks")
+                raise FixtureFailure("unexpected container networks")
             address, gateway = [ipaddress.IPv4Address(net["nat"][key]) for key in ("IPAddress", "Gateway")]
             local = ipaddress.IPv4Network((address, net["nat"]["IPPrefixLen"]), strict=False)
             private = [ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
             if not any(local.subnet_of(block) for block in private) or gateway not in local or address == gateway:
-                raise RuntimeError("fixture is not on the runner's private NAT subnet")
+                raise FixtureFailure("fixture is not on the runner's private NAT subnet")
             yield name, Path(directory), str(address), str(gateway)
         finally:
             if docker("ps", "--all", "--quiet", "--filter", f"name=^/{name}$"):
@@ -118,7 +135,7 @@ def control():
             events.verify("key-free-post-uninstall", full=True)
             print("Windows x64 System service: plain remote peer in Nodes, stop, uninstall and log controls passed",
                   flush=True)
-    except EventFailure as error:
+    except (EventFailure, FixtureFailure) as error:
         raise SystemExit(f"Windows key-free control failed at {stage}: {error}") from None
     except Exception as error:
         # Report only known local diagnostics. Never expose arbitrary event or product output.

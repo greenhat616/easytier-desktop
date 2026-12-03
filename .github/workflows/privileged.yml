@@ -413,6 +413,15 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare the hosted Windows container engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $engine = Get-Service -Name docker
+          if ($engine.Status -ne 'Running') { Start-Service -InputObject $engine }
+          docker info --format 'Engine={{.OSType}} version={{.ServerVersion}}'
+          docker network ls --format 'network={{.Name}} driver={{.Driver}}'
       - uses: ./.github/actions/setup-tools
         with:
           tools: protoc cargo-nextest python

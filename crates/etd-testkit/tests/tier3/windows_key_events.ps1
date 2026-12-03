@@ -40,11 +40,12 @@ public class ProofMarkers {
 }
 "@
     $matcher = [ProofMarkers]::new([string[]]$inputData.patterns)
+    $binaryMatcher = [ProofMarkers]::new([string[]]$inputData.binaryPatterns)
     $queryText = "*[System[TimeCreated[@SystemTime >= '$($inputData.start)' and @SystemTime <= '$($inputData.end)']]]"
     foreach ($log in $logs) {
         $mustRead = $required.Contains($log)
         $summary = [ordered]@{channel=$log; required=$mustRead; state='read'; records=0; bytes=0
-            unformatted=0; scm=0; hits=0; probes=@(); sentinelXml=0; sentinelMessage=0}
+            unformatted=0; scm=0; hits=0; probes=@(); sentinelXml=0; sentinelMessage=0; sentinelBinary=0}
         try {
             if (!$mustRead) {
                 $config = [System.Diagnostics.Eventing.Reader.EventLogConfiguration]::new($log)
@@ -77,12 +78,24 @@ public class ProofMarkers {
                                 $isScm = $false
                             }
                         }
-                        foreach ($property in $record.Properties) {
-                            if ($property.Value -is [byte[]] -and $matcher.ContainsBytes($property.Value)) {
-                                $matched = $true
+                        $binaryHit = $false
+                        foreach ($binary in $document.SelectNodes("//*[local-name()='Binary']")) {
+                            $hexValue = $binary.InnerText
+                            if ($hexValue -match '^([0-9a-fA-F]{2})+$' -and
+                                $binaryMatcher.ContainsBytes([Convert]::FromHexString($hexValue))) {
+                                $binaryHit = $true
                             }
                         }
-                        if ($matched) { $summary.hits++ }
+                        foreach ($property in $record.Properties) {
+                            if ($property.Value -is [byte[]] -and $binaryMatcher.ContainsBytes($property.Value)) {
+                                $binaryHit = $true
+                            }
+                        }
+                        if ($binaryHit -and $inputData.sentinel -and $log -eq 'Application' -and
+                            $record.Id -eq 148 -and $record.ProviderName -eq 'ETDProofApplication') {
+                            $summary.sentinelBinary++
+                        }
+                        if ($matched -or $binaryHit) { $summary.hits++ }
                         if ($isProbe -and $inputData.sentinel) {
                             if ($matcher.ContainsText($xml)) { $summary.sentinelXml++ }
                             if ($matcher.ContainsText($message)) { $summary.sentinelMessage++ }

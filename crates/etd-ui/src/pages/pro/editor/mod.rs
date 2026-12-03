@@ -276,6 +276,7 @@ pub struct NetworkEditorState {
     extended: extended::ExtendedEditor,
     dns: dns::DnsEditor,
     wireguard: wireguard::WireGuardEditor,
+    wg_host_issue: Option<wireguard::HostIssue>,
     secret_scope: Option<SecretScope>,
     text: BTreeMap<&'static str, Entity<InputState>>,
     toggles: BTreeMap<&'static str, bool>,
@@ -383,6 +384,7 @@ impl NetworkEditorState {
             extended: extended::ExtendedEditor::load(&NetworkSpec::default(), window, cx),
             dns: dns::DnsEditor::load(None, window, cx),
             wireguard: wireguard::WireGuardEditor::load(None, window, cx),
+            wg_host_issue: None,
             secret_scope: None,
             text: BTreeMap::new(),
             toggles: BTreeMap::new(),
@@ -452,6 +454,7 @@ impl NetworkEditorState {
         self.acl = acl::AclEditor::load(self.original.acl.as_ref(), host_backed, window, cx);
         self.extended = extended::ExtendedEditor::load(&self.original, window, cx);
         self.dns = dns::DnsEditor::load(self.original.dns.as_ref(), window, cx);
+        self.wg_host_issue = None;
         self.wireguard =
             wireguard::WireGuardEditor::load(self.original.vpn_portal.as_ref(), window, cx);
         self.expanded = [true; 11];

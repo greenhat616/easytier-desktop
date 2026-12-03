@@ -239,7 +239,7 @@ async fn resolve_core(ctx: &Ctx, version: Option<String>) -> Result<VerifiedCore
 }
 
 /// Configuration rows whose acceptance evidence covers only the system
-/// service host: manual routes, and the key rows (Linux proof, topic#69).
+/// service host. The adapter and the verified catalog narrow these by target.
 pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
     etd_contract::capability::CONFIG_MANUAL_ROUTES,
@@ -614,14 +614,19 @@ async fn launch_for(
     replay: bool,
 ) -> Result<LaunchPlan, PlanFailure> {
     let driver = &ctx.deps.core;
-    // Rows proven only for the exact release binary (console log level,
-    // batch B): launch and replay need a current catalog entry for this very
-    // binary that still lists each row.
-    let release_rows: Vec<&str> = etd_contract::configured_capabilities(&lctx.inputs.spec)
+    // The driver classifies by profile and privilege. Rows whose proof pins a
+    // binary must also match the verified catalog, including on boot and replay:
+    // the Linux release-only rows (console log level, batch B) and, on macOS,
+    // the key rows.
+    let required: Vec<_> = etd_contract::configured_capabilities(&lctx.inputs.spec)
         .into_iter()
-        .filter(|row| crate::core_store::manifest::operations::RELEASE_ONLY_ROWS.contains(row))
+        .filter(|row| {
+            crate::core_store::manifest::operations::RELEASE_ONLY_ROWS.contains(row)
+                || cfg!(target_os = "macos")
+                    && crate::core_store::manifest::operations::KEY_ROWS.contains(row)
+        })
         .collect();
-    if !release_rows.is_empty() {
+    if !required.is_empty() {
         let digest: String = core.sha256.iter().map(|b| format!("{b:02x}")).collect();
         let entries = ctx
             .deps
@@ -629,15 +634,16 @@ async fn launch_for(
             .list()
             .await
             .map_err(PlanFailure::Store)?;
-        for row in release_rows {
-            let supported = entries.iter().any(|entry| {
-                entry.support() == etd_contract::v1::CoreSupport::Profiled
-                    && entry.version == core.descriptor.version
-                    && entry.proto_revision == core.descriptor.proto_revision
-                    && entry.sha256 == digest
-                    && entry.config_capabilities.iter().any(|r| r == row)
-            });
-            if !matches!(core.usage, CoreUsage::Profiled(_)) || !supported {
+        let entry = entries.iter().find(|entry| {
+            entry.support() == etd_contract::v1::CoreSupport::Profiled
+                && entry.version == core.descriptor.version
+                && entry.proto_revision == core.descriptor.proto_revision
+                && entry.sha256 == digest
+        });
+        for row in required {
+            if !matches!(core.usage, CoreUsage::Profiled(_))
+                || !entry.is_some_and(|e| e.config_capabilities.iter().any(|cap| cap == row))
+            {
                 return Err(PlanFailure::Prerequisite {
                     feature: row.into(),
                     reason: "requires the verified system service release".into(),

@@ -107,17 +107,20 @@ impl Drop for Root {
 async fn service_only_rows_filtered_on_list_and_portable_verification() {
     use etd_contract::capability;
     let (root, _) = Root::new();
+    let mut service_rows = vec![
+        capability::CONFIG_IPV6_CIDR,
+        capability::CONFIG_MANUAL_ROUTES,
+    ];
+    // This fake bundle does not match the macOS proof digest.
+    if !cfg!(target_os = "macos") {
+        service_rows.extend([
+            capability::CONFIG_SECURE_MODE,
+            capability::CONFIG_CREDENTIAL,
+            capability::CONFIG_MANAGED_CREDENTIALS,
+        ]);
+    }
     for (mode, expected) in [
-        (
-            HostMode::Service,
-            vec![
-                capability::CONFIG_IPV6_CIDR,
-                capability::CONFIG_MANUAL_ROUTES,
-                capability::CONFIG_SECURE_MODE,
-                capability::CONFIG_CREDENTIAL,
-                capability::CONFIG_MANAGED_CREDENTIALS,
-            ],
-        ),
+        (HostMode::Service, service_rows),
         (
             HostMode::ElevatedSession,
             vec![capability::CONFIG_IPV6_CIDR],

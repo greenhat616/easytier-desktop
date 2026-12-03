@@ -16,7 +16,7 @@ pub(crate) const ROWS: &[&str] = &[
     capability::TOML_EXPORT,
     capability::EVENTS_KERNEL,
 ];
-/// Configuration rows proven only for the exact release binary on the Linux
+/// Configuration rows proven only for the exact Linux release binary on the
 /// x86_64 service host: the console log level (topic#119) and batch B
 /// (topic#118). Every other entry loses them, in the catalog and in the
 /// running profile alike.
@@ -34,16 +34,27 @@ pub(crate) const PORTAL_ROWS: &[&str] = &[
 ];
 const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593d61b5ecf38114f";
 
+const MACOS_ARM64_KEY_SHA256: &str =
+    "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
+pub(crate) const KEY_ROWS: &[&str] = &[
+    capability::CONFIG_SECURE_MODE,
+    capability::CONFIG_CREDENTIAL,
+    capability::CONFIG_MANAGED_CREDENTIALS,
+];
+
 pub(crate) fn supported_host(mode: HostMode) -> bool {
     cfg!(all(target_os = "linux", target_arch = "x86_64")) && mode == HostMode::Service
 }
 
 pub(crate) fn eligible(mode: HostMode, entry: &CoreEntry) -> bool {
-    supported_host(mode)
-        && entry.support() == CoreSupport::Profiled
+    supported_host(mode) && profiled_release(entry, RELEASE_SHA256)
+}
+
+fn profiled_release(entry: &CoreEntry, sha256: &str) -> bool {
+    entry.support() == CoreSupport::Profiled
         && entry.version == "2.7.1"
         && entry.proto_revision == "0d9c52b1"
-        && entry.sha256 == RELEASE_SHA256
+        && entry.sha256 == sha256
 }
 
 pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
@@ -56,6 +67,15 @@ pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
 
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
     restrict_release_rows(mode, &mut entry);
+    if cfg!(target_os = "macos")
+        && !(cfg!(target_arch = "aarch64")
+            && mode == HostMode::Service
+            && profiled_release(&entry, MACOS_ARM64_KEY_SHA256))
+    {
+        entry
+            .config_capabilities
+            .retain(|row| !KEY_ROWS.contains(&row.as_str()));
+    }
     if eligible(mode, &entry) {
         entry
             .operation_capabilities
@@ -76,6 +96,52 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_keys_require_the_proven_service_bundle() {
+        let release = CoreEntry {
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            sha256: MACOS_ARM64_KEY_SHA256.into(),
+            support: CoreSupport::Profiled as i32,
+            config_capabilities: KEY_ROWS.iter().map(|s| (*s).to_owned()).collect(),
+            ..Default::default()
+        };
+        let rows = |mode, entry| for_entry(mode, entry).config_capabilities;
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(rows(HostMode::Service, release.clone()), KEY_ROWS);
+        } else {
+            assert!(rows(HostMode::Service, release.clone()).is_empty());
+        }
+        for mode in [
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            assert!(rows(mode, release.clone()).is_empty());
+        }
+        for other in [
+            CoreEntry {
+                sha256: RELEASE_SHA256.into(),
+                ..release.clone()
+            },
+            CoreEntry {
+                version: "2.7.2".into(),
+                ..release.clone()
+            },
+            CoreEntry {
+                proto_revision: "c97f36b".into(),
+                ..release.clone()
+            },
+            CoreEntry {
+                support: CoreSupport::Rejected as i32,
+                ..release
+            },
+        ] {
+            assert!(rows(HostMode::Service, other).is_empty());
+        }
+    }
 
     #[test]
     fn operations_require_the_exact_service_release() {

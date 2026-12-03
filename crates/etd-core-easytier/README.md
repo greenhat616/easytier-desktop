@@ -45,11 +45,24 @@ rows. A few more rows are verified only for the exact bundled release
   prefix length 16 through 128, enabled IPv6 and TUN.
 - Manual routes, on every platform (Windows on render evidence). The host
   advertises and accepts them on the system service host only.
-- Secure mode (own keys), credential join and managed credentials, on Linux
-  only. Their native proof covers the real host publication path: no private
-  marker in any contract output, StreamLogs, events, `host.log*` or the service
-  unit's journal. The host advertises and accepts them on the system service
-  host only. macOS and Windows stay locked until their own proof.
+- Secure mode (own keys), credential join and managed credentials, on the Linux
+  system service and the macOS arm64 system service. On macOS the host requires
+  the `aarch64-apple-darwin` 2.7.1 binary with SHA-256
+  `08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77`.
+  Intel macOS, Windows, user hosts and elevated sessions keep these rows locked.
+
+The key tests exercise four generations per row, including authenticated peers
+and a cleared generation with visible kernel output. They check contract
+outputs, receipts, events, StreamLogs, the effective log directory, epoch
+configuration cleanup and `host.log*`. Linux also checks the service journal.
+On macOS the installed launchd job has no stdout or stderr file redirection.
+After uninstall, each row's scan found all four probes and zero private fixture
+markers. Counts are cumulative from before installation through the sample.
+The scan covers persisted records readable by `log show`. Private arguments can
+appear as `<private>`. The scan checks raw NDJSON and decoded `eventMessage`;
+other fields are searched in their JSON-escaped form.
+[macOS arm64 proof run](https://github.com/greenhat616/easytier-desktop/actions/runs/46993574638)
+
 - ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64 only,
   for the exact release binary, on the system service host only (topic#118,
   reviewed by opus and astra). The proof ran on x86_64 runners only; other

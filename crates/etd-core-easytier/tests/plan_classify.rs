@@ -105,10 +105,9 @@ fn manual_routes_plan_only_for_exact_system_release() {
     }
 }
 
-/// The key rows have Linux native proof only (topic#69): they plan for the
-/// verified System release on Linux, and nowhere else.
+/// Only platforms with native evidence can plan key-bearing rows.
 #[test]
-fn key_rows_plan_only_for_linux_system_release() {
+fn key_rows_plan_only_for_proven_system_releases() {
     use etd_contract::{
         NetworkSpec, capability,
         v1::{
@@ -170,8 +169,10 @@ fn key_rows_plan_only_for_linux_system_release() {
             let mut launch = ctx((*spec).clone());
             launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
             launch.inputs.core.proto_revision = "0d9c52b1".into();
-            if platform == Platform::Linux {
-                let plan = plan_for(&launch, platform).expect("verified Linux System release");
+            if platform == Platform::Linux
+                || (platform == Platform::MacOs && cfg!(target_arch = "aarch64"))
+            {
+                let plan = plan_for(&launch, platform).expect("verified System release");
                 for feature in *features {
                     assert_eq!(class_of(&plan, feature), FeatureClass::Supported);
                 }

@@ -123,34 +123,40 @@ static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             .collect()
     });
 
-// The key rows have a Linux native proof only (topic#69 msg#3755: four host
-// epochs per row, no private marker in any product sink or journald). Like
-// manual routes they also require a Service host, which the host layer
-// enforces. macOS and Windows stay locked until their own proof.
-const RELEASE_SYSTEM_LINUX_EXTRA: &[&str] = &[
-    #[cfg(target_arch = "x86_64")]
-    capability::CONFIG_CONSOLE_LOG_LEVEL,
+// The host enforces Service form and pins the macOS arm64 bundle digest.
+const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
-    // Batch B: Linux x86_64 native proof (topic#118, runs 46967952722,
-    // 46967961058, 46967971487 and 46987578148, reviewed by opus and astra).
-    // The adapter refuses the ACL shapes no proof covers; the host requires
-    // the exact release binary, a Service host and, for DNS, systemd-resolved.
-    #[cfg(target_arch = "x86_64")]
+];
+// Batch B: Linux x86_64 native proof only (topic#118, runs 46967952722,
+// 46967961058, 46967971487 and 46987578148, reviewed by opus and astra). The
+// adapter refuses the ACL shapes no proof covers; the host requires the exact
+// release binary, a Service host and, for DNS, systemd-resolved.
+const LINUX_X86_64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
-    #[cfg(target_arch = "x86_64")]
     capability::CONFIG_DNS,
-    #[cfg(target_arch = "x86_64")]
     capability::CONFIG_VPN_PORTAL,
 ];
-static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
+static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
             .iter()
-            .chain(RELEASE_SYSTEM_LINUX_EXTRA)
+            .chain(KEY_ROWS)
             .copied()
             .collect()
+    });
+static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        let mut rows = RELEASE_SYSTEM_ROWS.clone();
+        if cfg!(target_arch = "x86_64") {
+            rows.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
+        }
+        rows.extend_from_slice(KEY_ROWS);
+        if cfg!(target_arch = "x86_64") {
+            rows.extend_from_slice(LINUX_X86_64_BATCH_B_ROWS);
+        }
+        rows
     });
 
 /// Known profile capabilities independent of privilege.
@@ -184,6 +190,8 @@ pub(crate) fn config_capabilities_for_platform(
         config_capabilities(profile)
     } else if platform == Platform::Linux {
         RELEASE_SYSTEM_LINUX_ROWS.as_slice()
+    } else if platform == Platform::MacOs && cfg!(target_arch = "aarch64") {
+        RELEASE_SYSTEM_MACOS_ARM64_ROWS.as_slice()
     } else {
         RELEASE_SYSTEM_ROWS.as_slice()
     }
@@ -276,8 +284,10 @@ mod tests {
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         expected.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
                     }
-                    // The key rows: Linux native proof only.
-                    if cfg!(target_os = "linux") {
+                    if cfg!(any(
+                        target_os = "linux",
+                        all(target_os = "macos", target_arch = "aarch64")
+                    )) {
                         expected.extend(KEY_ROWS);
                     }
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -285,14 +295,6 @@ mod tests {
                     }
                 }
                 assert_eq!(rows, expected);
-                for row in KEY_ROWS {
-                    assert_eq!(
-                        rows.contains(&row),
-                        cfg!(target_os = "linux")
-                            && profile == Some(&EASYTIER_2_7_1_0D9C52B)
-                            && privilege == Privilege::System
-                    );
-                }
                 for locked in [
                     capability::CONFIG_MAPPED_LISTENERS,
                     capability::CONFIG_DISABLE_UPNP,
@@ -306,30 +308,42 @@ mod tests {
     }
 
     #[test]
-    fn key_rows_are_linux_only_for_the_system_release() {
+    fn key_rows_require_a_proven_target_and_system_release() {
         for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
             for profile in ALL.iter().map(Some).chain([None]) {
                 for privilege in [Privilege::System, Privilege::User] {
                     let rows = config_capabilities_for_platform(profile, privilege, platform);
-                    let unlocked = platform == Platform::Linux
-                        && profile == Some(&EASYTIER_2_7_1_0D9C52B)
-                        && privilege == Privilege::System;
+                    let release =
+                        profile == Some(&EASYTIER_2_7_1_0D9C52B) && privilege == Privilege::System;
                     assert_eq!(
                         rows.contains(&capability::CONFIG_CONSOLE_LOG_LEVEL),
-                        unlocked && cfg!(target_arch = "x86_64")
+                        release && platform == Platform::Linux && cfg!(target_arch = "x86_64")
                     );
+                    let unlocked = release
+                        && (platform == Platform::Linux
+                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64"));
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
                     for row in BATCH_B_ROWS {
                         assert_eq!(
                             rows.contains(&row),
-                            unlocked && cfg!(target_arch = "x86_64"),
+                            release && platform == Platform::Linux && cfg!(target_arch = "x86_64"),
                             "{row} {platform:?}"
                         );
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn batch_b_rows_never_join_the_macos_key_rows() {
+        // Structural, whatever the build target (topic#118 msg#4128).
+        for row in BATCH_B_ROWS {
+            assert!(!super::KEY_ROWS.contains(&row), "{row}");
+            assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&row), "{row}");
+            assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");
         }
     }
 

@@ -168,6 +168,7 @@ async fn dns_is_journaled_before_spawn_and_revoked_on_restart() {
     world
         .driver
         .set_config_capabilities(&[capability::CONFIG_DNS]);
+    world.list_verified(&[capability::CONFIG_DNS]);
     let mut host = world.start();
     host.wait_serving().await;
     let dns = DnsSpec {

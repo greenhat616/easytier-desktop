@@ -484,6 +484,7 @@ async fn key_bearing_generation_never_retains_opaque_output() {
             capability::CONFIG_CREDENTIAL,
             capability::CONFIG_MANAGED_CREDENTIALS,
         ]);
+        world.list_verified(&[capability::CONFIG_ACL]);
         world
             .engine
             .push_spawn(Ok(etd_testkit::fakes::process::SpawnScript {

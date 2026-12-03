@@ -389,8 +389,8 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    // The verified profile grants the batch B rows on the service host
-    // (topic#118); launch still requires the host's Fence.
+    // Batch B rows are proven for the exact release binary only (topic#118):
+    // a profile that lists them for any other binary grants nothing.
     store.set_config_capabilities(
         "profiled",
         &[
@@ -420,7 +420,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
     );
     for row in [capability::CONFIG_VPN_PORTAL, capability::CONFIG_DNS] {
-        assert!(welcome.capabilities.iter().any(|c| c == row), "{row}");
+        assert!(!welcome.capabilities.iter().any(|c| c == row), "{row}");
     }
     let cores = fixture
         .service
@@ -430,11 +430,7 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
         .into_inner();
     assert_eq!(
         cores.cores[0].config_capabilities,
-        [
-            capability::CONFIG_STUN_SERVERS,
-            capability::CONFIG_VPN_PORTAL,
-            capability::CONFIG_DNS,
-        ]
+        [capability::CONFIG_STUN_SERVERS]
     );
     let plans = fixture.start_commands();
     let mut body = ApplyRequest {
@@ -570,15 +566,23 @@ async fn redacted_extended_edit_preserves_write_only_material() {
     use etd_host_core::core_store::{CoreUsage, VerifiedCore};
     use etd_testkit::fakes::store::FakeCoreStore;
     use std::sync::Arc;
+    // ACL is proven for the exact release binary on the Linux x86_64 service
+    // host only (topic#118); elsewhere the row is never offered.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    const RELEASE: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593d61b5ecf38114f";
     let store = Arc::new(FakeCoreStore::new(
-        Some("profiled".into()),
+        Some("2.7.1".into()),
         vec![VerifiedCore {
             binary: "fake".into(),
             descriptor: CoreDescriptor {
-                version: "profiled".into(),
-                proto_revision: "fake".into(),
+                version: "2.7.1".into(),
+                proto_revision: "0d9c52b1".into(),
             },
-            sha256: [3; 32],
+            sha256: std::array::from_fn(|i| {
+                u8::from_str_radix(&RELEASE[i * 2..i * 2 + 2], 16).unwrap()
+            }),
             usage: CoreUsage::Profiled(AdapterProfile {
                 id: "fake".into(),
                 deny_all_verified: false,
@@ -590,7 +594,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         capability::CONFIG_SECURE_MODE,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
-    store.set_config_capabilities("profiled", &rows);
+    store.set_config_capabilities("2.7.1", &rows);
     let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     fixture.start_commands();
     let spec = NetworkSpec {
@@ -639,7 +643,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .await
         .unwrap()
         .into_inner();
-    store.set_config_capabilities("profiled", &[]);
+    store.set_config_capabilities("2.7.1", &[]);
     let replay = fixture
         .service
         .apply(request(apply("create", 1, spec.clone()), Role::Control))
@@ -647,7 +651,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .unwrap()
         .into_inner();
     assert_eq!(response, replay);
-    store.set_config_capabilities("profiled", &rows);
+    store.set_config_capabilities("2.7.1", &rows);
     let mut edit = spec.clone();
     edit.network_secret = None;
     edit.network_secret_set = true;
@@ -688,7 +692,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .into_inner();
     let cleared = fixture.ledger.desired().await.unwrap();
     assert!(cleared.1[0].spec.as_ref().unwrap().acl.is_none());
-    store.set_config_capabilities("profiled", &[]);
+    store.set_config_capabilities("2.7.1", &[]);
     let replay = fixture
         .service
         .apply(request(clear, Role::Control))

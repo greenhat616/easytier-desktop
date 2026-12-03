@@ -609,9 +609,9 @@ pub(crate) async fn serve_configured(
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
     #[cfg(windows)]
-    let dns_policy = Some(
+    let dns_policy = (mode == HostMode::Service).then(|| {
         Arc::new(NativeDnsPolicy) as Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>
-    );
+    });
     #[cfg(not(windows))]
     let dns_policy = None;
     let orchestrator = Orchestrator::with_prerequisites(

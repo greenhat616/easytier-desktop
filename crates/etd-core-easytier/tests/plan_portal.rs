@@ -17,7 +17,9 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
             name: "Mobile".into(),
             // Inside the fixture network 10.144.144.0/24 (devices outside are refused).
             virtual_ipv4_cidr: "10.144.144.4/24".into(),
-            groups: vec!["staff".into()],
+            // A device group must be declared in the ACL (upstream
+            // validate_clients); this fixture has no ACL.
+            groups: vec![],
         }],
     });
     let key = PortalServerKey::from_bytes(7, [9; 32]);
@@ -36,7 +38,7 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
         portal.wireguard_private_key.as_deref() == Some(STANDARD.encode(key.expose()).as_str())
     );
     assert_eq!(portal.clients[0].name, "Mobile");
-    assert_eq!(portal.clients[0].groups, ["staff"]);
+    assert!(portal.clients[0].groups.is_empty());
     assert!(!format!("{real:?}").contains(&STANDARD.encode(key.expose())));
     assert_eq!(real.effects, draft.effects);
 }

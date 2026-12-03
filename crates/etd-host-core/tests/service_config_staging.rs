@@ -389,7 +389,8 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             }),
         }],
     ));
-    // Even a profile which lists the portal cannot grant its host a verified Fence.
+    // Batch B rows are proven for the exact release binary only (topic#118):
+    // a profile that lists them for any other binary grants nothing.
     store.set_config_capabilities(
         "profiled",
         &[
@@ -418,12 +419,9 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
             .iter()
             .any(|row| row == capability::CONFIG_STUN_SERVERS)
     );
-    assert!(
-        !welcome
-            .capabilities
-            .iter()
-            .any(|row| row == capability::CONFIG_VPN_PORTAL || row == capability::CONFIG_DNS)
-    );
+    for row in [capability::CONFIG_VPN_PORTAL, capability::CONFIG_DNS] {
+        assert!(!welcome.capabilities.iter().any(|c| c == row), "{row}");
+    }
     let cores = fixture
         .service
         .list_cores(request(ListCoresRequest {}, Role::Admin))
@@ -458,22 +456,41 @@ async fn explicit_clear_requires_marker_and_receipt_precedes_current_capabilitie
     body.understood_config_capabilities
         .push(capability::CONFIG_STUN_SERVERS.into());
     store.set_config_capabilities("profiled", &[]);
-    // Reusing an accepted v3 request id with a reserved row must be rejected
-    // before receipt lookup can report RequestIdReused. The old body still replays.
+    // No row is reserved before submission any more: DNS is an ordinary
+    // profile row (topic#118), so reusing an accepted request id with it is
+    // RequestIdReused like any other changed body. The old body still replays.
     let mut reserved = body.clone();
     reserved.spec.as_mut().unwrap().magic_dns = true;
     reserved.spec.as_mut().unwrap().dns = Some(DnsSpec::default());
     reserved
         .understood_config_capabilities
         .push(capability::CONFIG_DNS.into());
+    let reserved_body = reserved.clone();
     let refused = fixture
         .service
         .apply(request(reserved, Role::Control))
         .await
         .unwrap_err();
     let detail = ErrorDetail::decode(refused.details()).unwrap();
+    assert_eq!(detail.code(), ErrorCode::RequestIdReused);
+    // A fresh request with DNS is refused by name: the profile now lists no
+    // rows at all, so STUN is named as well.
+    let mut fresh = reserved_body;
+    fresh.header = Some(MutationHeader {
+        request_id: "dns-unlisted".into(),
+        expected_revision: 2,
+    });
+    let refused = fixture
+        .service
+        .apply(request(fresh, Role::Control))
+        .await
+        .unwrap_err();
+    let detail = ErrorDetail::decode(refused.details()).unwrap();
     assert_eq!(detail.code(), ErrorCode::FeatureRejected);
-    assert_eq!(detail.features, [capability::CONFIG_DNS]);
+    assert_eq!(
+        detail.features,
+        [capability::CONFIG_DNS, capability::CONFIG_STUN_SERVERS]
+    );
     let replay = fixture
         .service
         .apply(request(body, Role::Control))
@@ -549,15 +566,23 @@ async fn redacted_extended_edit_preserves_write_only_material() {
     use etd_host_core::core_store::{CoreUsage, VerifiedCore};
     use etd_testkit::fakes::store::FakeCoreStore;
     use std::sync::Arc;
+    // ACL is proven for the exact release binary on the Linux x86_64 service
+    // host only (topic#118); elsewhere the row is never offered.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    const RELEASE: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593d61b5ecf38114f";
     let store = Arc::new(FakeCoreStore::new(
-        Some("profiled".into()),
+        Some("2.7.1".into()),
         vec![VerifiedCore {
             binary: "fake".into(),
             descriptor: CoreDescriptor {
-                version: "profiled".into(),
-                proto_revision: "fake".into(),
+                version: "2.7.1".into(),
+                proto_revision: "0d9c52b1".into(),
             },
-            sha256: [3; 32],
+            sha256: std::array::from_fn(|i| {
+                u8::from_str_radix(&RELEASE[i * 2..i * 2 + 2], 16).unwrap()
+            }),
             usage: CoreUsage::Profiled(AdapterProfile {
                 id: "fake".into(),
                 deny_all_verified: false,
@@ -569,7 +594,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         capability::CONFIG_SECURE_MODE,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
-    store.set_config_capabilities("profiled", &rows);
+    store.set_config_capabilities("2.7.1", &rows);
     let mut fixture = Fixture::with_core_store(None, store.clone()).await;
     fixture.start_commands();
     let spec = NetworkSpec {
@@ -618,7 +643,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .await
         .unwrap()
         .into_inner();
-    store.set_config_capabilities("profiled", &[]);
+    store.set_config_capabilities("2.7.1", &[]);
     let replay = fixture
         .service
         .apply(request(apply("create", 1, spec.clone()), Role::Control))
@@ -626,7 +651,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .unwrap()
         .into_inner();
     assert_eq!(response, replay);
-    store.set_config_capabilities("profiled", &rows);
+    store.set_config_capabilities("2.7.1", &rows);
     let mut edit = spec.clone();
     edit.network_secret = None;
     edit.network_secret_set = true;
@@ -667,7 +692,7 @@ async fn redacted_extended_edit_preserves_write_only_material() {
         .into_inner();
     let cleared = fixture.ledger.desired().await.unwrap();
     assert!(cleared.1[0].spec.as_ref().unwrap().acl.is_none());
-    store.set_config_capabilities("profiled", &[]);
+    store.set_config_capabilities("2.7.1", &[]);
     let replay = fixture
         .service
         .apply(request(clear, Role::Control))

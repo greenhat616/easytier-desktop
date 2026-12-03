@@ -208,6 +208,7 @@ impl Settings {
     ) -> Result<Self, CoreError> {
         if let Some(portal) = &spec.vpn_portal {
             portal::validate(portal)?;
+            portal::require_in_network(portal, spec)?;
             if portal.enabled && !private_portal {
                 // This entry point has no private key from the host ledger.
                 // Rendering without it would let the kernel choose another key.

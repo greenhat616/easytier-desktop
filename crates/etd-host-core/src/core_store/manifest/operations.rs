@@ -16,6 +16,22 @@ pub(crate) const ROWS: &[&str] = &[
     capability::TOML_EXPORT,
     capability::EVENTS_KERNEL,
 ];
+/// Configuration rows proven only for the exact Linux release binary on the
+/// x86_64 service host: the console log level (topic#119) and batch B
+/// (topic#118). Every other entry loses them, in the catalog and in the
+/// running profile alike.
+pub(crate) const RELEASE_ONLY_ROWS: &[&str] = &[
+    capability::CONFIG_CONSOLE_LOG_LEVEL,
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
+/// WireGuard portal operations, offered with an eligible entry that keeps the
+/// portal row (topic#118 msg#4100).
+pub(crate) const PORTAL_ROWS: &[&str] = &[
+    capability::PORTAL_CLAIM_CLIENT,
+    capability::PORTAL_REGENERATE_KEY,
+];
 const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593d61b5ecf38114f";
 
 const MACOS_ARM64_KEY_SHA256: &str =
@@ -41,16 +57,16 @@ fn profiled_release(entry: &CoreEntry, sha256: &str) -> bool {
         && entry.sha256 == sha256
 }
 
-pub(crate) fn restrict_console_level(mode: HostMode, entry: &mut CoreEntry) {
+pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
     if !eligible(mode, entry) {
         entry
             .config_capabilities
-            .retain(|row| row != capability::CONFIG_CONSOLE_LOG_LEVEL);
+            .retain(|row| !RELEASE_ONLY_ROWS.contains(&row.as_str()));
     }
 }
 
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
-    restrict_console_level(mode, &mut entry);
+    restrict_release_rows(mode, &mut entry);
     if cfg!(target_os = "macos")
         && !(cfg!(target_arch = "aarch64")
             && mode == HostMode::Service
@@ -64,6 +80,15 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
         entry
             .operation_capabilities
             .extend(ROWS.iter().map(|s| (*s).to_owned()));
+        if entry
+            .config_capabilities
+            .iter()
+            .any(|row| row == capability::CONFIG_VPN_PORTAL)
+        {
+            entry
+                .operation_capabilities
+                .extend(PORTAL_ROWS.iter().map(|s| (*s).to_owned()));
+        }
     }
     entry
 }
@@ -185,6 +210,64 @@ mod tests {
             },
         ] {
             let entry = for_entry(HostMode::Service, entry);
+            assert!(entry.config_capabilities.is_empty());
+            assert!(entry.operation_capabilities.is_empty());
+        }
+    }
+
+    #[test]
+    fn batch_b_rows_and_portal_operations_need_the_release_on_the_service_host() {
+        let batch_b = [
+            capability::CONFIG_ACL,
+            capability::CONFIG_DNS,
+            capability::CONFIG_VPN_PORTAL,
+        ];
+        let release = CoreEntry {
+            support: CoreSupport::Profiled as i32,
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            sha256: RELEASE_SHA256.into(),
+            config_capabilities: batch_b.iter().map(|r| (*r).to_owned()).collect(),
+            ..Default::default()
+        };
+        let service = for_entry(HostMode::Service, release.clone());
+        let supported = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        assert_eq!(
+            service.config_capabilities.len(),
+            if supported { 3 } else { 0 }
+        );
+        for row in PORTAL_ROWS {
+            assert_eq!(
+                service.operation_capabilities.iter().any(|r| r == row),
+                supported
+            );
+        }
+        // Without the portal row: no portal operations.
+        let no_portal = for_entry(
+            HostMode::Service,
+            CoreEntry {
+                config_capabilities: vec![capability::CONFIG_ACL.into()],
+                ..release.clone()
+            },
+        );
+        assert!(
+            no_portal
+                .operation_capabilities
+                .iter()
+                .all(|r| !PORTAL_ROWS.contains(&r.as_str()))
+        );
+        for (mode, entry) in [
+            (HostMode::ElevatedSession, release.clone()),
+            (HostMode::User, release.clone()),
+            (
+                HostMode::Service,
+                CoreEntry {
+                    sha256: "different".into(),
+                    ..release
+                },
+            ),
+        ] {
+            let entry = for_entry(mode, entry);
             assert!(entry.config_capabilities.is_empty());
             assert!(entry.operation_capabilities.is_empty());
         }

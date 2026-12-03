@@ -246,16 +246,60 @@ pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_SECURE_MODE,
     etd_contract::capability::CONFIG_CREDENTIAL,
     etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+    // Batch B (topic#118): proven on the Linux service host only.
+    etd_contract::capability::CONFIG_ACL,
+    etd_contract::capability::CONFIG_DNS,
+    etd_contract::capability::CONFIG_VPN_PORTAL,
 ];
 
 /// The driver's rows this host form may advertise: [`SERVICE_ONLY_ROWS`]
-/// only on the system service host. The core store and the running profile
-/// both use this, so the two lists agree.
+/// only on the system service host, and DNS zones only where the system
+/// resolver can apply them. The core store and the running profile both use
+/// this, so the two lists agree.
 pub(crate) fn host_form_rows(mode: HostMode, rows: Vec<&'static str>) -> Vec<String> {
+    let dns = rows.contains(&etd_contract::capability::CONFIG_DNS)
+        && mode == HostMode::Service
+        && system_resolver_supports_dns();
     rows.into_iter()
         .filter(|row| !SERVICE_ONLY_ROWS.contains(row) || mode == HostMode::Service)
+        .filter(|row| *row != etd_contract::capability::CONFIG_DNS || dns)
         .map(str::to_owned)
         .collect()
+}
+
+/// Upstream 2.7.1 configures Magic DNS zones on Linux only through
+/// systemd-resolved, and only when it is in the system query path: the
+/// resolved stub in resolv.conf, or `resolve` on the nsswitch hosts line
+/// (`dns_server/system_config/linux.rs`, `uses_resolved`). The Linux native
+/// proof ran with systemd-resolved (topic#118 msg#3986); other resolvers stay
+/// refused.
+pub(crate) fn resolved_in_query_path(resolv_conf: &str, nsswitch: &str) -> bool {
+    fn words(line: &str) -> std::str::SplitWhitespace<'_> {
+        line.split('#')
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+    }
+    resolv_conf.lines().any(|line| {
+        let mut w = words(line);
+        w.next() == Some("nameserver") && matches!(w.next(), Some("127.0.0.53" | "127.0.0.54"))
+    }) || nsswitch.lines().any(|line| {
+        let mut w = words(line);
+        w.next() == Some("hosts:") && w.any(|word| word == "resolve")
+    })
+}
+
+fn system_resolver_supports_dns() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    // Like upstream's new_configurator: an unreadable resolv.conf closes DNS;
+    // nsswitch.conf is optional.
+    let Ok(resolv_conf) = std::fs::read_to_string("/etc/resolv.conf") else {
+        return false;
+    };
+    let nsswitch = std::fs::read_to_string("/etc/nsswitch.conf").unwrap_or_default();
+    resolved_in_query_path(&resolv_conf, &nsswitch)
 }
 
 /// Check host-form capabilities and the privileged Linux TUN prerequisite.
@@ -281,6 +325,12 @@ pub(crate) fn check_prerequisites(mode: HostMode, spec: &NetworkSpec) -> Result<
         return Err(PlanFailure::Prerequisite {
             feature: "tun".into(),
             reason: "/dev/net/tun does not exist on this host".into(),
+        });
+    }
+    if spec.dns.is_some() && !system_resolver_supports_dns() {
+        return Err(PlanFailure::Prerequisite {
+            feature: etd_contract::capability::CONFIG_DNS.into(),
+            reason: "requires systemd-resolved in the system DNS query path".into(),
         });
     }
     Ok(())
@@ -565,11 +615,13 @@ async fn launch_for(
 ) -> Result<LaunchPlan, PlanFailure> {
     let driver = &ctx.deps.core;
     // The driver classifies by profile and privilege. Rows whose proof pins a
-    // binary must also match the verified catalog, including on boot and replay.
+    // binary must also match the verified catalog, including on boot and replay:
+    // the Linux release-only rows (console log level, batch B) and, on macOS,
+    // the key rows.
     let required: Vec<_> = etd_contract::configured_capabilities(&lctx.inputs.spec)
         .into_iter()
         .filter(|row| {
-            *row == etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL
+            crate::core_store::manifest::operations::RELEASE_ONLY_ROWS.contains(row)
                 || cfg!(target_os = "macos")
                     && crate::core_store::manifest::operations::KEY_ROWS.contains(row)
         })
@@ -633,13 +685,53 @@ async fn launch_for(
     result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))
 }
 
+/// The adapter's fixed ACL shape refusals (`etd-core-easytier`
+/// `plan::spec::acl`), the only feature names besides contract rows that a
+/// key-bearing plan error may carry.
+const ACL_SHAPES: &[&str] = &[
+    "config.acl.destination_groups",
+    "config.acl.source_ports",
+    "config.acl.forward_protocol",
+    "config.acl.outbound_protocol",
+    "config.acl.chain_default",
+];
+
+/// The adapter's portal device address errors, fixed text only.
+const PORTAL_NETWORK_MISSING: &str =
+    "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP";
+const PORTAL_DEVICE_OUTSIDE: &str =
+    "virtual_ipv4_cidr must be a free host address inside the network's IPv4 range";
+
+/// Rebuild a portal device error from a verified index and fixed text, so it
+/// survives a key-bearing spec without echoing the address (msg#4106).
+fn portal_device_error(message: &str, devices: usize) -> Option<String> {
+    if message == PORTAL_NETWORK_MISSING {
+        return Some(PORTAL_NETWORK_MISSING.into());
+    }
+    let (index, rest) = message
+        .strip_prefix("vpn_portal.devices[")?
+        .split_once("].")?;
+    let index: usize = index
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| index.parse().ok())??;
+    (rest == PORTAL_DEVICE_OUTSIDE && index < devices)
+        .then(|| format!("vpn_portal.devices[{index}].{PORTAL_DEVICE_OUTSIDE}"))
+}
+
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
     let mut secrets = super::logs::Secrets::default();
     secrets.remember(spec);
+    let configured = etd_contract::configured_capabilities(spec);
+    // A configured contract row, or one of the adapter's fixed ACL shape names
+    // when the ACL row is configured. Nothing else names a feature.
+    let named = |value: &str| {
+        configured.contains(&value)
+            || (configured.contains(&etd_contract::capability::CONFIG_ACL)
+                && ACL_SHAPES.contains(&value))
+    };
     let stable_feature = |value: String| {
-        if !secrets.key_material
-            || etd_contract::configured_capabilities(spec).contains(&value.as_str())
-        {
+        if !secrets.key_material || named(&value) {
             value
         } else {
             "kernel.configuration".into()
@@ -652,6 +744,14 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
                     == "vpn_portal.listen_socket requires a concrete local address reachable by devices and a nonzero UDP port" =>
         {
             CoreError::InvalidSpec(message)
+        }
+        CoreError::InvalidSpec(message)
+            if let Some(public) = spec
+                .vpn_portal
+                .as_ref()
+                .and_then(|portal| portal_device_error(&message, portal.devices.len())) =>
+        {
+            CoreError::InvalidSpec(public)
         }
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
         CoreError::FeatureRejected { feature, reason } => CoreError::FeatureRejected {
@@ -886,6 +986,58 @@ fn is_placeholder(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dns_zones_need_systemd_resolved_in_the_query_path() {
+        use super::resolved_in_query_path as resolved;
+        assert!(resolved(
+            "nameserver 127.0.0.53
+options edns0
+",
+            ""
+        ));
+        assert!(resolved(
+            "nameserver 127.0.0.54 # stub
+",
+            ""
+        ));
+        assert!(resolved(
+            "nameserver 192.0.2.1
+",
+            "passwd: files
+hosts: files resolve [!UNAVAIL=return] dns
+"
+        ));
+        for (conf, nss) in [
+            (
+                "nameserver 192.0.2.1
+",
+                "hosts: files dns
+",
+            ),
+            (
+                "# nameserver 127.0.0.53
+nameserver 192.0.2.1
+",
+                "",
+            ),
+            (
+                "nameserver 127.0.0.530
+",
+                "hosts: files # resolve
+",
+            ),
+            (
+                "search 127.0.0.53
+",
+                "networks: resolve
+",
+            ),
+            ("", ""),
+        ] {
+            assert!(!resolved(conf, nss), "{conf:?} {nss:?}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -909,6 +1061,76 @@ mod tests {
                 assert_eq!(kept, rows);
             } else {
                 assert_eq!(kept, [capability::CONFIG_IPV6_CIDR]);
+            }
+        }
+    }
+
+    #[test]
+    fn batch_b_rows_require_the_service_host_and_dns_a_resolver() {
+        use etd_contract::{
+            capability,
+            v1::{AclPolicy, DnsSpec, PortalSpec},
+        };
+        let rows = vec![
+            capability::CONFIG_ACL,
+            capability::CONFIG_DNS,
+            capability::CONFIG_VPN_PORTAL,
+        ];
+        let resolver = super::system_resolver_supports_dns();
+        let specs = [
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    acl: Some(AclPolicy::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_ACL,
+            ),
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    dns: Some(DnsSpec::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_DNS,
+            ),
+            (
+                NetworkSpec {
+                    no_tun: true,
+                    vpn_portal: Some(PortalSpec::default()),
+                    ..Default::default()
+                },
+                capability::CONFIG_VPN_PORTAL,
+            ),
+        ];
+        for mode in [
+            HostMode::Service,
+            HostMode::User,
+            HostMode::ElevatedSession,
+            HostMode::Unspecified,
+        ] {
+            let kept = host_form_rows(mode, rows.clone());
+            let expected: Vec<&str> = if mode == HostMode::Service {
+                rows.iter()
+                    .copied()
+                    .filter(|row| *row != capability::CONFIG_DNS || resolver)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(kept, expected, "{mode:?}");
+            for (spec, row) in &specs {
+                let result = check_prerequisites(mode, spec);
+                let allowed =
+                    mode == HostMode::Service && (*row != capability::CONFIG_DNS || resolver);
+                match result {
+                    Ok(()) => assert!(allowed, "{row} {mode:?}"),
+                    Err(PlanFailure::Prerequisite { feature, .. }) => {
+                        assert!(!allowed, "{row} {mode:?}");
+                        assert_eq!(feature, *row);
+                    }
+                    Err(_) => panic!("unexpected failure for {row}"),
+                }
             }
         }
     }
@@ -1126,6 +1348,102 @@ mod tests {
             let detail = failure.detail(&InstanceId("instance".into()));
             assert_eq!(detail.features, ["kernel.configuration"]);
             assert!(!detail.message.contains(&opaque));
+        }
+        // A key-bearing ACL keeps the named shape refusal of its own row, and
+        // nothing that merely looks like one.
+        let acl = NetworkSpec {
+            acl: Some(etd_contract::v1::AclPolicy {
+                declares: vec![etd_contract::v1::AclDeclaration {
+                    name: "g".into(),
+                    secret: Some(key.clone()),
+                    secret_set: false,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for (feature, kept) in [
+            ("config.acl.source_ports", true),
+            ("config.acl.chain_default", true),
+            ("config.acl", true),
+            ("config.acl.source_portz", false),
+            ("config.acl.Source", false),
+            ("config.acl.", false),
+            ("config.dns.zones", false),
+            ("config.aclx.source_ports", false),
+        ] {
+            let failure = core_plan_error(
+                CoreError::FeatureRejected {
+                    feature: feature.into(),
+                    reason: "inert".into(),
+                },
+                &acl,
+            );
+            let detail = failure.detail(&InstanceId("instance".into()));
+            let expected = if kept {
+                feature
+            } else {
+                "kernel.configuration"
+            };
+            assert_eq!(detail.features, [expected], "{feature}");
+            let failure = core_plan_error(
+                CoreError::UnmodelledEffects {
+                    features: vec![feature.into()],
+                },
+                &acl,
+            );
+            let detail = failure.detail(&InstanceId("instance".into()));
+            assert_eq!(detail.features, [expected], "{feature}");
+        }
+    }
+
+    #[test]
+    fn portal_device_errors_survive_a_key_bearing_spec_without_the_address() {
+        use etd_contract::v1::{PortalDevice, PortalSpec};
+        let address = "203.0.113.77/24";
+        let spec = NetworkSpec {
+            vpn_portal: Some(PortalSpec {
+                devices: vec![
+                    PortalDevice {
+                        name: "a".into(),
+                        virtual_ipv4_cidr: "192.0.2.45/28".into(),
+                        groups: vec![],
+                    },
+                    PortalDevice {
+                        name: "b".into(),
+                        virtual_ipv4_cidr: address.into(),
+                        groups: vec![],
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let detail = |message: String| {
+            core_plan_error(CoreError::InvalidSpec(message), &spec)
+                .detail(&InstanceId("instance".into()))
+        };
+        let kept = detail(format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE}"));
+        assert_eq!(kept.code(), ErrorCode::InvalidSpec);
+        assert!(
+            kept.message
+                .contains("vpn_portal.devices[1].virtual_ipv4_cidr")
+        );
+        assert!(!kept.message.contains("203.0.113.77"));
+        assert!(
+            detail(PORTAL_NETWORK_MISSING.into())
+                .message
+                .contains(PORTAL_NETWORK_MISSING)
+        );
+        for other in [
+            format!("vpn_portal.devices[2].{PORTAL_DEVICE_OUTSIDE}"),
+            format!("vpn_portal.devices[+1].{PORTAL_DEVICE_OUTSIDE}"),
+            format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE} {address}"),
+            format!("vpn_portal.devices[1].virtual_ipv4_cidr {address} is outside"),
+        ] {
+            let withheld = detail(other);
+            assert!(!withheld.message.contains("vpn_portal.devices"));
+            assert!(!withheld.message.contains("203.0.113.77"));
         }
     }
 

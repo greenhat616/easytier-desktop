@@ -63,6 +63,55 @@ appear as `<private>`. The scan checks raw NDJSON and decoded `eventMessage`;
 other fields are searched in their JSON-escaped form.
 [macOS arm64 proof run](https://github.com/greenhat616/easytier-desktop/actions/runs/46993574638)
 
+- ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64 only,
+  for the exact release binary, on the system service host only (topic#118,
+  reviewed by opus and astra). The proof ran on x86_64 runners only; other
+  architectures stay locked until their own proof. Each row's
+  native proof ran four or five host epochs (kernel crash, host crash, a
+  changed generation), with the effect observed from a peer in a test network
+  namespace, the native cleanup comparison, and no marker of any secret in any
+  contract output, StreamLogs, events, etd-ctl, `host.log*`, the kernel's
+  epoch log directory or the service unit's journal.
+  - ACL (runs 46960757516, 46967952722): inbound allow, explicit and default
+    drop, priority order, disabling a rule and the chain, a packet rate limit
+    (3 of a 40-packet burst at 2 pps, burst 3), source CIDRs, source groups
+    with a peer holding the group credential, an outbound chain, and a forward
+    chain for TCP through a subnet proxy. Replies to locally initiated flows
+    pass an inbound drop; `stateful` only records statistics. Not proven and
+    refused by name: `destination_groups` (`config.acl.destination_groups`),
+    source ports (`config.acl.source_ports`), and any non-TCP rule in a
+    forward chain (`config.acl.forward_protocol`) or out chain
+    (`config.acl.outbound_protocol`), and any default action other than Allow
+    on an out or forward chain (`config.acl.chain_default`), since a Drop
+    default there would act on protocols no proof observed. Launch and the
+    live policy path refuse the same configurations. Relayed peer-to-peer
+    traffic never meets the forward chain in 2.7.1; only subnet-proxy traffic
+    does.
+  - DNS zones (runs 46960757516, 46967961058, 46967971487, 46970545361): a peer
+    name under the suffix, A and CNAME records, NXDOMAIN for a missing name,
+    changes on restart, nothing after stop. Only with systemd-resolved in the
+    system query path (the resolved stub in `/etc/resolv.conf`, or `resolve`
+    on the `hosts:` line of `/etc/nsswitch.conf`), which is the only Linux
+    method upstream 2.7.1 supports; the host neither advertises nor plans
+    `config.dns` otherwise, and an unreadable `/etc/resolv.conf` counts as
+    otherwise. The check runs at every start and replay, so a later resolver
+    change stops such an instance with a `config.dns` prerequisite error. A zone takes over its whole suffix: with a zone
+    at `example.com.`, the public `www.example.com` returns NXDOMAIN until the
+    zone is cleared (accepted design, msg#3982).
+  - WireGuard portal (run 46987578148): a device file is claimed once by an
+    ADMIN (a CONTROL caller is refused); a kernel `wg` peer handshakes and
+    passes traffic; removing the device or rotating the key (stopped
+    instance) refuses the old identity; no master or device private key,
+    raw or clamped, in any output, with every reply rescanned after the last
+    key existed. Each device address must be a free host address inside the
+    instance's IPv4 network (`ipv4_cidr`, or `dhcp_ipv4_cidr` with DHCP).
+    Upstream 2.7.1 accepts any client address, but a device outside the
+    network handshakes and gets no replies, so it is refused
+    (`vpn_portal.devices[i].virtual_ipv4_cidr`). A claim for a device not in
+    the configuration is refused with `portal_device=unknown`. The device
+    inventory and live device edits stay unadvertised, as do ACL hit counters
+    and live ACL edits.
+
 Mapped listeners, UPnP, TCP/symmetric hole-punching controls and port
 whitelists remain unadvertised pending runner proof of their effects. The
 adapter refuses any active unadvertised row instead of rendering it as an older

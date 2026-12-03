@@ -129,6 +129,15 @@ const KEY_ROWS: &[&str] = &[
     capability::CONFIG_CREDENTIAL,
     capability::CONFIG_MANAGED_CREDENTIALS,
 ];
+// Batch B: Linux x86_64 native proof only (topic#118, runs 46967952722,
+// 46967961058, 46967971487 and 46987578148, reviewed by opus and astra). The
+// adapter refuses the ACL shapes no proof covers; the host requires the exact
+// release binary, a Service host and, for DNS, systemd-resolved.
+const LINUX_X86_64_BATCH_B_ROWS: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
 static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
@@ -144,6 +153,9 @@ static RELEASE_SYSTEM_LINUX_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             rows.push(capability::CONFIG_CONSOLE_LOG_LEVEL);
         }
         rows.extend_from_slice(KEY_ROWS);
+        if cfg!(target_arch = "x86_64") {
+            rows.extend_from_slice(LINUX_X86_64_BATCH_B_ROWS);
+        }
         rows
     });
 
@@ -245,6 +257,12 @@ mod tests {
         capability::CONFIG_CREDENTIAL,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
+    /// Batch B: Linux x86_64 only, like the console log level.
+    const BATCH_B_ROWS: [&str; 3] = [
+        capability::CONFIG_ACL,
+        capability::CONFIG_DNS,
+        capability::CONFIG_VPN_PORTAL,
+    ];
 
     #[test]
     fn driver_advertises_extra_rows_only_for_system_release() {
@@ -271,6 +289,9 @@ mod tests {
                         all(target_os = "macos", target_arch = "aarch64")
                     )) {
                         expected.extend(KEY_ROWS);
+                    }
+                    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                        expected.extend(BATCH_B_ROWS);
                     }
                 }
                 assert_eq!(rows, expected);
@@ -304,8 +325,25 @@ mod tests {
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
+                    for row in BATCH_B_ROWS {
+                        assert_eq!(
+                            rows.contains(&row),
+                            release && platform == Platform::Linux && cfg!(target_arch = "x86_64"),
+                            "{row} {platform:?}"
+                        );
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn batch_b_rows_never_join_the_macos_key_rows() {
+        // Structural, whatever the build target (topic#118 msg#4128).
+        for row in BATCH_B_ROWS {
+            assert!(!super::KEY_ROWS.contains(&row), "{row}");
+            assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&row), "{row}");
+            assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");
         }
     }
 
@@ -317,6 +355,9 @@ mod tests {
                 capability::CONFIG_SECURE_MODE,
                 capability::CONFIG_CREDENTIAL,
                 capability::CONFIG_MANAGED_CREDENTIALS,
+                capability::CONFIG_ACL,
+                capability::CONFIG_DNS,
+                capability::CONFIG_VPN_PORTAL,
                 capability::CONFIG_IPV6_CIDR,
                 capability::CONFIG_MANUAL_ROUTES,
                 capability::CONFIG_MAPPED_LISTENERS,

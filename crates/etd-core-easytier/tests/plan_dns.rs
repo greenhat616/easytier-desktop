@@ -159,18 +159,31 @@ fn rejects_unknown_types_and_ttls_above_the_wire_maximum() {
 }
 
 #[test]
-fn production_plans_refuse_even_an_empty_dns_row_on_every_platform() {
+fn production_plans_accept_dns_only_on_the_linux_system_release() {
     for profile in etd_core_easytier::profiles::ALL {
-        for mut ctx in [
-            fixtures::ctx(spec(Some(DnsSpec::default()))),
-            fixtures::user_ctx(spec(Some(DnsSpec::default()))),
+        for (system, mut ctx) in [
+            (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
+            (false, fixtures::user_ctx(spec(Some(DnsSpec::default())))),
         ] {
             ctx.inputs.core.profile = Some(profile.id.into());
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-                assert!(
-                    matches!(plan_for(&ctx, platform), Err(CoreError::FeatureRejected {feature, ..}) if feature == capability::CONFIG_DNS)
-                );
+                let result = plan_for(&ctx, platform);
+                // Linux native proof (topic#118); the host adds the service
+                // form and the systemd-resolved prerequisite.
+                if system
+                    && platform == Platform::Linux
+                    && cfg!(target_arch = "x86_64")
+                    && *profile == etd_core_easytier::profiles::EASYTIER_2_7_1_0D9C52B
+                {
+                    assert!(result.is_ok(), "{}", profile.id);
+                } else {
+                    assert!(
+                        matches!(result, Err(CoreError::FeatureRejected {feature, ..}) if feature == capability::CONFIG_DNS),
+                        "{} {platform:?}",
+                        profile.id
+                    );
+                }
             }
         }
     }

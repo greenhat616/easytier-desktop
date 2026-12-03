@@ -709,6 +709,25 @@ pub struct World {
 }
 
 impl World {
+    /// Lists the fake kernel in the catalog with `rows`: rows proven only for
+    /// the exact release need a catalog entry for this very binary before
+    /// launch and replay.
+    pub fn list_verified(&self, rows: &[&str]) {
+        let descriptor = self.driver.descriptor();
+        self.store
+            .listed
+            .lock()
+            .unwrap()
+            .push(etd_contract::v1::CoreEntry {
+                version: descriptor.version,
+                proto_revision: descriptor.proto_revision,
+                sha256: sha_hex(),
+                support: etd_contract::v1::CoreSupport::Profiled as i32,
+                config_capabilities: rows.iter().map(|r| (*r).to_owned()).collect(),
+                ..Default::default()
+            });
+    }
+
     /// A privileged service host with a fence.
     pub fn new() -> Self {
         Self::with_mode(HostMode::Service, true)

@@ -43,6 +43,8 @@ impl CoreDriver for Driver {
                 etd_contract::capability::CONFIG_SECURE_MODE,
                 etd_contract::capability::CONFIG_CREDENTIAL,
                 etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+                etd_contract::capability::CONFIG_ACL,
+                etd_contract::capability::CONFIG_VPN_PORTAL,
             ]
         } else {
             vec![]
@@ -138,6 +140,17 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
             store.verified(None).await.unwrap().1.config_capabilities,
             expected
         );
+        // Batch B rows and the portal operations need the exact release
+        // binary (topic#118 msg#4107): a driver that lists them for any other
+        // binary gets neither, in the catalog or the verified entry.
+        for entry in [
+            store.list().await.unwrap().remove(0),
+            store.verified(None).await.unwrap().1,
+        ] {
+            assert!(entry.operation_capabilities.iter().all(|row| {
+                row != capability::PORTAL_CLAIM_CLIENT && row != capability::PORTAL_REGENERATE_KEY
+            }));
+        }
     }
 }
 

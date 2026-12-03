@@ -92,6 +92,63 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn ipv4_net(text: &str) -> Option<(Ipv4Addr, u32)> {
+    let (ip, prefix) = text.split_once('/')?;
+    let prefix = prefix.parse::<u32>().ok().filter(|p| *p <= 32)?;
+    Some((ip.parse().ok()?, prefix))
+}
+
+fn mask(prefix: u32) -> u32 {
+    u32::MAX.checked_shl(32 - prefix).unwrap_or(0)
+}
+
+/// Each device address must lie inside the instance's IPv4 network (the
+/// static `ipv4_cidr`, or `dhcp_ipv4_cidr` with DHCP) and must not be the
+/// host's own, network or broadcast address. The native proof showed a device
+/// outside the network handshakes but gets no replies, so it is refused
+/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046).
+pub(super) fn require_in_network(
+    portal: &PortalSpec,
+    spec: &etd_contract::NetworkSpec,
+) -> Result<(), CoreError> {
+    use etd_contract::v1::network_spec::Ipv4;
+    if portal.devices.is_empty() {
+        return Ok(());
+    }
+    let (host, network) = match &spec.ipv4 {
+        Some(Ipv4::Ipv4Cidr(text)) => {
+            let net = ipv4_net(text);
+            (net.map(|(ip, _)| ip), net)
+        }
+        Some(Ipv4::Dhcp(true)) => (None, spec.dhcp_ipv4_cidr.as_deref().and_then(ipv4_net)),
+        _ => (None, None),
+    };
+    let Some((base, prefix)) = network else {
+        return Err(CoreError::InvalidSpec(
+            "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
+                .into(),
+        ));
+    };
+    let mask = mask(prefix);
+    let first = u32::from(base) & mask;
+    let last = first | !mask;
+    for (i, device) in portal.devices.iter().enumerate() {
+        let Some((ip, _)) = ipv4_net(&device.virtual_ipv4_cidr) else {
+            continue; // `validate` reports the malformed address
+        };
+        let address = u32::from(ip);
+        if address & mask != first
+            || (prefix < 31 && (address == first || address == last))
+            || host == Some(ip)
+        {
+            return Err(CoreError::InvalidSpec(format!(
+                "vpn_portal.devices[{i}].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Serialize public fields first, then append the private scalar directly to the
 /// header in the final allocation. The generic serializer never sees the key.
 pub(crate) fn append_config(
@@ -232,6 +289,50 @@ mod tests {
                 .to_string()
                 .contains("devices[0].groups[1]")
         );
+    }
+
+    #[test]
+    fn devices_must_sit_inside_the_instance_network() {
+        use etd_contract::{NetworkSpec, v1::network_spec::Ipv4};
+        let net = |ipv4: Option<Ipv4>, dhcp: Option<&str>| NetworkSpec {
+            ipv4,
+            dhcp_ipv4_cidr: dhcp.map(str::to_owned),
+            ..Default::default()
+        };
+        let row = |address: &str| PortalSpec {
+            devices: vec![device("phone", address)],
+            ..Default::default()
+        };
+        let fixed = net(Some(Ipv4::Ipv4Cidr("192.0.2.41/28".into())), None);
+        // The native proof's address, and its /32 form.
+        assert!(require_in_network(&row("192.0.2.45/28"), &fixed).is_ok());
+        assert!(require_in_network(&row("192.0.2.45/32"), &fixed).is_ok());
+        assert!(require_in_network(&PortalSpec::default(), &net(None, None)).is_ok());
+        for refused in [
+            "192.0.2.50/28", // outside: handshakes, no replies (run 46980724557)
+            "192.0.2.41/28", // the host itself
+            "192.0.2.32/28", // network
+            "192.0.2.47/28", // broadcast
+            "10.0.0.2/32",
+        ] {
+            let err = require_in_network(&row(refused), &fixed).unwrap_err();
+            // etd-host-core rebuilds this exact text for key-bearing specs
+            // (lifecycle::plan::portal_device_error); keep them in step.
+            assert!(
+                matches!(&err, CoreError::InvalidSpec(m) if m == "vpn_portal.devices[0].virtual_ipv4_cidr must be a free host address inside the network's IPv4 range"),
+                "{refused}"
+            );
+            assert!(!err.to_string().contains(refused));
+        }
+        let dhcp = net(Some(Ipv4::Dhcp(true)), Some("10.126.0.0/24"));
+        assert!(require_in_network(&row("10.126.0.9/24"), &dhcp).is_ok());
+        assert!(require_in_network(&row("10.127.0.9/24"), &dhcp).is_err());
+        for unknown in [net(Some(Ipv4::Dhcp(true)), None), net(None, None)] {
+            assert!(matches!(
+                require_in_network(&row("10.126.0.9/24"), &unknown),
+                Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
+            ));
+        }
     }
 
     #[test]

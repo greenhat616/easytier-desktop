@@ -15,7 +15,8 @@ fn portal_render_requires_matching_private_generation_and_fenced_privilege() {
         key_generation: 7,
         devices: vec![PortalDevice {
             name: "Mobile".into(),
-            virtual_ipv4_cidr: "10.0.1.4/24".into(),
+            // Inside the fixture network 10.144.144.0/24 (devices outside are refused).
+            virtual_ipv4_cidr: "10.144.144.4/24".into(),
             groups: vec!["staff".into()],
         }],
     });

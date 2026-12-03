@@ -480,6 +480,25 @@ fn named_acl_rule_refusals_identify_the_condition_even_without_a_location() {
 }
 
 #[test]
+fn macos_inbound_icmp_refusal_is_named_without_a_location() {
+    let detail = etd_contract::ErrorDetail {
+        code: etd_contract::ErrorCode::FeatureRejected as i32,
+        features: vec!["config.acl.inbound_icmp".into()],
+        message: "config.acl.inbound_icmp: an in chain that can drop ICMP is not verified on macOS"
+            .into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        acl::Issue::parse(&detail).unwrap().message(),
+        t!(
+            "CB-acl.field_error",
+            field = t!("UI3-editor.field.acl"),
+            reason = t!("CB-acl.inbound_icmp")
+        )
+    );
+}
+
+#[test]
 fn default_action_refusal_locates_the_chain_without_inventing_a_rule() {
     let detail = etd_contract::ErrorDetail {
         code: etd_contract::ErrorCode::FeatureRejected as i32,

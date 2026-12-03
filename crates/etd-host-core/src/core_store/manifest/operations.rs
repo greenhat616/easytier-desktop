@@ -16,18 +16,19 @@ pub(crate) const ROWS: &[&str] = &[
     capability::TOML_EXPORT,
     capability::EVENTS_KERNEL,
 ];
-/// Configuration rows proven only for the exact Linux release binary on the
-/// x86_64 service host: the console log level (topic#119) and batch B
-/// (topic#118). Every other entry loses them, in the catalog and in the
-/// running profile alike.
+/// Configuration rows proven only for an exact release binary on the service
+/// host, granted per row and per target (topic#120 H1): the console log level
+/// (Linux x86_64, topic#119) and batch B (Linux x86_64, topic#118; ACL and
+/// the portal on macOS arm64, topic#120). Every other entry loses them, in
+/// the catalog and in the running profile alike.
 pub(crate) const RELEASE_ONLY_ROWS: &[&str] = &[
     capability::CONFIG_CONSOLE_LOG_LEVEL,
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
 ];
-/// WireGuard portal operations, offered with an eligible entry that keeps the
-/// portal row (topic#118 msg#4100).
+/// WireGuard portal operations, offered on the service host with an entry
+/// that keeps the proven portal row (topic#118 msg#4100).
 pub(crate) const PORTAL_ROWS: &[&str] = &[
     capability::PORTAL_CLAIM_CLIENT,
     capability::PORTAL_REGENERATE_KEY,
@@ -36,6 +37,8 @@ const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593
 
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
+/// Release-only rows proven on macOS arm64 (topic#120).
+const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
 pub(crate) const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
@@ -57,12 +60,29 @@ fn profiled_release(entry: &CoreEntry, sha256: &str) -> bool {
         && entry.sha256 == sha256
 }
 
-pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
-    if !eligible(mode, entry) {
-        entry
-            .config_capabilities
-            .retain(|row| !RELEASE_ONLY_ROWS.contains(&row.as_str()));
+/// The release-only rows this entry's exact binary proves on this build
+/// target, on the service host.
+fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static str] {
+    if mode != HostMode::Service {
+        &[]
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && profiled_release(entry, RELEASE_SHA256)
+    {
+        RELEASE_ONLY_ROWS
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && profiled_release(entry, MACOS_ARM64_KEY_SHA256)
+    {
+        MACOS_ARM64_RELEASE_ROWS
+    } else {
+        &[]
     }
+}
+
+pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
+    let proven = proven_release_rows(mode, entry);
+    entry
+        .config_capabilities
+        .retain(|row| !RELEASE_ONLY_ROWS.contains(&row.as_str()) || proven.contains(&row.as_str()));
 }
 
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
@@ -80,15 +100,17 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
         entry
             .operation_capabilities
             .extend(ROWS.iter().map(|s| (*s).to_owned()));
-        if entry
+    }
+    // The portal row survives restrict_release_rows only where it is proven.
+    if mode == HostMode::Service
+        && entry
             .config_capabilities
             .iter()
             .any(|row| row == capability::CONFIG_VPN_PORTAL)
-        {
-            entry
-                .operation_capabilities
-                .extend(PORTAL_ROWS.iter().map(|s| (*s).to_owned()));
-        }
+    {
+        entry
+            .operation_capabilities
+            .extend(PORTAL_ROWS.iter().map(|s| (*s).to_owned()));
     }
     entry
 }
@@ -268,6 +290,40 @@ mod tests {
             ),
         ] {
             let entry = for_entry(mode, entry);
+            assert!(entry.config_capabilities.is_empty());
+            assert!(entry.operation_capabilities.is_empty());
+        }
+    }
+    #[test]
+    fn macos_arm64_release_keeps_acl_and_the_portal_only() {
+        let rows = [
+            capability::CONFIG_CONSOLE_LOG_LEVEL,
+            capability::CONFIG_ACL,
+            capability::CONFIG_DNS,
+            capability::CONFIG_VPN_PORTAL,
+        ];
+        let release = CoreEntry {
+            support: CoreSupport::Profiled as i32,
+            version: "2.7.1".into(),
+            proto_revision: "0d9c52b1".into(),
+            sha256: MACOS_ARM64_KEY_SHA256.into(),
+            config_capabilities: rows.iter().map(|r| (*r).to_owned()).collect(),
+            ..Default::default()
+        };
+        let service = for_entry(HostMode::Service, release.clone());
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(
+                service.config_capabilities,
+                [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+            );
+            // Portal operations only: no diagnostics, TOML or kernel events.
+            assert_eq!(service.operation_capabilities, PORTAL_ROWS);
+        } else {
+            assert!(service.config_capabilities.is_empty());
+            assert!(service.operation_capabilities.is_empty());
+        }
+        for mode in [HostMode::ElevatedSession, HostMode::User] {
+            let entry = for_entry(mode, release.clone());
             assert!(entry.config_capabilities.is_empty());
             assert!(entry.operation_capabilities.is_empty());
         }

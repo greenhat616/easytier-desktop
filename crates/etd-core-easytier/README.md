@@ -111,6 +111,35 @@ other fields are searched in their JSON-escaped form.
     the configuration is refused with `portal_device=unknown`. The device
     inventory and live device edits stay unadvertised, as do ACL hit counters
     and live ACL edits.
+- ACL and the WireGuard portal on macOS arm64, for the exact
+  `aarch64-apple-darwin` release binary (SHA-256 `08824503…cb77`, asserted at
+  runtime), on the launchd system service host only (topic#120, reviewed by
+  opus and astra). DNS zones stay locked on macOS until their own proof, as
+  do Intel macOS and Windows. The effect source is a `no_tun` peer on the
+  same runner whose `port_forward` carries TCP and UDP across the overlay
+  into the product's virtual address. Every epoch scans contract outputs,
+  StreamLogs, events, etd-ctl, `host.log*`, the epoch log directory (file
+  logging off) and the cumulative unified log with epoch canaries: zero hits.
+  For events this means zero hits in the events read; the scan reads one
+  stream id with contiguous sequence numbers up to the snapshot cursor and
+  fails on a gap, resubscribing after each published ResyncRequired. After
+  uninstall the full unified log, without a predicate, has zero hits.
+  - ACL (run 47082583200, 6 epochs): the same cells as Linux with an Allow in-chain
+    default, plus an Any+Allow rule with a source group (hit and miss), out
+    and forward chains with an open control each, and the rate limit (3 of
+    40 limited, 40 of 40 lifted). No runner path delivers ICMP into the
+    product over the overlay on macOS, so an in chain that could drop ICMP is
+    refused by name (`config.acl.inbound_icmp`): a Drop default (also on a
+    disabled chain), or an ICMP, ICMPv6 or Any rule that drops or has a rate
+    limit. Unlimited Allow rules for ICMP or Any stay available. Each of the
+    six shapes was refused before planning with exactly that feature and an
+    unchanged revision.
+  - WireGuard portal (run 47082608231, 5 epochs): an ADMIN claims a device file
+    once (CONTROL refused, a replay returns no key bytes), a `wireguard-go`
+    client handshakes and pings the peer through the tunnel and the overlay,
+    removing the device or rotating the key refuses the old identity, and
+    every reply is rescanned with every marker form (master and device keys,
+    raw and clamped) after the last key existed.
 
 Mapped listeners, UPnP, TCP/symmetric hole-punching controls and port
 whitelists remain unadvertised pending runner proof of their effects. The

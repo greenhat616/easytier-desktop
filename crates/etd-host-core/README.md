@@ -175,6 +175,17 @@ and the host can corroborate a TCP listener against its owner. ACL counters
 omit effective chain defaults and memberships, and a missing portal row gives
 no proof of credential revocation.
 
+### Release-only rows per target
+
+The core store grants release-only configuration rows per row and per build
+target, on the System service only, for the exact bundled binary digest. Linux
+x86_64 keeps the console log level, ACL, DNS zones and the WireGuard portal.
+macOS arm64 (`aarch64-apple-darwin`, SHA-256 `08824503…cb77`) keeps ACL and the
+portal only (topic#120). Portal claim and regenerate are offered with any entry
+that keeps the portal row. The TOML, timeline and diagnostic operations below
+stay Linux x86_64 only. The catalog, each running entry, launch and replay
+apply the same grant.
+
 ### Linux System service operation evidence
 
 The installed x86_64 Linux System service advertises TOML import preview,

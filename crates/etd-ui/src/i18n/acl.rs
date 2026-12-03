@@ -17,6 +17,7 @@ enum Reason {
     ForwardTcpOnly,
     OutboundTcpOnly,
     DefaultAllowOnly,
+    InboundIcmp,
     Priority,
     DuplicatePriority,
     DropRate,
@@ -72,6 +73,8 @@ impl Issue {
                 "config.acl.chain_default" => ("default_action", Reason::DefaultAllowOnly),
                 "config.acl.outbound_protocol" => ("protocol", Reason::OutboundTcpOnly),
                 "config.acl.forward_protocol" => ("protocol", Reason::ForwardTcpOnly),
+                // Not located: any in chain of the policy can carry it.
+                "config.acl.inbound_icmp" => ("", Reason::InboundIcmp),
                 _ => return None,
             };
             // A redacted rejection may omit the location. Use only numeric
@@ -191,6 +194,7 @@ impl Issue {
         let reason = match self.reason {
             Reason::UnsupportedCondition => t!("CB-acl.unsupported_condition"),
             Reason::DefaultAllowOnly => t!("CB-acl.default_allow_only"),
+            Reason::InboundIcmp => t!("CB-acl.inbound_icmp"),
             Reason::OutboundTcpOnly => t!("CB-acl.outbound_tcp_only"),
             Reason::ForwardTcpOnly => t!("CB-acl.forward_tcp_only"),
             Reason::Priority => t!("CB-acl.priority_invalid"),

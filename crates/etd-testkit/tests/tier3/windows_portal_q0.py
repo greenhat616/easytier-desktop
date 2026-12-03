@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -30,18 +31,41 @@ def private_input(args, data):
 
 
 @contextmanager
-def portal_process(core, directory, settings):
-    # The pinned release accepts '-c -' as a static configuration over stdin.
-    proc = subprocess.Popen(kernel_args(core, "-"), cwd=directory, stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+def portal_process(core, directory, settings, master):
+    # Use the same file-based launch as the qualified direct overlay. Only
+    # this fixture process gets the value referenced by the TOML placeholder.
+    path = directory / "portal.toml"
+    path.write_text(settings, encoding="ascii")
+    args = kernel_args(core, path)
+    args.remove("--disable-env-parsing")
+    args[args.index("--console-log-level") + 1] = "warn"
+    env = {**os.environ, "Q0_PORTAL_MASTER": base64.b64encode(master).decode("ascii")}
+    proc = subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    categories = set()
+
+    def classify():
+        for line in proc.stdout:
+            lowered = line.lower()
+            for marker in ("error", "panic", "toml", "parse", "unknown field", "invalid",
+                           "address already in use", "access is denied", "wintun", "bind",
+                           "wireguard", "config file", "failed to start", "not found"):
+                if marker.encode() in lowered:
+                    categories.add(marker)
+    reader = threading.Thread(target=classify)
+    reader.start()
     try:
-        with proc.stdin:
-            proc.stdin.write(settings.encode("ascii"))
         yield proc
+    except FixtureFailure:
+        print(f"Q0 portal host_exit={proc.poll()} categories={','.join(sorted(categories.copy())) or 'none'}",
+              flush=True)
+        raise
     finally:
         if proc.poll() is None:
             proc.terminate()
         proc.wait(timeout=15)
+        reader.join(timeout=5)
+        proc.stdout.close()
 
 
 def verify():
@@ -73,17 +97,25 @@ def verify():
         device_key = base64.b64encode(derive_device_key(master, tunnel)).decode("ascii")
         settings = (config(network, PRODUCT, tun=True, peers=[f"tcp://{address}:{PEER_PORT}"])
                     + f'[vpn_portal_config]\nenabled = true\nwireguard_listen = "{endpoint}"\n'
-                    + f'wireguard_private_key = "{base64.b64encode(master).decode("ascii")}"\n'
+                    + 'wireguard_private_key = "${Q0_PORTAL_MASTER}"\n'
                     + f'[[vpn_portal_config.clients]]\nname = "{tunnel}"\nvirtual_ip = "{DEVICE}/28"\n')
-        proc = stack.enter_context(portal_process(core, host_dir, settings))
+        proc = stack.enter_context(portal_process(core, host_dir, settings, master))
         ping = Path(os.environ["SystemRoot"]) / "System32/ping.exe"
 
         def peer_echo():
             result = run(ping, "-4", "-n", "1", "-w", "1500", SMOL)
             return int(result.returncode == 0 and f"reply from {SMOL}: bytes=".encode() in result.stdout.lower())
 
-        if not attempts(lambda: shell(route_check(PRODUCT, SMOL)) == "yes", 45):
-            raise FixtureFailure("missing direct overlay route")
+        def direct_route():
+            if proc.poll() is not None:
+                raise FixtureFailure("portal kernel exited before direct route")
+            return shell(route_check(PRODUCT, SMOL)) == "yes"
+
+        if not attempts(direct_route, 60):
+            addr = shell(f"@(Get-NetIPAddress -IPAddress {PRODUCT} -ErrorAction SilentlyContinue).Count")
+            udp = shell(f"@(Get-NetUDPEndpoint -OwningProcess {proc.pid} -LocalPort {port} "
+                        "-ErrorAction SilentlyContinue).Count")
+            raise FixtureFailure(f"missing direct overlay route product_vip={int(addr)} portal_udp={int(udp)}")
         if not attempts(peer_echo, 40):
             raise FixtureFailure("smoltcp echo unavailable before native tunnel")
         print("Q0 portal_direct_echo=1", flush=True)

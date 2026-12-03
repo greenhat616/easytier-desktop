@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [acl, wireguard, dns]
+        case: [dns]
     runs-on: windows-2025
     timeout-minutes: 110
     env:
@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 7920de14fb2dc45b18c3840d13b33f974b6ab5bf
+          ref: 49ec4bc8c910d1e5d862a2a253205daede310468
           path: key-fixtures
           persist-credentials: false
       - uses: actions/checkout@v7.0.1

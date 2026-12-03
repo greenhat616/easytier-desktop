@@ -163,7 +163,7 @@ fn kernel_source_explains_empty_logs_for_saved_managed_credentials(cx: &mut Test
         for (locale, expected) in [
             (
                 "en",
-                "This network carries keys, so only host events are shown, not raw kernel output",
+                "This network carries keys, so only background service events are shown, not raw kernel output",
             ),
             (
                 "zh-CN",

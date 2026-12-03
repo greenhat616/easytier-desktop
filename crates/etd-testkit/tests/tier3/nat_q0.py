@@ -342,7 +342,8 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         if mapped:
             dnat_mapped()
             move_b_to_wan(stack)
-        ssdp = Capture("etdA1", "udp port 1900 or udp port 5351", ns="gwA")
+        ssdp = Capture("etdA1", "udp dst port 1900", ns="gwA")
+        pmp_gwa = Capture("etdA1", "udp dst port 5351", ns="gwA")
         pmp_out = Capture("any", "udp dst port 5351")
         Kernel(stack, "r1", "wan", listen=[f"tcp://{R1}:{PORT}", f"udp://{R1}:{PORT}"])
         Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{PORT}", f"tcp://{R2}:{PORT}"],
@@ -362,9 +363,15 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
             nat_types(host)), 60)
         label(f"{name}.alive", {"host": host.alive(), "b": b.alive()})
         label(f"{name}.host_nat", types)
-        node = host.cli("node")
-        label(f"{name}.host_node_keys", sorted(node.keys()) if isinstance(node, dict) else
-              (type(node).__name__, getattr(host, "cli_error", None)))
+        for who, kernel in (("host", host), ("b", b)):
+            node = kernel.cli("node")
+            # Never print `config`: it holds the run's network secret.
+            label(f"{name}.{who}_stun_info", node.get("stun_info") if isinstance(node, dict)
+                  else getattr(kernel, "cli_error", None))
+            rows = kernel.cli("peer")
+            label(f"{name}.{who}_peers", [
+                {k: r.get(k) for k in ("hostname", "cost", "tunnel_proto", "nat_type")}
+                for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)])
         label(f"{name}.b_nat", nat_types(b))
         peer_dst = B_WAN if mapped else GWB_WAN
         direct = wait_for("p2p", lambda: (peer_row(b, "q0-host") or {}).get("cost") == "p2p",
@@ -380,7 +387,8 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.upnp_mappings", upnp.ours())
         if mapped:
             label(f"{name}.dnat_hits", dnat_hits())
-        label(f"{name}.ssdp_natpmp_at_gwA", ssdp.close())
+        label(f"{name}.ssdp_at_gwA", ssdp.close())
+        label(f"{name}.natpmp_at_gwA", pmp_gwa.close())
         label(f"{name}.natpmp_anywhere", pmp_out.close())
 
 

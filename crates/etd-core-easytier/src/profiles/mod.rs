@@ -149,8 +149,12 @@ const MACOS_ARM64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_VPN_PORTAL,
 ];
 // Installed Windows x64 service, runs 47158412275 (ACL) and 47162645147
-// (portal). The host verifies the release digest at plan and replay.
-const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
+// (portal), and 47206807354 (DNS). The host verifies the release digest at plan and replay.
+const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
 static RELEASE_SYSTEM_WINDOWS_X64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
@@ -282,7 +286,7 @@ mod tests {
         capability::CONFIG_CREDENTIAL,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
-    /// Batch B: Linux x86_64 only, like the console log level.
+    /// Rows covered by the per-target batch B service proofs.
     const BATCH_B_ROWS: [&str; 3] = [
         capability::CONFIG_ACL,
         capability::CONFIG_DNS,
@@ -360,9 +364,7 @@ mod tests {
                     }
                     for row in BATCH_B_ROWS {
                         let macos = platform == Platform::MacOs && cfg!(target_arch = "aarch64");
-                        let windows = platform == Platform::Windows
-                            && cfg!(target_arch = "x86_64")
-                            && row != capability::CONFIG_DNS;
+                        let windows = platform == Platform::Windows && cfg!(target_arch = "x86_64");
                         assert_eq!(
                             rows.contains(&row),
                             release
@@ -378,15 +380,15 @@ mod tests {
     }
 
     #[test]
-    fn batch_b_rows_never_join_the_macos_key_rows() {
+    fn batch_b_rows_are_granted_from_target_specific_lists() {
         // Structural, whatever the build target (topic#118 msg#4128): the
-        // shared key and release lists never carry batch B; macOS arm64 gets
-        // exactly the rows its own proof covers (topic#120).
+        // shared key and release lists never carry batch B.
         for row in BATCH_B_ROWS {
             assert!(!super::KEY_ROWS.contains(&row), "{row}");
             assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");
         }
         assert_eq!(MACOS_ARM64_BATCH_B_ROWS, BATCH_B_ROWS);
+        assert_eq!(super::WINDOWS_X64_BATCH_B_ROWS, BATCH_B_ROWS);
     }
 
     #[test]

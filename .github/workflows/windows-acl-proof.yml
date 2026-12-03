@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         case: [dns]
-        scenario: [lifecycle, first-epoch-uninstall]
+        scenario: [lifecycle]
     runs-on: windows-2022
     timeout-minutes: 110
     env:

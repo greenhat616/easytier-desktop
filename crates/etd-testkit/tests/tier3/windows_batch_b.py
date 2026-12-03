@@ -109,6 +109,7 @@ class WindowsProof(WindowsDnsChecks, MacProof):
 
     def apply(self, configuration, instance, request, revision):
         if self.case == "dns" and self.instance is None:
+            self.fixture_dns_baseline()
             self.diagnostic[:] = ["controlled-port-reservation"]
             preexisting = check_reserved_port(Service())
             require(not preexisting, "positive-dns-port-was-reserved")
@@ -229,6 +230,8 @@ class WindowsProof(WindowsDnsChecks, MacProof):
             recovery(configuration=configuration, verify_configuration=verify, replacements=stages,
                      request_id=self.request, apply=self.apply, verify_output=self.check_output,
                      after_stop=after_stop, revision_moves=revision_moves, verify_stopped=stopped)
+        if self.case == "dns":
+            self.check_restored_dns("after-fixtures", self.dns_before_install)
 
 
 def main():

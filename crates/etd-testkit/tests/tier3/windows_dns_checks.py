@@ -349,7 +349,54 @@ class WindowsDnsChecks:
     def dns_ping(target, count):
         return echo(PRODUCT, target, count)
 
+    def fixture_dns_baseline(self):
+        # The shared recovery fixture owns this live rule until after stop.
+        # Capture its complete bytes before the product's first Apply.
+        self.diagnostic[:] = ["dns-foreign-rule-baseline"]
+        foreign = ((".g2-foreign.invalid",), ("192.0.2.53",))
+
+        def read_with_fixture():
+            policies = effective()
+            return policies if foreign in policies else None
+
+        policies = attempts(read_with_fixture, 240)
+        require(policies is not None, "dns-foreign-rule-missing")
+        require(read_key(RECOVERY) is None, "dns-preexisting-recovery")
+        self.dns_baseline = policies, search_lists(), local_rules()
+
+    def check_restored_dns(self, stage, baseline):
+        policies, searches, rules = baseline
+        start = time.monotonic()
+        last = {}
+
+        def restored():
+            current_policies, current_searches, current_rules = effective(), search_lists(), local_rules()
+            checks = {
+                "effective_restored": current_policies == policies,
+                "search_restored": current_searches == searches,
+                "rules_restored": current_rules == rules,
+                "recovery_absent": read_key(RECOVERY) is None,
+            }
+            if checks != last:
+                last.update(checks)
+                self.dns_samples.append({"stage": stage, "elapsed_seconds": int(time.monotonic() - start),
+                                         "added_rules": len(current_rules.keys() - rules.keys()),
+                                         "missing_rules": len(rules.keys() - current_rules.keys()),
+                                         "changed_rules": sum(current_rules[k] != rules[k]
+                                                              for k in rules.keys() & current_rules.keys()),
+                                         "added_searches": len(current_searches.keys() - searches.keys()),
+                                         "missing_searches": len(searches.keys() - current_searches.keys()),
+                                         "changed_searches": sum(current_searches[k] != searches[k]
+                                                                 for k in searches.keys() & current_searches.keys()),
+                                         **checks})
+            return all(checks.values())
+
+        require(attempts(restored, 240), "dns-native-baseline")
+
     def dns_entries(self, stage, suffix, zone):
+        if stage == "stopped":
+            self.check_restored_dns(stage, self.dns_baseline)
+            return {}
         policies, saved, searches = effective(), read_key(RECOVERY), search_lists()
         if stage in ("A", "B", "magic"):
             sample = {"stage": stage}
@@ -380,10 +427,7 @@ class WindowsDnsChecks:
     def check_dns_entries(self, stage, suffix, zone, policies, saved, searches):
         if stage == "baseline":
             require(saved is None, "dns-preexisting-recovery")
-            self.dns_baseline = policies, searches, local_rules()
-        if stage in ("baseline", "stopped"):
-            require((policies, searches, local_rules()) == self.dns_baseline and saved is None,
-                    "dns-native-baseline")
+            self.dns_before_install = policies, searches, local_rules()
             return {}
         wanted = {suffix, zone} if stage in ("A", "B") else {"et.net"}
         for name in (suffix, zone, "et.net"):

@@ -1,0 +1,51 @@
+name: Windows batch B overlay qualification
+on:
+  push:
+    branches: [wbs/CB-windows-network-proof]
+    paths:
+      - .github/workflows/windows-overlay-q0.yml
+      - crates/etd-testkit/tests/tier3/windows_overlay_q0.py
+permissions:
+  contents: read
+
+jobs:
+  overlay:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      ETD_G2_CI: '1'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 6c42138d4e8e10a317a383f86fb942ceaab5d6f9
+          path: key-fixtures
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 0133ee143b6160d46ce5984a30ef391c44c03707
+          path: batch-b-fixtures
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Prepare the private container engine and pinned release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Start-Service docker
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Measure each direction with the product relay running, paused and resumed
+        shell: pwsh
+        run: '& $env:ETD_G2_PYTHON crates/etd-testkit/tests/tier3/windows_overlay_q0.py'

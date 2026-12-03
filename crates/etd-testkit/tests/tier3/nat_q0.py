@@ -323,6 +323,22 @@ def conntrack(ns, proto, dst):
     return len(ports), established
 
 
+def stun_probe(server):
+    """One EasyTier-style binding request (tid prefix 0xdeadbeef); True if
+    anything answers."""
+    import socket
+    import struct
+    request = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + bytes.fromhex("deadbeef") + os.urandom(8)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        sock.sendto(request, (server, PORT))
+        try:
+            sock.recvfrom(2048)
+            return True
+        except OSError:
+            return False
+
+
 def wait_for(what, probe, timeout):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -349,6 +365,9 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{PORT}", f"tcp://{R2}:{PORT}"],
                network=f"q0-stun-{secrets.token_hex(4)}")
         time.sleep(3)
+        label(f"{name}.stun_probe", {"r1": stun_probe(R1), "r2": stun_probe(R2)})
+        label(f"{name}.wan_udp", sorted({line.split()[3] for line in run(
+            "ss", "-Hlun", ns="wan", capture=True).splitlines() if len(line.split()) > 3}))
         host_extra = ([f'mapped_listeners = ["tcp://{GWA_WAN}:{MAPPED_PORT}"]']
                       if mapped and advertise else [])
         host = Kernel(stack, "host", None, ip="10.144.144.1",

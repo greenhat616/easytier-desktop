@@ -251,9 +251,14 @@ def compare_generation(base, live, records, instance, view, adapter_indices, wor
     # macOS learns its actual name after spawn. Retrieve it from the kernel
     # inventory if the status has not published it, requiring a unique addition.
     if not name or ("interface", name) not in live.rows:
-        names = [key for kind, key in changed if kind == "interface" and key.startswith("utun")
-                 and ("interface", key) in live.rows]
-        assert len(names) == 1, "missing or ambiguous system-assigned utun"
+        # Key-bearing status deliberately withholds the interface name.
+        # Use the recorded owned TUN identity and independently verify its
+        # native addition; macOS still requires a unique system-assigned utun.
+        named = [r["key"].get("name") for r in active if r["kind"] in ("linux.tun", "win.tun")]
+        names = ([key for key in named if key and ("interface", key) in changed]
+                 if named else [key for kind, key in changed if kind == "interface"
+                                and key.startswith("utun") and ("interface", key) in live.rows])
+        assert len(names) == 1, "missing or ambiguous owned TUN"
         name = names[0]
     for record in active:
         key = record["key"]

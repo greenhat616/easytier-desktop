@@ -123,7 +123,7 @@ static RELEASE_SYSTEM_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             .collect()
     });
 
-// The host enforces Service form and pins the macOS arm64 bundle digest.
+// The host enforces Service form and pins the macOS arm64 and Windows x86_64 bundles.
 const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
@@ -139,7 +139,7 @@ const LINUX_X86_64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_VPN_PORTAL,
 ];
 // Batch B on macOS arm64 (topic#120, reviewed by opus and astra): ACL and
-// the WireGuard portal (runs 47082583200, 47082608231), and DNS zones with
+// the WireGuard portal (runs 47072395361, 47077766378), and DNS zones with
 // Magic DNS (runs 47094024613, 47094045850). The adapter also refuses in
 // chains that can drop ICMP there; the host gates Magic DNS on the exact
 // release and checks the predicted /etc/resolver files.
@@ -148,6 +148,14 @@ const MACOS_ARM64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
 ];
+static RELEASE_SYSTEM_WINDOWS_X64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
+    std::sync::LazyLock::new(|| {
+        RELEASE_SYSTEM_ROWS
+            .iter()
+            .chain(KEY_ROWS)
+            .copied()
+            .collect()
+    });
 static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
@@ -203,6 +211,8 @@ pub(crate) fn config_capabilities_for_platform(
         RELEASE_SYSTEM_LINUX_ROWS.as_slice()
     } else if platform == Platform::MacOs && cfg!(target_arch = "aarch64") {
         RELEASE_SYSTEM_MACOS_ARM64_ROWS.as_slice()
+    } else if platform == Platform::Windows && cfg!(target_arch = "x86_64") {
+        RELEASE_SYSTEM_WINDOWS_X64_ROWS.as_slice()
     } else {
         RELEASE_SYSTEM_ROWS.as_slice()
     }
@@ -297,7 +307,8 @@ mod tests {
                     }
                     if cfg!(any(
                         target_os = "linux",
-                        all(target_os = "macos", target_arch = "aarch64")
+                        all(target_os = "macos", target_arch = "aarch64"),
+                        all(windows, target_arch = "x86_64")
                     )) {
                         expected.extend(KEY_ROWS);
                     }
@@ -335,7 +346,8 @@ mod tests {
                     );
                     let unlocked = release
                         && (platform == Platform::Linux
-                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64"));
+                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64")
+                            || platform == Platform::Windows && cfg!(target_arch = "x86_64"));
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }

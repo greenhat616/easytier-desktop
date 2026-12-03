@@ -616,13 +616,12 @@ async fn launch_for(
     let driver = &ctx.deps.core;
     // The driver classifies by profile and privilege. Rows whose proof pins a
     // binary must also match the verified catalog, including on boot and replay:
-    // the Linux release-only rows (console log level, batch B) and, on macOS,
-    // the key rows.
+    // the release-only rows and the digest-pinned macOS and Windows key rows.
     let required: Vec<_> = etd_contract::configured_capabilities(&lctx.inputs.spec)
         .into_iter()
         .filter(|row| {
             crate::core_store::manifest::operations::RELEASE_ONLY_ROWS.contains(row)
-                || cfg!(target_os = "macos")
+                || cfg!(any(windows, target_os = "macos"))
                     && crate::core_store::manifest::operations::KEY_ROWS.contains(row)
         })
         .collect();

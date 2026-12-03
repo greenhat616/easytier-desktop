@@ -14,6 +14,7 @@ import uuid
 
 from product import spec
 from service import Desktop, Service, UninstallInventoryMismatch, command, eventually, require_runner
+from consistency import record_windows_adapter, scope
 from windows_key_events import EventFailure, EventWindow, NO_WINDOW
 
 IMAGE = "mcr.microsoft.com/windows/servercore@sha256:e3945d74c66f90f05c156bf32ad22f6642f27166a090cbd45a2035aab054c83e"
@@ -163,14 +164,17 @@ def control():
     evidence = sys.stdout
     stage = "private peer network"
     try:
+        service = Service()
+        empty = service.inventory()
         with preserve_test_failure(peer_container(), evidence) as (container, directory, address, _):
-            service = Service()
             instance, request = str(uuid.uuid4()), str(uuid.uuid4())
             network = f"key-free-{uuid.uuid4()}"
             start_plain_peer(container, directory, address, network)
             configuration = spec()
             configuration.update(network_name=network, peers=[f"tcp://{address}:{PEER_PORT}"],
                                  stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
+            peer_only = service.inventory()
+            print(f"WSH fixture-only changes={json.dumps(empty.wsh_changes(peer_only))}", file=evidence, flush=True)
             events = EventWindow()
             stage = "install"
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), preserve_test_failure(service.installed(), evidence):
@@ -179,6 +183,7 @@ def control():
                 with redirect_stdout(evidence):
                     events.verify("key-free-installed")
                 stage = "plain generation"
+                baseline = service.inventory()
                 service.apply(configuration, instance, request, str(service.ctl("status")["revision"]))
                 try:
                     ready = service.ready(instance)
@@ -212,7 +217,11 @@ def control():
                 observed = service.inventory()
                 iface = ready.get("interface_name")
                 adapter = observed.rows.get(("interface", iface), {})
-                drivers = sorted({r["key"].get("name", "").lower() for r in service.effects()
+                records = service.effects()
+                [tun] = [r for r in records if r["kind"] == "win.tun" and r["state"] != "reclaimed"
+                         and r["scope"] == scope(instance, ready["epoch"])]
+                record_windows_adapter(baseline, observed, tun["key"], iface, service.adapter_indices)
+                drivers = sorted({r["key"].get("name", "").lower() for r in records
                                   if r["kind"] == "driver" and r["scope"] == "product"
                                   and r["state"] != "reclaimed"} & {"wintun", "windivert"})
                 print(f"Plain remote peer in Nodes: epoch={int(ready['epoch'])} "
@@ -228,6 +237,11 @@ def control():
                 eventually(stage, lambda: service.view(instance), lambda v: v.get("state") == "stopped", timeout=240)
                 with redirect_stdout(evidence):
                     events.verify("key-free-stopped", before_uninstall=True)
+                stopped = service.inventory()
+                service.retained_drivers = {
+                    name: stopped.rows["service", name] for name in drivers
+                    if ("service", name) not in baseline.rows and ("service", name) in stopped.rows
+                }
                 stage = "uninstall"
             stage = "post-uninstall event window"
             events.verify("key-free-post-uninstall", after_uninstall=True)

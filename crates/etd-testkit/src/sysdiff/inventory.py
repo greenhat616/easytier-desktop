@@ -21,6 +21,8 @@ from xml.etree import ElementTree
 CLASSES = ("interface", "route", "resolver", "firewall", "registry", "service", "runtime", "process")
 WFP_WF = "wfp-group/fwpm_provider_mpssvc_wf/fwpm_sublayer_mpssvc_wf"
 WFP_QUARANTINE = "wfp-group/fwpm_provider_mpssvc_wf/fwpm_sublayer_mpssvc_quarantine"
+WSH_GROUPS = {f"wfp-group/fwpm_provider_mpssvc_wsh/fwpm_sublayer_mpssvc_{layer}"
+              for layer in ("quarantine", "wf")}
 WINDOWS_POLICY_GROUPS = {WFP_WF, WFP_QUARANTINE,
     "wfp-group/fwpm_provider_mpssvc_wf/fwpm_sublayer_teredo",
     "wfp-group/fwpm_provider_mpssvc_wsh/fwpm_sublayer_mpssvc_wsh",
@@ -65,6 +67,22 @@ class Inventory:
     policy_filters: dict = field(default_factory=dict)
     quarantine_fields: dict = field(default_factory=dict)
     application_filters: dict = field(default_factory=dict)
+
+    wsh_fields: dict = field(default_factory=dict)
+
+    def wsh_changes(self, other):
+        changes = {}
+        for group in sorted(WSH_GROUPS):
+            prior = self.policy_filters.get(group, Counter())
+            current = other.policy_filters.get(group, Counter())
+            fields = self.wsh_fields.get(group, {})
+            newer = other.wsh_fields.get(group, {})
+            changes[group.rsplit("/", 1)[1]] = {
+                "before": prior.total(), "after": current.total(),
+                "missing": (prior - current).total(), "added": (current - prior).total(),
+                "changed_fields": sorted(k for k in fields.keys() | newer.keys() if fields.get(k) != newer.get(k)),
+            }
+        return changes
 
     def put(self, kind, key, value):
         entry = (kind, str(key))
@@ -541,6 +559,18 @@ def windows(inv):
             item.tail = None  # whitespace between XML records is not filter configuration
             raw = ElementTree.tostring(item, encoding="utf-8")
             groups[group][key] = hashlib.sha256(raw).digest()
+            if group_name in WSH_GROUPS:
+                # Preserve the strict native diff above. Separately compare whole filters
+                # and their fields excluding only the two per-filter identifiers.
+                fields = inv.wsh_fields.setdefault(group_name, {})
+                for child in list(item):
+                    if child.tag in ("filterId", "filterKey"):
+                        item.remove(child)
+                    else:
+                        value = hashlib.sha256(ElementTree.tostring(child)).digest()
+                        fields.setdefault(child.tag, Counter())[value] += 1
+                fingerprint = hashlib.sha256(ElementTree.tostring(item)).digest()
+                inv.policy_filters.setdefault(group_name, Counter())[fingerprint] += 1
             if group_name in WINDOWS_POLICY_GROUPS:
                 fingerprint = wfp_policy_record(item, inv.quarantine_fields if group_name == WFP_QUARANTINE else None)
                 inv.policy_filters.setdefault(group_name, Counter())[fingerprint] += 1

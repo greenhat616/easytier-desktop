@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -251,9 +252,22 @@ def main():
         stage = proof.stage if proof else "fixture initialization"
         diag = proof.diagnostic[0] if proof and proof.diagnostic else "initialization"
         print(f"Windows {case} failed stage={stage} probe={diag} error={safe_failure(error)}", flush=True)
+        # A failing uninstall can replace the original exception as it leaves
+        # the installed-service context. Keep each cause's sanitized location.
+        prior = error.__context__
+        while prior is not None:
+            print(f"Windows {case} preceding failure={safe_failure(prior)}", flush=True)
+            prior = prior.__context__
         if proof:
             observations(case, proof)
         raise SystemExit(1) from None
+    finally:
+        group = "wfp-group/fwpm_provider_mpssvc_wf/fwpm_sublayer_mpssvc_quarantine"
+        for match in re.finditer(rf"^uninstalled {group}: (\d+) -> (\d+), missing=(\d+) extra=(\d+)$",
+                                 captured.getvalue(), re.MULTILINE):
+            before, after, missing, extra = map(int, match.groups())
+            print(f"Windows uninstall Quarantine before={before} after={after} missing={missing} extra={extra}",
+                  flush=True)
 
 
 if __name__ == "__main__":

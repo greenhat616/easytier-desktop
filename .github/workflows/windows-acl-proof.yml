@@ -28,12 +28,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: 07dc69ad8d090acfc715fc35891fe03b752f3046
+          ref: 7920de14fb2dc45b18c3840d13b33f974b6ab5bf
           path: key-fixtures
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: ce7c0fcf853f3566653acb530a3833d987ed9dea
+          ref: bda9b9d8ea89ce058a87f38320f3b3c489f7983f
           path: batch-b-fixtures
           persist-credentials: false
       - uses: ./.github/actions/setup-tools

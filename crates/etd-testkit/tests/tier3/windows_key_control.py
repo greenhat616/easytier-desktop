@@ -4,6 +4,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -96,6 +97,32 @@ def query_peer(instance, request):
                 and json.loads(path.read_bytes())["peer_seen"] is True)
 
 
+def marker_diagnostic(message, container):
+    # The product formats the candidate as PID plus a Rust debug-quoted name.
+    # Never publish arbitrary process names, image paths, or command lines.
+    found = re.search(r'marker candidate PID ([0-9]{1,10}) \("([^"\r\n]*)"\)', message, re.I)
+    if not found:
+        return "candidate=unavailable"
+    pid, name = int(found[1]), found[2].lower()
+    known = {"easytier-core.exe", "csrss.exe", "smss.exe", "wininit.exe", "services.exe",
+             "svchost.exe", "lsass.exe", "cexecsvc.exe", "conhost.exe", "ping.exe",
+             "registry", "system", "vmmem", "sihost.exe", "fontdrvhost.exe", "winlogon.exe"}
+    label = name if name in known else "other-image"
+    # Inspect the exact PID inside the existing private container. Report only
+    # whether it exists there and whether its image is the mounted proof kernel.
+    script = (f"$p=Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+              r"if (!$p) {'absent'} elseif ($p.Path -eq 'C:\core\easytier-core.exe') "
+              "{'peer-image'} else {'present'}")
+    try:
+        observed = docker("exec", container, "powershell.exe", "-NoProfile", "-NonInteractive",
+                          "-Command", script, timeout=15)
+    except Exception:
+        observed = "unavailable"
+    if observed not in ("present", "absent", "peer-image"):
+        observed = "unavailable"
+    return f"candidate={label} container-pid-observation={observed}"
+
+
 def safe_failure(error):
     testkit = Path(__file__).resolve().parents[2]
     sites = [f"{Path(frame.filename).name}:{frame.lineno}"
@@ -155,7 +182,10 @@ def control():
                 except AssertionError:
                     # Only publish known states and counters from the public status.
                     # The free-form message and kernel log stay on the runner.
-                    view = service.view(instance)
+                    try:
+                        view = service.view(instance)
+                    except Exception:
+                        view = {}
                     state = view.get("state")
                     if state not in ("starting", "stopped", "stopping", "reclaiming", "backoff",
                                      "gave_up", "cut_unconfirmed", "quarantined", "waiting",
@@ -169,7 +199,8 @@ def control():
                     counters = {key: value for key in ("epoch", "restart_attempt", "open_residues")
                                 if type(value := view.get(key)) is int}
                     print(f"Plain generation readiness: state={state} counts={counters} "
-                          f"message-categories={causes}", file=evidence, flush=True)
+                          f"message-categories={causes} {marker_diagnostic(message, container)}",
+                          file=evidence, flush=True)
                     raise
                 stage = "plain remote peer in Nodes"
                 eventually(stage, lambda: query_peer(instance, request), bool, timeout=100)

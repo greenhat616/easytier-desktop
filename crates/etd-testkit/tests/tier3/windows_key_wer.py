@@ -1,4 +1,4 @@
-"""Inspect only this hosted fixture's two product images in Windows crash storage."""
+"""Inspect only the product images used by this hosted fixture in Windows crash storage."""
 import io
 import os
 from pathlib import Path
@@ -7,8 +7,9 @@ import stat
 import winreg
 
 from service import require_runner
+from windows_key_checks import ProofFailure
 
-IMAGES = ("etd-host.exe", "easytier-core.exe")
+IMAGES = ("etd-host.exe", "easytier-core.exe", "etd-ctl.exe")
 LOCAL_DUMPS = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"
 
 
@@ -150,4 +151,4 @@ class CrashWindow:
         print(f"Windows WER {phase} new-or-changed-reports={reports} dumps={dumps} "
               f"scanned-files={files} bytes={size} matching-chunks={hits}", flush=True)
         if self.observed_artifact:
-            raise RuntimeError("unexpected product crash artifacts")
+            raise ProofFailure("product crash artifacts present")

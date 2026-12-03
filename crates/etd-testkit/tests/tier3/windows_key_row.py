@@ -149,7 +149,14 @@ def keyed(case):
                              verify_stopped=verify_stopped, verify_installed=verify_installed,
                              verify_output=lambda value: check(json.dumps(value).encode(), markers, "lifecycle-output"))
             finally:
-                crashes.check(markers, "after-teardown-attempt")
+                primary_failed = sys.exc_info()[0] is not None
+                try:
+                    crashes.check(markers, "after-teardown-attempt")
+                except Exception as error:
+                    if not primary_failed:
+                        raise
+                    reason = "product crash artifacts present" if isinstance(error, ProofFailure) else "WER inspection failed"
+                    print(f"Additional teardown finding: {reason}", file=evidence, flush=True)
             stage = "post-uninstall"
             check(captured.getvalue().encode(), markers, "captured-lifecycle-output")
             host = Service()

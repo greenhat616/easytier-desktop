@@ -535,3 +535,30 @@ impl TapSort for Vec<EffectKind> {
         self
     }
 }
+
+/// topic#128: with `disable_upnp` the kernel never asks the router, so no
+/// mapping is recorded, privileged or not.
+#[test]
+fn disable_upnp_records_no_router_mapping() {
+    use etd_core_easytier::plan::spec::Settings;
+    let mut spec = no_tun();
+    spec.flags.get_or_insert_default().disable_upnp = true;
+    let settings = Settings::from_spec(&spec).unwrap();
+    assert!(!settings.requests_router_mapping());
+    let ctx = ctx(spec.clone());
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+        let plan = effects::predict(&ctx, &settings, platform);
+        assert!(
+            plan.iter().all(|e| e.kind != EffectKind::UpnpMapping),
+            "{platform:?}"
+        );
+    }
+    assert!(effects::predict_unprivileged(&user_ctx(spec.clone()), &settings).is_empty());
+    spec.flags.get_or_insert_default().disable_upnp = false;
+    let settings = Settings::from_spec(&spec).unwrap();
+    let kinds: Vec<_> = effects::predict_unprivileged(&user_ctx(spec), &settings)
+        .iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(kinds, vec![EffectKind::UpnpMapping]);
+}

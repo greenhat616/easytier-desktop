@@ -590,6 +590,28 @@ fn lock_service_or_user(mode: HostMode, layout: &HostLayout) -> Result<LayoutLoc
     ))
 }
 
+#[cfg(windows)]
+struct NativeDnsPolicy;
+
+#[cfg(windows)]
+#[async_trait::async_trait]
+impl etd_host_core::lifecycle::prereq::DnsPolicyProbe for NativeDnsPolicy {
+    async fn effective_nrpt(
+        &self,
+        dns: Option<&etd_contract::v1::DnsSpec>,
+    ) -> io::Result<etd_host_core::lifecycle::prereq::DnsPolicy> {
+        use etd_host_core::lifecycle::prereq::DnsPolicy;
+        let names = etd_core_easytier::plan::spec::windows_nrpt_names(dns)
+            .map_err(|_| io::Error::other("invalid DNS policy domain"))?;
+        use etd_sysfx_os::windows::nrpt::{self, DnsPreflight};
+        Ok(match nrpt::preflight(&names).await? {
+            DnsPreflight::Clear => DnsPolicy::Clear,
+            DnsPreflight::NrptConflict => DnsPolicy::Conflict,
+            DnsPreflight::PortReserved => DnsPolicy::PortReserved,
+        })
+    }
+}
+
 /// Serve holding `guard` until stopped, then close the ledger.
 async fn serve_locked(
     mode: HostMode,
@@ -605,12 +627,21 @@ async fn serve_locked(
         missing,
         sqlite,
     } = dependencies(mode, &layout).await?;
+    #[cfg(windows)]
+    let dns_policy = (mode == HostMode::Service).then(|| {
+        Arc::new(NativeDnsPolicy) as Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>
+    });
+    #[cfg(not(windows))]
+    let dns_policy = None;
     let stopped = serving::serve_configured(
         mode,
         guard,
         host,
         managed_stop,
-        missing,
+        serving::LaunchPrerequisites {
+            start_blocker: missing,
+            dns_policy,
+        },
         on_serving,
         move |s| {
             s.with_portable_codec(

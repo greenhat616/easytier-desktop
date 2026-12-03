@@ -376,6 +376,30 @@ impl Settings {
     }
 }
 
+/// Domains known before the kernel starts, using its DNS origin parser.
+/// Names learned from other publishers while running are unavailable here.
+pub fn windows_nrpt_names(
+    dns: Option<&etd_contract::v1::DnsSpec>,
+) -> Result<Vec<String>, CoreError> {
+    use easytier_core::config::{dns::parse_origin, toml::DEFAULT_ET_DNS_ZONE};
+    let primary = dns
+        .and_then(|d| d.domain.as_deref())
+        .unwrap_or(DEFAULT_ET_DNS_ZONE);
+    let zones = dns
+        .into_iter()
+        .flat_map(|d| &d.zones)
+        .map(|z| z.origin.as_str());
+    let names = std::iter::once(primary)
+        .chain(zones)
+        .map(|name| {
+            parse_origin(name)
+                .map(|n| n.to_string().trim_end_matches('.').to_owned())
+                .map_err(|_| CoreError::InvalidSpec("dns: invalid NRPT domain".into()))
+        })
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    Ok(names.into_iter().collect())
+}
+
 impl std::fmt::Debug for Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Settings")

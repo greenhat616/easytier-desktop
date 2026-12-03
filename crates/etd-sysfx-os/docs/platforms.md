@@ -30,11 +30,10 @@ ever executed as code.
 
 ## Windows
 
-System queries and changes use native APIs only (IP Helper, CfgMgr, WFP, registry, SCM,
-ToolHelp, and FirewallAPI.dll's flat functions for firewall rules); no host form starts a
-helper process or uses COM (doc#17, ES2N). There is one exception, in the system
-service on Windows builds whose firewall rules that layout does not read: the
-PowerShell fallback below.
+System queries and changes use native APIs (IP Helper, CfgMgr, WFP, registry, SCM,
+ToolHelp, and FirewallAPI.dll's flat functions for firewall rules). The System
+service also uses PowerShell to preflight Magic DNS and for the firewall fallback
+on Windows builds whose rules the native layout cannot read.
 
 **Firewall rules and the Windows build (doc#27).** Rules are read through a hand-written
 layout of `FW_RULE` at binary version 2.27; no SDK header declares it. On the builds the
@@ -241,6 +240,25 @@ API set; it does no activation, and the gate shows junk there changes nothing.
 | `win.magic_dns_recovery` | Presence of `HKLM\SOFTWARE\EasyTier\MagicDNS` | Replay upstream's record: delete the listed NRPT rules, restore saved `SearchList` values, delete the record |
 | `win.fence_filter` | Filters of the fence in the product sublayer (exclusive container) | Delete the four filters; the sublayer and provider go with the last fence |
 | `driver` | wintun / WinDivert service by name (no credential) | Not removed by this crate (see below) |
+
+**Magic DNS launch preflight.** Before committing a plan and again on replay, the
+System service checks the active IPv4 TCP exclusion table for the kernel's
+loopback election port 49813. If Windows reserved it, the service refuses
+Magic DNS before launch. It also reads effective NRPT policy for the primary
+domain and each configured zone.
+A matching domain or descendant routed to other DNS servers, or a failed
+query, returns a fixed prerequisite error. The orchestrator waits for the
+read during planning, with a 15-second timeout for the PowerShell query.
+
+Group Policy can also suppress a new local rule without exposing a conflicting
+namespace in that preflight. Upstream checks whether its rules took effect
+after writing them. If Windows suppressed a rule or policy changed in between,
+the kernel can continue running while the affected names fail to resolve.
+Domains learned from peers are first known at runtime.
+
+The elevated session supports legacy Magic DNS without zones and leaves policy
+checking to the kernel. An existing effective NRPT policy can route the domain
+elsewhere while the instance continues running without system DNS for that domain.
 
 **Magic DNS gate.** The recovery record is machine-wide and shared with any other
 EasyTier installation. Before each mutating stage the reclaimer re-reads the record and

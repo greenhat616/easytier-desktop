@@ -169,11 +169,9 @@ fn production_plans_accept_dns_only_on_proven_system_releases() {
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
                 let result = plan_for(&ctx, platform);
-                // Native proofs: Linux x86_64 (topic#118; the host adds the
-                // service form and the systemd-resolved prerequisite) and
-                // macOS arm64 (topic#120; the host gates the binary and
-                // pre-checks /etc/resolver).
-                let proven = platform == Platform::Linux && cfg!(target_arch = "x86_64")
+                // The host checks the target's native resolver before launch.
+                let proven = matches!(platform, Platform::Linux | Platform::Windows)
+                    && cfg!(target_arch = "x86_64")
                     || platform == Platform::MacOs && cfg!(target_arch = "aarch64");
                 if system
                     && proven

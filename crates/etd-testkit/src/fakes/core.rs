@@ -278,7 +278,12 @@ impl CoreDriver for FakeCoreDriver {
             ReadinessCondition::InterfaceAddress(key)
         };
         if inputs.spec.magic_dns {
-            exclusive.push(MAGIC_DNS_CLAIM.to_string());
+            let resource = if st.interface_kind == EffectKind::WinTunAdapter {
+                "windows.magic_dns"
+            } else {
+                MAGIC_DNS_CLAIM
+            };
+            exclusive.push(resource.to_owned());
             effects.push(EffectIntent {
                 scope,
                 kind: EffectKind::WinNrptRule,

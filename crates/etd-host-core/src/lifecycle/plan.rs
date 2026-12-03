@@ -246,7 +246,7 @@ pub(crate) const SERVICE_ONLY_ROWS: &[&str] = &[
     etd_contract::capability::CONFIG_SECURE_MODE,
     etd_contract::capability::CONFIG_CREDENTIAL,
     etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
-    // Batch B (topic#118): proven on the Linux service host only.
+    // Batch B service proofs are target-specific (topics #118 and #120).
     etd_contract::capability::CONFIG_ACL,
     etd_contract::capability::CONFIG_DNS,
     etd_contract::capability::CONFIG_VPN_PORTAL,
@@ -682,6 +682,10 @@ async fn launch_for(
         driver.plan_launch(lctx)
     };
     let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    if ctx.deps.mode == HostMode::Service && plan.exclusive.iter().any(|r| r == "windows.magic_dns")
+    {
+        super::prereq::check_nrpt(ctx.dns_policy.as_deref(), lctx.inputs.spec.dns.as_ref()).await?;
+    }
     if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {
         // The adapter admits macOS Magic DNS as a single writer; only the
         // exact arm64 release on the system service has its proof
@@ -703,6 +707,7 @@ async fn launch_for(
 
 /// The adapter's macOS Magic DNS resource name (`plan::classify`).
 const MACOS_MAGIC_DNS: &str = "macos.magic_dns";
+
 /// Upstream's resolver file marker (`system_config/darwin.rs`).
 const RESOLVER_MARKER: &[u8] = b"# Added by easytier\n";
 
@@ -838,6 +843,7 @@ fn public_dns_error(message: &str, dns: &etd_contract::v1::DnsSpec) -> Option<St
     match message {
         "dns: Magic DNS must be on" => return Some("dns: Magic DNS must be on".into()),
         "dns: invalid DNS configuration" => return Some("dns: invalid DNS configuration".into()),
+        "dns: invalid NRPT domain" => return Some("dns: invalid NRPT domain".into()),
         _ => {}
     }
     if let Some(reason) = message.strip_prefix("dns.domain: ") {
@@ -1663,6 +1669,7 @@ nameserver 192.0.2.1
             "dns.domain: not usable as a macOS resolver file name",
             "dns.zones[0].origin: not usable as a macOS resolver file name",
             "dns: Magic DNS must be on",
+            "dns: invalid NRPT domain",
             "dns.zones[0].origin: duplicate zone origin",
             "dns.zones[0].ttl_seconds exceeds 2147483647",
             "dns.zones[0].records[0].value: expected one IPv6 address",
@@ -1676,6 +1683,7 @@ nameserver 192.0.2.1
         let withheld = detail(&spec, "unrecognized diagnostic").message;
         for message in [
             "dns.domain: not usable as a macOS resolver file name: example.test",
+            "dns: invalid NRPT domain: example.test",
             "dns.zones[1].origin: not usable as a macOS resolver file name",
             "dns.zones[0].records[1].value: duplicate record",
             "dns.zones[+0].origin: invalid zone origin",

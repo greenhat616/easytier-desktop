@@ -81,7 +81,7 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
 
 - On the Windows x86_64 System service, the release with SHA-256
   `f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9`
-  supports ACL configuration, the WireGuard portal, one-time client claims and
+  supports ACL configuration, DNS zones, the WireGuard portal, one-time client claims and
   key regeneration. Planning and replay verify the kernel digest.
   - With the relay running, paused and resumed, TCP replies numbered 1/0/1,
     UDP 2/0/2 and outbound ICMP 1/0/1. The container had no inbound ICMP
@@ -102,6 +102,14 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
     and its notice. The proof found zero marker matches across 22 retained
     replies rescanned with 78 forms and in the attributable event records read.
     [Windows portal proof](https://github.com/greenhat616/easytier-desktop/actions/runs/47162645147/job/144454089576).
+  - On Windows Server 2022, the system resolver returned the configured A and
+    CNAME answers across both crash recoveries and a zone change. The fifth
+    generation returned to the default `et.net` domain. All five reached the
+    peer with 3/3 echoes. The service refused conflicting exact and descendant
+    NRPT policies and an active reservation of TCP 49813. Stop preserved the
+    foreign rule. After uninstall, effective policy, local rules and adapter
+    search lists matched the pre-install state, and the recovery key was gone.
+    [Windows DNS proof](https://github.com/greenhat616/easytier-desktop/actions/runs/47206807354/job/144613114465).
   - Docker created the two WSH filter groups described above before product
     installation. Separately, Windows updated its MpsSvc Quarantine filters
     as interfaces appeared. Both jobs reported two additions and zero missing

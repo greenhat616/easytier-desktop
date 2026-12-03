@@ -70,8 +70,9 @@ Default host directories (`service`):
 | `lib.rs` | `OsConfig`, `OsAdapters`, dispatch to the platform module |
 | `windows/mod.rs` | Reclaimers, observer, sweeper, fence wiring |
 | `windows/wfp.rs`, `probe.rs`, `token.rs` | WFP fence of the host's form (persistent for the service, non-persistent for the elevated session); the fence probe, a host thread impersonating LocalService (service) or a restricted Medium token (session); host form from the process token |
+| `windows/nrpt.rs`, `nrpt.ps1` | System service preflight of effective DNS policy for the primary domain and configured zones |
 | `windows/interfaces.rs`, `registry.rs`, `magic.rs` | wintun identity, registry and boot marker, Magic DNS recovery replay |
-| `windows/native/` | The system queries and deletions, in-process and without COM (doc#17): registry (`reg.rs`), IP Helper (`net.rs`), SCM and ToolHelp (`scm.rs`), firewall rules through FirewallAPI.dll's flat functions on one module-owned thread (`fw.rs`: binary version 2.27, deletion by the recorded id then verified; `fw/verdict.rs`: whether the layout reads an unlisted Windows build, by counts; `fw/check.rs`: that check in a child process without the host's rights, started from the running image; `fw/ps.rs` and `fw/firewall.ps1`: the PowerShell fallback for a build the layout does not read, the only helper process a host starts for a system operation; see [platforms](docs/platforms.md#windows)) |
+| `windows/native/` | The system queries and deletions, in-process and without COM (doc#17): registry (`reg.rs`), IP Helper (`net.rs`), SCM and ToolHelp (`scm.rs`), firewall rules through FirewallAPI.dll's flat functions on one module-owned thread (`fw.rs`: binary version 2.27, deletion by the recorded id then verified; `fw/verdict.rs`: whether the layout reads an unlisted Windows build, by counts; `fw/check.rs`: that check in a child process without the host's rights, started from the running image; `fw/ps.rs` and `fw/firewall.ps1`: the PowerShell fallback for a build the layout does not read, see [platforms](docs/platforms.md#windows)) |
 | `windows/driver_refs.rs`, `appearance.rs` | Driver references into the kernel store; DWM / appearance |
 | `linux/mod.rs`, `network.rs`, `observe.rs` | Reclaimers, sweeper, links / routes / listeners, runtime directories |
 | `linux/fence.rs`, `resolved.rs` | nftables fence; resolve1 per-link DNS |
@@ -87,6 +88,9 @@ Default host directories (`service`):
   never deleted on Windows and macOS (verify only), and routes never on Linux.
 - Each fence is verified on the live listener: the host must connect, a probe without
   privileges must be refused, and the refusal must come from this fence.
+- The Windows System service checks effective NRPT policy before launching Magic DNS.
+  In an elevated session, a policy that already routes the legacy Magic DNS domain
+  elsewhere can leave the instance running without system DNS for that domain.
 - Windows Magic DNS replay checks host-resolvable EasyTier images and the host election
   listener. A container peer without a host listener does not hold the record. Linux Magic
   DNS state is reverted on the credential-checked link; macOS resolver files are

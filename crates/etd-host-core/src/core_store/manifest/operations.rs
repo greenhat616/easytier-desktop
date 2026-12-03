@@ -34,6 +34,11 @@ const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593
 
 const WINDOWS_X64_KEY_SHA256: &str =
     "f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9";
+const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
 /// Release-only rows proven on macOS arm64 (topic#120).
@@ -86,7 +91,7 @@ fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static 
     } else if cfg!(all(windows, target_arch = "x86_64"))
         && profiled_release(entry, WINDOWS_X64_KEY_SHA256)
     {
-        &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+        WINDOWS_X64_BATCH_B_ROWS
     } else {
         &[]
     }
@@ -333,7 +338,7 @@ mod tests {
         }
     }
     #[test]
-    fn windows_acl_and_portal_require_the_pinned_service_release() {
+    fn windows_batch_b_rows_require_the_pinned_service_release() {
         let core = CoreEntry {
             support: CoreSupport::Profiled as i32,
             version: "2.7.1".into(),
@@ -346,7 +351,11 @@ mod tests {
         if cfg!(all(windows, target_arch = "x86_64")) {
             assert_eq!(
                 service.config_capabilities,
-                [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+                [
+                    capability::CONFIG_ACL,
+                    capability::CONFIG_DNS,
+                    capability::CONFIG_VPN_PORTAL
+                ]
             );
             assert_eq!(service.operation_capabilities, PORTAL_ROWS);
         } else {

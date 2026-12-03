@@ -287,6 +287,10 @@ impl ContractService {
                 "Portal rotation requires a stopped, reclaimed instance",
             ));
         }
+        // Replays above return the existing receipt. A new rotation must still
+        // be granted by the selected verified kernel, even when stopped.
+        self.selected_operation_profile(capability::PORTAL_REGENERATE_KEY)
+            .await?;
         let committed = self
             .persist_portal(
                 instance,

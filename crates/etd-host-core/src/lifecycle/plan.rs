@@ -823,6 +823,45 @@ fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> 
     (j < device.groups.len()).then(|| format!("vpn_portal.devices[{i}].groups[{j}] {reason}"))
 }
 
+/// The adapter's fixed texts for mapped listeners and port whitelists
+/// (`etd-core-easytier` `plan::spec::extended`, `plan::spec::acl`), kept for
+/// key-bearing specs when the spec uses the field (topic#128). Field names
+/// and reasons only: never a URL, port or chain name.
+fn public_nat_error(message: &str, spec: &NetworkSpec) -> Option<String> {
+    const MAPPED: &[&str] = &[
+        "mapped_listeners: invalid URL",
+        "mapped_listeners: requires a supported listener protocol and an advertised host and port",
+    ];
+    const WHITELIST: &[&str] = &["invalid port", "reversed range"];
+    const CONFLICT: &str =
+        " is an enabled inbound chain. A port whitelist already creates an inbound chain.";
+    if !spec.mapped_listeners.is_empty()
+        && let Some(fixed) = MAPPED.iter().find(|fixed| **fixed == message)
+    {
+        return Some((*fixed).into());
+    }
+    for (field, ports) in [
+        ("tcp_whitelist", &spec.tcp_whitelist),
+        ("udp_whitelist", &spec.udp_whitelist),
+    ] {
+        if let Some(reason) = message
+            .strip_prefix(field)
+            .and_then(|rest| rest.strip_prefix(": "))
+            && !ports.is_empty()
+            && let Some(fixed) = WHITELIST.iter().find(|fixed| **fixed == reason)
+        {
+            return Some(format!("{field}: {fixed}"));
+        }
+    }
+    let (index, rest) = message.strip_prefix("acl.chains[")?.split_once(']')?;
+    let i = decimal_index(index)?;
+    (rest == CONFLICT
+        && i.to_string() == index
+        && (!spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty())
+        && spec.acl.as_ref().is_some_and(|acl| i < acl.chains.len()))
+    .then(|| format!("acl.chains[{i}]{CONFLICT}"))
+}
+
 /// Only adapter-defined paths and reasons may bypass key-material redaction.
 fn public_dns_error(message: &str, dns: &etd_contract::v1::DnsSpec) -> Option<String> {
     fn indexed(path: &str) -> Option<(usize, &str)> {
@@ -926,6 +965,9 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
                 .as_ref()
                 .and_then(|dns| public_dns_error(&message, dns)) =>
         {
+            CoreError::InvalidSpec(public)
+        }
+        CoreError::InvalidSpec(message) if let Some(public) = public_nat_error(&message, spec) => {
             CoreError::InvalidSpec(public)
         }
         CoreError::InvalidSpec(message) => CoreError::InvalidSpec(secrets.redact(&message)),
@@ -1695,6 +1737,66 @@ nameserver 192.0.2.1
         }
         spec.dns = None;
         assert_eq!(detail(&spec, "dns: Magic DNS must be on").message, withheld);
+    }
+
+    #[test]
+    fn nat_row_errors_survive_a_key_bearing_spec_without_values() {
+        use etd_contract::v1::{AclChain, AclPolicy, PortalSpec};
+        let spec = NetworkSpec {
+            network_secret: Some("network-secret".into()),
+            // A portal makes the spec key-bearing.
+            vpn_portal: Some(PortalSpec::default()),
+            mapped_listeners: vec!["tcp://secret-host.example:5001".into()],
+            tcp_whitelist: vec!["70000".into()],
+            udp_whitelist: vec!["9-8".into()],
+            acl: Some(AclPolicy {
+                chains: vec![AclChain::default(), AclChain::default()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let detail = |spec: &NetworkSpec, message: &str| {
+            core_plan_error(CoreError::InvalidSpec(message.into()), spec)
+                .detail(&InstanceId("instance".into()))
+                .message
+        };
+        for kept in [
+            "mapped_listeners: invalid URL",
+            "mapped_listeners: requires a supported listener protocol and an advertised host and port",
+            "tcp_whitelist: invalid port",
+            "tcp_whitelist: reversed range",
+            "udp_whitelist: invalid port",
+            "udp_whitelist: reversed range",
+            "acl.chains[1] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
+        ] {
+            let message = detail(&spec, kept);
+            assert_eq!(message.matches(kept).count(), 1, "{kept}");
+            assert!(!message.contains("network-secret") && !message.contains("secret-host"));
+        }
+        for withheld in [
+            "mapped_listeners: invalid URL tcp://secret-host.example:5001",
+            "tcp_whitelist: invalid port 70000",
+            "acl.chains[2] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
+            "acl.chains[01] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
+        ] {
+            let message = detail(&spec, withheld);
+            assert!(!message.contains("mapped_listeners") && !message.contains("whitelist"));
+            assert!(!message.contains("secret-host") && !message.contains("70000"));
+        }
+        // A text is kept only when the spec uses that field.
+        let unused = NetworkSpec {
+            mapped_listeners: vec![],
+            tcp_whitelist: vec![],
+            udp_whitelist: vec![],
+            ..spec
+        };
+        for text in [
+            "mapped_listeners: invalid URL",
+            "tcp_whitelist: invalid port",
+            "acl.chains[1] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
+        ] {
+            assert!(!detail(&unused, text).contains(text), "{text}");
+        }
     }
 
     #[test]

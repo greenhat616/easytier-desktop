@@ -1530,7 +1530,11 @@ mod audit_tests {
 
     #[test]
     fn observed_image_outside_marker_excludes_even_when_absent_on_host() {
-        let dir = tempfile::tempdir().unwrap();
+        // Both paths can share a Windows runner's short-form temp directory.
+        let dir = tempfile::Builder::new()
+            .prefix("RUNNER~1")
+            .tempdir()
+            .unwrap();
         let marker = ProcessMarker {
             exe_root: dir.path().join("cores"),
             cmdline_root: dir.path().join("run"),

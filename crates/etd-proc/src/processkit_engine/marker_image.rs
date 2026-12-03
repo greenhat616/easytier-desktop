@@ -59,9 +59,9 @@ fn outside(image: &Path, root: &Path) -> Option<bool> {
         if left.eq_ignore_ascii_case(right) {
             continue;
         }
-        // Rust's Unicode case tables may differ from the filesystem's.
-        // An unresolved non-ASCII spelling cannot prove a mismatch.
-        if !left.is_ascii() || !right.is_ascii() {
+        // Different spellings can still name the same component through an
+        // 8.3 alias or the filesystem's Unicode case tables.
+        if left.contains('~') || right.contains('~') || !left.is_ascii() || !right.is_ascii() {
             return None;
         }
         return Some(true);
@@ -96,8 +96,8 @@ fn parts(path: &Path) -> Option<Vec<&str>> {
             return None;
         };
         let name = name.to_str()?;
-        // Short names and Win32 trimming can alias a different spelling.
-        if name.contains(['~', ':', '/']) || name.ends_with([' ', '.']) {
+        // Win32 trimming can alias a different spelling.
+        if name.contains([':', '/']) || name.ends_with([' ', '.']) {
             return None;
         }
         parts.push(name);
@@ -119,6 +119,10 @@ mod tests {
         assert_eq!(
             outside(Path::new(r"\\server\share\cores-old\core.exe"), root),
             Some(true)
+        );
+        assert_eq!(
+            outside(Path::new(r"\\server\share\CORES~1\core.exe"), root),
+            None
         );
         for image in [
             r"\\.\PhysicalDrive0",

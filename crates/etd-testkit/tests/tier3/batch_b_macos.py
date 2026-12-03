@@ -575,9 +575,17 @@ class MacProof(Proof):
         def answer(name):
             return resolve(names[name])
 
+        def ours(result):
+            # et.net is a public domain that may answer any name: only our
+            # answers count, never its own.
+            return PEER_IP in result["addresses"] or "192.0.2.44" in result["addresses"]
+
         self.diagnostic[:] = ["dns-baseline"]
         for name in names:
-            require(answer(name)["status"] != "ok", "dns-baseline-resolves")
+            self.diagnostic[:] = [f"dns-baseline-{name}"]
+            result = answer(name)
+            require(not ours(result) and (name == "default" or result["status"] != "ok"),
+                    "dns-baseline-resolves")
         for name in (suffix, zone, "et.net", "search.easytier"):
             require(resolver_file(name) == "absent", "dns-baseline-resolver-file")
 
@@ -632,7 +640,8 @@ class MacProof(Proof):
             for name in names:
                 self.diagnostic[:] = [f"dns-cleared-{name}"]
                 eventually(f"{name} no longer resolves", lambda name=name: answer(name),
-                           lambda result: result["status"] != "ok", timeout=60)
+                           lambda result, name=name: not ours(result)
+                           and (name == "default" or result["status"] != "ok"), timeout=60)
             for name in (suffix, zone, "et.net", "search.easytier"):
                 self.diagnostic[:] = [f"dns-files-cleared-{name}"]
                 require(resolver_file(name) == "absent", "dns-resolver-file-left")
@@ -733,10 +742,14 @@ class MacProof(Proof):
                                           peer_name))
             self.understood_extra = ["config.dns"]
             self.lifecycle(base, verify("A"), [], after_stop=after_stop)
-        # Once the external process stops, its own close removes its files.
+        # Upstream does not clean up on SIGTERM: whatever the terminated
+        # external process left is recorded, then removed as test fixture
+        # state (only its own marked files).
         self.diagnostic[:] = ["external-cleared"]
-        eventually("external files removed by their owner", lambda: resolver_file(theirs),
-                   lambda state: state == "absent", timeout=60)
+        left = [name for name in (theirs, "search.easytier") if resolver_file(name) == "marked"]
+        self.observations.append((0, "external-terminated", {"marked_files_left": len(left)}))
+        for name in left:
+            (RESOLVER / name).unlink()
 
     def run(self):
         {"acl": self.acl_case, "wireguard": self.wireguard_case, "dns": self.dns_case,

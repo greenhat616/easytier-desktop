@@ -1,13 +1,12 @@
-"""Counts-only Windows Event Log checks for disposable System-service proof runs."""
-from collections import Counter
+"""Counts-only Windows Event Log checks on the hosted proof runner."""
+import base64
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
-from threading import Timer
 import time
 import uuid
-from xml.etree import ElementTree
 
 from service import require_runner
 
@@ -15,12 +14,23 @@ NO_WINDOW = 0x08000000
 SOURCES = {"Application": "ETDProofApplication", "System": "ETDProofSystem"}
 
 
+class EventFailure(RuntimeError):
+    """Fixed diagnostics, registered channel names and aggregate counts only."""
+
+
+def timestamp():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 class EventWindow:
     def __init__(self):
         require_runner()
-        self.start = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if os.name != "nt" or os.environ.get("GITHUB_REF_NAME") != "wbs/CA-windows-key-proof":
+            raise EventFailure("unexpected event proof target")
+        self.start = timestamp()
         self.channels = set(SOURCES)
         self.canaries = {name: set() for name in SOURCES}
+        self.pre_uninstall = {}
 
     def mark(self):
         for log, provider in SOURCES.items():
@@ -30,60 +40,84 @@ class EventWindow:
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, timeout=30, creationflags=NO_WINDOW)
             if result.returncode:
-                raise RuntimeError("event canary write failed")
+                raise EventFailure(f"probe write failed in {log}")
             self.canaries[log].add(marker)
 
-    def read(self, patterns):
-        path = Path(__file__).with_name("windows_key_events.ps1")
-        with subprocess.Popen(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(path),
-                               self.start, json.dumps(sorted(self.channels))],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, creationflags=NO_WINDOW) as proc:
-            timer = Timer(180, proc.kill)
-            timer.start()
-            counts, sizes = Counter(), Counter()
-            seen = {log: set() for log in SOURCES}
-            channels = set()
-            scm = 0
-            try:
-                for raw in proc.stdout:
-                    event = json.loads(raw)
-                    name = event["channel"]
-                    if "xml" not in event:
-                        channels.add(name)
-                        continue
-                    xml = event["xml"]
-                    values = [s for s in ElementTree.fromstring(xml).itertext() if s]
-                    payloads = [xml.encode(), (event["message"] or "").encode(), *(s.encode() for s in values)]
-                    if any(marker in data for marker in patterns for data in payloads):
-                        raise AssertionError("fixture marker in Windows Event Log")
-                    counts[name] += 1
-                    sizes[name] += len(payloads[0])
-                    if name in SOURCES and event["provider"] == SOURCES[name] and event["id"] == 147:
-                        seen[name].update(self.canaries[name].intersection(values))
-                    if (name == "System" and event["provider"] == "Service Control Manager"
-                            and any(s.casefold() in ("easytier-desk-host", "easytier desktop host") for s in values)):
-                        scm += 1
-                if proc.wait() or not self.channels <= channels:
-                    raise RuntimeError("incomplete Windows event window")
-            finally:
-                timer.cancel()
-                if proc.poll() is None:
-                    proc.kill()
-        self.channels.update(channels)
-        return counts, sizes, seen, scm
+    def read(self, patterns, *, full=False, sentinel=False):
+        script = Path(__file__).with_name("windows_key_events.ps1")
+        payload = dict(start=self.start, end=timestamp(), channels=sorted(self.channels),
+                       probes=sorted(set.union(*self.canaries.values())), sentinel=sentinel,
+                       patterns=[base64.b64encode(p).decode("ascii") for p in patterns])
+        proc = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script),
+                               "full" if full else "required"], input=json.dumps(payload).encode(),
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              creationflags=NO_WINDOW, timeout=600 if full else 180)
+        if proc.returncode:
+            raise EventFailure("Windows event enumeration failed")
+        summaries = [json.loads(line) for line in proc.stdout.splitlines()]
+        if not summaries or summaries.pop() != {"complete": True}:
+            raise EventFailure("incomplete Windows event enumeration")
+        rows = {r["channel"]: r for r in summaries}
+        if len(rows) != len(summaries) or not self.channels <= rows.keys():
+            raise EventFailure("missing or repeated channel summary")
+        self.channels.update(name for name, row in rows.items() if row["required"])
+        return rows
 
-    def verify(self, phase, patterns=()):
+    def require_visible(self, rows):
+        unreadable = sorted(name for name in self.channels if rows[name]["state"] != "read")
+        if unreadable:
+            raise EventFailure(f"required unreadable channels {json.dumps(unreadable)}")
+        return (all(rows[name]["records"] > 0 and set(rows[name]["probes"]) == probes
+                    for name, probes in self.canaries.items()) and rows["System"]["scm"] > 0)
+
+    def qualify_scanner(self):
+        # These UUIDs are public test messages. Exercise the actual leak matcher
+        # on both raw event XML and formatted messages before creating any keys.
+        self.mark()
+        markers = [p.encode() for probes in self.canaries.values() for p in probes]
         deadline = time.monotonic() + 45
         while True:
-            counts, sizes, seen, scm = self.read(patterns)
-            if all(counts[name] and seen[name] == self.canaries[name] for name in SOURCES) and scm:
+            rows = self.read(markers, sentinel=True)
+            if (self.require_visible(rows)
+                    and all(rows[name]["hits"] > 0 and rows[name]["sentinelXml"] > 0
+                            and rows[name]["sentinelMessage"] > 0 for name in SOURCES)):
+                return
+            if time.monotonic() >= deadline:
+                raise EventFailure("public scanner controls missing in XML or formatted message")
+            time.sleep(2)
+
+    def verify(self, phase, patterns=(), *, before_uninstall=False, full=False):
+        deadline = time.monotonic() + 45
+        while True:
+            rows = self.read(patterns, full=full)
+            for name, row in rows.items():
+                if row["hits"]:
+                    raise EventFailure(f"event marker in channel {name}: {int(row['hits'])} records")
+            if self.require_visible(rows):
                 break
             if time.monotonic() >= deadline:
-                raise RuntimeError(f"event visibility control failed: Application={len(seen['Application'])} "
-                                   f"System={len(seen['System'])} SCM={scm}")
+                raise EventFailure(f"event controls missing Application={len(rows['Application']['probes'])} "
+                                   f"System={len(rows['System']['probes'])} SCM={rows['System']['scm']}")
             time.sleep(2)
+        if before_uninstall:
+            self.pre_uninstall = {name: rows[name]["records"] for name in self.channels}
+        if full:
+            if not self.pre_uninstall:
+                raise EventFailure("missing pre-uninstall sample")
+            for name, previous in self.pre_uninstall.items():
+                if rows[name]["records"] < previous:
+                    raise EventFailure(f"required channel lost records after pre-uninstall sample: {name}")
         for name in sorted(self.channels):
-            print(f"Windows Event Log {phase} channel={name} records={counts[name]} xml-bytes={sizes[name]} "
-                  f"canaries={len(seen.get(name, ()))} hits=0", flush=True)
-        print(f"Windows Event Log {phase} service-control-manager={scm}", flush=True)
+            row = rows[name]
+            print(f"Windows Event Log {phase} channel={name} records={row['records']} "
+                  f"xml-bytes={row['bytes']} canaries={len(set(row['probes']))} "
+                  f"unformatted={row['unformatted']} hits=0", flush=True)
+        if full:
+            unreadable = sorted(name for name, row in rows.items() if row["state"] != "read")
+            print(f"Windows Event Log {phase} channels-read={len(rows) - len(unreadable)} "
+                  f"nonempty={sum(r['records'] > 0 for r in rows.values())} "
+                  f"records={sum(r['records'] for r in rows.values())} "
+                  f"xml-bytes={sum(r['bytes'] for r in rows.values())} "
+                  f"unformatted={sum(r['unformatted'] for r in rows.values())} "
+                  f"unreadable={json.dumps(unreadable)} hits=0", flush=True)
+        print(f"Windows Event Log {phase} service-control-manager={rows['System']['scm']}", flush=True)

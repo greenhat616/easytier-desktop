@@ -12,7 +12,7 @@ import uuid
 
 from product import spec
 from service import Desktop, Service, command, eventually, require_runner
-from windows_key_events import EventWindow, NO_WINDOW
+from windows_key_events import EventFailure, EventWindow, NO_WINDOW
 
 IMAGE = "mcr.microsoft.com/windows/servercore@sha256:a43c2d41a3d6e940dec865731e2f5db5c3e03f705f5300ef0b5817d3e01ecfb1"
 PEER_IP = "192.0.2.42"
@@ -81,6 +81,7 @@ def control():
             or os.environ.get("GITHUB_REF_NAME") != "wbs/CA-windows-key-proof"
             or os.environ.get("ETD_G2_SHA") != RELEASE):
         raise RuntimeError("unexpected proof target")
+    evidence = sys.stdout
     stage = "private peer network"
     try:
         with peer_container() as (container, directory, address, _):
@@ -94,6 +95,10 @@ def control():
             events = EventWindow()
             stage = "install"
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), service.installed():
+                stage = "installed event channels and scanner sentinel"
+                events.qualify_scanner()
+                with redirect_stdout(evidence):
+                    events.verify("key-free-installed")
                 stage = "plain generation"
                 service.apply(configuration, instance, request, str(service.ctl("status")["revision"]))
                 service.ready(instance)
@@ -101,14 +106,20 @@ def control():
                 eventually(stage, lambda: query_peer(instance, request), bool, timeout=100)
                 stage = "event controls"
                 events.mark()
+                with redirect_stdout(evidence):
+                    events.verify("key-free-running")
                 stage = "plain stop"
                 service.ctl("stop", instance)
                 eventually(stage, lambda: service.view(instance), lambda v: v.get("state") == "stopped", timeout=240)
+                with redirect_stdout(evidence):
+                    events.verify("key-free-stopped", before_uninstall=True)
                 stage = "uninstall"
             stage = "post-uninstall event window"
-            events.verify("key-free-post-uninstall")
+            events.verify("key-free-post-uninstall", full=True)
             print("Windows x64 System service: plain remote peer in Nodes, stop, uninstall and log controls passed",
                   flush=True)
+    except EventFailure as error:
+        raise SystemExit(f"Windows key-free control failed at {stage}: {error}") from None
     except Exception as error:
         # Report only known local diagnostics. Never expose arbitrary event or product output.
         raise SystemExit(f"Windows key-free control failed at {stage} ({type(error).__name__})") from None

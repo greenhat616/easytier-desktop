@@ -150,7 +150,27 @@ def control():
                     events.verify("key-free-installed")
                 stage = "plain generation"
                 service.apply(configuration, instance, request, str(service.ctl("status")["revision"]))
-                service.ready(instance)
+                try:
+                    service.ready(instance)
+                except AssertionError:
+                    # Only publish known states and counters from the public status.
+                    # The free-form message and kernel log stay on the runner.
+                    view = service.view(instance)
+                    state = view.get("state")
+                    if state not in ("starting", "stopped", "stopping", "reclaiming", "backoff",
+                                     "gave_up", "cut_unconfirmed", "quarantined", "waiting",
+                                     "ready_basic", "ready_full"):
+                        state = "unknown"
+                    message = str(view.get("message", "")).lower()
+                    causes = [word for word in ("marker candidate", "enumeration", "readiness",
+                                                "interface", "driver", "spawn", "fence", "firewall",
+                                                "denied", "ledger", "timeout", "exit", "reclaim")
+                              if word in message]
+                    counters = {key: value for key in ("epoch", "restart_attempt", "open_residues")
+                                if type(value := view.get(key)) is int}
+                    print(f"Plain generation readiness: state={state} counts={counters} "
+                          f"message-categories={causes}", file=evidence, flush=True)
+                    raise
                 stage = "plain remote peer in Nodes"
                 eventually(stage, lambda: query_peer(instance, request), bool, timeout=100)
                 stage = "event controls"

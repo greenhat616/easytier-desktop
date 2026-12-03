@@ -156,9 +156,10 @@ class Service:
                       if re.match(r"\s*(STATE|PID|CHECKPOINT|WAIT_HINT)\s*:", line)]
             print(f"SCM {name}: exit={result.returncode} {' '.join(fields)}", flush=True)
         psutil.process_iter.cache_clear()
-        cores = [p.info["pid"] for p in psutil.process_iter(["pid", "exe"])
-                 if p.info["exe"] and Path(p.info["exe"]).name.lower() == self.core.name.lower()
-                 and self.core.is_file() and self.core.samefile(p.info["exe"])]
+        # Container image paths may not exist in the host filesystem.
+        # Compare the installed path just as crash_installed does.
+        cores = [p.info["pid"] for p in psutil.process_iter(["pid", "exe"], ad_value=None)
+                 if p.info["exe"] and Path(p.info["exe"]) == self.core]
         print(f"installed kernel PIDs: {cores}", flush=True)
         if (self.state / "ledger.sqlite3").is_file():
             for row in self.effects():

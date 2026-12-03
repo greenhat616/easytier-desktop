@@ -215,7 +215,7 @@ class Session:
         import psutil
         psutil.process_iter.cache_clear()
         return [p for p in psutil.process_iter(["pid", "exe"], ad_value=None)
-                if p.info["exe"] and Path(p.info["exe"]).name.lower() == "easytier-core.exe"]
+                if p.info["exe"] and Path(p.info["exe"]) == self.core]
 
 
 def machine_delta(before, after, adapter_indices):

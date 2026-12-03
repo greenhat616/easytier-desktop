@@ -101,8 +101,11 @@ def marker_diagnostic(message, container):
     # The product formats the candidate as PID plus a Rust debug-quoted name.
     # Never publish arbitrary process names, image paths, or command lines.
     found = re.search(r'marker candidate PID ([0-9]{1,10}) \("([^"\r\n]*)"\)', message, re.I)
+    fields = re.search(r"candidate marker fields are unobservable: "
+                       r"((?:owner|image|argv)(?:, (?:owner|image|argv))*)\b", message, re.I)
+    missing = fields[1].lower().replace(", ", ",") if fields else "unreported"
     if not found:
-        return "candidate=unavailable"
+        return f"candidate=unavailable missing-marker-fields={missing}"
     pid, name = int(found[1]), found[2].lower()
     known = {"easytier-core.exe", "csrss.exe", "smss.exe", "wininit.exe", "services.exe",
              "svchost.exe", "lsass.exe", "cexecsvc.exe", "conhost.exe", "ping.exe",
@@ -120,7 +123,7 @@ def marker_diagnostic(message, container):
         observed = "unavailable"
     if observed not in ("present", "absent", "peer-image"):
         observed = "unavailable"
-    return f"candidate={label} container-pid-observation={observed}"
+    return f"candidate={label} missing-marker-fields={missing} container-pid-observation={observed}"
 
 
 def safe_failure(error):

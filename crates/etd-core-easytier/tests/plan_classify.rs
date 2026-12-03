@@ -458,3 +458,87 @@ fn invalid_specs() {
         Err(CoreError::InvalidSpec(_))
     ));
 }
+
+#[test]
+fn macos_names_each_icmp_dropping_in_chain_exactly() {
+    use etd_contract::v1::{AclChain, AclDirection, AclPolicy, AclProtocol, AclRule, AclVerdict};
+    let release = |spec| {
+        let mut launch = ctx(spec);
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        launch
+    };
+    let rule = |protocol: AclProtocol, action: AclVerdict, pps: u32, burst: u32| AclRule {
+        name: "r".into(),
+        priority: Some(100),
+        enabled: true,
+        protocol: protocol as i32,
+        action: action as i32,
+        packets_per_second: pps,
+        burst,
+        ..Default::default()
+    };
+    let chain = |default: AclVerdict, enabled: bool, rules: Vec<AclRule>| AclChain {
+        name: "in".into(),
+        direction: AclDirection::In as i32,
+        default_action: default as i32,
+        enabled,
+        rules,
+        ..Default::default()
+    };
+    let with = |chain: AclChain| {
+        let mut spec = basic();
+        spec.acl = Some(AclPolicy {
+            chains: vec![chain],
+            ..Default::default()
+        });
+        spec
+    };
+    let allow = AclVerdict::Allow;
+    let drop = AclVerdict::Drop;
+    let shapes = [
+        (
+            "icmp-drop",
+            chain(allow, true, vec![rule(AclProtocol::Icmp, drop, 0, 0)]),
+        ),
+        (
+            "any-drop",
+            chain(allow, true, vec![rule(AclProtocol::Any, drop, 0, 0)]),
+        ),
+        (
+            "icmp-rate",
+            chain(allow, true, vec![rule(AclProtocol::Icmp, allow, 2, 3)]),
+        ),
+        (
+            "any-rate",
+            chain(allow, true, vec![rule(AclProtocol::Any, allow, 2, 3)]),
+        ),
+        ("default-drop", chain(drop, true, vec![])),
+        ("disabled-default-drop", chain(drop, false, vec![])),
+    ];
+    // Where the ACL row is proven for macOS, the ICMP refusal is the only
+    // one; elsewhere the row itself is refused first.
+    let proven = cfg!(target_arch = "aarch64");
+    for (label, shape) in shapes {
+        let error = plan_for(&release(with(shape.clone())), Platform::MacOs).unwrap_err();
+        let CoreError::FeatureRejected { feature, .. } = error else {
+            panic!("{label}: {error:?}");
+        };
+        let expected = if proven {
+            "config.acl.inbound_icmp"
+        } else {
+            etd_contract::capability::CONFIG_ACL
+        };
+        assert_eq!(feature, expected, "{label}");
+        // Linux plans the same policy.
+        if cfg!(target_arch = "x86_64") {
+            plan_for(&release(with(shape)), Platform::Linux)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        }
+    }
+    // Unlimited Allow for Any keeps ICMP open: planned on macOS.
+    if proven {
+        let open = chain(allow, true, vec![rule(AclProtocol::Any, allow, 0, 0)]);
+        plan_for(&release(with(open)), Platform::MacOs).expect("unlimited Any+Allow");
+    }
+}

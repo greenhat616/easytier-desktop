@@ -694,6 +694,7 @@ const ACL_SHAPES: &[&str] = &[
     "config.acl.forward_protocol",
     "config.acl.outbound_protocol",
     "config.acl.chain_default",
+    "config.acl.inbound_icmp",
 ];
 
 /// The adapter's portal device address errors, fixed text only.
@@ -1365,6 +1366,7 @@ nameserver 192.0.2.1
         for (feature, kept) in [
             ("config.acl.source_ports", true),
             ("config.acl.chain_default", true),
+            ("config.acl.inbound_icmp", true),
             ("config.acl", true),
             ("config.acl.source_portz", false),
             ("config.acl.Source", false),

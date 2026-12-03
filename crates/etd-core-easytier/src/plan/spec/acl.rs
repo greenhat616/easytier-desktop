@@ -75,6 +75,34 @@ pub const UNPROVEN_SOURCE_PORTS: &str = "config.acl.source_ports";
 pub const UNPROVEN_FORWARD_PROTOCOL: &str = "config.acl.forward_protocol";
 pub const UNPROVEN_OUTBOUND_PROTOCOL: &str = "config.acl.outbound_protocol";
 pub const UNPROVEN_CHAIN_DEFAULT: &str = "config.acl.chain_default";
+/// macOS: no runner cell can send ICMP into the product over the overlay
+/// (topic#120 Q0, run 47066280188), so an in-chain shape that changes ICMP's
+/// fate is refused there (msg#4243): a Drop default, or an ICMP, ICMPv6 or
+/// Any rule that drops or is rate limited. Disabled chains and rules count:
+/// a later edit could enable them.
+pub const UNPROVEN_INBOUND_ICMP: &str = "config.acl.inbound_icmp";
+
+/// Whether an in chain can drop ICMP (see [`UNPROVEN_INBOUND_ICMP`]).
+pub(crate) fn affects_inbound_icmp(spec: &NetworkSpec) -> bool {
+    let Some(policy) = &spec.acl else {
+        return false;
+    };
+    policy
+        .chains
+        .iter()
+        .filter(|chain| AclDirection::try_from(chain.direction) == Ok(AclDirection::In))
+        .any(|chain| {
+            AclVerdict::try_from(chain.default_action) != Ok(AclVerdict::Allow)
+                || chain.rules.iter().any(|rule| {
+                    matches!(
+                        AclProtocol::try_from(rule.protocol),
+                        Ok(AclProtocol::Icmp | AclProtocol::Icmpv6 | AclProtocol::Any)
+                    ) && (AclVerdict::try_from(rule.action) != Ok(AclVerdict::Allow)
+                        || rule.packets_per_second > 0
+                        || rule.burst > 0)
+                })
+        })
+}
 
 fn unproven(feature: &str, location: &str, reason: &str) -> CoreError {
     CoreError::FeatureRejected {
@@ -587,10 +615,12 @@ mod tests {
     }
 
     #[test]
-    fn acl_is_available_only_on_the_linux_x86_64_system_release() {
+    fn acl_is_available_only_on_proven_system_releases() {
         use crate::plan::{Platform, classify};
         use etd_core_api::Privilege;
-        let input = spec(vec![chain()]);
+        let mut allowing = chain();
+        allowing.default_action = AclVerdict::Allow as i32;
+        let input = spec(vec![allowing]);
         for profile in crate::profiles::ALL {
             for privilege in [Privilege::User, Privilege::System] {
                 for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
@@ -600,10 +630,11 @@ mod tests {
                         privilege,
                         platform,
                     );
-                    let unlocked = *profile == crate::profiles::EASYTIER_2_7_1_0D9C52B
-                        && privilege == Privilege::System
-                        && platform == Platform::Linux
-                        && cfg!(target_arch = "x86_64");
+                    let release = *profile == crate::profiles::EASYTIER_2_7_1_0D9C52B
+                        && privilege == Privilege::System;
+                    let unlocked = release
+                        && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
+                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64"));
                     assert_eq!(
                         classify::enforce(&verdicts).is_ok(),
                         unlocked,
@@ -612,6 +643,70 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn macos_refuses_in_chains_that_can_drop_icmp() {
+        use crate::plan::{Platform, classify};
+        use etd_core_api::Privilege;
+        let allowing = || AclChain {
+            default_action: AclVerdict::Allow as i32,
+            ..chain()
+        };
+        let refused = |chain: AclChain| {
+            let input = spec(vec![chain]);
+            assert!(affects_inbound_icmp(&input));
+            let verdicts = classify::configuration_for_privilege(
+                &input,
+                Some(&crate::profiles::EASYTIER_2_7_1_0D9C52B),
+                Privilege::System,
+                Platform::MacOs,
+            );
+            assert!(verdicts.iter().any(|v| v.feature == UNPROVEN_INBOUND_ICMP
+                && matches!(v.class, etd_core_api::FeatureClass::Disabled { .. })));
+            // The same policy is not refused for that reason on Linux.
+            let linux = classify::configuration_for_privilege(
+                &input,
+                Some(&crate::profiles::EASYTIER_2_7_1_0D9C52B),
+                Privilege::System,
+                Platform::Linux,
+            );
+            assert!(linux.iter().all(|v| v.feature != UNPROVEN_INBOUND_ICMP));
+        };
+        for enabled in [true, false] {
+            refused(AclChain { enabled, ..chain() });
+        }
+        for protocol in [AclProtocol::Icmp, AclProtocol::Icmpv6, AclProtocol::Any] {
+            let mut c = allowing();
+            c.rules[0].protocol = protocol as i32;
+            c.rules[0].destination_ports.clear();
+            c.rules[0].action = AclVerdict::Drop as i32;
+            refused(c.clone());
+            c.rules[0].enabled = false;
+            refused(c.clone());
+            c.rules[0].enabled = true;
+            c.rules[0].action = AclVerdict::Allow as i32;
+            c.rules[0].packets_per_second = 2;
+            refused(c.clone());
+            c.rules[0].packets_per_second = 0;
+            c.rules[0].burst = 3;
+            refused(c.clone());
+            // Unlimited Allow leaves ICMP to the Allow default.
+            c.rules[0].burst = 0;
+            assert!(!affects_inbound_icmp(&spec(vec![c])));
+        }
+        // TCP and UDP drops, and out or forward chains, do not touch inbound ICMP.
+        let mut c = allowing();
+        c.rules[0].action = AclVerdict::Drop as i32;
+        c.rules[0].packets_per_second = 2;
+        assert!(!affects_inbound_icmp(&spec(vec![c])));
+        for direction in [AclDirection::Out, AclDirection::Forward] {
+            let c = AclChain {
+                direction: direction as i32,
+                ..chain()
+            };
+            assert!(!affects_inbound_icmp(&spec(vec![c])));
         }
     }
 

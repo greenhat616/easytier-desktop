@@ -138,11 +138,17 @@ const LINUX_X86_64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
 ];
+// Batch B on macOS arm64: ACL and the WireGuard portal (topic#120, runs
+// 47072395361 and 47077766378, reviewed by opus and astra). The adapter also
+// refuses in chains that can drop ICMP there. DNS stays locked until its
+// own proof.
+const MACOS_ARM64_BATCH_B_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
 static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
             .iter()
             .chain(KEY_ROWS)
+            .chain(MACOS_ARM64_BATCH_B_ROWS)
             .copied()
             .collect()
     });
@@ -293,6 +299,9 @@ mod tests {
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         expected.extend(BATCH_B_ROWS);
                     }
+                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                        expected.extend([capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]);
+                    }
                 }
                 assert_eq!(rows, expected);
                 for locked in [
@@ -326,9 +335,14 @@ mod tests {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
                     for row in BATCH_B_ROWS {
+                        let macos = row != capability::CONFIG_DNS
+                            && platform == Platform::MacOs
+                            && cfg!(target_arch = "aarch64");
                         assert_eq!(
                             rows.contains(&row),
-                            release && platform == Platform::Linux && cfg!(target_arch = "x86_64"),
+                            release
+                                && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
+                                    || macos),
                             "{row} {platform:?}"
                         );
                     }
@@ -339,12 +353,18 @@ mod tests {
 
     #[test]
     fn batch_b_rows_never_join_the_macos_key_rows() {
-        // Structural, whatever the build target (topic#118 msg#4128).
+        // Structural, whatever the build target (topic#118 msg#4128): the
+        // shared key and release lists never carry batch B; macOS arm64 gets
+        // only the rows its own proof covers (topic#120), never DNS.
         for row in BATCH_B_ROWS {
             assert!(!super::KEY_ROWS.contains(&row), "{row}");
-            assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&row), "{row}");
             assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");
         }
+        assert!(!RELEASE_SYSTEM_MACOS_ARM64_ROWS.contains(&capability::CONFIG_DNS));
+        assert_eq!(
+            MACOS_ARM64_BATCH_B_ROWS,
+            [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+        );
     }
 
     #[test]

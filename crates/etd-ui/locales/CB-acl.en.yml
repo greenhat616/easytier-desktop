@@ -74,3 +74,4 @@ CB-acl.unsupported_condition: "This kernel does not support this match condition
 CB-acl.forward_tcp_only: "Forward rules require TCP."
 CB-acl.outbound_tcp_only: "Outbound rules require TCP."
 CB-acl.default_allow_only: "Outbound and forward chains require Allow as the default action."
+CB-acl.inbound_icmp: "On macOS, inbound chains cannot drop or rate-limit ICMP: keep Allow as the default, and use only unlimited Allow rules for ICMP or Any."

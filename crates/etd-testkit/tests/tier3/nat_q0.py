@@ -170,6 +170,8 @@ class Miniupnpd:
 
     def ours(self):
         count = 0
+        if not self.leases.exists():
+            return 0
         for line in self.leases.read_text().splitlines():
             if line.endswith(UPNP_DESCRIPTION) and line.startswith("UDP:"):
                 count += 1
@@ -248,7 +250,11 @@ class Kernel:
         try:
             return json.loads(out.stdout)
         except json.JSONDecodeError:
+            self.cli_error = (out.returncode, (out.stderr.strip().splitlines() or [""])[0][:200])
             return None
+
+    def alive(self):
+        return self.process.poll()
 
     def stop(self):
         if self.process.poll() is None:
@@ -354,7 +360,11 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         types = wait_for("nat types", lambda: (lambda t: t if all(v not in (None, 0, "Unknown")
                                                                     for v in t) else None)(
             nat_types(host)), 60)
+        label(f"{name}.alive", {"host": host.alive(), "b": b.alive()})
         label(f"{name}.host_nat", types)
+        node = host.cli("node")
+        label(f"{name}.host_node_keys", sorted(node.keys()) if isinstance(node, dict) else
+              (type(node).__name__, getattr(host, "cli_error", None)))
         label(f"{name}.b_nat", nat_types(b))
         peer_dst = B_WAN if mapped else GWB_WAN
         direct = wait_for("p2p", lambda: (peer_row(b, "q0-host") or {}).get("cost") == "p2p",

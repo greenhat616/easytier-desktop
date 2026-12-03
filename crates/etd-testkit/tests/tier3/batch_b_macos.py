@@ -543,6 +543,7 @@ class MacProof(Proof):
             self.check_output(self.apply(base, instance, str(uuid.uuid4()), revision))
             view = service.ready(instance, after=before)
             self.stage = f"wireguard rotated epoch {view['epoch']}"
+            yield view
             master = master_key(service, instance, view)
             require(master != state["master"], "portal-master-not-rotated")
             old = state["device"]

@@ -35,6 +35,8 @@ WAN = "11.22.33"
 R1, R2, GWA_WAN, GWB_WAN, B_WAN = (f"{WAN}.10", f"{WAN}.11", f"{WAN}.1", f"{WAN}.2", f"{WAN}.20")
 HOST_LAN, GWA_LAN, B_LAN, GWB_LAN = "172.30.1.2", "172.30.1.1", "172.30.2.2", "172.30.2.1"
 PORT = 11010
+# R2 on its own port: two relays on one bridge and one port lost a UDP bind.
+R2_PORT = 11011
 MAPPED_PORT = 5001
 NS = {name: f"etdq0-{name}" for name in ("gwA", "wan", "gwB", "lanB")}
 SECRET = secrets.token_hex(16)
@@ -161,9 +163,11 @@ class Miniupnpd:
             f"uuid={uuid.uuid4()}", "allow 1024-65535 172.30.1.0/24 1024-65535",
             "deny 0-65535 0.0.0.0/0 0-65535", ""]))
         binary = shutil.which("miniupnpd") or "/usr/sbin/miniupnpd"
-        self.process = subprocess.Popen(
-            [IP, "netns", "exec", NS["gwA"], binary, "-d", "-f", str(conf)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.log = root / "miniupnpd.log"
+        with open(self.log, "wb") as log:
+            self.process = subprocess.Popen(
+                [IP, "netns", "exec", NS["gwA"], binary, "-d", "-f", str(conf)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
         stack.callback(self.stop)
         time.sleep(2)
         label("miniupnpd_running", self.process.poll() is None)
@@ -176,6 +180,11 @@ class Miniupnpd:
             if line.endswith(UPNP_DESCRIPTION) and line.startswith("UDP:"):
                 count += 1
         return count
+
+    def tail(self, n=25):
+        """miniupnpd's own log (router side: no product data)."""
+        lines = self.log.read_text(errors="replace").splitlines() if self.log.exists() else []
+        return [line[:160] for line in lines[-n:]]
 
     def stop(self):
         if self.process.poll() is None:
@@ -222,8 +231,8 @@ class Kernel:
         lines = [f'hostname = "q0-{name}"', f'instance_name = "q0-{name}"',
                  f'instance_id = "{uuid.uuid4()}"',
                  f'listeners = [{", ".join(json.dumps(u) for u in listen)}]',
-                 f'stun_servers = ["{R1}:{PORT}", "{R2}:{PORT}"]', "stun_servers_v6 = []",
-                 f'tcp_stun_servers = ["{R1}:{PORT}", "{R2}:{PORT}"]']
+                 f'stun_servers = ["{R1}:{PORT}", "{R2}:{R2_PORT}"]', "stun_servers_v6 = []",
+                 f'tcp_stun_servers = ["{R1}:{PORT}", "{R2}:{R2_PORT}"]']
         if ip:
             lines.append(f'ipv4 = "{ip}/24"')
         lines += list(extra)
@@ -323,7 +332,7 @@ def conntrack(ns, proto, dst):
     return len(ports), established
 
 
-def stun_probe(server):
+def stun_probe(server, port=PORT):
     """One EasyTier-style binding request (tid prefix 0xdeadbeef); True if
     anything answers."""
     import socket
@@ -331,7 +340,7 @@ def stun_probe(server):
     request = struct.pack("!HHI", 0x0001, 0, 0x2112A442) + bytes.fromhex("deadbeef") + os.urandom(8)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(2)
-        sock.sendto(request, (server, PORT))
+        sock.sendto(request, (server, port))
         try:
             sock.recvfrom(2048)
             return True
@@ -362,10 +371,10 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         pmp_gwa = Capture("etdA1", "udp dst port 5351", ns="gwA")
         pmp_out = Capture("any", "udp dst port 5351")
         Kernel(stack, "r1", "wan", listen=[f"tcp://{R1}:{PORT}", f"udp://{R1}:{PORT}"])
-        Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{PORT}", f"tcp://{R2}:{PORT}"],
+        Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{R2_PORT}", f"tcp://{R2}:{R2_PORT}"],
                network=f"q0-stun-{secrets.token_hex(4)}")
         time.sleep(3)
-        label(f"{name}.stun_probe", {"r1": stun_probe(R1), "r2": stun_probe(R2)})
+        label(f"{name}.stun_probe", {"r1": stun_probe(R1), "r2": stun_probe(R2, R2_PORT)})
         label(f"{name}.wan_udp", sorted({line.split()[3] for line in run(
             "ss", "-Hlun", ns="wan", capture=True).splitlines() if len(line.split()) > 3}))
         host_extra = ([f'mapped_listeners = ["tcp://{GWA_WAN}:{MAPPED_PORT}"]']
@@ -404,6 +413,8 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.gwA_udp_ports_to_peer", conntrack("gwA", "udp", peer_dst)[0])
         label(f"{name}.gwA_tcp_to_peer", conntrack("gwA", "tcp", peer_dst))
         label(f"{name}.upnp_mappings", upnp.ours())
+        for line in upnp.tail():
+            print(f"q0 {name}.miniupnpd| {line}", flush=True)
         if mapped:
             label(f"{name}.dnat_hits", dnat_hits())
         label(f"{name}.ssdp_at_gwA", ssdp.close())

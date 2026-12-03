@@ -16,6 +16,7 @@ pub(super) use fw::{
     check::{child as firewall_selfcheck_child, note_starter},
     fallback_active as firewall_fallback_active, quiesce, shutdown,
 };
+pub(super) use net::dns_election_owners;
 
 /// Sweep mode: an object that fails becomes a `{warning, object}` row
 /// instead of failing the whole query.

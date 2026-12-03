@@ -34,7 +34,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          ref: bda9b9d8ea89ce058a87f38320f3b3c489f7983f
+          ref: cebe12972c5f9ce3d333deb6e73e30ba963cd692
           path: batch-b-fixtures
           persist-credentials: false
       - uses: ./.github/actions/setup-tools

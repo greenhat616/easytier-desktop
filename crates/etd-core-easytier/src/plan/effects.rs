@@ -155,10 +155,14 @@ impl Builder<'_> {
         );
     }
 
-    /// Router mapping for UDP hole punching: on by default (`disable_upnp`
-    /// false), port chosen at run time, so the key names the description
-    /// and leaves the port open (0). Lease 300 s, renewed every 240 s.
-    fn upnp(&mut self) {
+    /// Router mapping for UDP hole punching: on by default, none with
+    /// `disable_upnp` (topic#128). Port chosen at run time, so the key names
+    /// the description and leaves the port open (0). Lease 300 s, renewed
+    /// every 240 s.
+    fn upnp(&mut self, settings: &Settings) {
+        if !settings.requests_router_mapping() {
+            return;
+        }
         self.absent(
             EffectKind::UpnpMapping,
             ObjectKey::PortMapping {
@@ -365,17 +369,17 @@ pub fn predict(ctx: &LaunchContext, settings: &Settings, platform: Platform) -> 
         Platform::Linux => builder.linux(settings),
         Platform::MacOs => builder.macos(settings),
     }
-    builder.upnp();
+    builder.upnp(settings);
     builder.out
 }
 
 /// Effects of a user-host launch: the kernel cannot change the system, but
 /// still asks the router for a mapping.
-pub fn predict_unprivileged(ctx: &LaunchContext, _settings: &Settings) -> Vec<EffectIntent> {
+pub fn predict_unprivileged(ctx: &LaunchContext, settings: &Settings) -> Vec<EffectIntent> {
     let mut builder = Builder {
         ctx,
         out: Vec::new(),
     };
-    builder.upnp();
+    builder.upnp(settings);
     builder.out
 }

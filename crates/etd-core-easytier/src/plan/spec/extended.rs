@@ -83,7 +83,7 @@ pub(super) struct ExtraFlags {
     #[serde(skip_serializing_if = "is_false")]
     disable_sym_hole_punching: bool,
     #[serde(skip_serializing_if = "is_false")]
-    disable_upnp: bool,
+    pub(super) disable_upnp: bool,
     #[serde(skip_serializing_if = "is_false")]
     disable_relay_data: bool,
     #[serde(skip_serializing_if = "is_false")]

@@ -22,6 +22,7 @@ from service import Service
 from windows_key_checks import epoch_file_log_dir, scan_files
 from windows_key_events import EventWindow
 from windows_key_control import safe_failure
+from windows_dns_checks import WindowsDnsChecks
 from batch_a_keys import check, require, sentinel_self_test
 
 
@@ -97,7 +98,7 @@ while ($true) {
 """
 
 
-class WindowsProof(MacProof):
+class WindowsProof(WindowsDnsChecks, MacProof):
     def __init__(self, fixture, case):
         self.container, self.directory, self.forward_address, self.portal_address = fixture
         Proof.__init__(self, case, None, (self.portal_address, self.forward_address))
@@ -226,7 +227,7 @@ def main():
             or os.environ.get("ETD_G2_SHA") != RELEASE):
         raise FixtureFailure("unexpected Windows service target")
     case = os.environ["ETD_WINDOWS_BATCH_B_CASE"]
-    if case not in ("acl", "wireguard"):
+    if case not in ("acl", "wireguard", "dns"):
         raise FixtureFailure("unexpected service case")
     sentinel_self_test()
     captured = io.StringIO()

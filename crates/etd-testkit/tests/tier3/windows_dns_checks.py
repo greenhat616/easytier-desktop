@@ -44,13 +44,38 @@ def search_lists():
     return entries
 
 
-def effective():
-    rows = json.loads(shell(
-        "$rows = @(Get-DnsClientNrptPolicy -Effective -ErrorAction Stop | ForEach-Object { "
-        "[pscustomobject]@{names=@($_.Namespace); servers=@($_.NameServers)} }); "
-        "ConvertTo-Json -InputObject $rows -Depth 4 -Compress"))
-    return sorted((tuple(sorted(str(n).lower() for n in row["names"])),
-                   tuple(sorted(str(s) for s in row["servers"]))) for row in rows)
+def effective(sample=None):
+    # Convert each native address before JSON serialization. Windows
+    # PowerShell can serialize an IPAddress as a property bag.
+    rows = json.loads(shell(r"""
+        $rows = @(Get-DnsClientNrptPolicy -Effective -ErrorAction Stop | ForEach-Object {
+            $policy = $_
+            $types = @()
+            $servers = @(foreach ($value in $policy.NameServers) {
+                if ($null -eq $value) { $types += 'null'; continue }
+                if ($value -is [ipaddress]) { $types += 'ip' }
+                elseif ($value -is [string]) { $types += 'string' } else { $types += 'other' }
+                foreach ($part in ([string]$value).Split(';')) {
+                    $candidate = $part.Trim()
+                    if (!$candidate) { continue }
+                    $parsed = $null
+                    if ([ipaddress]::TryParse($candidate, [ref]$parsed)) { $parsed.ToString() }
+                    else { throw 'Unrecognized NRPT server address' }
+                }
+            })
+            [pscustomobject]@{names=@($policy.Namespace); servers=@($servers | Sort-Object -Unique); types=$types}
+        })
+        ConvertTo-Json -InputObject $rows -Depth 4 -Compress
+    """))
+    if sample is not None:
+        targets = {"etdproof.test", "etdzone.test", "et.net"}
+        selected = [row for row in rows if any(n.lower().strip(".") in targets for n in row["names"] if n)]
+        sample["empty_server_rows"] = sum(not row["servers"] for row in selected)
+        sample["other_server_rows"] = sum(bool(row["servers"]) and row["servers"] != [RESOLVER] for row in selected)
+        for kind in ("ip", "string", "other", "null"):
+            sample["server_type_" + kind] = sum(row["types"].count(kind) for row in selected)
+    return sorted((tuple(sorted(str(n).lower() for n in row["names"])), tuple(sorted(row["servers"])))
+                  for row in rows)
 
 
 def local_rules():
@@ -116,7 +141,7 @@ def owned_rule_ids():
     return saved, local
 
 
-def cleanup_sample(host, sample, result):
+def cleanup_sample(host, sample, result, container):
     from inventory import command
 
     if result is not None:
@@ -143,6 +168,17 @@ def cleanup_sample(host, sample, result):
                          ("bad_rule_id", "nrptruleids"), ("bad_guid", "recovery guid"),
                          ("access_denied", "access is denied")):
         sample[key] = wording in detail
+    candidate = re.search(r"cannot (?:prove|read) candidate (easytier[\w.-]{0,80}) pid=(\d{1,10})", detail)
+    if candidate:
+        from windows_key_control import docker
+        sample["candidate_is_kernel"] = candidate[1] == "easytier-core.exe"
+        pid = int(candidate[2])
+        script = (f"$p=Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+                  r"if (!$p) {'absent'} elseif ($p.Path -eq 'C:\core\easytier-core.exe') "
+                  "{'peer-image'} else {'present'}")
+        observed = docker("exec", container, "powershell.exe", "-NoProfile", "-NonInteractive",
+                          "-Command", script, timeout=15)
+        sample["candidate_in_container"] = observed if observed in ("absent", "peer-image", "present") else "unknown"
 
 
 def dns_sample(host, instance, epoch, summary):
@@ -176,7 +212,7 @@ def dns_sample(host, instance, epoch, summary):
                              ("invalid_ip_cast", "cannot convert"), ("access_denied", "access is denied"),
                              ("dns_config_error", "windows dns configuration failed")):
             summary[name] = any(phrase in line for line in lines)
-    policies = effective()
+    policies = effective(summary)
     summary["effective_rows"] = len(policies)
     summary["matched_namespaces"] = sum(ns.strip(".") in {"etdproof.test", "etdzone.test", "et.net"}
                                         for names, _ in policies for ns in names)
@@ -218,7 +254,7 @@ class WindowsDnsChecks:
             finally:
                 sample = {"stage": "post-uninstall"}
                 try:
-                    cleanup_sample(service, sample, result)
+                    cleanup_sample(service, sample, result, self.container)
                 except Exception as error:
                     sample["sample_error"] = type(error).__name__
                 self.dns_samples.append(sample)

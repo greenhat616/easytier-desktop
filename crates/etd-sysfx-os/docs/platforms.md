@@ -242,7 +242,10 @@ API set; it does no activation, and the gate shows junk there changes nothing.
 | `driver` | wintun / WinDivert service by name (no credential) | Not removed by this crate (see below) |
 
 **Magic DNS launch preflight.** Before committing a plan and again on replay, the
-System service reads effective NRPT policy for the primary domain and each configured zone.
+System service checks the active IPv4 TCP exclusion table for the kernel's
+loopback election port 49813. If Windows reserved it, the service refuses
+Magic DNS before launch. It also reads effective NRPT policy for the primary
+domain and each configured zone.
 A matching domain or descendant routed to other DNS servers, or a failed
 query, returns a fixed prerequisite error. The orchestrator waits for the
 read during planning, with a 15-second timeout for the PowerShell query.

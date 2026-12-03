@@ -3,9 +3,15 @@
 use std::{io, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-/// Whether an effective policy routes a requested namespace to a different
-/// server. Unknown is an error, including a provider error or a timeout.
-pub async fn conflicts(names: &[String]) -> io::Result<bool> {
+pub enum DnsPreflight {
+    Clear,
+    NrptConflict,
+    PortReserved,
+}
+
+/// Check both the pinned kernel's election port and effective NRPT. An
+/// unreadable policy or an unrecognized port table fails the preflight.
+pub async fn preflight(names: &[String]) -> io::Result<DnsPreflight> {
     let unavailable = || io::Error::other("effective Windows DNS policy unavailable");
     if names.is_empty() {
         return Err(unavailable());
@@ -19,7 +25,11 @@ pub async fn conflicts(names: &[String]) -> io::Result<bool> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            include_str!("nrpt.ps1"),
+            concat!(
+                include_str!("excluded_ports.ps1"),
+                "\n",
+                include_str!("nrpt.ps1")
+            ),
         ])
         .env("PSModulePath", home.join("Modules"))
         .current_dir(system)
@@ -38,8 +48,9 @@ pub async fn conflicts(names: &[String]) -> io::Result<bool> {
     .await;
     match result {
         Ok(Ok(status)) => match status.code() {
-            Some(20) => Ok(false),
-            Some(21) => Ok(true),
+            Some(20) => Ok(DnsPreflight::Clear),
+            Some(21) => Ok(DnsPreflight::NrptConflict),
+            Some(22) => Ok(DnsPreflight::PortReserved),
             _ => Err(unavailable()),
         },
         _ => {

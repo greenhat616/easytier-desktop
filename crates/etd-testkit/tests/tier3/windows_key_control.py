@@ -1,0 +1,118 @@
+"""Key-free admission and log controls on a disposable x64 Windows System service."""
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from product import spec
+from service import Desktop, Service, command, eventually, require_runner
+from windows_key_events import EventWindow, NO_WINDOW
+
+IMAGE = "mcr.microsoft.com/windows/servercore@sha256:a43c2d41a3d6e940dec865731e2f5db5c3e03f705f5300ef0b5817d3e01ecfb1"
+PEER_IP = "192.0.2.42"
+PEER_PORT = 21477
+RELEASE = "f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9"
+
+
+def docker(*args, timeout=60):
+    result = subprocess.run(["docker.exe", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                            timeout=timeout, creationflags=NO_WINDOW)
+    if result.returncode:
+        raise RuntimeError(f"fixture container {args[0]} failed")
+    return result.stdout.decode("utf-8").strip()
+
+
+@contextmanager
+def peer_container():
+    # HNS assigns the fixture its own private IP. Do not publish a port. Only
+    # the verified bundle and this fixture's temporary configuration are mounted.
+    bundle = Path(os.environ["ETD_G2_CORE"]).resolve(strict=True).parent
+    with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+        name = f"etd-key-proof-{uuid.uuid4().hex}"
+        docker("pull", IMAGE, timeout=900)
+        try:
+            docker("run", "--detach", "--name", name, "--isolation", "process", "--network", "nat",
+                   "-v", f"{bundle}:C:\\core:ro", "-v", f"{directory}:C:\\proof:ro", IMAGE,
+                   "ping.exe", "-t", "127.0.0.1", timeout=240)
+            net = json.loads(docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", name))
+            if list(net) != ["nat"]:
+                raise RuntimeError("unexpected container networks")
+            address, gateway = [ipaddress.IPv4Address(net["nat"][key]) for key in ("IPAddress", "Gateway")]
+            local = ipaddress.IPv4Network((address, net["nat"]["IPPrefixLen"]), strict=False)
+            private = [ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+            if not any(local.subnet_of(block) for block in private) or gateway not in local or address == gateway:
+                raise RuntimeError("fixture is not on the runner's private NAT subnet")
+            yield name, Path(directory), str(address), str(gateway)
+        finally:
+            if docker("ps", "--all", "--quiet", "--filter", f"name=^/{name}$"):
+                docker("rm", "--force", name, timeout=90)
+
+
+def start_plain_peer(container, directory, address, network):
+    config = (f'instance_id = "{uuid.uuid4()}"\ninstance_name = "windows-key-control"\n'
+              f'ipv4 = "{PEER_IP}/28"\nlisteners = ["tcp://{address}:{PEER_PORT}"]\n'
+              'stun_servers = []\nstun_servers_v6 = []\ntcp_stun_servers = []\n'
+              f'[network_identity]\nnetwork_name = "{network}"\n'
+              '[flags]\nno_tun = true\nuse_smoltcp = true\nenable_ipv6 = false\n'
+              'disable_udp_hole_punching = true\ndisable_upnp = true\n')
+    (directory / "config.toml").write_text(config, encoding="utf-8")
+    docker("exec", "--detach", container, r"C:\core\easytier-core.exe", "-c", r"C:\proof\config.toml",
+           "--disable-env-parsing", "--file-log-level", "off", "--console-log-level", "off",
+           "--rpc-portal", "127.0.0.1:15888", "--rpc-portal-whitelist", "127.0.0.1/32")
+
+
+def query_peer(instance, request):
+    with tempfile.TemporaryDirectory() as directory:
+        args, env, path = Desktop(instance, request, "0", directory).args("proof_baseline_nodes")
+        result = command(*args, env=env, input=json.dumps(PEER_IP), check=False)
+        return (result.returncode == 0 and path.is_file()
+                and json.loads(path.read_bytes())["peer_seen"] is True)
+
+
+def control():
+    require_runner()
+    if (sys.platform != "win32" or os.environ.get("RUNNER_ARCH") != "X64"
+            or os.environ.get("GITHUB_REF_NAME") != "wbs/CA-windows-key-proof"
+            or os.environ.get("ETD_G2_SHA") != RELEASE):
+        raise RuntimeError("unexpected proof target")
+    stage = "private peer network"
+    try:
+        with peer_container() as (container, directory, address, _):
+            service = Service()
+            instance, request = str(uuid.uuid4()), str(uuid.uuid4())
+            network = f"key-free-{uuid.uuid4()}"
+            start_plain_peer(container, directory, address, network)
+            configuration = spec()
+            configuration.update(network_name=network, peers=[f"tcp://{address}:{PEER_PORT}"],
+                                 stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
+            events = EventWindow()
+            stage = "install"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), service.installed():
+                stage = "plain generation"
+                service.apply(configuration, instance, request, str(service.ctl("status")["revision"]))
+                service.ready(instance)
+                stage = "plain remote peer in Nodes"
+                eventually(stage, lambda: query_peer(instance, request), bool, timeout=100)
+                stage = "event controls"
+                events.mark()
+                stage = "plain stop"
+                service.ctl("stop", instance)
+                eventually(stage, lambda: service.view(instance), lambda v: v.get("state") == "stopped", timeout=240)
+                stage = "uninstall"
+            stage = "post-uninstall event window"
+            events.verify("key-free-post-uninstall")
+            print("Windows x64 System service: plain remote peer in Nodes, stop, uninstall and log controls passed",
+                  flush=True)
+    except Exception as error:
+        # Report only known local diagnostics. Never expose arbitrary event or product output.
+        raise SystemExit(f"Windows key-free control failed at {stage} ({type(error).__name__})") from None
+
+
+if __name__ == "__main__":
+    control()

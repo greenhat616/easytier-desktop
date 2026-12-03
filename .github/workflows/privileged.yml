@@ -4,6 +4,10 @@ on:
     - cron: '27 19 * * *'
   workflow_dispatch:
     inputs:
+      windows_key_control:
+        description: Qualify the installed Windows service on the key-proof branch
+        type: boolean
+        default: false
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -40,7 +44,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.windows_key_control }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,6 +326,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
+    if: ${{ !inputs.windows_key_control }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,3 +399,48 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  windows-key-control:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CA-windows-key-proof' && inputs.windows_key_control }}
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      ETD_G2_CI: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Build the verified release and control client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          cargo build --locked -p etd-host -p etd-ctl
+          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+      - name: Qualify the plain peer and Windows event channels
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:ETD_G2_SHA = (Get-FileHash -LiteralPath $env:ETD_G2_CORE -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($env:RUNNER_ARCH -ne 'X64' -or $env:ETD_G2_SHA -ne 'f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9') { throw 'Unexpected runner or kernel identity' }
+          @'
+
+          [[profile.privileged.overrides]]
+          filter = 'test(=windows_key_control)'
+          slow-timeout = { period = "120s", terminate-after = 20 }
+          '@ >> .config/nextest.toml
+          cargo nextest run --locked -p etd-testkit --test tier3 --profile privileged --run-ignored only -E 'test(=windows_key_control)' --success-output immediate

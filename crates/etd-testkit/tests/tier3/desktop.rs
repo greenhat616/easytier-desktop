@@ -134,6 +134,30 @@ async fn peer() -> anyhow::Result<()> {
                 .into_inner()
                 .receipt
         }
+        "proof_baseline_nodes" => {
+            let peer: String =
+                serde_json::from_str(&std::io::read_to_string(std::io::stdin().lock())?)?;
+            let response = client
+                .query(request(QueryRequest {
+                    expected_epoch: None,
+                    instance_id: instance,
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            let Some(query_response::Result::Nodes(nodes)) = response.result else {
+                anyhow::bail!("expected node query response");
+            };
+            let seen = nodes
+                .nodes
+                .iter()
+                .any(|n| !n.is_self && n.ipv4_cidr.split('/').next() == Some(peer.as_str()));
+            fs::write(
+                reply,
+                serde_json::to_vec(&serde_json::json!({"peer_seen": seen}))?,
+            )?;
+            return Ok(());
+        }
         "proof_self_ipv6" => {
             let result = client
                 .query(request(QueryRequest {

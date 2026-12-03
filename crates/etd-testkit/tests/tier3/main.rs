@@ -152,3 +152,10 @@ fn batch_a_static_ipv6() {
 fn batch_a_session_static_ipv6() {
     run_script("batch_a.py", "session");
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "qualifies a key-free Windows System service on a hosted x64 runner"]
+fn windows_key_control() {
+    run_script("windows_key_control.py", "keyless");
+}

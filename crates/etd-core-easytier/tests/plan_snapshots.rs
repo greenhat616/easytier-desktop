@@ -227,6 +227,9 @@ fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
 #[test]
 fn key_rows_render_and_parse_back_for_system_release() {
     check_key_rendering(Platform::Linux);
+    if cfg!(target_arch = "x86_64") {
+        check_key_rendering(Platform::Windows);
+    }
     if cfg!(target_arch = "aarch64") {
         check_key_rendering(Platform::MacOs);
     }
@@ -628,8 +631,7 @@ fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
             secret_set: false,
         })),
     });
-    // Pure renderer coverage: on Windows the production planner still
-    // rejects the key rows.
+    // This older profile has no credential grant. Exercise the renderer independently.
     let ctx = ctx(spec);
     assert!(matches!(
         plan_for(&ctx, Platform::Windows),

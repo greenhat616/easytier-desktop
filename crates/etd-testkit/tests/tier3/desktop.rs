@@ -430,9 +430,10 @@ async fn peer() -> anyhow::Result<()> {
             let mut events_ended = false;
             let mut observed = 0;
             while observed < cursor.seq {
-                // The journal drops its history on a sequence gap and answers
-                // a cursor it no longer retains with ResyncRequired, then ends.
-                // Continue once from that point to the snapshot cursor.
+                // A ResyncRequired event ends the stream: published when a
+                // durable change (an allow-list commit, a portal claim) moves
+                // the revision without an instance event, or when a cursor is
+                // no longer retained. Continue after it to the snapshot cursor.
                 if events_ended {
                     events = client
                         .subscribe(request(SubscribeRequest {
@@ -470,49 +471,19 @@ async fn peer() -> anyhow::Result<()> {
                     Some(etd_contract::v1::event::Payload::ResyncRequired(_))
                 ) {
                     resyncs += 1;
-                    if resyncs > 1 {
-                        // Diagnosis only: which payload kinds flood the
-                        // journal, from a live tail. Variant names only;
-                        // the rest of each value is discarded unread.
-                        let mut live = client
-                            .subscribe(request(SubscribeRequest { after: None }))
-                            .await?
-                            .into_inner();
-                        let mut kinds = std::collections::BTreeMap::<String, u64>::new();
-                        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-                        while let Ok(Ok(Some(event))) =
-                            tokio::time::timeout_at(end, live.message()).await
-                        {
-                            check_key_message("events", &event, &patterns);
-                            let kind = event.payload.as_ref().map_or("none".to_owned(), |p| {
-                                let text = format!("{p:?}");
-                                text.split(['(', ' ', '{'])
-                                    .next()
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .filter(char::is_ascii_alphanumeric)
-                                    .take(40)
-                                    .collect()
-                            });
-                            *kinds.entry(kind).or_default() += 1;
-                        }
-                        for (kind, count) in kinds {
-                            eprintln!("KEY_PROOF_EVENT_KIND={kind}:{count}");
-                        }
+                    if resyncs > 64 {
                         eprintln!("KEY_PROOF_STAGE=event-stream-resync");
-                        anyhow::bail!("event stream resynced twice");
+                        anyhow::bail!("event stream resyncs without progress");
                     }
                     events_ended = true;
                     continue;
                 }
                 event_count += 1;
             }
-            // Reported with the count: a resync can leave nothing retained
-            // up to the snapshot cursor.
-            if event_count == 0 && resyncs == 0 {
+            if event_count == 0 {
                 eprintln!("KEY_PROOF_STAGE=event-stream-empty");
             }
-            assert!(event_count > 0 || resyncs > 0, "empty publication event sample");
+            assert!(event_count > 0, "empty publication event sample");
             fs::write(
                 reply,
                 serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count, "resyncs": resyncs}))?,

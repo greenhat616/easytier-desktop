@@ -46,10 +46,13 @@ rows. A few more rows are verified only for the exact bundled release
 - Manual routes, on every platform (Windows on render evidence). The host
   advertises and accepts them on the system service host only.
 - Secure mode (own keys), credential join and managed credentials, on the Linux
-  system service and the macOS arm64 system service. On macOS the host requires
+  system service, macOS arm64 system service and Windows x86_64 system service. On macOS the host requires
   the `aarch64-apple-darwin` 2.7.1 binary with SHA-256
   `08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77`.
-  Intel macOS, Windows, user hosts and elevated sessions keep these rows locked.
+  On Windows the host requires the bundled `x86_64-pc-windows-msvc` 2.7.1 /
+  `0d9c52b1` kernel with SHA-256
+  `f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9`.
+  The catalog, running profile, launch and replay use the same verified entry.
 
 The key tests exercise four generations per row, including authenticated peers
 and a cleared generation with visible kernel output. They check contract
@@ -62,6 +65,19 @@ The scan covers persisted records readable by `log show`. Private arguments can
 appear as `<private>`. The scan checks raw NDJSON and decoded `eventMessage`;
 other fields are searched in their JSON-escaped form.
 [macOS arm64 proof run](https://github.com/greenhat616/easytier-desktop/actions/runs/46993574638)
+
+On Windows, three clean runners used the host and CLI binaries from the
+successful plain-peer control. Each row verified remote admission before and
+after kernel and host recovery, then cleared the keys and observed kernel
+output. The contract, host logs, effective epoch directory and attributable
+Windows events contained zero synthetic-key matches. Each uninstall removed
+the epoch configuration. The native inventory excluded two Windows Service
+Hardening filter groups owned by the Docker peer fixture: before product
+installation the fixture created 32 QUARANTINE filters and 16 WF filters.
+[Plain control](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144270267048),
+[own keys](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144279168877),
+[credential join](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144279168901),
+[managed credentials](https://github.com/greenhat616/easytier-desktop/actions/runs/47111234422/job/144279168806).
 
 - ACL, DNS zones and the WireGuard portal (batch B), on Linux x86_64 only,
   for the exact release binary, on the system service host only (topic#118,

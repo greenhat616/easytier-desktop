@@ -35,6 +35,8 @@ pub(crate) const PORTAL_ROWS: &[&str] = &[
 ];
 const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593d61b5ecf38114f";
 
+const WINDOWS_X64_KEY_SHA256: &str =
+    "f0ebba93149fad5f520b9f35486f97459e5cbc949a70b9617b051e7e5260daa9";
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
 /// Release-only rows proven on macOS arm64 (topic#120).
@@ -87,10 +89,16 @@ pub(crate) fn restrict_release_rows(mode: HostMode, entry: &mut CoreEntry) {
 
 pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
     restrict_release_rows(mode, &mut entry);
-    if cfg!(target_os = "macos")
-        && !(cfg!(target_arch = "aarch64")
-            && mode == HostMode::Service
-            && profiled_release(&entry, MACOS_ARM64_KEY_SHA256))
+    let key_digest = if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(WINDOWS_X64_KEY_SHA256)
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(MACOS_ARM64_KEY_SHA256)
+    } else {
+        None
+    };
+    if cfg!(any(windows, target_os = "macos"))
+        && !(mode == HostMode::Service
+            && key_digest.is_some_and(|sha| profiled_release(&entry, sha)))
     {
         entry
             .config_capabilities
@@ -119,19 +127,37 @@ pub(crate) fn for_entry(mode: HostMode, mut entry: CoreEntry) -> CoreEntry {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_keys_require_the_proven_service_bundle() {
+    fn proven_windows_key_digest_matches_the_bundled_executable() {
+        let expected = format!("x86_64-pc-windows-msvc 2.7.1 {WINDOWS_X64_KEY_SHA256}");
+        let lock = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../etd-host/cores.lock"
+        ));
+        assert!(lock.lines().any(|line| line == expected));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn keys_require_the_proven_service_bundle() {
         let release = CoreEntry {
             version: "2.7.1".into(),
             proto_revision: "0d9c52b1".into(),
-            sha256: MACOS_ARM64_KEY_SHA256.into(),
+            sha256: if cfg!(windows) {
+                WINDOWS_X64_KEY_SHA256
+            } else {
+                MACOS_ARM64_KEY_SHA256
+            }
+            .into(),
             support: CoreSupport::Profiled as i32,
             config_capabilities: KEY_ROWS.iter().map(|s| (*s).to_owned()).collect(),
             ..Default::default()
         };
         let rows = |mode, entry| for_entry(mode, entry).config_capabilities;
-        if cfg!(target_arch = "aarch64") {
+        if cfg!(any(
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )) {
             assert_eq!(rows(HostMode::Service, release.clone()), KEY_ROWS);
         } else {
             assert!(rows(HostMode::Service, release.clone()).is_empty());

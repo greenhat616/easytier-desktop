@@ -111,8 +111,8 @@ async fn service_only_rows_filtered_on_list_and_portable_verification() {
         capability::CONFIG_IPV6_CIDR,
         capability::CONFIG_MANUAL_ROUTES,
     ];
-    // This fake bundle does not match the macOS proof digest.
-    if !cfg!(target_os = "macos") {
+    // This fake bundle matches neither the macOS nor the Windows proof digest.
+    if !cfg!(any(windows, target_os = "macos")) {
         service_rows.extend([
             capability::CONFIG_SECURE_MODE,
             capability::CONFIG_CREDENTIAL,

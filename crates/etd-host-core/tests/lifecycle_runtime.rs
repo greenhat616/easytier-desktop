@@ -230,9 +230,9 @@ async fn saved_console_level_requires_the_current_verified_catalog_row_before_la
     .await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
-async fn macos_key_launch_requires_a_matching_catalog_row() {
+async fn pinned_key_launch_requires_a_matching_catalog_row() {
     let mut configured = spec("net");
     configured.managed_credentials = Some(Default::default());
     check_catalog_before_launch(

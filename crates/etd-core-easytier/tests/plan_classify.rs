@@ -171,6 +171,7 @@ fn key_rows_plan_only_for_proven_system_releases() {
             launch.inputs.core.proto_revision = "0d9c52b1".into();
             if platform == Platform::Linux
                 || (platform == Platform::MacOs && cfg!(target_arch = "aarch64"))
+                || (platform == Platform::Windows && cfg!(target_arch = "x86_64"))
             {
                 let plan = plan_for(&launch, platform).expect("verified System release");
                 for feature in *features {

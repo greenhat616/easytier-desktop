@@ -4,6 +4,15 @@ on:
     - cron: '27 19 * * *'
   workflow_dispatch:
     inputs:
+      macos_batch_b:
+        description: Batch B macOS proof (wbs/CB-proof-2 only)
+        type: boolean
+        default: false
+      macos_batch_b_case:
+        description: Batch B macOS case
+        type: choice
+        options: [q0]
+        default: q0
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -40,7 +49,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.macos_batch_b }}
     strategy:
       fail-fast: false
       matrix:
@@ -322,6 +331,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
+    if: ${{ !inputs.macos_batch_b }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,3 +404,34 @@ jobs:
             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" \
             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" \
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
+
+  macos-batch-b:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CB-proof-2' && inputs.macos_batch_b }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Fetch the verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+      - name: Q0 loopback topology qualification
+        if: inputs.macos_batch_b_case == 'q0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_ACTIONS=$GITHUB_ACTIONS"             "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" ETD_G2_CI=1 "ETD_G2_CORE=$ETD_G2_CORE"             /usr/bin/python3 crates/etd-testkit/tests/tier3/batch_b_macos_q0.py

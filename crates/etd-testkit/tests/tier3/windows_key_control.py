@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import traceback
 import uuid
 
 from product import spec
@@ -95,6 +96,31 @@ def query_peer(instance, request):
                 and json.loads(path.read_bytes())["peer_seen"] is True)
 
 
+def safe_failure(error):
+    frame = traceback.extract_tb(error.__traceback__, limit=-1)
+    site = f"{Path(frame[0].filename).name}:{frame[0].lineno}" if frame else "unknown-site"
+    detail = str(error) if isinstance(error, (EventFailure, FixtureFailure)) else type(error).__name__
+    return f"{detail} [{site}]"
+
+
+@contextmanager
+def preserve_test_failure(manager, evidence):
+    primary = None
+    try:
+        with manager as resource:
+            try:
+                yield resource
+            except Exception as error:
+                primary = error
+                print(f"Control body failed: {safe_failure(error)}", file=evidence, flush=True)
+                raise
+    except Exception as final:
+        if primary is not None and final is not primary:
+            print(f"Additional control teardown failure: {safe_failure(final)}", file=evidence, flush=True)
+            raise primary from None
+        raise
+
+
 def control():
     require_runner()
     if (sys.platform != "win32" or os.environ.get("RUNNER_ARCH") != "X64"
@@ -104,7 +130,7 @@ def control():
     evidence = sys.stdout
     stage = "private peer network"
     try:
-        with peer_container() as (container, directory, address, _):
+        with preserve_test_failure(peer_container(), evidence) as (container, directory, address, _):
             service = Service()
             instance, request = str(uuid.uuid4()), str(uuid.uuid4())
             network = f"key-free-{uuid.uuid4()}"
@@ -114,7 +140,7 @@ def control():
                                  stun_servers=[], stun_servers_v6=[], tcp_stun_servers=[])
             events = EventWindow()
             stage = "install"
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), service.installed():
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), preserve_test_failure(service.installed(), evidence):
                 stage = "installed event channels and scanner sentinel"
                 events.qualify_scanner()
                 with redirect_stdout(evidence):
@@ -138,11 +164,8 @@ def control():
             events.verify("key-free-post-uninstall", full=True)
             print("Windows x64 System service: plain remote peer in Nodes, stop, uninstall and log controls passed",
                   flush=True)
-    except (EventFailure, FixtureFailure) as error:
-        raise SystemExit(f"Windows key-free control failed at {stage}: {error}") from None
     except Exception as error:
-        # Report only known local diagnostics. Never expose arbitrary event or product output.
-        raise SystemExit(f"Windows key-free control failed at {stage} ({type(error).__name__})") from None
+        raise SystemExit(f"Windows key-free control failed at {stage}: {safe_failure(error)}") from None
 
 
 if __name__ == "__main__":

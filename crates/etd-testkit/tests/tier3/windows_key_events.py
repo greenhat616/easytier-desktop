@@ -116,7 +116,10 @@ class EventWindow:
                             and rows[name]["sentinelMessage"] > 0 for name in SOURCES)):
                 return
             if time.monotonic() >= deadline:
-                raise EventFailure("public scanner controls missing in XML, formatted message or binary property")
+                raise EventFailure("public scanner controls missing: " + ", ".join(
+                    f"{name} records={rows[name]['records']} own-probes={len(rows[name]['probes'])} "
+                    f"xml={rows[name]['sentinelXml']} formatted={rows[name]['sentinelMessage']} "
+                    f"binary={rows[name]['sentinelBinary']} scm={rows[name]['scm']}" for name in SOURCES))
             time.sleep(2)
 
     def verify(self, phase, patterns=(), *, before_uninstall=False, full=False):

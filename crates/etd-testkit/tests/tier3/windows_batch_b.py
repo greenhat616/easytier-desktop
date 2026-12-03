@@ -5,17 +5,19 @@ import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import uuid
 from unittest.mock import patch
 
-from windows_overlay_q0 import (FixtureFailure, RELEASE, SMOL, attempts, config, docker, kernel_args,
+from windows_overlay_q0 import (FixtureFailure, NO_WINDOW, RELEASE, SMOL, attempts, config, docker, kernel_args,
                                 peer_container, require_runner, shell)
 from batch_b_macos import MacProof, observations
-from batch_b_netns import Proof, probe, wire
+from batch_b_netns import DEVICE_IP, Proof, probe, wire
 from batch_b_traffic import tcp
 from product import recovery
+from service import Service
 from windows_key_checks import epoch_file_log_dir, scan_files
 from windows_key_events import EventWindow
 from windows_key_control import safe_failure
@@ -95,15 +97,47 @@ while ($true) {
 
 
 class WindowsProof(MacProof):
-    def __init__(self, fixture):
+    def __init__(self, fixture, case):
         self.container, self.directory, self.forward_address, self.portal_address = fixture
-        Proof.__init__(self, "acl", None, (self.portal_address, self.forward_address))
+        Proof.__init__(self, case, None, (self.portal_address, self.forward_address))
         self.out_proxy = (self.forward_address + "/32", self.out_target + "/32")
         self.events = EventWindow()
         self.checked_scanner = False
 
     def forward_tcp(self, port):
         return tcp(self.forward_address, port, 3)
+
+    def wg_client(self, device):
+        from windows_wg_client import tunnel
+        return tunnel(device, self.portal_address, DEVICE_IP)
+
+    def echo(self, target, count):
+        from windows_wg_client import echo
+        return echo(DEVICE_IP, target, count)
+
+    def handshake(self, device):
+        from windows_wg_client import handshake
+        return handshake(device)
+
+    def control_claim(self):
+        epoch = Service().view(self.instance)["epoch"]
+        env = {**os.environ, "ETD_G2_INSTANCE": self.instance, "ETD_G2_EPOCH": str(epoch),
+               "ETD_HOST_CI_INSTALL": "1"}
+        result = subprocess.run([env["ETD_G2_TEST_IMAGE"], "--exact", "windows_control::portal_claim_refused",
+                                 "--ignored", "--nocapture"], env=env, capture_output=True,
+                                stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, timeout=120)
+        require(result.returncode == 0, "windows-control-claim")
+        prefix = b"ETD_CONTROL_RESULT="
+        replies = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+        require(len(replies) == 1, "windows-control-reply")
+        body = json.loads(replies[0])
+        for key in ("message_bytes", "detail_bytes"):
+            raw = bytes(body[key])
+            check(raw, self.markers(), "windows-control-refusal")
+            self.deferred.append((key, [raw]))
+        require(body["code"] in ("ERROR_CODE_ELEVATION_REQUIRED", "ERROR_CODE_PERMISSION_DENIED"),
+                "windows-control-code")
+        return body["code"], int(body["revision"])
 
     def acl_servers(self, stack, ports, inbound):
         for address, tcp_ports, udp_ports in (
@@ -194,27 +228,31 @@ def main():
             or os.environ.get("GITHUB_REF_NAME") != "wbs/CB-windows-network-proof"
             or os.environ.get("ETD_G2_SHA") != RELEASE):
         raise FixtureFailure("unexpected Windows service target")
+    case = os.environ["ETD_WINDOWS_BATCH_B_CASE"]
+    if case not in ("acl", "wireguard"):
+        raise FixtureFailure("unexpected service case")
     sentinel_self_test()
     captured = io.StringIO()
     proof = None
     try:
         with peer_container() as fixture:
-            proof = WindowsProof(fixture)
+            proof = WindowsProof(fixture, case)
             with redirect_stdout(captured), redirect_stderr(captured):
-                proof.acl_case()
+                proof.run()
                 check(captured.getvalue().encode(), proof.markers(), "captured-product-output")
                 rescans = proof.rescan()
             proof.events.verify("post-uninstall", proof.markers(), after_uninstall=True)
-            require(len(proof.publications) == 6, "acl-generation-count")
-            observations("acl", proof)
-            print(f"Windows ACL epochs=6 marker_forms={len(proof.markers())} hits=0 rescanned={rescans}",
+            expected = 6 if case == "acl" else 5
+            require(len(proof.publications) == expected, "service-generation-count")
+            observations(case, proof)
+            print(f"Windows {case} epochs={expected} marker_forms={len(proof.markers())} hits=0 rescanned={rescans}",
                   flush=True)
     except Exception as error:
         stage = proof.stage if proof else "fixture initialization"
         diag = proof.diagnostic[0] if proof and proof.diagnostic else "initialization"
-        print(f"Windows ACL failed stage={stage} probe={diag} error={safe_failure(error)}", flush=True)
+        print(f"Windows {case} failed stage={stage} probe={diag} error={safe_failure(error)}", flush=True)
         if proof:
-            observations("acl", proof)
+            observations(case, proof)
         raise SystemExit(1) from None
 
 

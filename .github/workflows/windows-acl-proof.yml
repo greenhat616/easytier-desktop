@@ -1,19 +1,25 @@
-name: Windows installed service ACL proof
+name: Windows installed service batch B proof
 on:
   push:
     branches: [wbs/CB-windows-network-proof]
     paths:
       - .github/workflows/windows-acl-proof.yml
       - crates/etd-testkit/tests/tier3/windows_batch_b.py
+      - crates/etd-testkit/tests/tier3/windows_control.rs
 permissions:
   contents: read
 
 jobs:
-  acl:
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [acl, wireguard]
     runs-on: windows-2025
     timeout-minutes: 110
     env:
       ETD_G2_CI: '1'
+      ETD_WINDOWS_BATCH_B_CASE: ${{ matrix.case }}
       CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
@@ -44,7 +50,7 @@ jobs:
           Start-Service docker
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           $python = mise which python
-          & $python -m pip install psutil==7.0.0
+          & $python -m pip install psutil==7.0.0 pywin32==311
           "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
       - name: Build the candidate service and the shared contract test client
         shell: pwsh
@@ -56,8 +62,8 @@ jobs:
           foreach ($file in 'desktop.rs','batch_b.rs') {
             Copy-Item -LiteralPath "batch-b-fixtures/$tier3/$file" -Destination "$tier3/$file" -Force
           }
-          Add-Content -LiteralPath "$tier3/main.rs" -Value 'mod batch_b;'
-          $artifacts = cargo test --locked -p etd-testkit --test tier3 --no-run --message-format=json
+          Add-Content -LiteralPath "$tier3/main.rs" -Value "mod batch_b;`nmod windows_control;"
+          $artifacts = cargo test --locked -p etd-testkit --features etd-sysfx-os/ci-test-fixtures --test tier3 --no-run --message-format=json
           $images = @($artifacts | ForEach-Object { ConvertFrom-Json $_ } |
             Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'tier3' -and $_.executable })
           if ($images.Count -ne 1) { throw 'Missing shared contract client' }
@@ -66,7 +72,20 @@ jobs:
           "ETD_PROOF_PWSH=$(Join-Path $PSHOME 'pwsh.exe')" >> $env:GITHUB_ENV
           # The common multi-stage lifecycle uses the Windows-specific service and inventory.
           Copy-Item -LiteralPath "batch-b-fixtures/$tier3/product.py" -Destination "key-fixtures/$tier3/product.py" -Force
-      - name: Exercise the installed System service through the shared ACL cells
+      - name: Install the pinned native WireGuard client
+        if: matrix.case == 'wireguard'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'wireguard-amd64-1.1.1.msi'
+          Invoke-WebRequest -Uri 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi' -OutFile $msi
+          $sig = Get-AuthenticodeSignature -LiteralPath $msi
+          if ($sig.Status -ne 'Valid' -or (Get-FileHash -LiteralPath $msi).Hash -ne '7BFED60AD61B785C914B38B61555A975488E1D3EC472DBFB2FCDF498FCA75242') {
+            throw 'WireGuard installer signature or digest mismatch'
+          }
+          $install = Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart', 'DO_NOT_LAUNCH=1') -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "WireGuard installer exit $($install.ExitCode)" }
+      - name: Exercise the installed System service through the shared cells
         shell: pwsh
         run: |
           $env:ETD_G2_SHA = (Get-FileHash -LiteralPath $env:ETD_G2_CORE).Hash.ToLowerInvariant()

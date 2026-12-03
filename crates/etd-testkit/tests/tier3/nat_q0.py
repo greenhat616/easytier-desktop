@@ -224,10 +224,10 @@ class Capture:
 
 class Kernel:
     def __init__(self, stack, name, ns, *, ip=None, listen=(), peer=None, flags=(),
-                 extra=(), network=NETWORK):
+                 extra=(), network=NETWORK, rpc=15888):
         root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix=f"q0-{name}-"))
         stack.callback(shutil.rmtree, root, True)
-        self.ns = ns
+        self.ns, self.rpc = ns, f"127.0.0.1:{rpc}"
         lines = [f'hostname = "q0-{name}"', f'instance_name = "q0-{name}"',
                  f'instance_id = "{uuid.uuid4()}"',
                  f'listeners = [{", ".join(json.dumps(u) for u in listen)}]',
@@ -245,7 +245,7 @@ class Kernel:
         config.write_text("\n".join(lines) + "\n", encoding="utf-8")
         core = Path(os.environ["ETD_G2_CORE"])
         argv = ([IP, "netns", "exec", NS[ns]] if ns else []) + [
-            str(core), "-c", str(config), "--disable-env-parsing", "--rpc-portal", "127.0.0.1:15888",
+            str(core), "-c", str(config), "--disable-env-parsing", "--rpc-portal", self.rpc,
             "--console-log-level", "off", "--file-log-level", "off"]
         self.process = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -254,7 +254,7 @@ class Kernel:
     def cli(self, *args):
         cli = os.environ["ETD_Q0_CLI"]
         argv = ([IP, "netns", "exec", NS[self.ns]] if self.ns else []) + [
-            cli, "-p", "127.0.0.1:15888", "-o", "json", *args]
+            cli, "-p", self.rpc, "-o", "json", *args]
         out = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         try:
             return json.loads(out.stdout)
@@ -304,7 +304,7 @@ def tunnel_remotes(kernel):
     """Remote URLs of B's live connections (verbose peer list)."""
     data = subprocess.run(
         ([IP, "netns", "exec", NS[kernel.ns]] if kernel.ns else [])
-        + [os.environ["ETD_Q0_CLI"], "-p", "127.0.0.1:15888", "-v", "-o", "json", "peer"],
+        + [os.environ["ETD_Q0_CLI"], "-p", kernel.rpc, "-v", "-o", "json", "peer"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
     try:
         parsed = json.loads(data)
@@ -370,10 +370,13 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         ssdp = Capture("etdA1", "udp dst port 1900", ns="gwA")
         pmp_gwa = Capture("etdA1", "udp dst port 5351", ns="gwA")
         pmp_out = Capture("any", "udp dst port 5351")
-        Kernel(stack, "r1", "wan", listen=[f"tcp://{R1}:{PORT}", f"udp://{R1}:{PORT}"])
-        Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{R2_PORT}", f"tcp://{R2}:{R2_PORT}"],
-               network=f"q0-stun-{secrets.token_hex(4)}")
-        time.sleep(3)
+        r1 = Kernel(stack, "r1", "wan", listen=[f"tcp://{R1}:{PORT}", f"udp://{R1}:{PORT}"])
+        r2 = Kernel(stack, "r2", "wan", listen=[f"udp://{R2}:{R2_PORT}", f"tcp://{R2}:{R2_PORT}"],
+                    network=f"q0-stun-{secrets.token_hex(4)}", rpc=15889)
+        time.sleep(5)
+        label(f"{name}.relays_alive", {"r1": r1.alive(), "r2": r2.alive()})
+        label(f"{name}.wan_tcp", sorted({line.split()[3] for line in run(
+            "ss", "-Hltn", ns="wan", capture=True).splitlines() if len(line.split()) > 3}))
         label(f"{name}.stun_probe", {"r1": stun_probe(R1), "r2": stun_probe(R2, R2_PORT)})
         label(f"{name}.wan_udp", sorted({line.split()[3] for line in run(
             "ss", "-Hlun", ns="wan", capture=True).splitlines() if len(line.split()) > 3}))

@@ -446,6 +446,27 @@ impl AllowListSink for AclSink {
     }
 }
 
+#[cfg(windows)]
+struct NativeDnsPolicy;
+
+#[cfg(windows)]
+#[async_trait::async_trait]
+impl etd_host_core::lifecycle::prereq::DnsPolicyProbe for NativeDnsPolicy {
+    async fn effective_nrpt(
+        &self,
+        dns: Option<&etd_contract::v1::DnsSpec>,
+    ) -> io::Result<etd_host_core::lifecycle::prereq::DnsPolicy> {
+        use etd_host_core::lifecycle::prereq::DnsPolicy;
+        let names = etd_core_easytier::plan::spec::windows_nrpt_names(dns)
+            .map_err(|_| io::Error::other("invalid DNS policy domain"))?;
+        Ok(if etd_sysfx_os::windows::nrpt::conflicts(&names).await? {
+            DnsPolicy::Conflict
+        } else {
+            DnsPolicy::Clear
+        })
+    }
+}
+
 fn capabilities(mode: HostMode) -> Vec<String> {
     let mut values = vec![
         capability::INSTANCES,
@@ -588,11 +609,18 @@ pub(crate) async fn serve_configured(
         connections: tracked.presence.clone(),
     };
     let incoming = tonic_io::incoming_with_info(tracked, DiagnosticConnection::new);
-    let orchestrator = Orchestrator::with_epoch_directory_identity(
+    #[cfg(windows)]
+    let dns_policy = Some(
+        Arc::new(NativeDnsPolicy) as Arc<dyn etd_host_core::lifecycle::prereq::DnsPolicyProbe>
+    );
+    #[cfg(not(windows))]
+    let dns_policy = None;
+    let orchestrator = Orchestrator::with_prerequisites(
         deps,
         port,
         Default::default(),
         Some(etd_sysfx_os::service::epoch_directory_identity),
+        dns_policy,
     );
     let budget = orchestrator.shutdown_budget();
     let supervisors = orchestrator.supervisor_tasks();

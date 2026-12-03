@@ -174,9 +174,9 @@ class Miniupnpd:
         for chain in ("fwd_upnp", "pre_upnp", "post_upnp"):
             run("nft", "add", "chain", "ip", "etdupnp", chain, ns="gwA")
         for chain, hook, kind, prio, target in (
-                ("fwd", "forward", "filter", 0, "fwd_upnp"),
-                ("pre", "prerouting", "nat", -101, "pre_upnp"),
-                ("post", "postrouting", "nat", 99, "post_upnp")):
+                ("etd_fwd", "forward", "filter", 0, "fwd_upnp"),
+                ("etd_pre", "prerouting", "nat", -101, "pre_upnp"),
+                ("etd_post", "postrouting", "nat", 99, "post_upnp")):
             run("nft", "add", "chain", "ip", "etdupnp", chain,
                 f"{{ type {kind} hook {hook} priority {prio} ; }}", ns="gwA")
             run("nft", "add", "rule", "ip", "etdupnp", chain, "jump", target, ns="gwA")

@@ -1,0 +1,63 @@
+name: Windows native WireGuard qualification
+on:
+  push:
+    branches: [wbs/CB-windows-network-proof]
+    paths:
+      - .github/workflows/windows-portal-q0.yml
+      - crates/etd-testkit/tests/tier3/windows_portal_q0.py
+permissions:
+  contents: read
+
+jobs:
+  portal:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      ETD_G2_CI: '1'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 6c42138d4e8e10a317a383f86fb942ceaab5d6f9
+          path: key-fixtures
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 0133ee143b6160d46ce5984a30ef391c44c03707
+          path: batch-b-fixtures
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Prepare the private container and release kernel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Start-Service docker
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0 pywin32==311
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Install the pinned native WireGuard client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Join-Path $env:RUNNER_TEMP 'wireguard-amd64-1.1.1.msi'
+          Invoke-WebRequest -Uri 'https://download.wireguard.com/windows-client/wireguard-amd64-1.1.1.msi' -OutFile $msi
+          $sig = Get-AuthenticodeSignature -LiteralPath $msi
+          if ($sig.Status -ne 'Valid' -or (Get-FileHash -LiteralPath $msi).Hash -ne '7BFED60AD61B785C914B38B61555A975488E1D3EC472DBFB2FCDF498FCA75242') {
+            throw 'WireGuard installer signature or digest mismatch'
+          }
+          $install = Start-Process msiexec.exe -ArgumentList @('/i', $msi, '/qn', '/norestart', 'DO_NOT_LAUNCH=1') -WindowStyle Hidden -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "WireGuard installer exit $($install.ExitCode)" }
+      - name: Verify native handshake and overlay echo with relay paused and resumed
+        shell: pwsh
+        run: '& $env:ETD_G2_PYTHON crates/etd-testkit/tests/tier3/windows_portal_q0.py'

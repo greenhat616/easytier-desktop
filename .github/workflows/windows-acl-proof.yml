@@ -1,0 +1,73 @@
+name: Windows installed service ACL proof
+on:
+  push:
+    branches: [wbs/CB-windows-network-proof]
+    paths:
+      - .github/workflows/windows-acl-proof.yml
+      - crates/etd-testkit/tests/tier3/windows_batch_b.py
+permissions:
+  contents: read
+
+jobs:
+  acl:
+    runs-on: windows-2025
+    timeout-minutes: 110
+    env:
+      ETD_G2_CI: '1'
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: 6c42138d4e8e10a317a383f86fb942ceaab5d6f9
+          path: key-fixtures
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ce7c0fcf853f3566653acb530a3833d987ed9dea
+          path: batch-b-fixtures
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc python
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Prepare the private container engine and pinned release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Start-Service docker
+          cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+          $python = mise which python
+          & $python -m pip install psutil==7.0.0
+          "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+      - name: Build the candidate service and the shared contract test client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked -p etd-host -p etd-ctl
+          $tier3 = 'crates/etd-testkit/tests/tier3'
+          foreach ($file in 'desktop.rs','batch_b.rs') {
+            Copy-Item -LiteralPath "batch-b-fixtures/$tier3/$file" -Destination "$tier3/$file" -Force
+          }
+          Add-Content -LiteralPath "$tier3/main.rs" -Value 'mod batch_b;'
+          $artifacts = cargo test --locked -p etd-testkit --test tier3 --no-run --message-format=json
+          $images = @($artifacts | ForEach-Object { ConvertFrom-Json $_ } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'tier3' -and $_.executable })
+          if ($images.Count -ne 1) { throw 'Missing shared contract client' }
+          "ETD_G2_TEST_IMAGE=$($images[0].executable)" >> $env:GITHUB_ENV
+          "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          "ETD_PROOF_PWSH=$(Join-Path $PSHOME 'pwsh.exe')" >> $env:GITHUB_ENV
+          # The common multi-stage lifecycle uses the Windows-specific service and inventory.
+          Copy-Item -LiteralPath "batch-b-fixtures/$tier3/product.py" -Destination "key-fixtures/$tier3/product.py" -Force
+      - name: Exercise the installed System service through the shared ACL cells
+        shell: pwsh
+        run: |
+          $env:ETD_G2_SHA = (Get-FileHash -LiteralPath $env:ETD_G2_CORE).Hash.ToLowerInvariant()
+          & $env:ETD_G2_PYTHON crates/etd-testkit/tests/tier3/windows_batch_b.py

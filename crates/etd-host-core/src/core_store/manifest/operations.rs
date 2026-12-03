@@ -41,6 +41,7 @@ const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
 /// Release-only rows proven on macOS arm64 (topic#120).
 const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
+const WINDOWS_X64_RELEASE_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
 pub(crate) const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
@@ -75,6 +76,10 @@ fn proven_release_rows(mode: HostMode, entry: &CoreEntry) -> &'static [&'static 
         && profiled_release(entry, MACOS_ARM64_KEY_SHA256)
     {
         MACOS_ARM64_RELEASE_ROWS
+    } else if cfg!(all(windows, target_arch = "x86_64"))
+        && profiled_release(entry, WINDOWS_X64_KEY_SHA256)
+    {
+        WINDOWS_X64_RELEASE_ROWS
     } else {
         &[]
     }

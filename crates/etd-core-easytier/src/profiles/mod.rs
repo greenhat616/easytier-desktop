@@ -143,11 +143,14 @@ const LINUX_X86_64_BATCH_B_ROWS: &[&str] = &[
 // refuses in chains that can drop ICMP there. DNS stays locked until its
 // own proof.
 const MACOS_ARM64_BATCH_B_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
+// Candidate rows exercised on the Windows private-container proof branch.
+const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
 static RELEASE_SYSTEM_WINDOWS_X64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
     std::sync::LazyLock::new(|| {
         RELEASE_SYSTEM_ROWS
             .iter()
             .chain(KEY_ROWS)
+            .chain(WINDOWS_X64_BATCH_B_ROWS)
             .copied()
             .collect()
     });
@@ -310,7 +313,10 @@ mod tests {
                     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
                         expected.extend(BATCH_B_ROWS);
                     }
-                    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    if cfg!(any(
+                        all(target_os = "macos", target_arch = "aarch64"),
+                        all(windows, target_arch = "x86_64")
+                    )) {
                         expected.extend([capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]);
                     }
                 }
@@ -347,14 +353,14 @@ mod tests {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
                     for row in BATCH_B_ROWS {
-                        let macos = row != capability::CONFIG_DNS
-                            && platform == Platform::MacOs
-                            && cfg!(target_arch = "aarch64");
+                        let restricted = row != capability::CONFIG_DNS
+                            && (platform == Platform::MacOs && cfg!(target_arch = "aarch64")
+                                || platform == Platform::Windows && cfg!(target_arch = "x86_64"));
                         assert_eq!(
                             rows.contains(&row),
                             release
                                 && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
-                                    || macos),
+                                    || restricted),
                             "{row} {platform:?}"
                         );
                     }

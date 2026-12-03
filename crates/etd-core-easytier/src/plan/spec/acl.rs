@@ -634,7 +634,8 @@ mod tests {
                         && privilege == Privilege::System;
                     let unlocked = release
                         && (platform == Platform::Linux && cfg!(target_arch = "x86_64")
-                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64"));
+                            || platform == Platform::MacOs && cfg!(target_arch = "aarch64")
+                            || platform == Platform::Windows && cfg!(target_arch = "x86_64"));
                     assert_eq!(
                         classify::enforce(&verdicts).is_ok(),
                         unlocked,

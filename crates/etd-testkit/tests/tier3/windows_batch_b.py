@@ -1,0 +1,222 @@
+"""ACL cells through the installed Windows service and a private container peer."""
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import threading
+import uuid
+from unittest.mock import patch
+
+from windows_overlay_q0 import (FixtureFailure, RELEASE, SMOL, attempts, config, docker, kernel_args,
+                                peer_container, require_runner, shell)
+from batch_b_macos import MacProof, observations
+from batch_b_netns import Proof, probe, wire
+from batch_b_traffic import tcp
+from product import recovery
+from windows_key_checks import epoch_file_log_dir, scan_files
+from windows_key_events import EventWindow
+from windows_key_control import safe_failure
+from batch_a_keys import check, require, sentinel_self_test
+
+
+class EchoPorts:
+    """Listen only on the fixture addresses, including the TUN created at Apply."""
+    def __init__(self, address, tcp_ports, udp_ports):
+        self.stop = threading.Event()
+        self.threads = []
+        for proto, ports in [(socket.SOCK_STREAM, tcp_ports), (socket.SOCK_DGRAM, udp_ports)]:
+            for port in ports:
+                thread = threading.Thread(target=self.listen, args=(address, port, proto), daemon=True)
+                self.threads.append(thread)
+                thread.start()
+
+    def listen(self, address, port, proto):
+        with socket.socket(socket.AF_INET, proto) as sock:
+            sock.settimeout(0.5)
+            while not self.stop.is_set():
+                try:
+                    sock.bind((address, port))
+                    break
+                except OSError as err:
+                    if err.winerror != 10049:
+                        return
+                    self.stop.wait(0.25)
+            if self.stop.is_set():
+                return
+            if proto == socket.SOCK_STREAM:
+                sock.listen()
+            while not self.stop.is_set():
+                try:
+                    if proto == socket.SOCK_STREAM:
+                        conn, _ = sock.accept()
+                        with conn:
+                            conn.settimeout(2)
+                            while data := conn.recv(256):
+                                conn.sendall(data)
+                    else:
+                        data, addr = sock.recvfrom(256)
+                        sock.sendto(data, addr)
+                except (TimeoutError, ConnectionError):
+                    continue
+
+    def close(self):
+        self.stop.set()
+        for thread in self.threads:
+            thread.join(timeout=3)
+        require(all(not thread.is_alive() for thread in self.threads), "host-echo-stop")
+
+
+CONTAINER_ECHO = r"""
+param([int[]]$Ports)
+$ErrorActionPreference = 'Stop'
+$listeners = foreach ($port in $Ports) {
+    $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($env:Q0_BACKEND_IP), $port)
+    $l.Start()
+    $l
+}
+while ($true) {
+    foreach ($l in $listeners) {
+        if (!$l.Pending()) {continue}
+        $client = $l.AcceptTcpClient()
+        try {
+            $s = $client.GetStream()
+            $s.ReadTimeout = 3000
+            $b = [byte[]]::new(256)
+            $n = $s.Read($b, 0, $b.Length)
+            $s.Write($b, 0, $n)
+        } catch [IO.IOException] {} finally {$client.Dispose()}
+    }
+    Start-Sleep -Milliseconds 10
+}
+"""
+
+
+class WindowsProof(MacProof):
+    def __init__(self, fixture):
+        self.container, self.directory, self.forward_address, self.portal_address = fixture
+        Proof.__init__(self, "acl", None, (self.portal_address, self.forward_address))
+        self.out_proxy = (self.forward_address + "/32", self.out_target + "/32")
+        self.events = EventWindow()
+        self.checked_scanner = False
+
+    def forward_tcp(self, port):
+        return tcp(self.forward_address, port, 3)
+
+    def acl_servers(self, stack, ports, inbound):
+        for address, tcp_ports, udp_ports in (
+            ("192.0.2.41", [ports[name] for name in inbound], [ports["rate"]]),
+            (self.forward_target, [ports["fwd_ok"], ports["fwd_drop"]], []),
+        ):
+            if address == self.forward_target:
+                if shell(f"@(Get-NetIPAddress -IPAddress {address} -ErrorAction SilentlyContinue).Count") != "0":
+                    raise FixtureFailure("forward fixture address already in use")
+                shell(f"New-NetIPAddress -InterfaceIndex 1 -IPAddress {address} -PrefixLength 32 "
+                      "-SkipAsSource $true -PolicyStore ActiveStore | Out-Null")
+                stack.callback(shell, f"Remove-NetIPAddress -InterfaceIndex 1 -IPAddress {address} "
+                               "-PolicyStore ActiveStore -Confirm:$false")
+            for protocol, port_list in (("tcp", tcp_ports), ("udp", udp_ports)):
+                if not port_list:
+                    continue
+                name = "ETD-ACL-" + uuid.uuid4().hex
+                local_ports = ",".join(map(str, port_list))
+                shell(f"New-NetFirewallRule -Name '{name}' -DisplayName '{name}' -Action Allow "
+                      f"-Direction Inbound -Protocol {protocol} -LocalAddress {address} "
+                      f"-LocalPort {local_ports} -RemoteAddress {SMOL},192.0.2.41,{self.forward_target} | Out-Null")
+                stack.callback(shell, f"Remove-NetFirewallRule -Name '{name}'")
+            stack.callback(EchoPorts(address, tcp_ports, udp_ports).close)
+
+        (self.directory / "echo.ps1").write_text(CONTAINER_ECHO, encoding="ascii")
+        backend_ports = [ports["out_ok"], ports["out"]]
+        invocation = r"& C:\proof\echo.ps1 -Ports " + ",".join(map(str, backend_ports))
+        with patch.dict(os.environ, {"Q0_BACKEND_IP": self.forward_address}):
+            docker("exec", "--detach", "--env", "Q0_BACKEND_IP", self.container, "powershell.exe",
+                   "-NoProfile", "-NonInteractive", "-Command", invocation)
+        for port in backend_ports:
+            require(attempts(lambda: tcp(self.forward_address, port, 2), 25), "private-backend-echo")
+
+    @contextmanager
+    def peer(self, port, network_name, network_secret, hostname, *, groups=(), forwards=(), proxy=None):
+        text = config(network_name, SMOL, tun=False, listens=[f"tcp://{self.forward_address}:{port}"],
+                      admin_network=True)
+        values = {"Q0_NETWORK_SECRET": network_secret}
+        if groups:
+            text += "[acl.acl_v1.group]\nmembers = " + json.dumps([n for n, _ in groups]) + "\n"
+            for index, (name, secret) in enumerate(groups):
+                key = f"Q0_GROUP_{index}"
+                values[key] = secret
+                text += ("[[acl.acl_v1.group.declares]]\n" + f"group_name = {json.dumps(name)}\n"
+                         + 'group_secret = "${' + key + '}"\n')
+        for protocol, local, dest in forwards:
+            text += (f'[[port_forward]]\nproto = "{protocol}"\nbind_addr = "{self.forward_address}:{local}"\n'
+                     f'dst_addr = "{dest}"\n')
+        if proxy:
+            real, mapped = proxy
+            text += f'[[proxy_network]]\ncidr = "{real}"\nmapped_cidr = "{mapped}"\n'
+        (self.directory / "peer.toml").write_text(f'hostname = "{hostname}"\n' + text, encoding="ascii")
+        args = kernel_args(r"C:\core\easytier-core.exe", r"C:\proof\peer.toml")
+        args.remove("--disable-env-parsing")
+        options = [part for key in values for part in ("--env", key)]
+        with patch.dict(os.environ, values):
+            docker("exec", "--detach", *options, self.container, *args)
+        yield
+
+    def publication(self, host, view, peer, active):
+        epoch = int(view["epoch"])
+        markers = self.markers()
+        if not self.checked_scanner:
+            self.events.qualify_scanner()
+            self.checked_scanner = True
+        files, size, logs, log_size = scan_files(host, markers, epoch_file_log_dir(host, self.instance, epoch))
+        require(files > 0 and size > 0, "host-files-empty")
+        for action in ("status", "reclaim-report"):
+            check(json.dumps(host.ctl(action)).encode(), markers, action)
+        result = probe("proof_key_publication", self.instance, self.request,
+                       [wire(markers), peer, active], markers)
+        self.defer("publication", result)
+        self.events.mark()
+        self.events.verify(f"epoch-{epoch}", markers)
+        self.publications.append((epoch, files, size, logs, log_size, result["logs"], result["events"]))
+
+    def lifecycle(self, configuration, verify, stages, *, after_stop=None, revision_moves=False):
+        def stopped(service, instance):
+            self.events.verify("stopped", self.markers(), before_uninstall=True)
+        recovery(configuration=configuration, verify_configuration=verify, replacements=stages,
+                 request_id=self.request, apply=self.apply, verify_output=self.check_output,
+                 after_stop=after_stop, revision_moves=revision_moves, verify_stopped=stopped)
+
+
+def main():
+    require_runner()
+    if (sys.platform != "win32" or os.environ.get("RUNNER_ARCH") != "X64"
+            or os.environ.get("GITHUB_REF_NAME") != "wbs/CB-windows-network-proof"
+            or os.environ.get("ETD_G2_SHA") != RELEASE):
+        raise FixtureFailure("unexpected Windows service target")
+    sentinel_self_test()
+    captured = io.StringIO()
+    proof = None
+    try:
+        with peer_container() as fixture:
+            proof = WindowsProof(fixture)
+            with redirect_stdout(captured), redirect_stderr(captured):
+                proof.acl_case()
+                check(captured.getvalue().encode(), proof.markers(), "captured-product-output")
+                rescans = proof.rescan()
+            proof.events.verify("post-uninstall", proof.markers(), after_uninstall=True)
+            require(len(proof.publications) == 6, "acl-generation-count")
+            observations("acl", proof)
+            print(f"Windows ACL epochs=6 marker_forms={len(proof.markers())} hits=0 rescanned={rescans}",
+                  flush=True)
+    except Exception as error:
+        stage = proof.stage if proof else "fixture initialization"
+        diag = proof.diagnostic[0] if proof and proof.diagnostic else "initialization"
+        print(f"Windows ACL failed stage={stage} probe={diag} error={safe_failure(error)}", flush=True)
+        if proof:
+            observations("acl", proof)
+        raise SystemExit(1) from None
+
+
+if __name__ == "__main__":
+    main()

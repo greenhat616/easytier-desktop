@@ -381,6 +381,16 @@ impl AclEditor {
             cx,
         ));
     }
+    pub(in super::super) fn declared_names(&self, cx: &App) -> Vec<String> {
+        if !self.present || self.cleared {
+            return Vec::new();
+        }
+        self.groups
+            .iter()
+            .map(|group| group.name.read(cx).value().to_string())
+            .filter(|name| !name.is_empty() && name.trim() == name)
+            .collect()
+    }
     pub(in super::super) fn collect(
         &self,
         same_identity: bool,

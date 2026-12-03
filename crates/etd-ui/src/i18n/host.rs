@@ -248,6 +248,9 @@ pub(crate) fn failure(failure: &Failure) -> Diagnostic {
             if let Some(issue) = super::acl::Issue::parse(detail) {
                 return Diagnostic::new(issue.message(), "");
             }
+            if let Some(issue) = etd_app::pro::portal::rules::Issue::host(detail) {
+                return Diagnostic::new(super::portal::summary(issue), "");
+            }
             if let Some(problem) = crate::pages::pro::editor::dns::host_problem(detail) {
                 return Diagnostic::new(problem.summary(), "");
             }
@@ -302,6 +305,11 @@ pub(crate) fn failed_sweep(notice: &Notice) -> Option<&str> {
 }
 
 pub(crate) fn notice(notice: &Notice) -> Diagnostic {
+    if notice.code == "start.refused"
+        && let Some(issue) = etd_app::pro::portal::rules::Issue::message(&notice.message)
+    {
+        return Diagnostic::new(super::portal::summary(issue), "");
+    }
     if notice.code == "start.refused" && console_level_prerequisite(&notice.message) {
         return Diagnostic::new(t!("error.console_log_level"), "");
     }

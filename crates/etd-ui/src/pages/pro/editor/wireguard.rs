@@ -1,18 +1,25 @@
 //! Public WireGuard configuration only. Server keys stay with the background service.
-use super::{
-    ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row, rows, tokens,
-};
+use super::{ListMotion, can_edit, field_label, input, is_local, locked_reason, locked_row, rows};
 use crate::{
-    i18n::t,
+    i18n::{
+        portal::{reason, summary},
+        t,
+    },
     kit::{
         field::{FieldState, field},
         theme_transition::{Move, reposition_scrolled},
-        token_input::TokenInput,
         ui::{BtnStyle, action_button, fluent_switch},
     },
     shell::MainView,
 };
-use etd_app::pro::fields::{FieldGroup, FieldRow};
+use etd_app::{
+    Failure, OperationKind, OperationStatus,
+    pro::{
+        fields::{FieldGroup, FieldRow},
+        portal::rules::{self, Field, Issue, Reason},
+    },
+};
+use etd_client::CallError;
 use etd_contract::{
     HostMode, NetworkSpec, capability,
     v1::{PortalDevice, PortalSpec, network_spec::Ipv4},
@@ -25,8 +32,7 @@ use gpui_kit::{
     div,
 };
 use std::{
-    collections::BTreeSet,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     time::Instant,
 };
 
@@ -42,7 +48,7 @@ pub(super) struct WireGuardEditor {
 struct DeviceDraft {
     name: Entity<InputState>,
     address: Entity<InputState>,
-    groups: Entity<TokenInput>,
+    groups: Vec<String>,
     added: Option<Instant>,
 }
 impl DeviceDraft {
@@ -54,12 +60,7 @@ impl DeviceDraft {
                 window,
                 cx,
             ),
-            groups: tokens(
-                "editor-wg-device-groups",
-                device.map_or(&[], |d| d.groups.as_slice()),
-                window,
-                cx,
-            ),
+            groups: device.map(|d| d.groups.clone()).unwrap_or_default(),
             added: device.is_none().then(|| cx.background_executor().now()),
         }
     }
@@ -78,7 +79,7 @@ impl WireGuardEditor {
         for device in &self.devices {
             scan.input(&device.name, cx);
             scan.input(&device.address, cx);
-            scan.tokens(&device.groups, cx);
+            scan.scalar(&device.groups);
         }
     }
 
@@ -101,10 +102,33 @@ impl WireGuardEditor {
             motion: ListMotion::new(),
         }
     }
+    fn public_devices(&self, cx: &App) -> Vec<PortalDevice> {
+        self.devices
+            .iter()
+            .map(|device| PortalDevice {
+                name: device.name.read(cx).value().to_string(),
+                virtual_ipv4_cidr: value(&device.address, cx),
+                groups: device.groups.clone(),
+            })
+            .collect()
+    }
+
+    fn listen_issue(&self, cx: &App) -> Option<Issue> {
+        (!valid_listen(&value(&self.listen, cx), self.enabled)).then_some(Issue(
+            Field::Listen,
+            if self.enabled {
+                Reason::ListenReachable
+            } else {
+                Reason::Listen
+            },
+        ))
+    }
+
     pub(super) fn collect(
         &mut self,
         spec: &mut NetworkSpec,
         caps: &[&str],
+        has_secret: bool,
         cx: &App,
     ) -> Result<(), String> {
         if self.cleared {
@@ -118,60 +142,28 @@ impl WireGuardEditor {
             return Err(t!("CA-ui.awaiting_verification").into());
         }
         let listen_socket = value(&self.listen, cx);
-        if !valid_listen(&listen_socket, self.enabled) {
-            return Err(if self.enabled {
-                t!("CB-wg-ui.listen_reachable")
-            } else {
-                t!("CB-wg-ui.listen_socket")
-            }
-            .into());
-        }
         let (range, dhcp) = match &spec.ipv4 {
             Some(Ipv4::Ipv4Cidr(cidr)) => (cidr.as_str(), false),
             Some(Ipv4::Dhcp(true)) => (spec.dhcp_ipv4_cidr.as_deref().unwrap_or_default(), true),
             _ => ("", false),
         };
-        let mut devices = Vec::with_capacity(self.devices.len());
-        let mut names = BTreeSet::new();
-        let mut addresses = BTreeSet::new();
-        for (i, device) in self.devices.iter().enumerate() {
-            let name = value(&device.name, cx);
-            let virtual_ipv4_cidr = value(&device.address, cx);
-            let groups = device.groups.read(cx).values_for_submit(cx);
-            let invalid = if !valid_name(&name) {
-                Some(t!("CB-wg-ui.name_invalid"))
-            } else if !names.insert(name.clone()) {
-                Some(t!("CB-wg-ui.duplicate_name"))
-            } else {
-                match virtual_address(&virtual_ipv4_cidr) {
-                    None => Some(t!("CB-wg-ui.virtual_invalid")),
-                    Some(ip) if !addresses.insert(ip) => Some(t!("CB-wg-ui.duplicate_address")),
-                    Some(ip) => address_problem(ip, range, dhcp),
-                }
-            };
-            if let Some(reason) = invalid {
-                self.selected = Some(device.name.entity_id());
-                return Err(t!("CB-wg-ui.device_error", device = i + 1, reason = reason));
+        let devices = self.public_devices(cx);
+        let declared: Vec<_> = spec
+            .acl
+            .iter()
+            .flat_map(|acl| &acl.declares)
+            .map(|d| d.name.clone())
+            .collect();
+        if let Some(issue) =
+            rules::issues(&devices, self.enabled, has_secret, &declared, range, dhcp)
+                .into_iter()
+                .next()
+                .or_else(|| self.listen_issue(cx))
+        {
+            if let Some(i) = issue.device() {
+                self.selected = Some(self.devices[i].name.entity_id());
             }
-            let mut seen = BTreeSet::new();
-            if groups.iter().any(|group| {
-                group.is_empty()
-                    || group.trim() != group
-                    || group.len() > 256
-                    || group.chars().any(char::is_control)
-                    || !seen.insert(group)
-            }) {
-                return Err(t!(
-                    "CB-wg-ui.device_error",
-                    device = i + 1,
-                    reason = t!("CB-wg-ui.groups_invalid")
-                ));
-            }
-            devices.push(PortalDevice {
-                name,
-                virtual_ipv4_cidr,
-                groups,
-            });
+            return Err(summary(issue));
         }
         spec.vpn_portal = Some(PortalSpec {
             enabled: self.enabled,
@@ -216,46 +208,79 @@ fn valid_listen(raw: &str, enabled: bool) -> bool {
             }
         }
 }
-fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-fn virtual_address(raw: &str) -> Option<Ipv4Addr> {
-    let (ip, _) = ipv4_cidr(raw)?;
-    (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()).then_some(ip)
-}
-
-fn ipv4_cidr(raw: &str) -> Option<(Ipv4Addr, u32)> {
-    let (ip, prefix) = raw.split_once('/')?;
-    let prefix = prefix.parse().ok().filter(|p| *p <= 32)?;
-    Some((ip.parse().ok()?, prefix))
-}
-
-fn address_problem(device: Ipv4Addr, range: &str, dhcp: bool) -> Option<&'static str> {
-    let Some((base, prefix)) = ipv4_cidr(range) else {
-        return Some(if dhcp {
-            t!("CB-wg-ui.dhcp_range_required")
-        } else {
-            t!("CB-wg-ui.network_required")
-        });
-    };
-    let mask = u32::MAX.checked_shl(32 - prefix).unwrap_or(0);
-    let first = base.to_bits() & mask;
-    let last = first | !mask;
-    let ip = device.to_bits();
-    if ip & mask != first {
-        Some(t!("CB-wg-ui.outside_network"))
-    } else if !dhcp && device == base {
-        Some(t!("CB-wg-ui.host_address"))
-    } else if prefix < 31 && (ip == first || ip == last) {
-        Some(t!("CB-wg-ui.reserved_address"))
+fn last_host_issue(view: &MainView, cx: &App) -> Option<Issue> {
+    let editor = &view.editor;
+    let id = editor
+        .editing_instance
+        .as_ref()
+        .unwrap_or(&editor.new_draft_id);
+    let op = view
+        .controller
+        .model
+        .read(cx)
+        .store
+        .operations
+        .iter()
+        .rev()
+        .find(|op| op.instance.as_ref() == Some(id) && op.kind == OperationKind::Apply)?;
+    if let OperationStatus::Failed(Failure::Call(CallError::Rejected(detail))) = &op.status {
+        Issue::host(detail).map(|issue| {
+            if editor.wireguard.enabled && issue.1 == Reason::DraftName {
+                Issue(issue.0, Reason::Name)
+            } else {
+                issue
+            }
+        })
     } else {
         None
     }
 }
+
+fn has_secret(view: &MainView, cx: &App) -> bool {
+    let stored = view
+        .editor
+        .editing_instance
+        .as_ref()
+        .and_then(|id| view.controller.model.read(cx).store.instance(id))
+        .and_then(|entry| entry.desired.as_ref()?.spec.as_ref());
+    view.editor.portal_has_secret(stored, cx)
+}
+
+pub(super) fn secret_issue(view: &MainView, cx: &App) -> bool {
+    let wg = &view.editor.wireguard;
+    wg.present
+        && wg.enabled
+        && can_write(view, cx)
+        && (!has_secret(view, cx)
+            || last_host_issue(view, cx).is_some_and(|i| i.0 == Field::NetworkSecret))
+}
+
+fn inline_error(id: impl Into<gpui_kit::ElementId>, text: &'static str, cx: &App) -> AnyElement {
+    use crate::kit::feedback::{Status, status_colors};
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Alert)
+        .aria_label(text)
+        .text_sm()
+        .text_color(status_colors(Status::Critical, cx).0)
+        .child(text)
+        .into_any_element()
+}
+pub(super) fn secret_error(cx: &App) -> AnyElement {
+    inline_error("editor-wg-secret-error", reason(Reason::NetworkSecret), cx)
+}
+
+fn status(writable: bool, issues: &[Issue], field: Field) -> FieldState {
+    if !writable {
+        FieldState::ReadOnly
+    } else if let Some(issue) = issues.iter().find(|i| i.0 == field) {
+        FieldState::Invalid(reason(issue.1).into())
+    } else {
+        FieldState::Editable
+    }
+}
+
 fn can_write(view: &MainView, cx: &App) -> bool {
     can_edit(view, cx)
         && !is_local(view, cx)
@@ -444,10 +469,14 @@ fn render_listen(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) ->
         t!("CB-wg-ui.listen"),
         Some(t!("CB-wg-ui.listen_help").into()),
         &view.editor.wireguard.listen,
-        if can_write(view, cx) {
-            FieldState::Editable
-        } else {
-            FieldState::ReadOnly
+        {
+            let wg = &view.editor.wireguard;
+            let issues: Vec<_> = wg
+                .listen_issue(cx)
+                .into_iter()
+                .chain(last_host_issue(view, cx))
+                .collect();
+            status(can_write(view, cx), &issues, Field::Listen)
         },
         cx,
     )
@@ -469,6 +498,25 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
                 cx,
             ))
             .into_any_element();
+    }
+    let declared = view.editor.acl.declared_names(cx);
+    let dhcp = view.editor.checked("dhcp");
+    let range = if dhcp {
+        view.editor.extended.dhcp_ipv4_range(cx)
+    } else {
+        view.editor.value("ipv4_cidr", cx)
+    };
+    let mut issues = rules::issues(
+        &wg.public_devices(cx),
+        wg.enabled,
+        has_secret(view, cx),
+        &declared,
+        &range,
+        dhcp,
+    );
+    issues.extend(last_host_issue(view, cx));
+    if let Some(issue) = issues.iter().find(|i| i.0 == Field::Devices) {
+        result = result.child(inline_error("editor-wg-devices-error", reason(issue.1), cx));
     }
     for (i, device) in wg.devices.iter().enumerate() {
         let key = device.name.entity_id();
@@ -527,7 +575,15 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
         }
         let mut card = div().flex().flex_col().gap_2().child(line);
         if wg.selected == Some(key) {
-            card = card.child(render_device_editor(view, i, device, cx));
+            card = card.child(render_device_editor(
+                view, i, device, &declared, &issues, cx,
+            ));
+        } else if let Some(issue) = issues.iter().find(|issue| issue.device() == Some(i)) {
+            card = card.child(inline_error(
+                format!("editor-wg-device-{i}-error"),
+                reason(issue.1),
+                cx,
+            ));
         }
         result = result.child(reposition_scrolled(
             format!("wg-device-{key:?}"),
@@ -543,12 +599,21 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
         ));
     }
     if writable {
+        if wg.enabled && wg.devices.len() == rules::MAX_DEVICES {
+            result = result.child(note("editor-wg-limit", reason(Reason::DeviceLimit), cx));
+        }
         result = result.child(action_button(
             "editor-wg-add-device",
             t!("CB-wg-ui.add_device"),
-            BtnStyle::new(ButtonVariant::Default, Size::Small).icon("fluent/add.svg"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small)
+                .icon("fluent/add.svg")
+                .disabled(wg.enabled && wg.devices.len() >= rules::MAX_DEVICES),
             cx.listener(|this, _, window, cx| {
-                if can_write(this, cx) && this.editor.wireguard.present {
+                if can_write(this, cx)
+                    && this.editor.wireguard.present
+                    && (!this.editor.wireguard.enabled
+                        || this.editor.wireguard.devices.len() < rules::MAX_DEVICES)
+                {
                     let device = DeviceDraft::new(None, window, cx);
                     let editor = &mut this.editor.wireguard;
                     editor.selected = Some(device.name.entity_id());
@@ -566,35 +631,12 @@ fn render_device_editor(
     view: &MainView,
     i: usize,
     device: &DeviceDraft,
+    declared: &[String],
+    issues: &[Issue],
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let writable = can_write(view, cx);
-    let status = || {
-        if writable {
-            FieldState::Editable
-        } else {
-            FieldState::ReadOnly
-        }
-    };
-    let mut address_status = status();
-    if writable && let Some(ip) = virtual_address(&value(&device.address, cx)) {
-        let dhcp = view.editor.checked("dhcp");
-        let range = if dhcp {
-            view.editor.extended.dhcp_ipv4_range(cx)
-        } else {
-            view.editor.value("ipv4_cidr", cx)
-        };
-        if let Some(reason) = address_problem(ip, &range, dhcp) {
-            address_status = FieldState::Invalid(reason.into());
-        }
-    }
-    let groups = if writable {
-        device.groups.clone().into_any_element()
-    } else {
-        div()
-            .child(device.groups.read(cx).values_for_submit(cx).join(", "))
-            .into_any_element()
-    };
+    let groups = render_groups(i, device, declared, writable, cx);
     div()
         .flex()
         .flex_col()
@@ -604,7 +646,7 @@ fn render_device_editor(
             t!("CB-wg-ui.name"),
             Some(t!("CB-wg-ui.name_help").into()),
             &device.name,
-            status(),
+            status(writable, issues, Field::Name(i)),
             cx,
         ))
         .child(field(
@@ -612,31 +654,77 @@ fn render_device_editor(
             t!("CB-wg-ui.virtual"),
             Some(t!("CB-wg-ui.virtual_help").into()),
             &device.address,
-            address_status,
+            status(writable, issues, Field::Address(i)),
             cx,
         ))
         .child(t!("CB-wg-ui.groups"))
         .child(groups)
+        .children(
+            issues
+                .iter()
+                .find(|issue| issue.0 == Field::Groups(i))
+                .map(|issue| inline_error("editor-wg-groups-error", reason(issue.1), cx)),
+        )
         .into_any_element()
+}
+
+#[inline(never)]
+fn render_groups(
+    i: usize,
+    device: &DeviceDraft,
+    declared: &[String],
+    writable: bool,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    if !writable {
+        return div().child(device.groups.join(", ")).into_any_element();
+    }
+    let mut choices = div().flex().flex_wrap().gap_2();
+    // Keep an old or renamed group visible so it can be removed explicitly.
+    let names: std::collections::BTreeSet<_> = declared.iter().chain(&device.groups).collect();
+    if names.is_empty() {
+        return note("editor-wg-groups-empty", t!("CB-wg-ui.declare_groups"), cx);
+    }
+    for (n, name) in names.into_iter().enumerate() {
+        let key = device.name.entity_id();
+        let selected = device.groups.contains(name);
+        let group = name.clone();
+        choices = choices.child(fluent_switch(
+            format!("editor-wg-device-{i}-group-{n}"),
+            name.clone(),
+            selected,
+            false,
+            cx.listener(move |this, on, _, cx| {
+                if !can_write(this, cx)
+                    || (*on && !this.editor.acl.declared_names(cx).contains(&group))
+                {
+                    return;
+                }
+                if let Some(device) = this
+                    .editor
+                    .wireguard
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.name.entity_id() == key)
+                {
+                    if *on {
+                        if !device.groups.contains(&group) {
+                            device.groups.push(group.clone());
+                        }
+                    } else {
+                        device.groups.retain(|g| g != &group);
+                    }
+                    cx.notify();
+                }
+            }),
+        ));
+    }
+    choices.into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn device_range_matches_static_and_dhcp_host_rules() {
-        let problem = |ip: &str, cidr, dhcp| address_problem(ip.parse().unwrap(), cidr, dhcp);
-        for ip in ["10.0.1.1", "10.0.0.0", "10.0.0.255", "10.0.0.1"] {
-            assert!(problem(ip, "10.0.0.1/24", false).is_some());
-        }
-        assert!(problem("10.0.0.1", "10.0.0.1/24", true).is_none());
-        assert!(problem("10.0.0.1", "10.0.0.0/31", false).is_none());
-        assert!(problem("10.0.0.1", "10.0.0.1/32", false).is_some());
-        assert!(problem("10.0.0.1", "10.0.0.1/32", true).is_none());
-        assert!(problem("10.0.0.1", "", true).is_some());
-        assert!(problem("10.0.0.1", "0.0.0.0/0", false).is_none());
-    }
-
     #[test]
     fn enabled_listener_requires_concrete_reachable_address_and_port() {
         for address in [
@@ -657,14 +745,5 @@ mod tests {
         for disabled in ["", "0.0.0.0:51820", "127.0.0.1:51820", "[::]:51820"] {
             assert!(valid_listen(disabled, false));
         }
-    }
-    #[test]
-    fn device_fields_follow_host_syntax() {
-        assert!(valid_name("laptop_1"));
-        assert!(!valid_name(""));
-        assert!(!valid_name("a b"));
-        assert!(virtual_address("10.1.2.3/32").is_some());
-        assert!(virtual_address("10.1.2.3/33").is_none());
-        assert!(virtual_address("0.0.0.0/32").is_none());
     }
 }

@@ -6,6 +6,7 @@ use gpui_kit::{Div, FontFallbacks, Styled, div};
 pub(crate) mod acl;
 pub(crate) mod cleanup;
 pub(crate) mod host;
+pub(crate) mod portal;
 pub mod pseudo;
 
 const EN: &str = "en";

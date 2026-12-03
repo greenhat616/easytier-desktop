@@ -6,7 +6,7 @@ use crate::{
     shell::MainView,
 };
 use etd_app::pro::fields::FieldGroup;
-use gpui_kit::{AnyElement, Context};
+use gpui_kit::{AnyElement, Context, IntoElement as _, ParentElement as _, Styled as _, div};
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
@@ -57,6 +57,18 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
             },
             cx,
         );
-        Some(control)
+        if super::wireguard::secret_issue(view, cx) {
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(control)
+                    .child(super::wireguard::secret_error(cx))
+                    .into_any_element(),
+            )
+        } else {
+            Some(control)
+        }
     })
 }

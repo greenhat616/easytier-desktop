@@ -319,10 +319,13 @@ class Kernel:
     def alive(self):
         return self.process.poll()
 
+    def log_files(self):
+        return sorted(str(p.relative_to(self.logs)) for p in self.logs.rglob("*"))             if self.logs.exists() else ["<no log dir>"]
+
     def punch_log(self, limit=40):
         """Hole punching lines from a test kernel's own log (test network only)."""
         lines = []
-        for path in sorted(self.logs.glob("*")) if self.logs.exists() else []:
+        for path in sorted(p for p in self.logs.rglob("*") if p.is_file()) if self.logs.exists() else []:
             for line in path.read_text(errors="replace").splitlines():
                 lowered = line.lower()
                 if any(w in lowered for w in ("punch", "hole", "upnp", "igd", "port mapping"))                         and "secret" not in lowered:
@@ -494,6 +497,7 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.natpmp_anywhere", pmp_out.close())
         label(f"{name}.natpmp_dropped_not_gwA", guard_hits())
         for who, kernel in (("host", host), ("b", b)):
+            label(f"{name}.{who}_log_files", kernel.log_files())
             for line in kernel.punch_log():
                 print(f"q0 {name}.{who}_log| {line}", flush=True)
 

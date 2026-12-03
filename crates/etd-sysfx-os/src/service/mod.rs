@@ -442,9 +442,9 @@ pub fn installed_host_dir() -> io::Result<PathBuf> {
 pub use unix::group_id as service_group_id;
 #[cfg(windows)]
 pub use windows::{
-    ProcessPin, RESULT_LIMIT, SessionEnd, SessionToken, dispatch_service, driver_image_allowed,
-    elevated_session_token, harden_dll_search, path_inside, read_cleanup_result,
-    wait_uninstall_parent,
+    ProcessPin, RESULT_LIMIT, SessionEnd, SessionToken, create_private_export, dispatch_service,
+    driver_image_allowed, elevated_session_token, harden_dll_search, path_inside,
+    read_cleanup_result, wait_uninstall_parent,
 };
 
 #[derive(Default)]

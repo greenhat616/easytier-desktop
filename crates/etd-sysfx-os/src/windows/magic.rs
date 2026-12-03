@@ -243,10 +243,10 @@ fn gate_candidates(
     }
     // Never replay or hand off when the host socket has an unverified owner,
     // including a listener which appeared after the process snapshot.
-    if !owners.is_empty() {
-        return Err(busy(
-            "Magic DNS election listener on 127.0.0.1:49813 has an unverified owner",
-        ));
+    if let Some(pid) = owners.first() {
+        return Err(busy(format!(
+            "Magic DNS election listener on 127.0.0.1:49813 has an unverified owner (pid={pid}). Retry cleanup after the application releases the port."
+        )));
     }
     Ok(holder.map_or(Gate::Clear, Gate::Holder))
 }
@@ -509,7 +509,7 @@ mod tests {
                 gate_candidates(&root, vec![container(), unreadable(), other()], vec![pid])
                     .unwrap_err()
                     .reclaim(),
-                ReclaimError::Busy(_)
+                ReclaimError::Busy(reason) if reason.contains(&format!("pid={pid}"))
             ));
         }
         assert!(gate_candidates(&root.join("missing"), vec![], vec![]).is_err());

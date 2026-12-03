@@ -682,6 +682,9 @@ async fn launch_for(
         driver.plan_launch(lctx)
     };
     let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    if plan.exclusive.iter().any(|r| r == "windows.magic_dns") {
+        super::prereq::check_nrpt(ctx.dns_policy.as_deref(), lctx.inputs.spec.dns.as_ref()).await?;
+    }
     if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {
         // The adapter admits macOS Magic DNS as a single writer; only the
         // exact arm64 release on the system service has its proof
@@ -703,6 +706,7 @@ async fn launch_for(
 
 /// The adapter's macOS Magic DNS resource name (`plan::classify`).
 const MACOS_MAGIC_DNS: &str = "macos.magic_dns";
+
 /// Upstream's resolver file marker (`system_config/darwin.rs`).
 const RESOLVER_MARKER: &[u8] = b"# Added by easytier\n";
 

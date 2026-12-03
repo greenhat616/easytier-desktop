@@ -226,6 +226,28 @@ fn windows_full_set() {
 }
 
 #[test]
+fn windows_nrpt_predicts_the_primary_and_configured_zone_names() {
+    use etd_contract::v1::{DnsSpec, DnsZone};
+    use etd_core_easytier::plan::spec::windows_nrpt_names;
+    assert_eq!(windows_nrpt_names(None).unwrap(), ["et.net"]);
+    let mut spec = DnsSpec {
+        domain: Some("Primary.Test.".into()),
+        zones: ["Zone.Test.", "primary.test"]
+            .map(|origin| DnsZone {
+                origin: origin.into(),
+                ..Default::default()
+            })
+            .to_vec(),
+    };
+    assert_eq!(
+        windows_nrpt_names(Some(&spec)).unwrap(),
+        ["primary.test", "zone.test"]
+    );
+    spec.zones[0].origin = ".".into();
+    assert!(windows_nrpt_names(Some(&spec)).is_err());
+}
+
+#[test]
 fn windows_magic_dns_is_one_recovery_record() {
     let plan = plan_for(&ctx(magic_dns()), Platform::Windows).unwrap();
     let recovery = of(&plan, EffectKind::WinMagicDnsRecovery);

@@ -376,22 +376,28 @@ fn candidate_matches(
     #[cfg(windows)]
     let owner =
         owner.or_else(|| identity::query_access_denied(process.pid().as_u32()).then_some(false));
+    matches_marker_fields(marker, owner, process.exe(), process.cmd())
+}
+
+fn matches_marker_fields(
+    marker: &ProcessMarker,
+    owner: Option<bool>,
+    image: Option<&Path>,
+    argv: &[OsString],
+) -> Result<bool, ProcessError> {
     match_criteria(
         owner,
-        process.exe().and_then(|exe| {
-            let exe = identity::normalized(exe).ok()?;
-            let root = identity::normalized(&marker.exe_root).ok()?;
-            Some(exe.starts_with(root))
-        }),
-        (!process.cmd().is_empty()).then(|| {
-            process
-                .cmd()
-                .iter()
+        // A container image path may be visible in the snapshot but absent
+        // from the host filesystem. Only a missing observation is unknown.
+        image.map(|exe| identity::under(exe, &marker.exe_root)),
+        (!argv.is_empty()).then(|| {
+            argv.iter()
                 .skip(1)
                 .any(|arg| identity::under(Path::new(arg), &marker.cmdline_root))
         }),
     )
 }
+
 fn marked(marker: &ProcessMarker) -> Result<Vec<ProcessIdentity>, ProcessError> {
     // Listed before the snapshot: a PID missing from the later snapshot has
     // either exited meanwhile or was dropped by sysinfo as uninspectable.
@@ -1522,6 +1528,28 @@ async fn run(
 #[cfg(test)]
 mod audit_tests {
     use super::*;
+
+    #[test]
+    fn observed_image_outside_marker_excludes_even_when_absent_on_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = ProcessMarker {
+            exe_root: dir.path().join("cores"),
+            cmdline_root: dir.path().join("run"),
+        };
+        std::fs::create_dir(&marker.exe_root).unwrap();
+        let foreign = dir.path().join("container").join("core.exe");
+        assert!(!matches_marker_fields(&marker, None, Some(&foreign), &[]).unwrap());
+        assert!(matches_marker_fields(&marker, None, None, &[]).is_err());
+
+        let kernel = marker.exe_root.join("core.exe");
+        assert!(matches_marker_fields(&marker, None, Some(&kernel), &[]).is_err());
+        std::fs::write(&kernel, []).unwrap();
+        let argv = [
+            kernel.clone().into_os_string(),
+            marker.cmdline_root.join("config.toml").into_os_string(),
+        ];
+        assert!(matches_marker_fields(&marker, Some(true), Some(&kernel), &argv).unwrap());
+    }
 
     #[test]
     fn missing_marker_metadata_is_not_a_negative_match() {

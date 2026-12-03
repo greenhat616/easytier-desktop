@@ -426,8 +426,25 @@ async fn peer() -> anyhow::Result<()> {
                 .into_inner();
             eprintln!("KEY_PROOF_STAGE=event-stream-open");
             let mut event_count = 0;
+            let mut resyncs = 0;
+            let mut events_ended = false;
             let mut observed = 0;
             while observed < cursor.seq {
+                // The journal drops its history on a sequence gap and answers
+                // a cursor it no longer retains with ResyncRequired, then ends.
+                // Continue once from that point to the snapshot cursor.
+                if events_ended {
+                    events = client
+                        .subscribe(request(SubscribeRequest {
+                            after: Some(EventCursor {
+                                stream_id: cursor.stream_id.clone(),
+                                seq: observed,
+                            }),
+                        }))
+                        .await?
+                        .into_inner();
+                    events_ended = false;
+                }
                 let next =
                     tokio::time::timeout(std::time::Duration::from_secs(15), events.message())
                         .await;
@@ -447,16 +464,30 @@ async fn peer() -> anyhow::Result<()> {
                     Ok(Ok(Some(event))) => event,
                 };
                 check_key_message("events", &event, &patterns);
-                observed = event.cursor.expect("event cursor").seq;
+                observed = event.cursor.as_ref().expect("event cursor").seq;
+                if matches!(
+                    event.payload,
+                    Some(etd_contract::v1::event::Payload::ResyncRequired(_))
+                ) {
+                    resyncs += 1;
+                    if resyncs > 1 {
+                        eprintln!("KEY_PROOF_STAGE=event-stream-resync");
+                        anyhow::bail!("event stream resynced twice");
+                    }
+                    events_ended = true;
+                    continue;
+                }
                 event_count += 1;
             }
-            if event_count == 0 {
+            // Reported with the count: a resync can leave nothing retained
+            // up to the snapshot cursor.
+            if event_count == 0 && resyncs == 0 {
                 eprintln!("KEY_PROOF_STAGE=event-stream-empty");
             }
-            assert!(event_count > 0, "empty publication event sample");
+            assert!(event_count > 0 || resyncs > 0, "empty publication event sample");
             fs::write(
                 reply,
-                serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count}))?,
+                serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count, "resyncs": resyncs}))?,
             )?;
             return Ok(());
         }

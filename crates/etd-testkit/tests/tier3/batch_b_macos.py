@@ -198,7 +198,7 @@ class MacProof(Proof):
         self.diagnostic[:] = ["unified-log"]
         self.service_log.scan(markers, f"epoch-{epoch}")
         self.publications.append((epoch, result["host_logs"], result["logs"], result["events"],
-                                  files, size, epochs, epoch_size))
+                                  files, size, epochs, epoch_size, int(result.get("resyncs", 0))))
 
     def refuse(self, service, configuration, feature_count, label):
         """An Apply the host must refuse before planning: a fixed label only."""
@@ -567,10 +567,10 @@ def run(case):
     finally:
         captured.close()
     observations(case, proof)
-    for epoch, host_logs, logs, events, files, size, epochs, epoch_size in proof.publications:
+    for epoch, host_logs, logs, events, files, size, epochs, epoch_size, resyncs in proof.publications:
         print(f"publication verified epoch {int(epoch)}: contract {'/'.join(CONTRACT_SINKS[:-2])} "
               f"hits=0, host-stream={int(host_logs)} instance-stream={int(logs)} hits=0, "
-              f"events={int(events)} hits=0, ctl status/reclaim-report hits=0, "
+              f"events={int(events)} resyncs={int(resyncs)} hits=0, ctl status/reclaim-report hits=0, "
               f"host.log* files={int(files)} bytes={int(size)} hits=0, "
               f"epoch-files={int(epochs)} bytes={int(epoch_size)} hits=0", flush=True)
     for epoch, logs in proof.file_logs:

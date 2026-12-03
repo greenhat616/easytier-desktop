@@ -402,6 +402,36 @@ fn console_level_prerequisite_explains_how_to_recover_on_both_start_paths() {
 }
 
 #[test]
+fn dns_resolver_prerequisite_is_identified_in_calls_and_start_notices() {
+    use etd_contract::{ErrorCode, ErrorDetail, capability::CONFIG_DNS, v1::Notice};
+    let message = "config.dns: requires systemd-resolved in the system DNS query path";
+    let rejected = |reason: &str| {
+        host::failure(&etd_app::Failure::Call(etd_client::CallError::Rejected(
+            ErrorDetail {
+                code: ErrorCode::FeatureRejected as i32,
+                features: vec![CONFIG_DNS.into()],
+                message: reason.into(),
+                ..Default::default()
+            },
+        )))
+    };
+    let refusal = rejected(message);
+    assert_eq!(refusal.summary, t!("CB-dns-ui.system_resolver"));
+    assert_eq!(
+        host::notice(&Notice {
+            code: "start.refused".into(),
+            message: message.into(),
+            ..Default::default()
+        }),
+        refusal
+    );
+    assert_eq!(
+        rejected("config.dns: requires the system service host").summary,
+        t!("error.feature_rejected")
+    );
+}
+
+#[test]
 fn named_acl_rule_refusals_identify_the_condition_even_without_a_location() {
     use etd_contract::{ErrorCode, ErrorDetail};
     for (feature, field, label, reason) in [
@@ -416,6 +446,12 @@ fn named_acl_rule_refusals_identify_the_condition_even_without_a_location() {
             "source_ports",
             t!("CB-acl.src_ports"),
             t!("CB-acl.unsupported_condition"),
+        ),
+        (
+            "config.acl.outbound_protocol",
+            "protocol",
+            t!("CC-ui.protocol"),
+            t!("CB-acl.outbound_tcp_only"),
         ),
         (
             "config.acl.forward_protocol",
@@ -441,6 +477,25 @@ fn named_acl_rule_refusals_identify_the_condition_even_without_a_location() {
             t!("CB-acl.rule_error", chain = 2, rule = 3, reason = expected)
         );
     }
+}
+
+#[test]
+fn default_action_refusal_locates_the_chain_without_inventing_a_rule() {
+    let detail = etd_contract::ErrorDetail {
+        code: etd_contract::ErrorCode::FeatureRejected as i32,
+        features: vec!["config.acl.chain_default".into()],
+        message: "config.acl.chain_default: acl.chains[0].default_action must be Allow in an out or forward chain".into(),
+        ..Default::default()
+    };
+    let field = t!(
+        "CB-acl.field_error",
+        field = t!("CB-acl.default_action"),
+        reason = t!("CB-acl.default_allow_only")
+    );
+    assert_eq!(
+        acl::Issue::parse(&detail).unwrap().message(),
+        t!("CB-acl.chain_error", chain = 1, reason = field)
+    );
 }
 
 #[test]

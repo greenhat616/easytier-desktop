@@ -15,6 +15,8 @@ pub(crate) struct Issue {
 enum Reason {
     UnsupportedCondition,
     ForwardTcpOnly,
+    OutboundTcpOnly,
+    DefaultAllowOnly,
     Priority,
     DuplicatePriority,
     DropRate,
@@ -40,6 +42,14 @@ fn indexed<'a>(s: &'a str, kind: &str) -> Option<(usize, &'a str)> {
     let (num, rest) = s.strip_prefix(kind)?.strip_prefix('[')?.split_once(']')?;
     Some((num.parse::<usize>().ok()?.checked_add(1)?, rest))
 }
+fn chain_field(path: &str) -> Option<(usize, Option<usize>, &str)> {
+    let (chain, tail) = indexed(path, "chains")?;
+    Some(match indexed(tail, ".rules") {
+        Some((rule, field)) => (chain, Some(rule), field),
+        None => (chain, None, tail),
+    })
+}
+
 impl Issue {
     pub(crate) fn parse(detail: &ErrorDetail) -> Option<Self> {
         let mut issue = Self {
@@ -59,21 +69,23 @@ impl Issue {
                     ("destination_groups", Reason::UnsupportedCondition)
                 }
                 "config.acl.source_ports" => ("source_ports", Reason::UnsupportedCondition),
+                "config.acl.chain_default" => ("default_action", Reason::DefaultAllowOnly),
+                "config.acl.outbound_protocol" => ("protocol", Reason::OutboundTcpOnly),
                 "config.acl.forward_protocol" => ("protocol", Reason::ForwardTcpOnly),
                 _ => return None,
             };
             // A redacted rejection may omit the location. Use only numeric
             // indices when the reported field also matches the typed feature.
             if let Some(start) = detail.message.find("acl.chains[")
-                && let Some((chain, tail)) = indexed(&detail.message[start..], "acl.chains")
-                && let Some((rule, tail)) = indexed(tail, ".rules")
-                && tail
-                    .strip_prefix('.')
-                    .and_then(|field| field.split_whitespace().next())
-                    == Some(issue.field)
+                && let Some(path) = detail.message[start + "acl.".len()..]
+                    .split_whitespace()
+                    .next()
+                && let Some((chain, rule, field)) = chain_field(path)
+                && field.strip_prefix('.') == Some(issue.field)
+                && rule.is_none() == (issue.reason == Reason::DefaultAllowOnly)
             {
                 issue.chain = Some(chain);
-                issue.rule = Some(rule);
+                issue.rule = rule;
             }
             return Some(issue);
         }
@@ -84,14 +96,10 @@ impl Issue {
         let (path, reason) = message
             .split_once(char::is_whitespace)
             .unwrap_or((message, ""));
-        let field = if let Some((chain, tail)) = indexed(path, "chains") {
+        let field = if let Some((chain, rule, field)) = chain_field(path) {
             issue.chain = Some(chain);
-            if let Some((r, tail)) = indexed(tail, ".rules") {
-                issue.rule = Some(r);
-                tail
-            } else {
-                tail
-            }
+            issue.rule = rule;
+            field
         } else if let Some((g, tail)) = indexed(path, "declares") {
             issue.group = Some(g);
             tail
@@ -182,6 +190,8 @@ impl Issue {
         );
         let reason = match self.reason {
             Reason::UnsupportedCondition => t!("CB-acl.unsupported_condition"),
+            Reason::DefaultAllowOnly => t!("CB-acl.default_allow_only"),
+            Reason::OutboundTcpOnly => t!("CB-acl.outbound_tcp_only"),
             Reason::ForwardTcpOnly => t!("CB-acl.forward_tcp_only"),
             Reason::Priority => t!("CB-acl.priority_invalid"),
             Reason::DuplicatePriority => t!("CB-acl.duplicate_priority"),

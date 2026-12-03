@@ -111,11 +111,10 @@ other fields are searched in their JSON-escaped form.
     the configuration is refused with `portal_device=unknown`. The device
     inventory and live device edits stay unadvertised, as do ACL hit counters
     and live ACL edits.
-- ACL and the WireGuard portal on macOS arm64, for the exact
-  `aarch64-apple-darwin` release binary (SHA-256 `08824503…cb77`, asserted at
-  runtime), on the launchd system service host only (topic#120, reviewed by
-  opus and astra). DNS zones stay locked on macOS until their own proof, as
-  do Intel macOS and Windows. The effect source is a `no_tun` peer on the
+- ACL, the WireGuard portal, DNS zones and Magic DNS on macOS arm64, for the
+  exact `aarch64-apple-darwin` release binary (SHA-256 `08824503…cb77`,
+  asserted at runtime), on the launchd system service host only (topic#120,
+  reviewed by opus and astra). Intel macOS and Windows stay locked. The effect source is a `no_tun` peer on the
   same runner whose `port_forward` carries TCP and UDP across the overlay
   into the product's virtual address. Every epoch scans contract outputs,
   StreamLogs, events, etd-ctl, `host.log*`, the epoch log directory (file
@@ -140,6 +139,26 @@ other fields are searched in their JSON-escaped form.
     removing the device or rotating the key refuses the old identity, and
     every reply is rescanned with every marker form (master and device keys,
     raw and clamped) after the last key existed.
+  - Magic DNS and DNS zones (runs 47094024613, 47094045850). Upstream writes
+    one `/etc/resolver/<name>` file per domain (the magic domain, each zone
+    origin, `search.easytier`), headed `# Added by easytier`; whichever
+    EasyTier process wins the `127.0.0.1:49813` election writes them and, on
+    start and stop, deletes every other file carrying that marker. A marked
+    file is EasyTier's by definition (ruling msg#4346): starting Magic DNS
+    removes stale marked files left by any EasyTier. Before every start and
+    replay the host checks each predicted name with `lstat` and refuses
+    (`magic_dns`, fixed reason) one that exists and is not a marked regular
+    file, since upstream would take over a symlink target or another
+    program's file of the same name. Each predicted file is recorded and,
+    after a crash, removed once the kernel is gone and only while still
+    marked; while another EasyTier serves the election its records close as
+    handed over and the files stay its own. Cells: peer names, A and CNAME
+    records and a missing name through the system resolver, a zone change on
+    restart, Magic DNS without zones, cleanup after stop, refusals for an
+    unmarked file, a symlink and a directory, and a live external EasyTier
+    whose file stays byte-identical while our domain joins and leaves its
+    set. Names learned from peers at run time are not predicted; the
+    election winner removes them.
 
 Mapped listeners, UPnP, TCP/symmetric hole-punching controls and port
 whitelists remain unadvertised pending runner proof of their effects. The
@@ -188,7 +207,7 @@ system or environment), so a committed generation replays to the same plan.
 | Feature | Verdict |
 | --- | --- |
 | TUN (`no_tun = false`) | Supported on a privileged host; `Disabled` on a user host |
-| `magic_dns` | Windows: `SingleWriter { "windows.magic_dns" }`; macOS: `Disabled` (upstream deletes or takes over `/etc/resolver` files); Linux: Supported; without TUN or privilege nothing is written |
+| `magic_dns` | Windows: `SingleWriter { "windows.magic_dns" }`; macOS: `SingleWriter { "macos.magic_dns" }` (the host admits only the exact arm64 release on the System service and pre-checks the `/etc/resolver` files); Linux: Supported; without TUN or privilege nothing is written |
 | `public_ipv6_provider` | `Rejected` (unmodelled) on privileged Linux; otherwise Supported |
 | peers, listeners, proxy CIDRs, exit nodes, exit node, SOCKS5, port forwards | Supported |
 

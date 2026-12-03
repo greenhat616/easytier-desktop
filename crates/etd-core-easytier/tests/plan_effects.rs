@@ -319,6 +319,127 @@ fn macos_set() {
 }
 
 #[test]
+fn macos_magic_dns_records_each_predicted_resolver_file() {
+    use etd_contract::v1::{DnsSpec, DnsZone};
+    let files = |spec| -> Vec<(PathBuf, Undo, Persistence)> {
+        let plan = plan_for(&ctx(spec), Platform::MacOs).unwrap();
+        of(&plan, EffectKind::MacResolverFile)
+            .into_iter()
+            .map(|e| {
+                let ObjectKey::Path { path } = &e.key else {
+                    panic!("{:?}", e.key)
+                };
+                (path.clone(), e.undo.clone(), e.persistence)
+            })
+            .collect()
+    };
+    let expect = |names: &[&str]| -> Vec<(PathBuf, Undo, Persistence)> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    PathBuf::from(format!("/etc/resolver/{n}")),
+                    Undo::ReplayUpstreamRecovery,
+                    Persistence::Persistent,
+                )
+            })
+            .collect()
+    };
+    // The default magic domain and the search file.
+    assert_eq!(files(magic_dns()), expect(&["et.net", "search.easytier"]));
+    // dns.domain replaces the default; zone origins add theirs, lowercased.
+    let mut spec = magic_dns();
+    spec.dns = Some(DnsSpec {
+        domain: Some("Mesh.Example".into()),
+        zones: vec![
+            DnsZone {
+                origin: "Team.Test.".into(),
+                ..Default::default()
+            },
+            DnsZone {
+                origin: "mesh.example".into(),
+                ..Default::default()
+            },
+        ],
+    });
+    // config.dns needs the release profile on the proven target; the
+    // predicted names come from the same settings either way.
+    let settings = etd_core_easytier::plan::spec::Settings::from_spec(&spec).unwrap();
+    assert_eq!(
+        settings.resolver_names().unwrap(),
+        ["mesh.example", "search.easytier", "team.test"]
+    );
+    // Without Magic DNS or without a TUN: none.
+    assert!(files(basic()).is_empty());
+    let mut tunless = magic_dns();
+    tunless.no_tun = true;
+    assert!(files(tunless).is_empty());
+}
+
+#[test]
+fn macos_refuses_names_the_kernel_cannot_write_before_planning() {
+    use etd_contract::v1::{DnsSpec, DnsZone};
+    use etd_core_api::CoreError;
+    // astra msg#4397: a wildcard label or the reserved search.easytier
+    // would leave a record the reclaimer can never settle.
+    let with = |domain: Option<&str>, origins: &[&str]| {
+        let mut spec = magic_dns();
+        spec.dns = Some(DnsSpec {
+            domain: domain.map(Into::into),
+            zones: origins
+                .iter()
+                .map(|origin| DnsZone {
+                    origin: (*origin).into(),
+                    ..Default::default()
+                })
+                .collect(),
+        });
+        spec
+    };
+    let release = |spec| {
+        let mut launch = ctx(spec);
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        launch
+    };
+    for (spec, field) in [
+        (with(Some("*.mesh.example"), &[]), "dns.domain"),
+        (with(Some("search.easytier"), &[]), "dns.domain"),
+        (
+            with(None, &["ok.test", "*.wild.test"]),
+            "dns.zones[1].origin",
+        ),
+        (with(None, &["Search.Easytier."]), "dns.zones[0].origin"),
+    ] {
+        let settings = etd_core_easytier::plan::spec::Settings::from_spec(&spec).unwrap();
+        let Err(CoreError::InvalidSpec(message)) = settings.resolver_names() else {
+            panic!("{field}");
+        };
+        assert_eq!(
+            message,
+            format!("{field}: not usable as a macOS resolver file name")
+        );
+        // Through the planner where the DNS row is proven (macOS arm64).
+        if cfg!(target_arch = "aarch64") {
+            assert!(matches!(
+                plan_for(&release(spec), Platform::MacOs),
+                Err(CoreError::InvalidSpec(m)) if m == message
+            ));
+        }
+    }
+    // A normal configuration keeps the same paths.
+    let settings = etd_core_easytier::plan::spec::Settings::from_spec(&with(
+        Some("mesh.example"),
+        &["a-b_c.test"],
+    ))
+    .unwrap();
+    assert_eq!(
+        settings.resolver_names().unwrap(),
+        ["a-b_c.test", "mesh.example", "search.easytier"]
+    );
+}
+
+#[test]
 fn upnp_mapping_is_recorded_everywhere() {
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         for plan in [

@@ -11,6 +11,11 @@ use serde::Serialize;
 pub(super) struct KernelDns(DnsConfigRaw);
 // The raw schema contains only strings, enum integers, TTLs and lists.
 impl Eq for KernelDns {}
+impl KernelDns {
+    pub(super) fn raw(&self) -> &DnsConfigRaw {
+        &self.0
+    }
+}
 
 // RFC 2181 section 8 reserves the high bit of the wire TTL.
 fn check_ttl(ttl: Option<u32>, field: impl FnOnce() -> String) -> Result<(), CoreError> {

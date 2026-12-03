@@ -38,7 +38,18 @@ const RELEASE_SHA256: &str = "442d846bae32b644b42e69edbc15080c31ca0c5ae078e8e593
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
 /// Release-only rows proven on macOS arm64 (topic#120).
-const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL];
+const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[
+    capability::CONFIG_ACL,
+    capability::CONFIG_DNS,
+    capability::CONFIG_VPN_PORTAL,
+];
+
+/// Whether `sha256` is the exact macOS arm64 release binary (Magic DNS,
+/// topic#120).
+pub(crate) fn macos_arm64_release(sha256: &[u8; 32]) -> bool {
+    let digest: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
+    digest == MACOS_ARM64_KEY_SHA256
+}
 pub(crate) const KEY_ROWS: &[&str] = &[
     capability::CONFIG_SECURE_MODE,
     capability::CONFIG_CREDENTIAL,
@@ -295,7 +306,7 @@ mod tests {
         }
     }
     #[test]
-    fn macos_arm64_release_keeps_acl_and_the_portal_only() {
+    fn macos_arm64_release_keeps_batch_b_but_not_the_log_level() {
         let rows = [
             capability::CONFIG_CONSOLE_LOG_LEVEL,
             capability::CONFIG_ACL,
@@ -314,7 +325,11 @@ mod tests {
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             assert_eq!(
                 service.config_capabilities,
-                [capability::CONFIG_ACL, capability::CONFIG_VPN_PORTAL]
+                [
+                    capability::CONFIG_ACL,
+                    capability::CONFIG_DNS,
+                    capability::CONFIG_VPN_PORTAL
+                ]
             );
             // Portal operations only: no diagnostics, TOML or kernel events.
             assert_eq!(service.operation_capabilities, PORTAL_ROWS);

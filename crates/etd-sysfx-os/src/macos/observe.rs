@@ -293,6 +293,7 @@ impl MacObserver {
                 }
                 Ok(found.map(|i| observation(key, i.credential)))
             }
+            (EffectKind::MacResolverFile, _) => super::resolver::read(key),
             _ => Err(ObserveError::Unsupported(kind)),
         }
     }

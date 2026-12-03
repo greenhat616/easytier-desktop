@@ -228,9 +228,31 @@ fn publishing_zone_records_preserves_system_dns_intents_and_single_writer_claims
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         let classify = |s: &Settings| classify::classify(s, platform, base.inputs.privilege);
         assert_eq!(classify(&settings), classify(&zone_settings));
-        assert_eq!(
-            effects::predict(&base, &settings, platform),
-            effects::predict(&with_zone, &zone_settings, platform)
-        );
+        // macOS records one resolver file per domain (topic#120); every
+        // other intent is unchanged by publishing zone records.
+        let split = |effects: Vec<etd_sysfx::EffectIntent>| {
+            effects
+                .into_iter()
+                .partition::<Vec<_>, _>(|e| e.kind != etd_sysfx::EffectKind::MacResolverFile)
+        };
+        let (plain, files) = split(effects::predict(&base, &settings, platform));
+        let (zone_plain, zone_files) =
+            split(effects::predict(&with_zone, &zone_settings, platform));
+        assert_eq!(plain, zone_plain);
+        let paths = |files: Vec<etd_sysfx::EffectIntent>| -> Vec<_> {
+            files.into_iter().map(|e| e.key).collect()
+        };
+        let path = |name: &str| etd_sysfx::ObjectKey::Path {
+            path: format!("/etc/resolver/{name}").into(),
+        };
+        if platform == Platform::MacOs {
+            assert_eq!(paths(files), [path("et.net"), path("search.easytier")]);
+            assert_eq!(
+                paths(zone_files),
+                [path("search.easytier"), path("team.test")]
+            );
+        } else {
+            assert!(files.is_empty() && zone_files.is_empty());
+        }
     }
 }

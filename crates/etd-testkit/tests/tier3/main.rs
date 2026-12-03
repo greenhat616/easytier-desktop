@@ -181,3 +181,15 @@ fn batch_b_netns_dns_overlap() {
 fn batch_b_netns_wireguard() {
     run_script("batch_b_netns.py", "wireguard");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "proves the three key rows individually on disposable hosted macOS"]
+fn macos_key_row() {
+    let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");
+    assert!(matches!(
+        case.as_str(),
+        "own_keys" | "credential" | "managed_credentials" | "keyless_log"
+    ));
+    run_script("macos_key_row.py", &case);
+}

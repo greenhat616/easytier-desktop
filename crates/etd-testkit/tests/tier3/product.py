@@ -132,13 +132,14 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
 def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
              replacement=None, verify_replacement=None, request_id=None, verify_output=None,
              prepare_generation=None, apply=None, replacements=(), after_stop=None,
-             revision_moves=False):
+             revision_moves=False, verify_stopped=None):
     """`apply(spec, instance, request, revision)` replaces `etd-ctl apply` for
     rows it cannot express; `replacements` are further (spec, verify) pairs
     after `replacement`; `after_stop(service, instance)` runs once the last
     generation is stopped and closed, and must leave the instance so.
     `revision_moves`: a durable operation besides Apply (a portal claim)
-    advances the ledger revision; a replay still returns the same receipt."""
+    advances the ledger revision; a replay still returns the same receipt.
+    `verify_stopped(service, instance)` checks the stopped instance before `after_stop`."""
     service = Service()
     apply = apply or service.apply
     stages = ([(replacement, verify_replacement)] if replacement is not None else []) + list(replacements)
@@ -280,6 +281,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
                    lambda status: status.get("state") == "stopped",
                    timeout=240 if os.name == "nt" else 75)
         check_closed(service, instance, first["epoch"])
+        if verify_stopped:
+            verify_stopped(service, instance)
         if after_stop is not None:
             after_stop(service, instance)
         stopped = inventory()

@@ -129,7 +129,7 @@ async fn peer() -> anyhow::Result<()> {
     };
     let key_proof = matches!(
         action.as_str(),
-        "proof_key_admission" | "proof_key_publication"
+        "proof_key_admission" | "proof_key_publication" | "proof_key_stopped"
     );
     if key_proof {
         eprintln!("KEY_PROOF_STAGE=transport");
@@ -253,7 +253,7 @@ async fn peer() -> anyhow::Result<()> {
             fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
             return Ok(());
         }
-        "proof_key_admission" | "proof_key_publication" => {
+        "proof_key_admission" | "proof_key_publication" | "proof_key_stopped" => {
             // Secret markers are stdin-only, never command-line or environment values.
             eprintln!("KEY_PROOF_STAGE=markers");
             let input = std::io::read_to_string(std::io::stdin().lock())?;
@@ -269,6 +269,8 @@ async fn peer() -> anyhow::Result<()> {
                 .await?
                 .into_inner();
             check_key_message("snapshot", &snapshot, &patterns);
+            let stopped = action == "proof_key_stopped";
+            if !stopped {
             eprintln!("KEY_PROOF_STAGE=nodes");
             let nodes = client
                 .query(request(QueryRequest {
@@ -296,6 +298,7 @@ async fn peer() -> anyhow::Result<()> {
             if expected_active && peer.is_some() {
                 assert!(admitted, "admission not observed");
             }
+            }
             eprintln!("KEY_PROOF_STAGE=redacted-spec");
             let view = snapshot
                 .instances
@@ -319,6 +322,7 @@ async fn peer() -> anyhow::Result<()> {
                     + usize::from(spec.network_secret.is_some()),
             );
             assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
+            if !stopped {
             for (kind, stage, sink) in [
                 (QueryKind::Routes, "routes", "query-routes"),
                 (QueryKind::Traffic, "traffic", "query-traffic"),
@@ -333,6 +337,7 @@ async fn peer() -> anyhow::Result<()> {
                     .await?
                     .into_inner();
                 check_key_message(sink, &response, &patterns);
+            }
             }
             eprintln!("KEY_PROOF_STAGE=receipt");
             let receipt = client
@@ -361,6 +366,14 @@ async fn peer() -> anyhow::Result<()> {
             check_key_bytes("typed-error-message", error.message().as_bytes(), &patterns);
             check_key_bytes("typed-error-details", error.details(), &patterns);
             eprintln!("KEY_PROOF_STAGE=log-stream-open");
+            let mut host_logs = client.stream_logs(request(StreamLogsRequest {
+                instance_id: String::new(), tail_lines: 1000, follow: false,
+            })).await?.into_inner();
+            let mut host_count = 0;
+            while let Some(line) = host_logs.message().await? {
+                check_key_message("host-stream-logs", &line, &patterns);
+                host_count += 1;
+            }
             let mut logs = client
                 .stream_logs(request(StreamLogsRequest {
                     instance_id: instance.clone(),
@@ -393,11 +406,11 @@ async fn peer() -> anyhow::Result<()> {
                 }
                 log_count += 1;
             }
-            if !expected_active && !non_key_sample {
+            if !stopped && !expected_active && !non_key_sample {
                 eprintln!("KEY_PROOF_STAGE=log-stream-empty");
             }
             assert!(
-                expected_active || non_key_sample,
+                stopped || expected_active || non_key_sample,
                 "empty non-key publication log sample"
             );
             eprintln!("KEY_PROOF_STAGE=event-stream");
@@ -425,7 +438,7 @@ async fn peer() -> anyhow::Result<()> {
             assert!(event_count > 0, "empty publication event sample");
             fs::write(
                 reply,
-                serde_json::to_vec(&json!({"logs": log_count, "events": event_count}))?,
+                serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count}))?,
             )?;
             return Ok(());
         }

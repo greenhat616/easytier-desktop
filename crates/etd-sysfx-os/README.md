@@ -91,8 +91,8 @@ Default host directories (`service`):
 - The Windows System service checks effective NRPT policy before launching Magic DNS.
   In an elevated session, a policy that already routes the legacy Magic DNS domain
   elsewhere can leave the instance running without system DNS for that domain.
-- Windows Magic DNS is replayed only while no other EasyTier process runs (a proven
-  external one leaves it in place as a conflict); Linux Magic
+- Windows Magic DNS replay checks host-resolvable EasyTier images and the host election
+  listener. A container peer without a host listener does not hold the record. Linux Magic
   DNS state is reverted on the credential-checked link; macOS resolver files are
   removed only while marked and no Magic DNS server runs, else handed over to it.
 - Every child process on Windows is started with `CREATE_NO_WINDOW`.

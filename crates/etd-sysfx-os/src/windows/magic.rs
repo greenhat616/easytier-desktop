@@ -1,7 +1,7 @@
 //! Replay the exact upstream WindowsDNSRecovery record. The machine-wide
 //! record is shared with official EasyTier installs; no other writer may be
-//! present during any mutation stage. Own core-store processes are excluded
-//! by opened-file and directory identity, not a textual path prefix.
+//! present during any mutation stage. Opened-file and directory identities distinguish
+//! own core-store processes. A host election listener always protects the record.
 use super::{
     WinError,
     registry::{Handle, Key, RawValue, delete_key, utf16},
@@ -21,7 +21,8 @@ use ::windows::{
                 TH32CS_SNAPPROCESS,
             },
             Registry::{
-                HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_MULTI_SZ,
+                HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD,
+                REG_MULTI_SZ,
             },
             Threading::{
                 OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -66,10 +67,10 @@ impl ReplayError {
 /// What the process gate found.
 #[derive(Debug, PartialEq, Eq)]
 enum Gate {
-    /// No EasyTier process outside the kernel store runs.
+    /// No host-visible external candidate or election listener.
     Clear,
-    /// Every candidate was proven, and this one runs outside the store.
-    External(String),
+    /// A proven host-side EasyTier that may own the shared state.
+    Holder(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -176,7 +177,7 @@ fn image_path(pid: u32) -> Result<PathBuf, WinError> {
     )))
 }
 
-type CandidateImage = (String, Result<PathBuf, WinError>);
+type CandidateImage = (u32, String, Result<PathBuf, WinError>);
 fn candidates() -> Result<Vec<CandidateImage>, WinError> {
     let snapshot = Handle(unsafe {
         CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(WinError::windows)?
@@ -201,10 +202,7 @@ fn candidates() -> Result<Vec<CandidateImage>, WinError> {
         // the candidate gate. Non-candidates such as Idle/System/protected
         // OS processes do not need readable executable paths.
         if candidate(&name) {
-            out.push((
-                format!("{name} pid={}", entry.th32ProcessID),
-                image_path(entry.th32ProcessID),
-            ));
+            out.push((entry.th32ProcessID, name, image_path(entry.th32ProcessID)));
         }
         match unsafe { Process32NextW(snapshot.0, &mut entry) } {
             Ok(()) => {}
@@ -215,36 +213,49 @@ fn candidates() -> Result<Vec<CandidateImage>, WinError> {
     Ok(out)
 }
 
-fn gate_candidates(root: &Path, items: Vec<CandidateImage>) -> Result<Gate, WinError> {
+fn gate_candidates(
+    root: &Path,
+    items: Vec<CandidateImage>,
+    mut owners: Vec<u32>,
+) -> Result<Gate, WinError> {
     let (_root_handle, root_id, _, is_dir) =
         open_identity(root).map_err(|e| busy(format!("core store identity unavailable: {e}")))?;
     if !is_dir {
         return Err(busy("core store is not a directory"));
     }
-    // An external process is a proven holder only once every candidate is
-    // proven: any candidate that cannot be read or placed stays Busy, even
-    // beside a proven external one.
-    let mut external = None;
-    for (name, path) in items {
-        let path = path.map_err(|e| busy(format!("cannot read candidate {name}: {e}")))?;
-        if !inside_store(&root_id, &path).map_err(|e| {
-            busy(format!(
-                "cannot prove candidate {name} is in core store: {e}"
-            ))
-        })? {
-            external.get_or_insert_with(|| format!("{name} image {}", path.display()));
+    let mut holder = None;
+    for (pid, name, path) in items {
+        // ToolHelp also sees process-isolated containers. An image that the
+        // host cannot place is insufficient evidence of a host-side writer.
+        let Ok(path) = path else { continue };
+        let Ok(own) = inside_store(&root_id, &path) else {
+            continue;
+        };
+        let elected = owners.contains(&pid);
+        if elected {
+            owners.retain(|owner| *owner != pid);
+        }
+        if elected || !own {
+            holder.get_or_insert_with(|| {
+                format!("EasyTier process {name} pid={pid} image {}", path.display())
+            });
         }
     }
-    Ok(match external {
-        Some(holder) => Gate::External(format!("external EasyTier process {holder}")),
-        None => Gate::Clear,
-    })
+    // Never replay or hand off when the host socket has an unverified owner,
+    // including a listener which appeared after the process snapshot.
+    if !owners.is_empty() {
+        return Err(busy(
+            "Magic DNS election listener on 127.0.0.1:49813 has an unverified owner",
+        ));
+    }
+    Ok(holder.map_or(Gate::Clear, Gate::Holder))
 }
+
 fn gate(root: &Path) -> Result<Gate, WinError> {
-    gate_candidates(
-        root,
-        candidates().map_err(|e| busy(format!("cannot enumerate processes: {e}")))?,
-    )
+    let items = candidates().map_err(|e| busy(format!("cannot enumerate processes: {e}")))?;
+    let owners = super::native::dns_election_owners()
+        .map_err(|e| busy(format!("cannot read Magic DNS election listener: {e}")))?;
+    gate_candidates(root, items, owners)
 }
 
 #[derive(PartialEq, Eq)]
@@ -288,8 +299,8 @@ fn multisz(value: RawValue) -> Result<Vec<String>, WinError> {
     }
     Ok(ids)
 }
-fn load() -> Result<Option<Recovery>, WinError> {
-    let Some(key) = Key::open(HKEY_LOCAL_MACHINE, MAGIC, KEY_READ)? else {
+fn load(hive: HKEY) -> Result<Option<Recovery>, WinError> {
+    let Some(key) = Key::open(hive, MAGIC, KEY_READ)? else {
         return Ok(None);
     };
     let mut ids = key
@@ -329,19 +340,27 @@ fn load() -> Result<Option<Recovery>, WinError> {
     saved.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Some(Recovery { ids, saved }))
 }
-fn confirm(root: &Path, expected: &Recovery) -> Result<Gate, WinError> {
-    let gate = gate(root)?;
-    if load()?.as_ref() != Some(expected) {
+fn confirm(
+    hive: HKEY,
+    check_gate: &impl Fn() -> Result<Gate, WinError>,
+    expected: &Recovery,
+) -> Result<Gate, WinError> {
+    let gate = check_gate()?;
+    if load(hive)?.as_ref() != Some(expected) {
         return Err(busy("Magic DNS recovery record changed during replay"));
     }
     Ok(gate)
 }
 /// A gate after this replay changed something: an external holder does not
 /// make the rest someone else's, so retry (Busy) to finish it.
-fn confirm_clear(root: &Path, expected: &Recovery) -> Result<(), WinError> {
-    match confirm(root, expected)? {
+fn confirm_clear(
+    hive: HKEY,
+    check_gate: &impl Fn() -> Result<Gate, WinError>,
+    expected: &Recovery,
+) -> Result<(), WinError> {
+    match confirm(hive, check_gate, expected)? {
         Gate::Clear => Ok(()),
-        Gate::External(holder) => Err(busy(format!("{holder} started during the replay"))),
+        Gate::Holder(holder) => Err(busy(format!("{holder} started during the replay"))),
     }
 }
 /// The verdict of the first gate. An external holder is `HeldBy` only with
@@ -354,7 +373,7 @@ fn first_gate(
 ) -> Result<(), ReplayError> {
     match gate {
         Gate::Clear => Ok(()),
-        Gate::External(holder) => match untouched() {
+        Gate::Holder(holder) => match untouched() {
             Ok(true) => Err(ReplayError::HeldBy(holder)),
             Ok(false) => Err(busy(format!(
                 "{holder}; an earlier replay may have changed this record's state"
@@ -387,41 +406,49 @@ fn untouched_by(
     }
     Ok(true)
 }
-fn untouched(recovery: &Recovery) -> Result<bool, WinError> {
+fn untouched(hive: HKEY, recovery: &Recovery) -> Result<bool, WinError> {
     untouched_by(
         recovery,
-        |id| Ok(Key::open(HKEY_LOCAL_MACHINE, &format!(r"{NRPT}\{id}"), KEY_READ)?.is_some()),
+        |id| Ok(Key::open(hive, &format!(r"{NRPT}\{id}"), KEY_READ)?.is_some()),
         |path| {
-            Key::open(HKEY_LOCAL_MACHINE, path, KEY_READ)?
+            Key::open(hive, path, KEY_READ)?
                 .map(|key| key.read("SearchList"))
                 .transpose()
         },
     )
 }
 pub(super) fn replay(root: &Path) -> Result<Reclaimed, ReplayError> {
-    let Some(recovery) = load()? else {
+    replay_in(HKEY_LOCAL_MACHINE, || gate(root))
+}
+
+fn replay_in(
+    hive: HKEY,
+    check_gate: impl Fn() -> Result<Gate, WinError>,
+) -> Result<Reclaimed, ReplayError> {
+    let Some(recovery) = load(hive)? else {
         return Ok(Reclaimed::AlreadyAbsent);
     };
     // Gate and re-read the record directly before EACH mutating stage. Only
     // the first gate, before any change, may answer HeldBy.
-    first_gate(confirm(root, &recovery)?, || untouched(&recovery))?;
-    if let Some(nrpt) = Key::open(HKEY_LOCAL_MACHINE, NRPT, KEY_READ | KEY_WRITE)? {
+    first_gate(confirm(hive, &check_gate, &recovery)?, || {
+        untouched(hive, &recovery)
+    })?;
+    if let Some(nrpt) = Key::open(hive, NRPT, KEY_READ | KEY_WRITE)? {
         for id in &recovery.ids {
             nrpt.delete_child(id)?;
         }
     }
-    confirm_clear(root, &recovery)?;
+    confirm_clear(hive, &check_gate, &recovery)?;
     for saved in &recovery.saved {
-        if let Some(target) = Key::open(HKEY_LOCAL_MACHINE, &saved.path, KEY_READ | KEY_SET_VALUE)?
-        {
+        if let Some(target) = Key::open(hive, &saved.path, KEY_READ | KEY_SET_VALUE)? {
             match &saved.original {
                 Some(raw) => target.set("SearchList", raw)?,
                 None => target.delete_value("SearchList")?,
             }
         }
     }
-    confirm_clear(root, &recovery)?;
-    delete_key(HKEY_LOCAL_MACHINE, MAGIC, true)?;
+    confirm_clear(hive, &check_gate, &recovery)?;
+    delete_key(hive, MAGIC, true)?;
     Ok(Reclaimed::Removed)
 }
 
@@ -429,52 +456,63 @@ pub(super) fn replay(root: &Path) -> Result<Reclaimed, ReplayError> {
 mod tests {
     use super::*;
     #[test]
-    fn gate_rejects_unreadable_and_outside_candidate() {
+    fn gate_uses_host_image_and_election_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("core");
         std::fs::create_dir(&root).unwrap();
-        let own = root.join("easytier-core.exe");
-        std::fs::write(&own, b"fixture").unwrap();
-        let alias = root.join("..").join("core").join("easytier-core.exe");
-        assert_eq!(
-            gate_candidates(&root, vec![("own".into(), Ok(alias))]).unwrap(),
-            Gate::Clear
-        );
+        std::fs::write(root.join("easytier-core.exe"), b"fixture").unwrap();
+        let own = || {
+            (
+                1,
+                "own".into(),
+                Ok(root.join("..").join("core/easytier-core.exe")),
+            )
+        };
         let external = dir.path().join("core-other");
         std::fs::create_dir(&external).unwrap();
         let image = external.join("easytier-core.exe");
         std::fs::write(&image, b"fixture").unwrap();
-        let held = gate_candidates(&root, vec![("external".into(), Ok(image.clone()))]).unwrap();
-        assert!(
-            matches!(&held, Gate::External(h) if h.contains("external") && h.contains("core-other")),
-            "{held:?}"
+        let other = || (2, "external".into(), Ok(image.clone()));
+        let container = || {
+            (
+                3,
+                "container".into(),
+                Ok(dir.path().join("silo/easytier-core.exe")),
+            )
+        };
+        let unreadable = || {
+            (
+                4,
+                "unreadable".into(),
+                Err(WinError::invalid("missing path")),
+            )
+        };
+        assert_eq!(
+            gate_candidates(&root, vec![own(), container(), unreadable()], vec![]).unwrap(),
+            Gate::Clear
         );
-        // Beside an unprovable candidate, in either order, it stays Busy.
-        let unreadable = || ("unreadable".into(), Err(WinError::invalid("missing path")));
-        for items in [
-            vec![("external".into(), Ok(image.clone())), unreadable()],
-            vec![unreadable(), ("external".into(), Ok(image.clone()))],
-        ] {
+        for items in [vec![other(), container()], vec![container(), other()]] {
+            assert!(
+                matches!(gate_candidates(&root, items, vec![2]).unwrap(), Gate::Holder(h) if h.contains("core-other"))
+            );
+        }
+        assert!(matches!(
+            gate_candidates(&root, vec![other()], vec![]).unwrap(),
+            Gate::Holder(_)
+        ));
+        assert!(matches!(
+            gate_candidates(&root, vec![own()], vec![1]).unwrap(),
+            Gate::Holder(_)
+        ));
+        for pid in [3, 4, 5] {
             assert!(matches!(
-                gate_candidates(&root, items).unwrap_err().reclaim(),
+                gate_candidates(&root, vec![container(), unreadable(), other()], vec![pid])
+                    .unwrap_err()
+                    .reclaim(),
                 ReclaimError::Busy(_)
             ));
         }
-        assert!(
-            gate_candidates(
-                &root,
-                vec![("unreadable".into(), Err(WinError::invalid("missing path")))]
-            )
-            .unwrap_err()
-            .message
-            .contains("BUSY:")
-        );
-        assert!(
-            gate_candidates(&root.join("missing"), vec![("own".into(), Ok(own))])
-                .unwrap_err()
-                .message
-                .contains("BUSY:")
-        );
+        assert!(gate_candidates(&root.join("missing"), vec![], vec![]).is_err());
     }
     fn raw(text: &str) -> RawValue {
         RawValue {
@@ -519,7 +557,7 @@ mod tests {
             };
         let all: &[&str] = &["{a}", "{b}"];
         let verdict = |untouched: Result<bool, WinError>| match first_gate(
-            Gate::External("external EasyTier process x".into()),
+            Gate::Holder("external EasyTier process x".into()),
             || untouched,
         ) {
             Err(ReplayError::HeldBy(h)) => Ok(h),
@@ -573,3 +611,6 @@ mod tests {
         assert!(!candidate("System"));
     }
 }
+
+#[cfg(test)]
+mod recovery_test;

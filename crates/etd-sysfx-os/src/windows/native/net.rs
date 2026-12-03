@@ -187,6 +187,19 @@ fn port(field: u32) -> u16 {
     u16::from_be(field as u16)
 }
 
+/// Owners of IPv4 listeners that cover the loopback Magic DNS election socket
+/// in the current network compartment. A wildcard bind covers loopback too.
+pub(in super::super) fn dns_election_owners() -> Result<Vec<u32>, WinError> {
+    let rows = table_rows::<MIB_TCPROW_OWNER_PID>(&tcp_table(AF_INET.0 as u32)?)?;
+    Ok(rows.iter().filter_map(dns_election_owner).collect())
+}
+
+fn dns_election_owner(row: &MIB_TCPROW_OWNER_PID) -> Option<u32> {
+    let addr = Ipv4Addr::from(u32::from_be(row.dwLocalAddr));
+    (port(row.dwLocalPort) == 49813 && (addr == Ipv4Addr::LOCALHOST || addr.is_unspecified()))
+        .then_some(row.dwOwningPid)
+}
+
 /// `{address, port, pid}` for every listening TCP socket, IPv4 and IPv6.
 pub(super) fn listeners() -> Result<Vec<Value>, WinError> {
     let mut out = Vec::new();
@@ -210,6 +223,22 @@ pub(super) fn listeners() -> Result<Vec<Value>, WinError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn election_requires_a_listener_covering_the_ipv4_loopback_and_port() {
+        let owner = |ip: Ipv4Addr, port: u16| {
+            dns_election_owner(&MIB_TCPROW_OWNER_PID {
+                dwLocalAddr: u32::from_ne_bytes(ip.octets()),
+                dwLocalPort: u32::from(port.to_be()),
+                dwOwningPid: 42,
+                ..Default::default()
+            })
+        };
+        assert_eq!(owner(Ipv4Addr::LOCALHOST, 49813), Some(42));
+        assert_eq!(owner(Ipv4Addr::UNSPECIFIED, 49813), Some(42));
+        assert_eq!(owner(Ipv4Addr::LOCALHOST, 49814), None);
+        assert_eq!(owner(Ipv4Addr::new(192, 0, 2, 1), 49813), None);
+    }
 
     #[test]
     fn table_rows_are_bounded_by_the_buffer() {

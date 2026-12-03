@@ -25,7 +25,7 @@ ever executed as code.
 | Fence identity rule | service: permit SYSTEM; elevated session: permit SYSTEM and enabled Administrators; block everyone else | reject unless socket uid is 0 | block unless user is 0 |
 | Dropped-privilege probe | service: process as `NT AUTHORITY\LocalService`; elevated session: restricted Medium copy of the host token | socket created with fsuid 65534 | `sudo -n -u nobody nc -z` |
 | Boot id | UUID in a volatile registry key | `/proc/sys/kernel/random/boot_id` | `sysctl kern.bootsessionuuid` |
-| Magic DNS | one upstream recovery record, replayed while no other EasyTier runs | per-link resolve1 settings reverted on the verified link | one record per predicted `/etc/resolver` file, removed only while marked and no Magic DNS server runs |
+| Magic DNS | one upstream recovery record, replayed once the host image and election checks are clear | per-link resolve1 settings reverted on the verified link | one record per predicted `/etc/resolver` file, removed only while marked and no Magic DNS server runs |
 | Fence available | always offered (installation needs SYSTEM) | always offered (installation needs root) | only when the host runs as root |
 
 ## Windows
@@ -262,18 +262,20 @@ elsewhere while the instance continues running without system DNS for that domai
 
 **Magic DNS gate.** The recovery record is machine-wide and shared with any other
 EasyTier installation. Before each mutating stage the reclaimer re-reads the record and
-checks that no other EasyTier process runs; the kernel processes of this product are
-recognised by the identity of their opened image file inside the protected kernel
-store, not by a path prefix. If every running candidate was read and placed, and one is
-outside the store, the first gate (before any change) answers `HeldBy` with that
-process's name and image, but only while the system still holds every entry the record
+checks the host process images and the IPv4 listener table for the Magic DNS election
+socket at `127.0.0.1:49813`. A wildcard listener on this port also covers loopback.
+A candidate with an image the host cannot resolve, such as a process-isolated container
+peer, is ignored when it has no host election listener. An image outside the protected
+kernel store, or a verified EasyTier listener even inside the store, keeps the record in
+place. Store membership is checked by directory identity. The first gate can return
+`HeldBy` with the process name and image only while the system still holds every entry the record
 lists (each NRPT rule present, each saved `SearchList` different from its original): an
 earlier replay interrupted part-way leaves the system short of that, so it must finish.
 The engine adds the durable half: it honours `HeldBy` only on the record's first attempt
 (an observation alone cannot tell a value changed and then restored by someone else).
 The record then becomes a conflict, left in place, and closes once the key is gone (the
-other EasyTier's own clean-up removes it). A candidate that cannot be read or placed, a
-failed enumeration, a changed record, a record whose entries are not all in place or
+other EasyTier's own clean-up removes it). An unverified listener owner, a failed process or listener enumeration,
+a changed record, a record whose entries are not all in place or
 cannot be read, or a holder that appears once this replay has changed something is
 `Busy`, and the engine retries towards quarantine. A
 conflict is never replayed: if the other EasyTier never used Magic DNS and exits, our

@@ -107,10 +107,6 @@ class WindowsProof(MacProof):
     def forward_tcp(self, port):
         return tcp(self.forward_address, port, 3)
 
-    def wg_client(self, device):
-        from windows_wg_client import tunnel
-        return tunnel(device, self.portal_address, DEVICE_IP)
-
     def echo(self, target, count):
         from windows_wg_client import echo
         return echo(DEVICE_IP, target, count)
@@ -235,8 +231,12 @@ def main():
     captured = io.StringIO()
     proof = None
     try:
-        with peer_container() as fixture:
+        with ExitStack() as stack:
+            fixture = stack.enter_context(peer_container())
             proof = WindowsProof(fixture, case)
+            if case == "wireguard":
+                from windows_wg_client import service_client
+                proof.wg_client = stack.enter_context(service_client(proof.portal_address, DEVICE_IP))
             with redirect_stdout(captured), redirect_stderr(captured):
                 proof.run()
                 check(captured.getvalue().encode(), proof.markers(), "captured-product-output")

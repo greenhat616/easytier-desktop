@@ -459,10 +459,11 @@ impl etd_host_core::lifecycle::prereq::DnsPolicyProbe for NativeDnsPolicy {
         use etd_host_core::lifecycle::prereq::DnsPolicy;
         let names = etd_core_easytier::plan::spec::windows_nrpt_names(dns)
             .map_err(|_| io::Error::other("invalid DNS policy domain"))?;
-        Ok(if etd_sysfx_os::windows::nrpt::conflicts(&names).await? {
-            DnsPolicy::Conflict
-        } else {
-            DnsPolicy::Clear
+        use etd_sysfx_os::windows::nrpt::{self, DnsPreflight};
+        Ok(match nrpt::preflight(&names).await? {
+            DnsPreflight::Clear => DnsPolicy::Clear,
+            DnsPreflight::NrptConflict => DnsPolicy::Conflict,
+            DnsPreflight::PortReserved => DnsPolicy::PortReserved,
         })
     }
 }

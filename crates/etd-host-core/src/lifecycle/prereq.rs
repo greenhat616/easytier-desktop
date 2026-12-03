@@ -3,12 +3,13 @@ use super::plan::PlanFailure;
 use async_trait::async_trait;
 use etd_contract::v1::DnsSpec;
 
-/// Whether an effective NRPT rule sends an instance domain or a descendant
-/// to another resolver. A failed OS query cannot establish either result.
+/// Whether Windows permits the pinned kernel to claim its DNS election port
+/// and publish the requested namespaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DnsPolicy {
     Clear,
     Conflict,
+    PortReserved,
 }
 
 #[async_trait]
@@ -28,6 +29,7 @@ pub(super) async fn check_nrpt(
     let unavailable = || refused("could not verify the effective Windows DNS policy");
     match probe.ok_or_else(unavailable)?.effective_nrpt(dns).await {
         Ok(DnsPolicy::Clear) => Ok(()),
+        Ok(DnsPolicy::PortReserved) => Err(refused("Windows reserved the Magic DNS port")),
         Ok(DnsPolicy::Conflict) => Err(refused(
             "an effective Windows DNS policy routes this domain or a descendant to other DNS servers",
         )),
@@ -60,6 +62,11 @@ mod tests {
             Some(&Probe(None)),
             Some(&Probe(Some(DnsPolicy::Conflict))),
         ];
+        assert!(matches!(
+            check_nrpt(Some(&Probe(Some(DnsPolicy::PortReserved))), None).await,
+            Err(PlanFailure::Prerequisite { feature, reason })
+                if feature == "magic_dns" && reason == "Windows reserved the Magic DNS port"
+        ));
         for probe in cases {
             let Err(PlanFailure::Prerequisite { feature, reason }) = check_nrpt(probe, None).await
             else {

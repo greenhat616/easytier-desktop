@@ -696,27 +696,60 @@ const ACL_SHAPES: &[&str] = &[
     "config.acl.inbound_icmp",
 ];
 
-/// The adapter's portal device address errors, fixed text only.
+/// The adapter's portal errors (`etd-core-easytier` `plan::spec::portal`),
+/// fixed text only. A portal makes every spec key-bearing, so anything else
+/// is withheld; these carry no user data and survive (msg#4106, msg#4482).
 const PORTAL_NETWORK_MISSING: &str =
     "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP";
 const PORTAL_DEVICE_OUTSIDE: &str =
     "virtual_ipv4_cidr must be a free host address inside the network's IPv4 range";
+/// Whole-portal errors.
+const PORTAL_FIXED: &[&str] = &[
+    PORTAL_NETWORK_MISSING,
+    "vpn_portal requires a nonempty network secret",
+    "vpn_portal.devices supports at most 64 devices",
+    "vpn_portal.listen_socket requires a UDP socket address with a nonzero port",
+];
+/// Per-device errors, after `vpn_portal.devices[i].`.
+const PORTAL_DEVICE_FIXED: &[&str] = &[
+    PORTAL_DEVICE_OUTSIDE,
+    "name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit",
+    "name duplicates another device",
+    "virtual_ipv4_cidr requires IPv4 address/prefix",
+    "virtual_ipv4_cidr requires a unique unicast device address",
+];
+/// Per-group errors, after `vpn_portal.devices[i].groups[j] `.
+const PORTAL_GROUP_FIXED: &[&str] = &[
+    "requires a distinct nonempty group name",
+    "must name a group declared in acl.declares",
+];
 
-/// Rebuild a portal device error from a verified index and fixed text, so it
-/// survives a key-bearing spec without echoing the address (msg#4106).
-fn portal_device_error(message: &str, devices: usize) -> Option<String> {
-    if message == PORTAL_NETWORK_MISSING {
-        return Some(PORTAL_NETWORK_MISSING.into());
+fn portal_index(text: &str) -> Option<usize> {
+    text.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| text.parse().ok())?
+}
+
+/// Rebuild a portal error from fixed text and indices checked against the
+/// spec, so it survives a key-bearing spec without echoing user data.
+fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> Option<String> {
+    if let Some(fixed) = PORTAL_FIXED.iter().find(|fixed| **fixed == message) {
+        return Some((*fixed).into());
     }
     let (index, rest) = message
         .strip_prefix("vpn_portal.devices[")?
-        .split_once("].")?;
-    let index: usize = index
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| index.parse().ok())??;
-    (rest == PORTAL_DEVICE_OUTSIDE && index < devices)
-        .then(|| format!("vpn_portal.devices[{index}].{PORTAL_DEVICE_OUTSIDE}"))
+        .split_once(']')?;
+    let i = portal_index(index)?;
+    let device = portal.devices.get(i)?;
+    if let Some(rest) = rest.strip_prefix('.')
+        && let Some(fixed) = PORTAL_DEVICE_FIXED.iter().find(|fixed| **fixed == rest)
+    {
+        return Some(format!("vpn_portal.devices[{i}].{fixed}"));
+    }
+    let (group, reason) = rest.strip_prefix(".groups[")?.split_once("] ")?;
+    let j = portal_index(group)?;
+    let reason = PORTAL_GROUP_FIXED.iter().find(|fixed| **fixed == reason)?;
+    (j < device.groups.len()).then(|| format!("vpn_portal.devices[{i}].groups[{j}] {reason}"))
 }
 
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
@@ -749,7 +782,7 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
             if let Some(public) = spec
                 .vpn_portal
                 .as_ref()
-                .and_then(|portal| portal_device_error(&message, portal.devices.len())) =>
+                .and_then(|portal| portal_device_error(&message, portal)) =>
         {
             CoreError::InvalidSpec(public)
         }
@@ -1436,15 +1469,46 @@ nameserver 192.0.2.1
                 .message
                 .contains(PORTAL_NETWORK_MISSING)
         );
+        // Every fixed portal text reaches the client, with checked indices.
+        let mut spec = spec;
+        spec.vpn_portal.as_mut().unwrap().devices[1].groups = vec!["secret-group".into()];
+        spec.network_secret = Some("network-secret".into());
+        let detail = |message: String| {
+            core_plan_error(CoreError::InvalidSpec(message), &spec)
+                .detail(&InstanceId("instance".into()))
+        };
+        let kept = [
+            "vpn_portal requires a nonempty network secret".to_owned(),
+            "vpn_portal.devices supports at most 64 devices".to_owned(),
+            "vpn_portal.listen_socket requires a UDP socket address with a nonzero port".to_owned(),
+            "vpn_portal.devices[1].name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit".to_owned(),
+            "vpn_portal.devices[0].name duplicates another device".to_owned(),
+            "vpn_portal.devices[1].virtual_ipv4_cidr requires IPv4 address/prefix".to_owned(),
+            "vpn_portal.devices[1].virtual_ipv4_cidr requires a unique unicast device address".to_owned(),
+            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[0] requires a distinct nonempty group name".to_owned(),
+        ];
+        for message in kept {
+            let detail = detail(message.clone());
+            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+            assert_eq!(detail.message.matches(&message).count(), 1, "{message}");
+            assert!(!detail.message.contains("secret-group"));
+            assert!(!detail.message.contains("network-secret"));
+        }
         for other in [
+            "vpn_portal.devices[0].groups[0] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[1] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares: secret-group".to_owned(),
+            "vpn_portal requires a nonempty network secret network-secret".to_owned(),
             format!("vpn_portal.devices[2].{PORTAL_DEVICE_OUTSIDE}"),
             format!("vpn_portal.devices[+1].{PORTAL_DEVICE_OUTSIDE}"),
             format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE} {address}"),
             format!("vpn_portal.devices[1].virtual_ipv4_cidr {address} is outside"),
         ] {
             let withheld = detail(other);
-            assert!(!withheld.message.contains("vpn_portal.devices"));
+            assert!(!withheld.message.contains("vpn_portal"));
             assert!(!withheld.message.contains("203.0.113.77"));
+            assert!(!withheld.message.contains("secret-group"));
         }
     }
 

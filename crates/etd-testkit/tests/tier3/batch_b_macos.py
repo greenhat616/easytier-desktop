@@ -211,7 +211,9 @@ class MacProof(Proof):
         self.defer(f"refusal-{label}", body)
         require(code_label(body) == "ERROR_CODE_FEATURE_REJECTED", f"refusal-{label}-code")
         require(len(body.get("features", [])) == feature_count, f"refusal-{label}-features")
-        return refusal_label("apply", body)
+        # The exact fixed name (astra msg#4309); printed only as a boolean.
+        require(body.get("features") == ["config.acl.inbound_icmp"], f"refusal-{label}-feature-name")
+        return refusal_label("apply", body) + "-inbound_icmp"
 
     # -- ACL -----------------------------------------------------------------
     def acl_case(self):

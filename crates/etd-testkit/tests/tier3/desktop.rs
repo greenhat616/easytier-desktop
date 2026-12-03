@@ -465,7 +465,12 @@ async fn peer() -> anyhow::Result<()> {
                     Ok(Ok(Some(event))) => event,
                 };
                 check_key_message("events", &event, &patterns);
-                let seq = event.cursor.as_ref().expect("event cursor").seq;
+                let event_cursor = event.cursor.as_ref().expect("event cursor");
+                if event_cursor.stream_id != cursor.stream_id {
+                    eprintln!("KEY_PROOF_STAGE=event-stream-gap");
+                    anyhow::bail!("event stream changed");
+                }
+                let seq = event_cursor.seq;
                 // Every event up to the cursor, in order: a jump means events
                 // were no longer retained and went unscanned (opus msg#4301).
                 if seq != observed + 1 {

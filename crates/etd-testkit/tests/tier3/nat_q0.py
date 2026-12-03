@@ -33,6 +33,8 @@ from pathlib import Path
 IP = "/usr/sbin/ip"
 WAN = "11.22.33"
 R1, R2, GWA_WAN, GWB_WAN, B_WAN = (f"{WAN}.10", f"{WAN}.11", f"{WAN}.1", f"{WAN}.2", f"{WAN}.20")
+# TCP STUN: EasyTier listeners answer UDP STUN only; coturn answers TCP.
+T1, T2, STUN_PORT = f"{WAN}.12", f"{WAN}.13", 3478
 HOST_LAN, GWA_LAN, B_LAN, GWB_LAN = "172.30.1.2", "172.30.1.1", "172.30.2.2", "172.30.2.1"
 PORT = 11010
 # R2 on its own port: two relays on one bridge and one port lost a UDP bind.
@@ -80,6 +82,8 @@ def build(stack, sym):
     run(IP, "link", "set", "br0", "up", ns="wan")
     run(IP, "addr", "add", f"{R1}/24", "dev", "br0", ns="wan")
     run(IP, "addr", "add", f"{R2}/24", "dev", "br0", ns="wan")
+    for ip in (T1, T2):
+        run(IP, "addr", "add", f"{ip}/24", "dev", "br0", ns="wan")
     # root <-> gwA
     run(IP, "link", "add", "etdA0", "type", "veth", "peer", "name", "etdA1")
     stack.callback(run, IP, "link", "del", "etdA0", check=False)
@@ -160,8 +164,22 @@ class Miniupnpd:
             "ext_ifname=gwAw", "listening_ip=etdA1", "port=5000",
             "enable_natpmp=no", "enable_upnp=yes", "secure_mode=no", "system_uptime=yes",
             f"lease_file={self.leases}", f"ext_ip={GWA_WAN}",
-            f"uuid={uuid.uuid4()}", "allow 1024-65535 172.30.1.0/24 1024-65535",
+            f"uuid={uuid.uuid4()}", "upnp_nftables_family=ip", "upnp_table_name=etdupnp",
+            "upnp_nat_table_name=etdupnp", "upnp_forward_chain=fwd_upnp",
+            "upnp_nat_chain=pre_upnp", "upnp_nat_postrouting_chain=post_upnp",
+            "allow 1024-65535 172.30.1.0/24 1024-65535",
             "deny 0-65535 0.0.0.0/0 0-65535", ""]))
+        # The chains miniupnpd adds its rules to (its nft_init.sh, by hand).
+        run("nft", "add", "table", "ip", "etdupnp", ns="gwA")
+        for chain in ("fwd_upnp", "pre_upnp", "post_upnp"):
+            run("nft", "add", "chain", "ip", "etdupnp", chain, ns="gwA")
+        for chain, hook, kind, prio, target in (
+                ("fwd", "forward", "filter", 0, "fwd_upnp"),
+                ("pre", "prerouting", "nat", -101, "pre_upnp"),
+                ("post", "postrouting", "nat", 99, "post_upnp")):
+            run("nft", "add", "chain", "ip", "etdupnp", chain,
+                f"{{ type {kind} hook {hook} priority {prio} ; }}", ns="gwA")
+            run("nft", "add", "rule", "ip", "etdupnp", chain, "jump", target, ns="gwA")
         binary = shutil.which("miniupnpd") or "/usr/sbin/miniupnpd"
         self.log = root / "miniupnpd.log"
         with open(self.log, "wb") as log:
@@ -193,6 +211,36 @@ class Miniupnpd:
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+
+
+class Coturn:
+    def __init__(self, stack, ip):
+        binary = shutil.which("turnserver") or "/usr/bin/turnserver"
+        self.process = subprocess.Popen(
+            [IP, "netns", "exec", NS["wan"], binary, "-n", "--stun-only", "--no-cli", "--no-tls",
+             "--no-dtls", f"--listening-ip={ip}", f"--listening-port={STUN_PORT}",
+             "--log-file=stdout", "--simple-log"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stack.callback(self.process.kill)
+
+
+def guard_natpmp(stack):
+    """NAT-PMP goes to the default gateway (upstream `common/upnp.rs`), which in
+    the root namespace is the runner's: drop and count any that is not for gwA."""
+    run("nft", "add", "table", "ip", "etdq0guard")
+    stack.callback(run, "nft", "delete", "table", "ip", "etdq0guard", check=False)
+    run("nft", "add", "chain", "ip", "etdq0guard", "out",
+        "{ type filter hook output priority 0 ; }")
+    run("nft", "add", "rule", "ip", "etdq0guard", "out", "udp", "dport", "5351", "ip", "daddr",
+        "!=", GWA_LAN, "counter", "drop")
+
+
+def guard_hits():
+    text = run("nft", "list", "chain", "ip", "etdq0guard", "out", capture=True)
+    for line in text.splitlines():
+        if "packets" in line:
+            return int(line.split("packets")[1].split()[0])
+    return 0
 
 
 class Capture:
@@ -232,7 +280,7 @@ class Kernel:
                  f'instance_id = "{uuid.uuid4()}"',
                  f'listeners = [{", ".join(json.dumps(u) for u in listen)}]',
                  f'stun_servers = ["{R1}:{PORT}", "{R2}:{R2_PORT}"]', "stun_servers_v6 = []",
-                 f'tcp_stun_servers = ["{R1}:{PORT}", "{R2}:{R2_PORT}"]']
+                 f'tcp_stun_servers = ["{T1}:{STUN_PORT}", "{T2}:{STUN_PORT}"]']
         if ip:
             lines.append(f'ipv4 = "{ip}/24"')
         lines += list(extra)
@@ -364,6 +412,9 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
     with ExitStack() as stack:
         build(stack, sym)
         upnp = Miniupnpd(stack)
+        guard_natpmp(stack)
+        Coturn(stack, T1)
+        Coturn(stack, T2)
         if mapped:
             dnat_mapped()
             move_b_to_wan(stack)
@@ -415,6 +466,8 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
                                                   for r in remotes}))
         label(f"{name}.gwA_udp_ports_to_peer", conntrack("gwA", "udp", peer_dst)[0])
         label(f"{name}.gwA_tcp_to_peer", conntrack("gwA", "tcp", peer_dst))
+        if not mapped:
+            label(f"{name}.gwB_udp_ports_to_host", conntrack("gwB", "udp", GWA_WAN)[0])
         label(f"{name}.upnp_mappings", upnp.ours())
         for line in upnp.tail():
             print(f"q0 {name}.miniupnpd| {line}", flush=True)
@@ -423,6 +476,7 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.ssdp_at_gwA", ssdp.close())
         label(f"{name}.natpmp_at_gwA", pmp_gwa.close())
         label(f"{name}.natpmp_anywhere", pmp_out.close())
+        label(f"{name}.natpmp_dropped_not_gwA", guard_hits())
 
 
 def main():

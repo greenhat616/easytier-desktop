@@ -47,7 +47,7 @@ use windows_service::{
 
 mod results;
 pub(super) use results::links;
-pub use results::{RESULT_LIMIT, read_cleanup_result};
+pub use results::{RESULT_LIMIT, create_private_export, read_cleanup_result};
 pub(super) use results::{remove_cleanup_results, write_cleanup_result};
 mod session;
 pub use session::{

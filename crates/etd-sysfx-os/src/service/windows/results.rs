@@ -153,6 +153,63 @@ fn descriptor(file: &File) -> io::Result<(String, bool, Vec<Ace>)> {
     }
 }
 
+/// Open a new file with its final security descriptor in the create operation.
+fn create_new_with_descriptor(path: &Path, sddl: &str) -> io::Result<File> {
+    use std::os::windows::ffi::OsStrExt as _;
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: a NUL-terminated SDDL string and an owned out pointer; the
+    // descriptor is released by `Allocation` after CreateFileW copied it.
+    // The returned handle is owned here and closed by `OwnedHandle`.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(sddl),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(other)?;
+        let _allocation = Allocation(HLOCAL(sd.0));
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let handle = CreateFileW(
+            &HSTRING::from(path.as_os_str()),
+            GENERIC_WRITE.0 | READ_CONTROL,
+            ::windows::Win32::Storage::FileSystem::FILE_SHARE_MODE(0),
+            Some(&attrs),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+        Ok(File::from(OwnedHandle::from_raw_handle(handle.0)))
+    }
+}
+
+/// Create a new WireGuard export as the interactive user. The caller receives a
+/// writable handle only after this file system confirms the user-only DACL.
+pub fn create_private_export(path: &Path) -> io::Result<File> {
+    let user = current_sid()?;
+    let file = create_new_with_descriptor(path, &format!("O:{user}D:P(A;;FA;;;{user})"))?;
+    let (owner, protected, aces) = descriptor(&file)?;
+    if owner != user
+        || !protected
+        || !matches!(aces.as_slice(), [ace]
+        if ace.kind == 0 && ace.mask == FILE_ALL && ace.sid == user)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "file system did not apply owner-only permissions",
+        ));
+    }
+    Ok(file)
+}
+
 /// The results directory, created protected if missing; an existing one is
 /// used only if it conforms (a real directory, owner SYSTEM or
 /// Administrators, a protected DACL granting only them).
@@ -185,36 +242,7 @@ pub(in crate::service) fn write_cleanup_result(content: &[u8]) -> io::Result<()>
         Err(error) => return Err(error),
     }
     let sddl = format!("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;{sid})");
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: a NUL-terminated SDDL string and an owned out pointer; the
-    // descriptor is released by `Allocation` after CreateFileW copied it.
-    // The returned handle is owned here and closed by `OwnedHandle`.
-    let file = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &HSTRING::from(sddl),
-            SDDL_REVISION_1,
-            &mut sd,
-            None,
-        )
-        .map_err(other)?;
-        let _allocation = Allocation(HLOCAL(sd.0));
-        let attrs = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0,
-            bInheritHandle: false.into(),
-        };
-        let handle = CreateFileW(
-            &HSTRING::from(path.as_os_str()),
-            GENERIC_WRITE.0 | READ_CONTROL,
-            ::windows::Win32::Storage::FileSystem::FILE_SHARE_MODE(0),
-            Some(&attrs),
-            CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
-        File::from(OwnedHandle::from_raw_handle(handle.0))
-    };
+    let file = create_new_with_descriptor(&path, &sddl)?;
     let (owner, protected, aces) = descriptor(&file)?;
     if !result_file_conforms(&owner, protected, &aces, &sid) {
         drop(file);
@@ -304,6 +332,23 @@ mod tests {
             ace(ADMINISTRATORS, FILE_ALL),
             ace(USER, FILE_READ),
         ]
+    }
+
+    #[test]
+    fn new_private_export_grants_only_the_current_user_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.conf");
+        let file = create_private_export(&path).unwrap();
+        let user = current_sid().unwrap();
+        assert_eq!(
+            descriptor(&file).unwrap(),
+            (user.clone(), true, vec![ace(&user, FILE_ALL)])
+        );
+        drop(file);
+        assert_eq!(
+            create_private_export(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
     }
 
     #[test]

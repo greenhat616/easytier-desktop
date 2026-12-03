@@ -44,12 +44,14 @@ def shell(script):
     return result.stdout.decode().strip()
 
 
-def config(network, address, *, tun, listens=(), peers=(), forwards=()):
+def config(network, address, *, tun, listens=(), peers=(), forwards=(), admin_network=False):
     fields = [f'instance_id = "{uuid.uuid4()}"', f'ipv4 = "{address}/28"',
               f'listeners = {json.dumps(listens)}', 'stun_servers = []', 'stun_servers_v6 = []',
-              'tcp_stun_servers = []', '[network_identity]', f'network_name = "{network}"',
-              '[flags]', f'no_tun = {json.dumps(not tun)}', f'use_smoltcp = {json.dumps(not tun)}',
-              'enable_ipv6 = false', 'disable_udp_hole_punching = true', 'disable_upnp = true']
+              'tcp_stun_servers = []', '[network_identity]', f'network_name = "{network}"']
+    if admin_network:
+        fields.append('network_secret = "${Q0_NETWORK_SECRET}"')
+    fields.extend(['[flags]', f'no_tun = {json.dumps(not tun)}', f'use_smoltcp = {json.dumps(not tun)}',
+                   'enable_ipv6 = false', 'disable_udp_hole_punching = true', 'disable_upnp = true'])
     for target in peers:
         fields.extend(['[[peer]]', f'uri = "{target}"'])
     for kind, ip in forwards:

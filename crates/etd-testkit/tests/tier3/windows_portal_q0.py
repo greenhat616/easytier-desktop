@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import uuid
+from unittest.mock import patch
 
 import win32crypt
 from windows_overlay_q0 import (FixtureFailure, NO_WINDOW, PEER_PORT, PRODUCT, RELEASE, SMOL,
@@ -31,7 +32,7 @@ def private_input(args, data):
 
 
 @contextmanager
-def portal_process(core, directory, settings, master):
+def portal_process(core, directory, settings, master, network_secret):
     # Use the same file-based launch as the qualified direct overlay. Only
     # this fixture process gets the value referenced by the TOML placeholder.
     path = directory / "portal.toml"
@@ -39,7 +40,8 @@ def portal_process(core, directory, settings, master):
     args = kernel_args(core, path)
     args.remove("--disable-env-parsing")
     args[args.index("--console-log-level") + 1] = "warn"
-    env = {**os.environ, "Q0_PORTAL_MASTER": base64.b64encode(master).decode("ascii")}
+    env = {**os.environ, "Q0_PORTAL_MASTER": base64.b64encode(master).decode("ascii"),
+           "Q0_NETWORK_SECRET": network_secret}
     proc = subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     categories = set()
@@ -49,7 +51,8 @@ def portal_process(core, directory, settings, master):
             lowered = line.lower()
             for marker in ("error", "panic", "toml", "parse", "unknown field", "invalid",
                            "address already in use", "access is denied", "wintun", "bind",
-                           "wireguard", "config file", "failed to start", "not found"):
+                           "wireguard", "config file", "failed to start", "not found",
+                           "requires an admin node", "unusable virtual ip", "vpn portal"):
                 if marker.encode() in lowered:
                     categories.add(marker)
     reader = threading.Thread(target=classify)
@@ -78,13 +81,20 @@ def verify():
     wg = CLIENT / "wg.exe"
     manager = CLIENT / "wireguard.exe"
     network = "q0-wg-" + uuid.uuid4().hex
+    network_secret = os.urandom(32).hex()
     tunnel = "etdq" + uuid.uuid4().hex[:8]
     with ExitStack() as stack:
         container, peer_dir, address, gateway = stack.enter_context(peer_container())
         path = peer_dir / "peer.toml"
-        path.write_text(config(network, SMOL, tun=False, listens=[f"tcp://{address}:{PEER_PORT}"]),
+        path.write_text(config(network, SMOL, tun=False, listens=[f"tcp://{address}:{PEER_PORT}"],
+                               admin_network=True),
                         encoding="utf-8")
-        docker("exec", "--detach", container, *kernel_args(r"C:\core\easytier-core.exe", r"C:\proof\peer.toml"))
+        args = kernel_args(r"C:\core\easytier-core.exe", r"C:\proof\peer.toml")
+        args.remove("--disable-env-parsing")
+        # Docker copies the named variable from its own environment into
+        # this exec. Its argument list and both files contain no value.
+        with patch.dict(os.environ, {"Q0_NETWORK_SECRET": network_secret}):
+            docker("exec", "--detach", "--env", "Q0_NETWORK_SECRET", container, *args)
         host_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"])))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.bind((gateway, 0))
@@ -95,11 +105,11 @@ def verify():
         if len(base64.b64decode(server_public, validate=True)) != 32:
             raise FixtureFailure("invalid server public key")
         device_key = base64.b64encode(derive_device_key(master, tunnel)).decode("ascii")
-        settings = (config(network, PRODUCT, tun=True, peers=[f"tcp://{address}:{PEER_PORT}"])
+        settings = (config(network, PRODUCT, tun=True, peers=[f"tcp://{address}:{PEER_PORT}"], admin_network=True)
                     + f'[vpn_portal_config]\nenabled = true\nwireguard_listen = "{endpoint}"\n'
                     + 'wireguard_private_key = "${Q0_PORTAL_MASTER}"\n'
                     + f'[[vpn_portal_config.clients]]\nname = "{tunnel}"\nvirtual_ip = "{DEVICE}/28"\n')
-        proc = stack.enter_context(portal_process(core, host_dir, settings, master))
+        proc = stack.enter_context(portal_process(core, host_dir, settings, master, network_secret))
         ping = Path(os.environ["SystemRoot"]) / "System32/ping.exe"
 
         def peer_echo():

@@ -252,7 +252,12 @@ class Service:
             print(f"installed service handshake: serving, admin; kernel probe: {version}", flush=True)
             yield self
         finally:
-            if fixture_tunnel:
+            # Batch B reports the full before/after delta for the MpsSvc
+            # Quarantine group created on interface changes (msg#4546).
+            batch_b_tunnel = (fixture_tunnel and os.environ.get("GITHUB_REF_NAME") ==
+                              "wbs/CB-windows-network-proof" and
+                              os.environ.get("ETD_WINDOWS_BATCH_B_CASE") in ("acl", "wireguard", "dns"))
+            if fixture_tunnel and not batch_b_tunnel:
                 # The foreign IPv6 tunnel alone changes MpsSvc Quarantine
                 # even 180 s after its removal (45863459869). The full
                 # before-network -> after-purge comparison already covers
@@ -285,7 +290,7 @@ class Service:
             delta = before.delta(after) - managed_service_changes(before, after)
             delta -= runner_noise(before, after) | tun_created(before, after)
             delta -= adapter_defaults(before, after, self.adapter_indices)
-            delta -= system_policy_changes(before, after, "uninstalled")
+            delta -= system_policy_changes(before, after, "uninstalled", fixture_tunnel=batch_b_tunnel)
             if sys.platform == "darwin":
                 delta -= empty_pf_namespace(before, after)
             for name in self.retained_drivers:

@@ -27,6 +27,23 @@ pub(crate) fn usable_endpoint(addr: SocketAddr) -> bool {
         }
 }
 
+/// Upstream's client limit (`gateway/vpn_portal/runtime.rs`
+/// `MAX_VPN_PORTAL_CLIENTS`).
+const MAX_DEVICES: usize = 64;
+
+/// Upstream `validate_client_name`: 1–63 ASCII letters, digits and hyphens,
+/// starting and ending with a letter or digit.
+fn upstream_device_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 63
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+}
+
 pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
     if portal.enabled || !portal.listen_socket.is_empty() {
         let listen = portal.listen_socket.parse::<SocketAddr>().ok();
@@ -39,19 +56,18 @@ pub(super) fn validate(portal: &PortalSpec) -> Result<(), CoreError> {
             ));
         }
     }
+    if portal.devices.len() > MAX_DEVICES {
+        return Err(CoreError::InvalidSpec(format!(
+            "vpn_portal.devices supports at most {MAX_DEVICES} devices"
+        )));
+    }
     let mut names = BTreeSet::new();
     let mut addresses = BTreeSet::new();
     for (i, device) in portal.devices.iter().enumerate() {
         let location = format!("vpn_portal.devices[{i}]");
-        if device.name.is_empty()
-            || device.name.len() > 64
-            || !device
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        {
+        if !upstream_device_name(&device.name) {
             return Err(CoreError::InvalidSpec(format!(
-                "{location}.name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens"
+                "{location}.name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit"
             )));
         }
         if !names.insert(device.name.as_str()) {
@@ -102,11 +118,48 @@ fn mask(prefix: u32) -> u32 {
     u32::MAX.checked_shl(32 - prefix).unwrap_or(0)
 }
 
+/// What upstream checks when an enabled portal starts
+/// (`validate_runtime_compatibility`, `validate_clients`); a failure there
+/// exits the kernel (topic#120 msg#4474). The host is an admin node: it
+/// needs a nonempty network secret. Each device group must be declared in
+/// the instance's ACL. Fixed texts only, never a secret or a group name.
+pub(super) fn require_runtime_compatible(
+    portal: &PortalSpec,
+    spec: &etd_contract::NetworkSpec,
+) -> Result<(), CoreError> {
+    if !portal.enabled {
+        return Ok(());
+    }
+    if spec.network_secret.as_deref().is_none_or(str::is_empty) {
+        return Err(CoreError::InvalidSpec(
+            "vpn_portal requires a nonempty network secret".into(),
+        ));
+    }
+    let declared: BTreeSet<&str> = spec
+        .acl
+        .iter()
+        .flat_map(|acl| &acl.declares)
+        .map(|d| d.name.as_str())
+        .collect();
+    for (i, device) in portal.devices.iter().enumerate() {
+        for (j, group) in device.groups.iter().enumerate() {
+            if !declared.contains(group.as_str()) {
+                return Err(CoreError::InvalidSpec(format!(
+                    "vpn_portal.devices[{i}].groups[{j}] must name a group declared in acl.declares"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Each device address must lie inside the instance's IPv4 network (the
 /// static `ipv4_cidr`, or `dhcp_ipv4_cidr` with DHCP) and must not be the
 /// host's own, network or broadcast address. The native proof showed a device
 /// outside the network handshakes but gets no replies, so it is refused
-/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046).
+/// rather than accepted silently (topic#118 msg#4044 m1, msg#4046). Upstream
+/// also refuses the network and broadcast address of the device's own
+/// prefix, so a /31 or /32 device address is refused too.
 pub(super) fn require_in_network(
     portal: &PortalSpec,
     spec: &etd_contract::NetworkSpec,
@@ -133,12 +186,15 @@ pub(super) fn require_in_network(
     let first = u32::from(base) & mask;
     let last = first | !mask;
     for (i, device) in portal.devices.iter().enumerate() {
-        let Some((ip, _)) = ipv4_net(&device.virtual_ipv4_cidr) else {
+        let Some((ip, own_prefix)) = ipv4_net(&device.virtual_ipv4_cidr) else {
             continue; // `validate` reports the malformed address
         };
         let address = u32::from(ip);
+        let own = self::mask(own_prefix);
         if address & mask != first
             || (prefix < 31 && (address == first || address == last))
+            || address == address & own
+            || address == address | !own
             || host == Some(ip)
         {
             return Err(CoreError::InvalidSpec(format!(
@@ -236,6 +292,11 @@ mod tests {
         assert!(validate(&row).is_err());
         for (name, addr) in [
             ("bad name", "10.0.0.3/24"),
+            // Upstream's client name rule (exit 1 at portal start).
+            ("dotted.name", "10.0.0.3/24"),
+            ("under_score", "10.0.0.3/24"),
+            ("-leading", "10.0.0.3/24"),
+            ("trailing-", "10.0.0.3/24"),
             ("ok", "::1/128"),
             ("ok", "bad"),
             ("ok", "224.0.0.1/32"),
@@ -273,7 +334,7 @@ mod tests {
     #[test]
     fn device_validation_reports_positions_without_echoing_input() {
         let mut row = PortalSpec {
-            devices: vec![device(&"d".repeat(64), "192.0.2.31/32")],
+            devices: vec![device(&"d".repeat(63), "192.0.2.31/32")],
             ..Default::default()
         };
         assert!(validate(&row).is_ok());
@@ -304,9 +365,9 @@ mod tests {
             ..Default::default()
         };
         let fixed = net(Some(Ipv4::Ipv4Cidr("192.0.2.41/28".into())), None);
-        // The native proof's address, and its /32 form.
+        // The native proof's address, and a narrower prefix around it.
         assert!(require_in_network(&row("192.0.2.45/28"), &fixed).is_ok());
-        assert!(require_in_network(&row("192.0.2.45/32"), &fixed).is_ok());
+        assert!(require_in_network(&row("192.0.2.45/29"), &fixed).is_ok());
         assert!(require_in_network(&PortalSpec::default(), &net(None, None)).is_ok());
         for refused in [
             "192.0.2.50/28", // outside: handshakes, no replies (run 46980724557)
@@ -314,6 +375,12 @@ mod tests {
             "192.0.2.32/28", // network
             "192.0.2.47/28", // broadcast
             "10.0.0.2/32",
+            // Upstream refuses the device prefix's own network and
+            // broadcast address (validate_runtime_compatibility).
+            "192.0.2.45/32",
+            "192.0.2.45/31",
+            "192.0.2.44/30",
+            "192.0.2.43/30",
         ] {
             let err = require_in_network(&row(refused), &fixed).unwrap_err();
             // etd-host-core rebuilds this exact text for key-bearing specs
@@ -333,6 +400,71 @@ mod tests {
                 Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP"
             ));
         }
+    }
+
+    #[test]
+    fn enabled_portal_needs_what_upstream_checks_at_start() {
+        use etd_contract::v1::{AclDeclaration, AclPolicy};
+        // topic#120 msg#4474: upstream exits 1 at portal start otherwise.
+        let portal = PortalSpec {
+            enabled: true,
+            devices: vec![device("phone", "192.0.2.45/28")],
+            ..Default::default()
+        };
+        let spec = |secret: Option<&str>, declared: &[&str]| NetworkSpec {
+            network_secret: secret.map(str::to_owned),
+            acl: (!declared.is_empty()).then(|| AclPolicy {
+                declares: declared
+                    .iter()
+                    .map(|name| AclDeclaration {
+                        name: (*name).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for secret in [None, Some("")] {
+            assert!(matches!(
+                require_runtime_compatible(&portal, &spec(secret, &["office"])),
+                Err(CoreError::InvalidSpec(m)) if m == "vpn_portal requires a nonempty network secret"
+            ));
+        }
+        for declared in [&[][..], &["staff"][..]] {
+            let err = require_runtime_compatible(&portal, &spec(Some("s3cret"), declared))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("vpn_portal.devices[0].groups[0] must name a group declared"));
+            assert!(!err.contains("office") && !err.contains("s3cret"));
+        }
+        assert!(require_runtime_compatible(&portal, &spec(Some("s3cret"), &["office"])).is_ok());
+        // A disabled draft is not started, so it is not held to these rules.
+        let draft = PortalSpec {
+            enabled: false,
+            ..portal
+        };
+        assert!(require_runtime_compatible(&draft, &spec(None, &[])).is_ok());
+    }
+
+    #[test]
+    fn portal_devices_are_limited_like_upstream() {
+        let row = |count: usize| PortalSpec {
+            devices: (0..count)
+                .map(|i| {
+                    device(
+                        &format!("d{i}"),
+                        &format!("10.0.{}.{}/16", i / 200, i % 200 + 2),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert!(validate(&row(64)).is_ok());
+        assert!(matches!(
+            validate(&row(65)),
+            Err(CoreError::InvalidSpec(m)) if m == "vpn_portal.devices supports at most 64 devices"
+        ));
     }
 
     #[test]

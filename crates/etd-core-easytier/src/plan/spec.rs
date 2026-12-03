@@ -218,6 +218,7 @@ impl Settings {
                         .into(),
                 });
             }
+            portal::require_runtime_compatible(portal, spec)?;
         }
         let invalid = |message: String| CoreError::InvalidSpec(message);
         if spec.network_name.trim().is_empty() {

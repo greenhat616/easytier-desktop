@@ -164,22 +164,24 @@ class Miniupnpd:
             "ext_ifname=gwAw", "listening_ip=etdA1", "port=5000",
             "enable_natpmp=no", "enable_upnp=yes", "secure_mode=no", "system_uptime=yes",
             f"lease_file={self.leases}", f"ext_ip={GWA_WAN}",
-            f"uuid={uuid.uuid4()}", "upnp_nftables_family=ip", "upnp_table_name=etdupnp",
+            f"uuid={uuid.uuid4()}", "upnp_table_name=etdupnp",
             "upnp_nat_table_name=etdupnp", "upnp_forward_chain=fwd_upnp",
             "upnp_nat_chain=pre_upnp", "upnp_nat_postrouting_chain=post_upnp",
             "allow 1024-65535 172.30.1.0/24 1024-65535",
             "deny 0-65535 0.0.0.0/0 0-65535", ""]))
         # The chains miniupnpd adds its rules to (its nft_init.sh, by hand).
-        run("nft", "add", "table", "ip", "etdupnp", ns="gwA")
-        for chain in ("fwd_upnp", "pre_upnp", "post_upnp"):
-            run("nft", "add", "chain", "ip", "etdupnp", chain, ns="gwA")
-        for chain, hook, kind, prio, target in (
-                ("etd_fwd", "forward", "filter", 0, "fwd_upnp"),
-                ("etd_pre", "prerouting", "nat", -101, "pre_upnp"),
-                ("etd_post", "postrouting", "nat", 99, "post_upnp")):
-            run("nft", "add", "chain", "ip", "etdupnp", chain,
-                f"{{ type {kind} hook {hook} priority {prio} ; }}", ns="gwA")
-            run("nft", "add", "rule", "ip", "etdupnp", chain, "jump", target, ns="gwA")
+        # Its family varies by version: provide both.
+        for family in ("ip", "inet"):
+            run("nft", "add", "table", family, "etdupnp", ns="gwA")
+            for chain in ("fwd_upnp", "pre_upnp", "post_upnp"):
+                run("nft", "add", "chain", family, "etdupnp", chain, ns="gwA")
+            for chain, hook, kind, prio, target in (
+                    ("etd_fwd", "forward", "filter", 0, "fwd_upnp"),
+                    ("etd_pre", "prerouting", "nat", -101, "pre_upnp"),
+                    ("etd_post", "postrouting", "nat", 99, "post_upnp")):
+                run("nft", "add", "chain", family, "etdupnp", chain,
+                    f"{{ type {kind} hook {hook} priority {prio} ; }}", ns="gwA")
+                run("nft", "add", "rule", family, "etdupnp", chain, "jump", target, ns="gwA")
         binary = shutil.which("miniupnpd") or "/usr/sbin/miniupnpd"
         self.log = root / "miniupnpd.log"
         with open(self.log, "wb") as log:
@@ -257,8 +259,9 @@ class Capture:
         time.sleep(1)
 
     def _read(self):
-        for _ in self.process.stdout:
-            self.count += 1
+        for line in self.process.stdout:
+            if " IP " in line:
+                self.count += 1
 
     def close(self):
         time.sleep(1)
@@ -272,7 +275,7 @@ class Capture:
 
 class Kernel:
     def __init__(self, stack, name, ns, *, ip=None, listen=(), peer=None, flags=(),
-                 extra=(), network=NETWORK, rpc=15888):
+                 extra=(), network=NETWORK, rpc=15888, log=False):
         root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix=f"q0-{name}-"))
         stack.callback(shutil.rmtree, root, True)
         self.ns, self.rpc = ns, f"127.0.0.1:{rpc}"
@@ -294,7 +297,10 @@ class Kernel:
         core = Path(os.environ["ETD_G2_CORE"])
         argv = ([IP, "netns", "exec", NS[ns]] if ns else []) + [
             str(core), "-c", str(config), "--disable-env-parsing", "--rpc-portal", self.rpc,
-            "--console-log-level", "off", "--file-log-level", "off"]
+            "--console-log-level", "off"] + (
+                ["--file-log-level", "debug", "--file-log-dir", str(root / "logs")] if log
+                else ["--file-log-level", "off"])
+        self.logs = root / "logs"
         self.process = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stack.callback(self.stop)
@@ -312,6 +318,16 @@ class Kernel:
 
     def alive(self):
         return self.process.poll()
+
+    def punch_log(self, limit=40):
+        """Hole punching lines from a test kernel's own log (test network only)."""
+        lines = []
+        for path in sorted(self.logs.glob("*")) if self.logs.exists() else []:
+            for line in path.read_text(errors="replace").splitlines():
+                lowered = line.lower()
+                if any(w in lowered for w in ("punch", "hole", "upnp", "igd", "port mapping"))                         and "secret" not in lowered:
+                    lines.append(line[:220])
+        return lines[-limit:]
 
     def stop(self):
         if self.process.poll() is None:
@@ -407,7 +423,7 @@ def wait_for(what, probe, timeout):
 
 
 def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mapped=False,
-             advertise=True, window=90):
+             advertise=True, window=150):
     print(f"q0 --- scenario {name}", flush=True)
     with ExitStack() as stack:
         build(stack, sym)
@@ -436,10 +452,10 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         host = Kernel(stack, "host", None, ip="10.144.144.1",
                       listen=[f"tcp://0.0.0.0:{PORT}", f"udp://0.0.0.0:{PORT}"],
                       peer=f"tcp://{R1}:{PORT}", flags=list(both_flags) + list(host_flags),
-                      extra=host_extra)
+                      extra=host_extra, log=True)
         b = Kernel(stack, "b", "lanB", ip="10.144.144.2",
                    listen=[f"tcp://0.0.0.0:{PORT}", f"udp://0.0.0.0:{PORT}"],
-                   peer=f"tcp://{R1}:{PORT}", flags=list(both_flags) + list(b_flags))
+                   peer=f"tcp://{R1}:{PORT}", flags=list(both_flags) + list(b_flags), log=True)
         types = wait_for("nat types", lambda: (lambda t: t if all(v not in (None, 0, "Unknown")
                                                                     for v in t) else None)(
             nat_types(host)), 60)
@@ -477,6 +493,9 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.natpmp_at_gwA", pmp_gwa.close())
         label(f"{name}.natpmp_anywhere", pmp_out.close())
         label(f"{name}.natpmp_dropped_not_gwA", guard_hits())
+        for who, kernel in (("host", host), ("b", b)):
+            for line in kernel.punch_log():
+                print(f"q0 {name}.{who}_log| {line}", flush=True)
 
 
 def main():

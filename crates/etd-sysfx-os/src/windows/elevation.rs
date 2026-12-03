@@ -290,7 +290,7 @@ fn windows_directory() -> io::Result<std::path::PathBuf> {
     )))
 }
 
-fn system_directory() -> io::Result<std::path::PathBuf> {
+pub(super) fn system_directory() -> io::Result<std::path::PathBuf> {
     Ok(windows_directory()?.join("System32"))
 }
 

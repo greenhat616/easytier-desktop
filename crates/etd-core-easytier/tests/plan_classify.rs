@@ -203,11 +203,22 @@ fn class_of(plan: &etd_core_api::LaunchPlan, feature: &str) -> FeatureClass {
 }
 
 #[test]
-fn macos_magic_dns_is_refused_on_a_privileged_host() {
-    match plan_for(&ctx(magic_dns()), Platform::MacOs) {
-        Err(CoreError::FeatureRejected { feature, .. }) => assert_eq!(feature, "magic_dns"),
-        other => panic!("expected FeatureRejected, got {other:?}"),
-    }
+fn macos_magic_dns_is_single_writer() {
+    // The host gates the binary and pre-checks the resolver files
+    // (topic#120 msg#4346).
+    let plan = plan_for(&ctx(magic_dns()), Platform::MacOs).unwrap();
+    assert_eq!(
+        class_of(&plan, "magic_dns"),
+        FeatureClass::SingleWriter {
+            resource: "macos.magic_dns".into()
+        }
+    );
+    assert_eq!(plan.exclusive, vec!["macos.magic_dns".to_owned()]);
+    // Without a TUN nothing is written.
+    let mut tunless = magic_dns();
+    tunless.no_tun = true;
+    let plan = plan_for(&ctx(tunless), Platform::MacOs).unwrap();
+    assert!(plan.exclusive.is_empty());
 }
 
 #[test]

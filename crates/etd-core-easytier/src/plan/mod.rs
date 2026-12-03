@@ -113,6 +113,13 @@ fn plan_with_key(
     let settings = spec::Settings::from_spec_for_plan(&inputs.spec, key.is_some())?;
     features.extend(classify::classify(&settings, platform, inputs.privilege));
     classify::enforce(&features)?;
+    if platform == Platform::MacOs
+        && inputs.privilege == Privilege::System
+        && classify::magic_dns_active(&settings)
+    {
+        // Every predicted /etc/resolver name must be one the kernel can write.
+        settings.resolver_names()?;
+    }
     if !settings.no_tun && settings.ipv4 == spec::Ipv4Mode::None {
         // Upstream creates the TUN only once it has an address
         // (`runtime_host/tun_desktop.rs` `start_static_ip`, or a DHCP lease):

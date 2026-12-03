@@ -159,7 +159,7 @@ fn rejects_unknown_types_and_ttls_above_the_wire_maximum() {
 }
 
 #[test]
-fn production_plans_accept_dns_only_on_the_linux_system_release() {
+fn production_plans_accept_dns_only_on_proven_system_releases() {
     for profile in etd_core_easytier::profiles::ALL {
         for (system, mut ctx) in [
             (true, fixtures::ctx(spec(Some(DnsSpec::default())))),
@@ -169,11 +169,14 @@ fn production_plans_accept_dns_only_on_the_linux_system_release() {
             ctx.inputs.core.proto_revision = profile.revision.into();
             for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
                 let result = plan_for(&ctx, platform);
-                // Linux native proof (topic#118); the host adds the service
-                // form and the systemd-resolved prerequisite.
+                // Native proofs: Linux x86_64 (topic#118; the host adds the
+                // service form and the systemd-resolved prerequisite) and
+                // macOS arm64 (topic#120; the host gates the binary and
+                // pre-checks /etc/resolver).
+                let proven = platform == Platform::Linux && cfg!(target_arch = "x86_64")
+                    || platform == Platform::MacOs && cfg!(target_arch = "aarch64");
                 if system
-                    && platform == Platform::Linux
-                    && cfg!(target_arch = "x86_64")
+                    && proven
                     && *profile == etd_core_easytier::profiles::EASYTIER_2_7_1_0D9C52B
                 {
                     assert!(result.is_ok(), "{}", profile.id);
@@ -228,9 +231,31 @@ fn publishing_zone_records_preserves_system_dns_intents_and_single_writer_claims
     for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         let classify = |s: &Settings| classify::classify(s, platform, base.inputs.privilege);
         assert_eq!(classify(&settings), classify(&zone_settings));
-        assert_eq!(
-            effects::predict(&base, &settings, platform),
-            effects::predict(&with_zone, &zone_settings, platform)
-        );
+        // macOS records one resolver file per domain (topic#120); every
+        // other intent is unchanged by publishing zone records.
+        let split = |effects: Vec<etd_sysfx::EffectIntent>| {
+            effects
+                .into_iter()
+                .partition::<Vec<_>, _>(|e| e.kind != etd_sysfx::EffectKind::MacResolverFile)
+        };
+        let (plain, files) = split(effects::predict(&base, &settings, platform));
+        let (zone_plain, zone_files) =
+            split(effects::predict(&with_zone, &zone_settings, platform));
+        assert_eq!(plain, zone_plain);
+        let paths = |files: Vec<etd_sysfx::EffectIntent>| -> Vec<_> {
+            files.into_iter().map(|e| e.key).collect()
+        };
+        let path = |name: &str| etd_sysfx::ObjectKey::Path {
+            path: format!("/etc/resolver/{name}").into(),
+        };
+        if platform == Platform::MacOs {
+            assert_eq!(paths(files), [path("et.net"), path("search.easytier")]);
+            assert_eq!(
+                paths(zone_files),
+                [path("search.easytier"), path("team.test")]
+            );
+        } else {
+            assert!(files.is_empty() && zone_files.is_empty());
+        }
     }
 }

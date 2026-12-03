@@ -19,13 +19,13 @@ ever executed as code.
 
 | | Windows (`src/windows/`) | Linux (`src/linux/`) | macOS (`src/macos/`) |
 | --- | --- | --- | --- |
-| Reclaimers | WFP fence, wintun adapter, interface and program firewall rules, registry values, NRPT rule, Magic DNS recovery, network profile, routes, drivers | TUN, systemd-resolved link, routes, nftables fence | utun, routes, PF fence |
+| Reclaimers | WFP fence, wintun adapter, interface and program firewall rules, registry values, NRPT rule, Magic DNS recovery, network profile, routes, drivers | TUN, systemd-resolved link, routes, nftables fence | utun, routes, PF fence, resolver files |
 | Interface credential | adapter LUID + device instance id | interface index + boot id | interface index + boot id |
 | Fence container | WFP provider + sublayer `51e7d002-7bc3-43b9-a795-7b80c196382f` | one nftables table `inet etd_f_<id>_<port>` per fence | PF anchor `com.apple/easytier-desk` |
 | Fence identity rule | service: permit SYSTEM; elevated session: permit SYSTEM and enabled Administrators; block everyone else | reject unless socket uid is 0 | block unless user is 0 |
 | Dropped-privilege probe | service: process as `NT AUTHORITY\LocalService`; elevated session: restricted Medium copy of the host token | socket created with fsuid 65534 | `sudo -n -u nobody nc -z` |
 | Boot id | UUID in a volatile registry key | `/proc/sys/kernel/random/boot_id` | `sysctl kern.bootsessionuuid` |
-| Magic DNS | one upstream recovery record, replayed while no other EasyTier runs | per-link resolve1 settings reverted on the verified link | feature disabled by the planner; `/etc/resolver` untouched |
+| Magic DNS | one upstream recovery record, replayed while no other EasyTier runs | per-link resolve1 settings reverted on the verified link | one record per predicted `/etc/resolver` file, removed only while marked and no Magic DNS server runs |
 | Fence available | always offered (installation needs SYSTEM) | always offered (installation needs root) | only when the host runs as root |
 
 ## Windows
@@ -371,14 +371,21 @@ rule's label packet counter. Removal checks that no protected kernel listener re
 
 **Boot id.** `sysctl kern.bootsessionuuid`.
 
-**Magic DNS.** Disabled by the planner on a privileged host, because upstream deletes
-every `/etc/resolver` file carrying its marker and takes over unmarked files of its
-domain. The observer only enumerates `/etc/resolver` for consistency diffs.
+**Magic DNS.** Upstream's election winner deletes every `/etc/resolver` file carrying
+its marker and takes over unmarked files of its domains. A marked file is EasyTier's
+by definition (topic#120 msg#4346); the host pre-checks the predicted names so no
+unmarked file, symlink or directory is taken over, and admits Magic DNS only for the
+exact arm64 release. `macos.resolver_file` records are reclaimed after the kernel
+process (`rank::AFTER_PROCESS`): `src/macos/resolver.rs` accepts only a plain name
+directly under `/etc/resolver`, opens it with `O_NOFOLLOW`, and removes it only while
+it is a regular file starting with the marker. While something listens on
+`127.0.0.1:49813` the live election winner manages the directory: the record closes as
+`Reclaimed::HandedOver` with a fixed note and nothing is touched.
 
 **Sweep.** PF fence rules only (exclusive), and only as root.
 
 **Not reclaimed.** utun and routes (Darwin removes them; deleting a route by CIDR could
-hit an unrelated LAN), `/etc/resolver`.
+hit an unrelated LAN), and `/etc/resolver` files other than this plan's predicted names.
 
 ## Service and appearance
 

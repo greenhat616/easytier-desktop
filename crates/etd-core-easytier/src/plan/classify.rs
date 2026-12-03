@@ -66,6 +66,12 @@ fn configuration_with_supported(
 /// process next wins the 127.0.0.1:49813 election).
 pub const WINDOWS_MAGIC_DNS: &str = "windows.magic_dns";
 
+/// Single-writer resource: the machine-wide macOS Magic DNS (`/etc/resolver`
+/// files carrying upstream's marker, written and cleaned by whichever
+/// EasyTier process wins the 127.0.0.1:49813 election). The host admits it
+/// only for the exact arm64 release on the system service (topic#120).
+pub const MACOS_MAGIC_DNS: &str = "macos.magic_dns";
+
 /// Magic DNS writes system state only with a TUN and an IPv4 source
 /// (`runtime_host/tun_desktop.rs`: `MagicDnsRuntime::start` needs ipv4).
 pub fn magic_dns_active(settings: &Settings) -> bool {
@@ -109,10 +115,12 @@ pub fn classify(
                 Platform::Windows => FeatureClass::SingleWriter {
                     resource: WINDOWS_MAGIC_DNS.into(),
                 },
-                Platform::MacOs => FeatureClass::Disabled {
-                    reason: "macOS Magic DNS deletes every /etc/resolver file carrying the \
-                             EasyTier marker and takes over unmarked files of its domain"
-                        .into(),
+                // Upstream deletes every marked resolver file when it wins
+                // the election; a marked file is EasyTier's by definition
+                // (msg#4346). The host gates the binary and checks the
+                // predicted names before each start.
+                Platform::MacOs => FeatureClass::SingleWriter {
+                    resource: MACOS_MAGIC_DNS.into(),
                 },
                 Platform::Linux => FeatureClass::Supported,
             }

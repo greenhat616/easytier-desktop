@@ -114,6 +114,13 @@ pub enum EffectKind {
     /// (upstream sets its `Category`). Located by profile name, deleted only
     /// by the profile GUID read back as credential.
     WinNetworkProfile,
+    /// macOS Magic DNS resolver file `/etc/resolver/<name>`, one per name
+    /// the plan predicts (magic domain, zone origins, `search.easytier`).
+    /// Upstream's marker line is its ownership policy (topic#120 msg#4346).
+    /// Undone by [`Undo::ReplayUpstreamRecovery`]: removed only while it
+    /// still carries the marker and no Magic DNS server listens on
+    /// `127.0.0.1:49813`; reclaimed after the kernel process.
+    MacResolverFile,
 }
 
 impl EffectKind {
@@ -137,6 +144,7 @@ impl EffectKind {
         EffectKind::ServiceRegistration,
         EffectKind::WinMagicDnsRecovery,
         EffectKind::WinNetworkProfile,
+        EffectKind::MacResolverFile,
     ];
 
     /// Stable storage / report name.
@@ -161,6 +169,7 @@ impl EffectKind {
             EffectKind::ServiceRegistration => "service_registration",
             EffectKind::WinMagicDnsRecovery => "win.magic_dns_recovery",
             EffectKind::WinNetworkProfile => "win.network_profile",
+            EffectKind::MacResolverFile => "macos.resolver_file",
         }
     }
 
@@ -185,6 +194,7 @@ impl EffectKind {
                 rank::FENCE
             }
             EffectKind::Driver | EffectKind::ServiceRegistration => rank::PRODUCT,
+            EffectKind::MacResolverFile => rank::AFTER_PROCESS,
         }
     }
 }
@@ -338,7 +348,9 @@ pub enum Undo {
     /// Replay the creator's own recovery record named by the key (Windows
     /// Magic DNS: delete every NRPT rule listed in `NRPTRuleIDs`, restore the
     /// saved search lists, then delete the record), gated on no other
-    /// process of that creator running.
+    /// process of that creator running. macOS resolver files: remove the
+    /// file at the key while it carries the creator's marker, gated on no
+    /// Magic DNS server listening.
     ReplayUpstreamRecovery,
 }
 
@@ -517,6 +529,10 @@ pub enum Reclaimed {
     Restored,
     /// Setting changed by someone else since; left alone.
     LeftModified,
+    /// A shared object whose creator's live owner now manages it (macOS
+    /// Magic DNS resolver files while an election winner runs): not ours to
+    /// touch, and nothing left for this record to undo. Closed with a note.
+    HandedOver(String),
 }
 
 /// Why a record holds its epoch open in a report.

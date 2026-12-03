@@ -26,6 +26,8 @@ const NETBT: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\In
 
 /// Magic DNS (`dns_server/system_config/windows.rs`).
 pub const MAGIC_DNS_RECOVERY_KEY: &str = r"HKLM\SOFTWARE\EasyTier\MagicDNS";
+/// macOS Magic DNS resolver directory (`dns_server/system_config/darwin.rs`).
+pub const MAC_RESOLVER_DIR: &str = "/etc/resolver";
 
 /// UPnP / NAT-PMP mapping description and lease (`common/upnp.rs`).
 pub const UPNP_DESCRIPTION: &str = "EasyTier udp hole punch";
@@ -331,6 +333,24 @@ impl Builder<'_> {
             Persistence::WithProcess,
         );
         self.routes(None);
+        if magic_dns_active(settings) {
+            // One record per file the election winner writes for this
+            // instance's own names. A clean stop lets the kernel remove
+            // them; after a crash the reclaimer does, while no Magic DNS
+            // server runs.
+            // Validated by the planner before effects are predicted.
+            for name in settings.resolver_names().unwrap_or_default() {
+                self.instance(
+                    EffectKind::MacResolverFile,
+                    ObjectKey::Path {
+                        // A macOS path, whatever the build host's separator.
+                        path: format!("{MAC_RESOLVER_DIR}/{name}").into(),
+                    },
+                    Undo::ReplayUpstreamRecovery,
+                    Persistence::Persistent,
+                );
+            }
+        }
     }
 }
 

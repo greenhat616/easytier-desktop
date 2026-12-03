@@ -681,7 +681,76 @@ async fn launch_for(
     } else {
         driver.plan_launch(lctx)
     };
-    result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))
+    let plan = result.map_err(|error| core_plan_error(error, &lctx.inputs.spec))?;
+    if plan.exclusive.iter().any(|r| r == "windows.magic_dns") {
+        super::prereq::check_nrpt(ctx.dns_policy.as_deref(), lctx.inputs.spec.dns.as_ref()).await?;
+    }
+    if plan.exclusive.iter().any(|r| r == MACOS_MAGIC_DNS) {
+        // The adapter admits macOS Magic DNS as a single writer; only the
+        // exact arm64 release on the system service has its proof
+        // (topic#120), checked at every plan and replay.
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || ctx.deps.mode != HostMode::Service
+            || !matches!(core.usage, CoreUsage::Profiled(_))
+            || !crate::core_store::manifest::operations::macos_arm64_release(&core.sha256)
+        {
+            return Err(PlanFailure::Prerequisite {
+                feature: "magic_dns".into(),
+                reason: "requires the verified system service release".into(),
+            });
+        }
+        check_resolver_files(&plan.effects)?;
+    }
+    Ok(plan)
+}
+
+/// The adapter's macOS Magic DNS resource name (`plan::classify`).
+const MACOS_MAGIC_DNS: &str = "macos.magic_dns";
+
+/// Upstream's resolver file marker (`system_config/darwin.rs`).
+const RESOLVER_MARKER: &[u8] = b"# Added by easytier\n";
+
+/// Each predicted `/etc/resolver` file must be absent or an EasyTier file
+/// (a regular file starting with the marker): upstream would otherwise take
+/// over a symlink target, a directory entry or someone else's file of the
+/// same name. `lstat` on the path lets the case-insensitive filesystem match
+/// names itself. The reason is fixed: it never names a domain.
+fn check_resolver_files(effects: &[EffectIntent]) -> Result<(), PlanFailure> {
+    let refused = || PlanFailure::Prerequisite {
+        feature: "magic_dns".into(),
+        reason: "an existing /etc/resolver file for this network's domains is not an \
+                 EasyTier file"
+            .into(),
+    };
+    for effect in effects {
+        if effect.kind != EffectKind::MacResolverFile {
+            continue;
+        }
+        let ObjectKey::Path { path } = &effect.key else {
+            return Err(refused());
+        };
+        if !resolver_file_admissible(path).map_err(|_| refused())? {
+            return Err(refused());
+        }
+    }
+    Ok(())
+}
+
+fn resolver_file_admissible(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    if !meta.file_type().is_file() {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(RESOLVER_MARKER.len());
+    std::fs::File::open(path)?
+        .take(RESOLVER_MARKER.len() as u64)
+        .read_to_end(&mut head)?;
+    Ok(head == RESOLVER_MARKER)
 }
 
 /// The adapter's fixed ACL shape refusals (`etd-core-easytier`
@@ -696,27 +765,61 @@ const ACL_SHAPES: &[&str] = &[
     "config.acl.inbound_icmp",
 ];
 
-/// The adapter's portal device address errors, fixed text only.
+/// The adapter's portal errors (`etd-core-easytier` `plan::spec::portal`),
+/// fixed text only. A portal makes every spec key-bearing, so anything else
+/// is withheld; these carry no user data and survive (msg#4106, msg#4482).
 const PORTAL_NETWORK_MISSING: &str =
     "vpn_portal.devices requires the network's ipv4_cidr, or dhcp_ipv4_cidr with DHCP";
 const PORTAL_DEVICE_OUTSIDE: &str =
     "virtual_ipv4_cidr must be a free host address inside the network's IPv4 range";
+/// Whole-portal errors.
+const PORTAL_FIXED: &[&str] = &[
+    PORTAL_NETWORK_MISSING,
+    "vpn_portal requires a nonempty network secret",
+    "vpn_portal.devices supports at most 64 devices",
+    "vpn_portal.listen_socket requires a UDP socket address with a nonzero port",
+];
+/// Per-device errors, after `vpn_portal.devices[i].`.
+const PORTAL_DEVICE_FIXED: &[&str] = &[
+    PORTAL_DEVICE_OUTSIDE,
+    "name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit",
+    "name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens",
+    "name duplicates another device",
+    "virtual_ipv4_cidr requires IPv4 address/prefix",
+    "virtual_ipv4_cidr requires a unique unicast device address",
+];
+/// Per-group errors, after `vpn_portal.devices[i].groups[j] `.
+const PORTAL_GROUP_FIXED: &[&str] = &[
+    "requires a distinct nonempty group name",
+    "must name a group declared in acl.declares",
+];
 
-/// Rebuild a portal device error from a verified index and fixed text, so it
-/// survives a key-bearing spec without echoing the address (msg#4106).
-fn portal_device_error(message: &str, devices: usize) -> Option<String> {
-    if message == PORTAL_NETWORK_MISSING {
-        return Some(PORTAL_NETWORK_MISSING.into());
+fn portal_index(text: &str) -> Option<usize> {
+    text.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| text.parse().ok())?
+}
+
+/// Rebuild a portal error from fixed text and indices checked against the
+/// spec, so it survives a key-bearing spec without echoing user data.
+fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> Option<String> {
+    if let Some(fixed) = PORTAL_FIXED.iter().find(|fixed| **fixed == message) {
+        return Some((*fixed).into());
     }
     let (index, rest) = message
         .strip_prefix("vpn_portal.devices[")?
-        .split_once("].")?;
-    let index: usize = index
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| index.parse().ok())??;
-    (rest == PORTAL_DEVICE_OUTSIDE && index < devices)
-        .then(|| format!("vpn_portal.devices[{index}].{PORTAL_DEVICE_OUTSIDE}"))
+        .split_once(']')?;
+    let i = portal_index(index)?;
+    let device = portal.devices.get(i)?;
+    if let Some(rest) = rest.strip_prefix('.')
+        && let Some(fixed) = PORTAL_DEVICE_FIXED.iter().find(|fixed| **fixed == rest)
+    {
+        return Some(format!("vpn_portal.devices[{i}].{fixed}"));
+    }
+    let (group, reason) = rest.strip_prefix(".groups[")?.split_once("] ")?;
+    let j = portal_index(group)?;
+    let reason = PORTAL_GROUP_FIXED.iter().find(|fixed| **fixed == reason)?;
+    (j < device.groups.len()).then(|| format!("vpn_portal.devices[{i}].groups[{j}] {reason}"))
 }
 
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
@@ -749,7 +852,7 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
             if let Some(public) = spec
                 .vpn_portal
                 .as_ref()
-                .and_then(|portal| portal_device_error(&message, portal.devices.len())) =>
+                .and_then(|portal| portal_device_error(&message, portal)) =>
         {
             CoreError::InvalidSpec(public)
         }
@@ -986,6 +1089,80 @@ fn is_placeholder(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resolver_files_must_be_absent_or_marked() {
+        use etd_sysfx::{EffectIntent, EffectKind, EffectScope, ObjectKey, Persistence, Undo};
+        // No tempfile dev-dependency here (frozen Cargo.toml): a unique
+        // directory under the system temp dir, removed at the end.
+        let root = std::env::temp_dir().join(format!(
+            "etd-resolver-check-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        struct Dir(std::path::PathBuf);
+        impl Dir {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+        }
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Dir(root);
+        let intent = |name: &str| EffectIntent {
+            scope: EffectScope::Product,
+            kind: EffectKind::MacResolverFile,
+            key: ObjectKey::Path {
+                path: dir.path().join(name),
+            },
+            undo: Undo::ReplayUpstreamRecovery,
+            persistence: Persistence::Persistent,
+        };
+        std::fs::write(
+            dir.path().join("marked"),
+            b"# Added by easytier
+nameserver 100.100.100.101
+",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("plain"),
+            b"nameserver 192.0.2.53
+",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("empty"), b"").unwrap();
+        std::fs::write(dir.path().join("partial"), b"# Added by").unwrap();
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
+        assert!(super::check_resolver_files(&[intent("missing"), intent("marked")]).is_ok());
+        for refused in ["plain", "empty", "partial", "dir"] {
+            let Err(super::PlanFailure::Prerequisite { feature, reason }) =
+                super::check_resolver_files(&[intent("marked"), intent(refused)])
+            else {
+                panic!("{refused}");
+            };
+            assert_eq!(feature, "magic_dns");
+            assert!(!reason.contains(refused));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("marked"), dir.path().join("link")).unwrap();
+            assert!(super::check_resolver_files(&[intent("link")]).is_err());
+        }
+        // Other records are not inspected.
+        let other = EffectIntent {
+            kind: EffectKind::MacUtun,
+            ..intent("plain")
+        };
+        assert!(super::check_resolver_files(&[other]).is_ok());
+    }
+
     #[test]
     fn dns_zones_need_systemd_resolved_in_the_query_path() {
         use super::resolved_in_query_path as resolved;
@@ -1436,15 +1613,47 @@ nameserver 192.0.2.1
                 .message
                 .contains(PORTAL_NETWORK_MISSING)
         );
+        // Every fixed portal text reaches the client, with checked indices.
+        let mut spec = spec;
+        spec.vpn_portal.as_mut().unwrap().devices[1].groups = vec!["secret-group".into()];
+        spec.network_secret = Some("network-secret".into());
+        let detail = |message: String| {
+            core_plan_error(CoreError::InvalidSpec(message), &spec)
+                .detail(&InstanceId("instance".into()))
+        };
+        let kept = [
+            "vpn_portal requires a nonempty network secret".to_owned(),
+            "vpn_portal.devices supports at most 64 devices".to_owned(),
+            "vpn_portal.listen_socket requires a UDP socket address with a nonzero port".to_owned(),
+            "vpn_portal.devices[1].name must be 1–63 ASCII letters, digits or hyphens, starting and ending with a letter or digit".to_owned(),
+            "vpn_portal.devices[0].name duplicates another device".to_owned(),
+            "vpn_portal.devices[0].name must contain 1–64 ASCII letters, digits, dots, underscores or hyphens".to_owned(),
+            "vpn_portal.devices[1].virtual_ipv4_cidr requires IPv4 address/prefix".to_owned(),
+            "vpn_portal.devices[1].virtual_ipv4_cidr requires a unique unicast device address".to_owned(),
+            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[0] requires a distinct nonempty group name".to_owned(),
+        ];
+        for message in kept {
+            let detail = detail(message.clone());
+            assert_eq!(detail.code(), ErrorCode::InvalidSpec);
+            assert_eq!(detail.message.matches(&message).count(), 1, "{message}");
+            assert!(!detail.message.contains("secret-group"));
+            assert!(!detail.message.contains("network-secret"));
+        }
         for other in [
+            "vpn_portal.devices[0].groups[0] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[1] must name a group declared in acl.declares".to_owned(),
+            "vpn_portal.devices[1].groups[0] must name a group declared in acl.declares: secret-group".to_owned(),
+            "vpn_portal requires a nonempty network secret network-secret".to_owned(),
             format!("vpn_portal.devices[2].{PORTAL_DEVICE_OUTSIDE}"),
             format!("vpn_portal.devices[+1].{PORTAL_DEVICE_OUTSIDE}"),
             format!("vpn_portal.devices[1].{PORTAL_DEVICE_OUTSIDE} {address}"),
             format!("vpn_portal.devices[1].virtual_ipv4_cidr {address} is outside"),
         ] {
             let withheld = detail(other);
-            assert!(!withheld.message.contains("vpn_portal.devices"));
+            assert!(!withheld.message.contains("vpn_portal"));
             assert!(!withheld.message.contains("203.0.113.77"));
+            assert!(!withheld.message.contains("secret-group"));
         }
     }
 

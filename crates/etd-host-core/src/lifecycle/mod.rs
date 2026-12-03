@@ -16,6 +16,7 @@
 pub(crate) mod logs;
 pub mod machine;
 pub(crate) mod plan;
+pub mod prereq;
 pub mod view;
 
 use crate::api::{ClientPresence, Command, HostDeps, OrchestratorPort, Planned, Reply};
@@ -100,6 +101,7 @@ pub(crate) struct Ctx {
     pub deps: Arc<HostDeps>,
     pub config: LifecycleConfig,
     pub epoch_directory_identity: Option<EpochDirectoryIdentity>,
+    pub dns_policy: Option<Arc<dyn prereq::DnsPolicyProbe>>,
     /// Set while the self-check's kernel sweep has not succeeded: no
     /// instance starts (the reason is shown while waiting).
     pub hold: std::sync::Mutex<Option<String>>,
@@ -255,12 +257,23 @@ impl Orchestrator {
         config: LifecycleConfig,
         epoch_directory_identity: Option<EpochDirectoryIdentity>,
     ) -> Self {
+        Self::with_prerequisites(deps, port, config, epoch_directory_identity, None)
+    }
+
+    pub fn with_prerequisites(
+        deps: Arc<HostDeps>,
+        port: OrchestratorPort,
+        config: LifecycleConfig,
+        epoch_directory_identity: Option<EpochDirectoryIdentity>,
+        dns_policy: Option<Arc<dyn prereq::DnsPolicyProbe>>,
+    ) -> Self {
         Self {
             ctx: Arc::new(Ctx {
                 timeline: port.timeline.clone(),
                 deps,
                 config,
                 epoch_directory_identity,
+                dns_policy,
                 hold: std::sync::Mutex::new(None),
                 excluded: std::sync::Mutex::new(Default::default()),
                 tasks: std::sync::Mutex::new(Vec::new()),

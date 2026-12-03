@@ -127,14 +127,19 @@ impl Publisher {
     /// Subscribers need a fresh snapshot to see that change as well.
     pub(crate) fn committed_revision(&mut self, at: i64, revision: u64) {
         if revision > self.view.snapshot.revision {
-            self.publish(
-                at,
-                event::Payload::ResyncRequired(v1::ResyncRequired {
-                    reason: "Host configuration changed; take a new snapshot".into(),
-                }),
-                |s| s.revision = revision,
-            );
+            self.view.snapshot.revision = revision;
+            self.resync_configuration(at);
         }
+    }
+
+    pub(crate) fn resync_configuration(&mut self, at: i64) {
+        self.publish(
+            at,
+            event::Payload::ResyncRequired(v1::ResyncRequired {
+                reason: "Host configuration changed; take a new snapshot".into(),
+            }),
+            |_| {},
+        );
     }
 
     /// Desired state learnt without an event of its own (host start).

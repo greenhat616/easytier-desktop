@@ -63,6 +63,46 @@ fn header(id: &str, snapshot: &HostSnapshot) -> Option<MutationHeader> {
 }
 
 #[tokio::test]
+async fn a_failed_startup_settings_read_recovers_without_a_new_ticket() {
+    let world = World::new();
+    let seed = world
+        .ledger
+        .commit(
+            0,
+            changes(
+                "select-before-start",
+                1,
+                vec![Change::SelectCore(Some("test-alternate".into()))],
+                vec![],
+            ),
+        )
+        .await
+        .unwrap();
+    world.ledger.complete_ticket(&seed.ticket).await.unwrap();
+    world
+        .ledger
+        .fail_settings_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let mut host = world.start();
+    host.wait_serving().await;
+    assert!(host.snapshot().default_core_version.is_empty());
+    assert!(world.ledger.pending_tickets().await.unwrap().is_empty());
+    let mut events = host.handle.subscribe();
+    host.until("startup core settings retried", |h| {
+        h.snapshot().default_core_version == "test-alternate"
+    })
+    .await;
+    drop(host.logs("").await.unwrap()); // drain the actor command after the retry
+    assert_eq!(host.snapshot().revision, seed.revision);
+    assert!(
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event.payload, event::Payload::ResyncRequired(_)))
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn allow_list_select_core_and_empty_purge_publish_a_usable_revision() {
     let world = World::new();
     let seed = world

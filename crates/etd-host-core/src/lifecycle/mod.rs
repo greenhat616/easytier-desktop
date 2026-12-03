@@ -305,6 +305,7 @@ impl Orchestrator {
             host_logs: Arc::new(LogBook::new(self.ctx.config.log_lines)),
             phase: HostPhase::SelfCheck,
             tickets_due: None,
+            startup_settings_pending: false,
             removal_revision: None,
             pending_gone: BTreeSet::new(),
             resweep_due: None,
@@ -350,6 +351,8 @@ struct Actor {
     phase: HostPhase,
     /// Pending tickets are executed again at this time (ledger outage).
     tickets_due: Option<Instant>,
+    /// The startup snapshot still needs its first successful settings read.
+    startup_settings_pending: bool,
     /// Closing a generation can itself advance the ledger. Its observed
     /// revision is safe to publish after draining any tickets it includes.
     removal_revision: Option<u64>,
@@ -483,6 +486,9 @@ impl Actor {
                 () = ticket_sleep => {
                     self.tickets_due = None;
                     self.execute_tickets().await;
+                    if self.startup_settings_pending && self.phase == HostPhase::Serving {
+                        self.load_startup_default_core().await;
+                    }
                 }
                 () = resweep_sleep => {
                     self.resweep_due = None;
@@ -526,9 +532,7 @@ impl Actor {
         }
         self.publisher
             .seed_desired(outcome.revision, outcome.desired.clone());
-        if let Err(error) = self.refresh_default_core().await {
-            self.host_log(format!("default core settings not readable: {error}"));
-        }
+        self.load_startup_default_core().await;
         self.store_repair_index(&outcome.desired);
         if let Some(why) = outcome.hold_starts {
             self.ctx.set_hold(Some(why));
@@ -636,6 +640,22 @@ impl Actor {
         };
         if let Err(e) = self.ctx.deps.repair_index.store(&index) {
             tracing::warn!(error = %e, "repair index not stored");
+        }
+    }
+
+    async fn load_startup_default_core(&mut self) {
+        match self.refresh_default_core().await {
+            Ok(()) => {
+                if std::mem::take(&mut self.startup_settings_pending) {
+                    // A subscriber may have taken the incomplete startup snapshot.
+                    self.publisher.resync_configuration(self.now_ms());
+                }
+            }
+            Err(error) => {
+                self.host_log(format!("default core settings not readable: {error}"));
+                self.startup_settings_pending = true;
+                self.retry_tickets();
+            }
         }
     }
 

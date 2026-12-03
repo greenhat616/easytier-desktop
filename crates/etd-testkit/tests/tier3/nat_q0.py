@@ -322,13 +322,24 @@ class Kernel:
     def log_files(self):
         return sorted(str(p.relative_to(self.logs)) for p in self.logs.rglob("*"))             if self.logs.exists() else ["<no log dir>"]
 
+    def log_modules(self):
+        """Line count per `easytier...::module` path: shape only, no content."""
+        import collections
+        import re
+        counts = collections.Counter()
+        for path in (p for p in self.logs.rglob("*") if p.is_file()) if self.logs.exists() else []:
+            for line in path.read_text(errors="replace").splitlines():
+                found = re.search(r"(easytier[\w:]*)", line)
+                counts[found.group(1) if found else "-"] += 1
+        return counts.most_common(25)
+
     def punch_log(self, limit=40):
         """Hole punching lines from a test kernel's own log (test network only)."""
         lines = []
         for path in sorted(p for p in self.logs.rglob("*") if p.is_file()) if self.logs.exists() else []:
             for line in path.read_text(errors="replace").splitlines():
                 lowered = line.lower()
-                if any(w in lowered for w in ("punch", "hole", "upnp", "igd", "port mapping"))                         and "secret" not in lowered:
+                if any(w in lowered for w in ("punch", "hole", "upnp", "igd", "port mapping"))                         and "secret" not in lowered and SECRET not in line:
                     lines.append(line[:220])
         return lines[-limit:]
 
@@ -498,6 +509,7 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
         label(f"{name}.natpmp_dropped_not_gwA", guard_hits())
         for who, kernel in (("host", host), ("b", b)):
             label(f"{name}.{who}_log_files", kernel.log_files())
+            label(f"{name}.{who}_log_modules", kernel.log_modules())
             for line in kernel.punch_log():
                 print(f"q0 {name}.{who}_log| {line}", flush=True)
 

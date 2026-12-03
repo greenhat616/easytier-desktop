@@ -240,6 +240,32 @@ fn host_name_refusal_marks_the_named_device_with_the_enabled_rule(cx: &mut TestA
         assert!(w.within("editor-row-vpn_portal_clients").try_find_by_label(
             "Use 1–63 ASCII letters, digits or hyphens. Start and end with a letter or digit."
         ).is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-address", cx);
+        w.press("end", cx);
+        w.input("0", cx);
+        w.render_frame(cx);
+        let name_error =
+            "Use 1–63 ASCII letters, digits or hyphens. Start and end with a letter or digit.";
+        assert!(
+            w.within("editor-row-vpn_portal_clients")
+                .try_find_by_label(name_error)
+                .is_some()
+        );
+        click_scrolled(w, "network-editor-scroll", "editor-wg-device-1-name", cx);
+        w.press("end", cx);
+        w.input("2", cx);
+        assert!(
+            w.find("editor-wg-device-1-name")
+                .value()
+                .is_some_and(|v| v.contains('2'))
+        );
+    })
+    .unwrap();
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.within("editor-row-vpn_portal_clients").try_find_by_label(
+            "Use 1–63 ASCII letters, digits or hyphens. Start and end with a letter or digit."
+        ).is_none());
     })
     .unwrap();
 }

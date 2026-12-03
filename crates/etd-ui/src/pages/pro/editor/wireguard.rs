@@ -21,14 +21,18 @@ use etd_app::{
 };
 use etd_client::CallError;
 use etd_contract::{
-    HostMode, NetworkSpec, capability,
+    HostMode, NetworkSpec, RequestId, capability,
     v1::{PortalDevice, PortalSpec, network_spec::Ipv4},
 };
 use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window,
-    component::{Size, button::ButtonVariant, input::InputState},
+    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window,
+    component::{
+        Size,
+        button::ButtonVariant,
+        input::{InputEvent, InputState},
+    },
     div,
 };
 use std::{
@@ -208,7 +212,60 @@ fn valid_listen(raw: &str, enabled: bool) -> bool {
             }
         }
 }
-fn last_host_issue(view: &MainView, cx: &App) -> Option<Issue> {
+// Retain only public control identities and choices. A change event from the
+// secret input dismisses its error without reading or retaining its contents.
+#[derive(PartialEq)]
+enum FieldAnchor {
+    Input(EntityId),
+    Devices(usize),
+    Groups(EntityId, Vec<String>),
+    Secret(super::SecretMode, Option<EntityId>, bool),
+}
+pub(super) struct HostIssue {
+    request: RequestId,
+    visible: Option<Issue>,
+    anchor: Option<FieldAnchor>,
+    _subscription: Option<Subscription>,
+}
+
+fn field_anchor(
+    view: &MainView,
+    field: Field,
+    cx: &App,
+) -> Option<(FieldAnchor, Option<Entity<InputState>>)> {
+    let wg = &view.editor.wireguard;
+    if !wg.present {
+        return None;
+    }
+    let input = match field {
+        Field::Listen => &wg.listen,
+        Field::Name(i) => &wg.devices.get(i)?.name,
+        Field::Address(i) => &wg.devices.get(i)?.address,
+        Field::Devices => return Some((FieldAnchor::Devices(wg.devices.len()), None)),
+        Field::Groups(i) => {
+            let device = wg.devices.get(i)?;
+            return Some((
+                FieldAnchor::Groups(device.name.entity_id(), device.groups.clone()),
+                None,
+            ));
+        }
+        Field::NetworkSecret => {
+            let secret = &view.editor.secret;
+            let input = secret.replacement();
+            return Some((
+                FieldAnchor::Secret(
+                    secret.mode(),
+                    input.map(Entity::entity_id),
+                    has_secret(view, cx),
+                ),
+                input.cloned(),
+            ));
+        }
+    };
+    Some((FieldAnchor::Input(input.entity_id()), Some(input.clone())))
+}
+
+fn host_rejection(view: &MainView, cx: &App) -> Option<(RequestId, Issue)> {
     let editor = &view.editor;
     let id = editor
         .editing_instance
@@ -223,17 +280,62 @@ fn last_host_issue(view: &MainView, cx: &App) -> Option<Issue> {
         .iter()
         .rev()
         .find(|op| op.instance.as_ref() == Some(id) && op.kind == OperationKind::Apply)?;
-    if let OperationStatus::Failed(Failure::Call(CallError::Rejected(detail))) = &op.status {
-        Issue::host(detail).map(|issue| {
-            if editor.wireguard.enabled && issue.1 == Reason::DraftName {
-                Issue(issue.0, Reason::Name)
-            } else {
-                issue
+    let OperationStatus::Failed(Failure::Call(CallError::Rejected(detail))) = &op.status else {
+        return None;
+    };
+    Some((op.request_id.clone(), Issue::host(detail)?))
+}
+
+pub(crate) fn observe_host_issue(view: &mut MainView, cx: &mut Context<MainView>) {
+    let Some((request, issue)) = host_rejection(view, cx) else {
+        view.editor.wg_host_issue = None;
+        return;
+    };
+    let previous = view
+        .editor
+        .wg_host_issue
+        .as_ref()
+        .filter(|last| last.request == request);
+    if previous.is_some_and(|last| last.visible.is_none()) {
+        return;
+    }
+    let (anchor, input) = field_anchor(view, issue.0, cx)
+        .map_or((None, None), |(anchor, input)| (Some(anchor), input));
+    if let Some(last) = previous {
+        if last.anchor != anchor {
+            view.editor.wg_host_issue.as_mut().unwrap().visible = None;
+        }
+        return;
+    }
+    let subscription = input.map(|input| {
+        let observed = request.clone();
+        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(last) = &mut this.editor.wg_host_issue
+                && last.request == observed
+            {
+                last.visible = None;
+                cx.notify();
             }
         })
-    } else {
-        None
-    }
+    });
+    view.editor.wg_host_issue = Some(HostIssue {
+        request,
+        visible: anchor.is_some().then_some(issue),
+        anchor,
+        _subscription: subscription,
+    });
+}
+
+fn last_host_issue(view: &MainView) -> Option<Issue> {
+    let issue = view.editor.wg_host_issue.as_ref()?.visible?;
+    Some(
+        if view.editor.wireguard.enabled && issue.1 == Reason::DraftName {
+            Issue(issue.0, Reason::Name)
+        } else {
+            issue
+        },
+    )
 }
 
 fn has_secret(view: &MainView, cx: &App) -> bool {
@@ -252,7 +354,7 @@ pub(super) fn secret_issue(view: &MainView, cx: &App) -> bool {
         && wg.enabled
         && can_write(view, cx)
         && (!has_secret(view, cx)
-            || last_host_issue(view, cx).is_some_and(|i| i.0 == Field::NetworkSecret))
+            || last_host_issue(view).is_some_and(|i| i.0 == Field::NetworkSecret))
 }
 
 fn inline_error(id: impl Into<gpui_kit::ElementId>, text: &'static str, cx: &App) -> AnyElement {
@@ -474,7 +576,7 @@ fn render_listen(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) ->
             let issues: Vec<_> = wg
                 .listen_issue(cx)
                 .into_iter()
-                .chain(last_host_issue(view, cx))
+                .chain(last_host_issue(view))
                 .collect();
             status(can_write(view, cx), &issues, Field::Listen)
         },
@@ -514,7 +616,7 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
         &range,
         dhcp,
     );
-    issues.extend(last_host_issue(view, cx));
+    issues.extend(last_host_issue(view));
     if let Some(issue) = issues.iter().find(|i| i.0 == Field::Devices) {
         result = result.child(inline_error("editor-wg-devices-error", reason(issue.1), cx));
     }

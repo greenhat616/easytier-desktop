@@ -790,7 +790,7 @@ const PORTAL_GROUP_FIXED: &[&str] = &[
     "must name a group declared in acl.declares",
 ];
 
-fn portal_index(text: &str) -> Option<usize> {
+fn decimal_index(text: &str) -> Option<usize> {
     text.bytes()
         .all(|b| b.is_ascii_digit())
         .then(|| text.parse().ok())?
@@ -805,7 +805,7 @@ fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> 
     let (index, rest) = message
         .strip_prefix("vpn_portal.devices[")?
         .split_once(']')?;
-    let i = portal_index(index)?;
+    let i = decimal_index(index)?;
     let device = portal.devices.get(i)?;
     if let Some(rest) = rest.strip_prefix('.')
         && let Some(fixed) = PORTAL_DEVICE_FIXED.iter().find(|fixed| **fixed == rest)
@@ -813,9 +813,71 @@ fn portal_device_error(message: &str, portal: &etd_contract::v1::PortalSpec) -> 
         return Some(format!("vpn_portal.devices[{i}].{fixed}"));
     }
     let (group, reason) = rest.strip_prefix(".groups[")?.split_once("] ")?;
-    let j = portal_index(group)?;
+    let j = decimal_index(group)?;
     let reason = PORTAL_GROUP_FIXED.iter().find(|fixed| **fixed == reason)?;
     (j < device.groups.len()).then(|| format!("vpn_portal.devices[{i}].groups[{j}] {reason}"))
+}
+
+/// Only adapter-defined paths and reasons may bypass key-material redaction.
+fn public_dns_error(message: &str, dns: &etd_contract::v1::DnsSpec) -> Option<String> {
+    fn indexed(path: &str) -> Option<(usize, &str)> {
+        let (digits, tail) = path.split_once("].")?;
+        let index = decimal_index(digits)?;
+        (index.to_string() == digits).then_some((index, tail))
+    }
+    fn suffix(reason: &str) -> Option<&'static str> {
+        [
+            "invalid DNS suffix",
+            "DNS suffix must have at least two labels",
+            "not usable as a macOS resolver file name",
+        ]
+        .into_iter()
+        .find(|fixed| *fixed == reason)
+    }
+
+    match message {
+        "dns: Magic DNS must be on" => return Some("dns: Magic DNS must be on".into()),
+        "dns: invalid DNS configuration" => return Some("dns: invalid DNS configuration".into()),
+        _ => {}
+    }
+    if let Some(reason) = message.strip_prefix("dns.domain: ") {
+        dns.domain.as_ref()?;
+        return Some(format!("dns.domain: {}", suffix(reason)?));
+    }
+    let (i, field) = indexed(message.strip_prefix("dns.zones[")?)?;
+    let zone = dns.zones.get(i)?;
+    if let Some(reason) = field.strip_prefix("origin: ") {
+        let fixed = match reason {
+            "invalid zone origin" => "invalid zone origin",
+            "duplicate zone origin" => "duplicate zone origin",
+            _ => suffix(reason)?,
+        };
+        return Some(format!("dns.zones[{i}].origin: {fixed}"));
+    }
+    if field == "ttl_seconds exceeds 2147483647" {
+        return Some(format!("dns.zones[{i}].ttl_seconds exceeds 2147483647"));
+    }
+    let (j, field) = indexed(field.strip_prefix("records[")?)?;
+    zone.records.get(j)?;
+    let fixed = [
+        "owner: invalid DNS record owner",
+        "owner: record owner is required",
+        "owner: record owner is outside the zone",
+        "type must be A, AAAA or CNAME",
+        "type: invalid DNS record type",
+        "type: a CNAME must be the only record at its owner",
+        "value: expected one IPv4 address",
+        "value: expected one IPv6 address",
+        "value: expected one CNAME target name",
+        "value: invalid DNS record value",
+        "value: duplicate record",
+        "ttl_seconds exceeds 2147483647",
+        "ttl_seconds: invalid DNS TTL",
+        "ttl_seconds: records with the same owner and type must have the same TTL",
+    ]
+    .into_iter()
+    .find(|fixed| *fixed == field)?;
+    Some(format!("dns.zones[{i}].records[{j}].{fixed}"))
 }
 
 fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
@@ -849,6 +911,14 @@ fn core_plan_error(error: CoreError, spec: &NetworkSpec) -> PlanFailure {
                 .vpn_portal
                 .as_ref()
                 .and_then(|portal| portal_device_error(&message, portal)) =>
+        {
+            CoreError::InvalidSpec(public)
+        }
+        CoreError::InvalidSpec(message)
+            if let Some(public) = spec
+                .dns
+                .as_ref()
+                .and_then(|dns| public_dns_error(&message, dns)) =>
         {
             CoreError::InvalidSpec(public)
         }
@@ -1569,6 +1639,54 @@ nameserver 192.0.2.1
             let detail = failure.detail(&InstanceId("instance".into()));
             assert_eq!(detail.features, [expected], "{feature}");
         }
+    }
+
+    #[test]
+    fn key_bearing_dns_refusals_preserve_only_fixed_reasons_and_existing_positions() {
+        use etd_contract::v1::{DnsSpec, DnsZone};
+        let mut spec = NetworkSpec {
+            vpn_portal: Some(Default::default()),
+            dns: Some(DnsSpec {
+                domain: Some("example.test".into()),
+                zones: vec![DnsZone {
+                    records: vec![Default::default()],
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+        let detail = |spec: &NetworkSpec, message: &str| {
+            core_plan_error(CoreError::InvalidSpec(message.into()), spec)
+                .detail(&InstanceId("test".into()))
+        };
+        for message in [
+            "dns.domain: not usable as a macOS resolver file name",
+            "dns.zones[0].origin: not usable as a macOS resolver file name",
+            "dns: Magic DNS must be on",
+            "dns.zones[0].origin: duplicate zone origin",
+            "dns.zones[0].ttl_seconds exceeds 2147483647",
+            "dns.zones[0].records[0].value: expected one IPv6 address",
+            "dns.zones[0].records[0].type must be A, AAAA or CNAME",
+            "dns.zones[0].records[0].ttl_seconds: records with the same owner and type must have the same TTL",
+        ] {
+            let kept = detail(&spec, message);
+            assert_eq!(kept.code(), ErrorCode::InvalidSpec);
+            assert_eq!(kept.message, format!("invalid network spec: {message}"));
+        }
+        let withheld = detail(&spec, "unrecognized diagnostic").message;
+        for message in [
+            "dns.domain: not usable as a macOS resolver file name: example.test",
+            "dns.zones[1].origin: not usable as a macOS resolver file name",
+            "dns.zones[0].records[1].value: duplicate record",
+            "dns.zones[+0].origin: invalid zone origin",
+            "dns.zones[00].origin: invalid zone origin",
+            "dns.zones[0].records[0].owner: duplicate record",
+            "dns.zones[0].records[0].value: example.test",
+        ] {
+            assert_eq!(detail(&spec, message).message, withheld);
+        }
+        spec.dns = None;
+        assert_eq!(detail(&spec, "dns: Magic DNS must be on").message, withheld);
     }
 
     #[test]

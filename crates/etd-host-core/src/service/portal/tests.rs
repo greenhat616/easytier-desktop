@@ -284,3 +284,163 @@ async fn claim_for_a_device_not_in_the_configuration_names_it_unknown() {
     Arc::into_inner(db).unwrap().close().await.unwrap();
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn rotation_checks_the_selected_profile_before_mutating_but_replays_a_committed_receipt() {
+    use std::sync::atomic::AtomicBool;
+    struct Profile(AtomicBool);
+    #[async_trait::async_trait]
+    impl crate::service::PortableProfiles for Profile {
+        async fn verified(
+            &self,
+            version: Option<String>,
+        ) -> Result<(VerifiedCore, CoreEntry), StoreError> {
+            assert_eq!(version.as_deref(), Some("selected"));
+            let core = VerifiedCore {
+                binary: "inert".into(),
+                descriptor: etd_core_api::CoreDescriptor {
+                    version: "selected".into(),
+                    proto_revision: "test".into(),
+                },
+                sha256: [0; 32],
+                usage: crate::core_store::CoreUsage::Profiled(etd_core_api::AdapterProfile {
+                    id: "fixture".into(),
+                    deny_all_verified: false,
+                }),
+            };
+            let mut entry = CoreEntry {
+                version: "selected".into(),
+                support: CoreSupport::Profiled as i32,
+                ..Default::default()
+            };
+            if self.0.load(Ordering::SeqCst) {
+                entry
+                    .operation_capabilities
+                    .push(capability::PORTAL_REGENERATE_KEY.into());
+            }
+            Ok((core, entry))
+        }
+    }
+
+    let path =
+        std::env::temp_dir().join(format!("etd-portal-test-{}.sqlite", uuid::Uuid::new_v4()));
+    seed(&path).await;
+    let (mut svc, _, db) = service(&path, false, false).await;
+    let id = etd_contract::InstanceId(ID.into());
+    db.commit(
+        1,
+        changes(
+            "stop",
+            2,
+            vec![
+                Change::SetDesired {
+                    instance: id.clone(),
+                    desired: Desired::Stopped,
+                },
+                Change::SelectCore(Some("selected".into())),
+            ],
+            vec![],
+        ),
+    )
+    .await
+    .unwrap();
+    for effect in db.open_effects(&ScopeFilter::all()).await.unwrap() {
+        db.transition(&effect.id, EffectState::Reclaimed, None)
+            .await
+            .unwrap();
+    }
+    let before = db.desired().await.unwrap();
+    let generation = db.portal_key(&id).await.unwrap().unwrap().generation;
+    let portal = before.1[0]
+        .spec
+        .as_ref()
+        .unwrap()
+        .vpn_portal
+        .as_ref()
+        .unwrap();
+    assert_eq!(portal.devices.len(), 1);
+    let (handle, _port) = orchestrator_channel(
+        4,
+        HostView {
+            seq: 0,
+            snapshot: HostSnapshot {
+                phase: HostPhase::Serving as i32,
+                instances: vec![InstanceView {
+                    desired: Some(before.1[0].clone()),
+                    status: Some(InstanceStatus {
+                        state: InstanceState::Stopped as i32,
+                        ..Default::default()
+                    }),
+                }],
+                ..Default::default()
+            },
+        },
+    );
+    let profile = Arc::new(Profile(AtomicBool::new(false)));
+    let inner = Arc::get_mut(&mut svc.inner).unwrap();
+    inner.handle = handle;
+    inner
+        .capabilities
+        .push(capability::PORTAL_REGENERATE_KEY.into());
+    inner.portable_profiles = Some(profile.clone());
+    let rotation = RegeneratePortalServerKeyRequest {
+        header: Some(MutationHeader {
+            request_id: "rotate".into(),
+            expected_revision: before.0,
+        }),
+        instance_id: ID.into(),
+        expected_key_generation: generation,
+    };
+    let denied = svc
+        .rotate_portal(request(rotation.clone(), 7))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        ErrorDetail::decode(denied.details()).unwrap().code(),
+        ErrorCode::FeatureRejected
+    );
+    assert_eq!(db.desired().await.unwrap(), before);
+    assert_eq!(
+        db.portal_key(&id).await.unwrap().unwrap().generation,
+        generation
+    );
+    profile.0.store(true, Ordering::SeqCst);
+    let receipt = svc
+        .rotate_portal(request(rotation.clone(), 7))
+        .await
+        .unwrap()
+        .receipt
+        .unwrap();
+    profile.0.store(false, Ordering::SeqCst);
+    let replay = svc.rotate_portal(request(rotation, 7)).await.unwrap();
+    assert_eq!(replay.receipt, Some(receipt));
+    let after = db.desired().await.unwrap();
+    let rotated = db.portal_key(&id).await.unwrap().unwrap().generation;
+    assert_eq!(after.0, before.0 + 1);
+    let denied = svc
+        .rotate_portal(request(
+            RegeneratePortalServerKeyRequest {
+                header: Some(MutationHeader {
+                    request_id: "new-rotation".into(),
+                    expected_revision: after.0,
+                }),
+                instance_id: ID.into(),
+                expected_key_generation: rotated,
+            },
+            7,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        ErrorDetail::decode(denied.details()).unwrap().code(),
+        ErrorCode::FeatureRejected
+    );
+    assert_eq!(db.desired().await.unwrap(), after);
+    assert_eq!(
+        db.portal_key(&id).await.unwrap().unwrap().generation,
+        rotated
+    );
+    drop(svc);
+    Arc::into_inner(db).unwrap().close().await.unwrap();
+    std::fs::remove_file(path).unwrap();
+}

@@ -422,6 +422,7 @@ impl Render for MainView {
             self.editor.stop_observing_draft();
         } else {
             self.editor.observe_draft_changes(cx);
+            pro::editor::wireguard::observe_host_issue(self, cx);
             pro::editor::transfer::reconcile(self, cx);
             if self.transfer.take_submitted() {
                 self.cancel_editor(window, cx);

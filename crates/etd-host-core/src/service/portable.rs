@@ -85,7 +85,10 @@ impl ContractService {
             .then_some(())
             .ok_or_else(|| rejection(ErrorCode::FeatureRejected, "Capability unavailable"))
     }
-    async fn selected_portable_profile(&self, operation: &str) -> Result<CoreEntry, Status> {
+    pub(super) async fn selected_operation_profile(
+        &self,
+        operation: &str,
+    ) -> Result<CoreEntry, Status> {
         self.portable_cap(operation)?;
         let selected = self
             .inner
@@ -215,7 +218,7 @@ impl ContractService {
         let source = ImportSource::new(std::mem::take(&mut request.get_mut().toml));
         self.guard(&request, "ImportToml")?;
         let entry = self
-            .selected_portable_profile(capability::TOML_IMPORT)
+            .selected_operation_profile(capability::TOML_IMPORT)
             .await?;
         let id = instance_id(&request.get_ref().instance_id)?;
         let revision = request.get_ref().expected_revision;
@@ -250,7 +253,7 @@ impl ContractService {
         request: Request<ExportTomlRequest>,
     ) -> Result<ExportTomlResponse, Status> {
         self.guard(&request, "ExportToml")?;
-        self.selected_portable_profile(capability::TOML_EXPORT)
+        self.selected_operation_profile(capability::TOML_EXPORT)
             .await?;
         let input = request.get_ref();
         let id = instance_id(&input.instance_id)?;
@@ -331,7 +334,7 @@ impl ContractService {
                 return Err(host_closed());
             }
             let entry = service
-                .selected_portable_profile(capability::TOML_COMMIT)
+                .selected_operation_profile(capability::TOML_COMMIT)
                 .await?;
             let target = service.portable_target(&id, expected).await?;
             if target.desired() != Desired::Stopped {

@@ -14,7 +14,10 @@ use etd_contract::{
         ZoneRecordType,
     },
 };
-use gpui_kit::{AppContext as _, TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, TestAppContext,
+    test::{TestQueryExt as _, TestWindowExt as _},
+};
 
 fn sample_dns() -> DnsSpec {
     DnsSpec {
@@ -292,6 +295,7 @@ fn dns_fixed_host_reason_is_visible_at_editor_location(cx: &mut TestAppContext) 
     cx.update_window(h.window, |_, w, cx| {
         w.render_frame(cx);
         assert!(w.try_find("editor-dns-host-error").is_some());
+        assert!(w.try_find_by_label("Enter one DNS target name.").is_some());
     })
     .unwrap();
 }

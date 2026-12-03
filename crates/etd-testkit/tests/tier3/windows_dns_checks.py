@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import psutil
 
-from batch_a_keys import require
+from batch_a_keys import ProofFailure, require
 from windows_overlay_q0 import FixtureFailure, PRODUCT, attempts, shell
 from windows_wg_client import echo
 
@@ -56,6 +56,45 @@ def effective():
 def local_rules():
     root = read_key(POLICIES)
     return {guid: read_key(POLICIES + "\\" + guid) for guid in root[1]} if root else {}
+
+
+def owned_rule_ids():
+    recovery = read_key(RECOVERY)
+    data, kind = recovery[0].get("NRPTRuleIDs", ([], None)) if recovery else ([], None)
+    saved = {uuid.UUID(item) for item in data} if kind == winreg.REG_MULTI_SZ else set()
+    local = {uuid.UUID(guid) for guid, (values, _) in local_rules().items()
+             if values.get("Comment") == ("EasyTier Magic DNS", winreg.REG_SZ)
+             and values.get("GenericDNSServers") == (RESOLVER, winreg.REG_SZ)}
+    return saved, local
+
+
+def cleanup_sample(host, sample, result):
+    from inventory import command
+
+    if result is not None:
+        sample["exit"] = result.returncode
+    status = command(host.installer, "uninstall", "--status", check=False)
+    phase = re.search(r"Uninstall not complete: phase (Installed|Disabled|Reclaimed|Unregistered|IpcRemoved|GroupRemoved|StateRemoved|InstallRemoved)\b",
+                      status.stdout)
+    sample["phase"] = (phase[1] if phase else "closed" if status.stdout.startswith("No maintenance journal:")
+                       else "unknown")
+    saved, local = owned_rule_ids()
+    sample.update(recovery_key=read_key(RECOVERY) is not None, recorded_ids=len(saved),
+                  local_product_rules=len(local), recorded_rules_present=len(saved & local))
+    detail = (result.stderr + result.stdout).lower() if result else ""
+    if (host.state / "ledger.sqlite3").exists():
+        rows = [r for r in host.effects() if r["kind"] == "win.magic_dns_recovery"
+                and r["state"] != "reclaimed"]
+        sample["open_dns_records"] = len(rows)
+        detail += " " + " ".join(str(r.get("last_error") or "").lower() for r in rows)
+    for key, wording in (("scm_stop_timeout", "service did not stop"),
+                         ("ownership_retained", "ownership data retained"),
+                         ("external_holder", "external easytier process"),
+                         ("unreadable_candidate", "cannot read candidate"),
+                         ("unproven_candidate", "cannot prove candidate"),
+                         ("bad_rule_id", "nrptruleids"), ("bad_guid", "recovery guid"),
+                         ("access_denied", "access is denied")):
+        sample[key] = wording in detail
 
 
 def dns_sample(host, instance, epoch, summary):
@@ -123,7 +162,22 @@ class WindowsDnsChecks:
                 self.dns_samples.append(sample)
             return verify(base, live, records, instance, view, adapter_indices, worker_keys)
 
-        with patch.object(product, "check_generation", observed):
+        uninstall = Service.uninstall
+
+        def observed_uninstall(service):
+            result = None
+            try:
+                result = uninstall(service)
+                return result
+            finally:
+                sample = {"stage": "post-uninstall"}
+                try:
+                    cleanup_sample(service, sample, result)
+                except Exception as error:
+                    sample["sample_error"] = type(error).__name__
+                self.dns_samples.append(sample)
+
+        with patch.object(product, "check_generation", observed), patch.object(Service, "uninstall", observed_uninstall):
             yield
 
     @staticmethod
@@ -142,6 +196,33 @@ class WindowsDnsChecks:
 
     def dns_entries(self, stage, suffix, zone):
         policies, saved, searches = effective(), read_key(RECOVERY), search_lists()
+        if stage in ("A", "B", "magic"):
+            sample = {"stage": stage}
+            for label, domain in (("primary", suffix), ("zone", zone), ("default", "et.net")):
+                for form, target in (("exact", domain), ("suffix", "." + domain)):
+                    targets = [servers for names, servers in policies if target in names]
+                    sample[f"{label}_{form}_rows"] = len(targets)
+                    sample[f"{label}_{form}_correct"] = targets.count((RESOLVER,))
+            self.dns_samples.append(sample)
+        try:
+            return self.check_dns_entries(stage, suffix, zone, policies, saved, searches)
+        except ProofFailure as error:
+            # All codes from check_dns_entries are fixed test labels.
+            self.dns_samples.append({"stage": stage, "assertion": str(error)})
+            if stage in ("A", "B"):
+                values = {"stage": stage}
+                try:
+                    for label in ("api", "alias", "next", "missing"):
+                        answer = self.dns_resolve(label + "." + zone)
+                        values[label + "_empty"] = not answer["addresses"]
+                        values[label + "_peer"] = answer["addresses"] == ["192.0.2.42"]
+                        values[label + "_changed"] = answer["addresses"] == ["192.0.2.44"]
+                except Exception as lookup:
+                    values["sample_error"] = type(lookup).__name__
+                self.dns_samples.append(values)
+            raise
+
+    def check_dns_entries(self, stage, suffix, zone, policies, saved, searches):
         if stage == "baseline":
             require(saved is None, "dns-preexisting-recovery")
             self.dns_baseline = policies, searches, local_rules()

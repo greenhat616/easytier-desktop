@@ -408,7 +408,7 @@ jobs:
   # network namespace. Run-generated secrets; counts-only scans of every
   # product sink and journald; nothing raw is printed or uploaded.
   batch-b-proof:
-    if: ${{ inputs.batch_b_linux_only && github.ref_name == 'wbs/CB-proof' }}
+    if: ${{ inputs.batch_b_linux_only && github.ref_name == 'wbs/CB-linux-stop-proof' }}
     strategy:
       fail-fast: false
       matrix:

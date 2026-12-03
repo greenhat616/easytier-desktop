@@ -130,10 +130,11 @@ def recovery_fixtures(service, instance, stack, native_keys=None):
 
 
 def recovery(with_fixtures=True, *, configuration=None, verify_configuration=None,
-             replacement=None, verify_replacement=None):
+             replacement=None, verify_replacement=None, request_id=None, verify_output=None,
+             prepare_generation=None, verify_stopped=None, verify_installed=None):
     service = Service()
     instance = str(uuid.uuid4())
-    request = str(uuid.uuid4())
+    request = request_id or str(uuid.uuid4())
     with ExitStack() as lifetime:
         # PF can retain an empty namespace when a fixture closes. Keep the
         # independent foreign anchor alive across the complete product
@@ -142,6 +143,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
                        if with_fixtures and configuration is not None and sys.platform == "darwin"
                        else None)
         lifetime.enter_context(service.installed(fixture_tunnel=with_fixtures and os.name == "nt"))
+        if verify_installed is not None:
+            verify_installed()
         stack = lifetime.enter_context(ExitStack())
         inventory, keys = (recovery_fixtures(service, instance, stack, native_keys) if with_fixtures
                            else (service.inventory, set()))
@@ -185,11 +188,15 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         keys.update(key for key in baseline.rows if key[0] == "runtime")
         revision = str(service.ctl("status")["revision"])
         desktop = Desktop(instance, request, revision, stack.enter_context(tempfile.TemporaryDirectory()))
+        if prepare_generation is not None:
+            prepare_generation()
         if configuration is None:
             with desktop.connected("apply"):
                 receipt = eventually("durable commit", lambda: service.receipt(request), bool)
         else:
             receipt = service.apply(configuration, instance, request, revision)
+        if verify_output is not None:
+            verify_output(receipt)
         # Abrupt desktop exit after the durable request does not cancel launch.
         first = service.ready(instance)
         print(f"installed kernel ready: {first['state']} epoch={first['epoch']}", flush=True)
@@ -207,6 +214,8 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
         for image in crash_targets:
             old_epoch = first["epoch"]
             old_dir = service.runtime / instance / str(old_epoch)
+            if prepare_generation is not None:
+                prepare_generation()
             old_pid = service.crash_installed(image)
             first = service.ready(instance, after=old_epoch)
             service.verify_bundle()
@@ -235,14 +244,19 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             if configuration is None:
                 assert desktop.read("receipt") == desktop.read("replay") == receipt
             else:
-                assert service.apply(configuration, instance, request, revision) == receipt
+                replay = service.apply(configuration, instance, request, revision)
+                if verify_output is not None:
+                    verify_output(replay)
+                assert replay == receipt
             status = service.ctl("status")
             assert len(status["instances"]) == 1 and status["revision"] == receipt["revision"]
         if replacement is not None:
             old_epoch = first["epoch"]
             old_dir = service.runtime / instance / str(old_epoch)
             replacement_revision = str(service.ctl("status")["revision"])
-            service.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            replacement_receipt = service.apply(replacement, instance, str(uuid.uuid4()), replacement_revision)
+            if verify_output is not None:
+                verify_output(replacement_receipt)
             first = service.ready(instance, after=old_epoch)
             wait_for_firewall_readback(service, instance, first["epoch"])
             check_closed(service, instance, old_epoch)
@@ -251,11 +265,15 @@ def recovery(with_fixtures=True, *, configuration=None, verify_configuration=Non
             assert not old_dir.exists(), "old generation directory remains after replacement"
             after = verify_generation(inventory(), first, verify_replacement)
             assert_foreign(baseline, after, keys)
-        service.ctl("stop", instance)
+        stop_receipt = service.ctl("stop", instance)
+        if verify_output is not None:
+            verify_output(stop_receipt)
         eventually("stopped instance", lambda: service.view(instance),
                    lambda status: status.get("state") == "stopped",
                    timeout=240 if os.name == "nt" else 75)
         check_closed(service, instance, first["epoch"])
+        if verify_stopped:
+            verify_stopped(service, instance)
         stopped = inventory()
         assert_exited(generation_processes)
         service.settle_workers(baseline, stopped)

@@ -196,7 +196,12 @@ pub(crate) fn config_capabilities_for_platform(
         config_capabilities(profile)
     } else if platform == Platform::Linux {
         RELEASE_SYSTEM_LINUX_ROWS.as_slice()
-    } else if platform == Platform::MacOs && cfg!(target_arch = "aarch64") {
+    } else if (platform == Platform::MacOs && cfg!(target_arch = "aarch64"))
+        || (platform == Platform::Windows
+            && cfg!(all(windows, target_arch = "x86_64"))
+            && option_env!("ETD_WINDOWS_KEY_PROOF") == Some("CA-windows-key-proof")
+            && option_env!("GITHUB_REF_NAME") == Some("wbs/CA-windows-key-proof"))
+    {
         RELEASE_SYSTEM_MACOS_ARM64_ROWS.as_slice()
     } else {
         RELEASE_SYSTEM_ROWS.as_slice()

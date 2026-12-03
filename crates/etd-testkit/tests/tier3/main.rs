@@ -159,3 +159,15 @@ fn batch_a_session_static_ipv6() {
 fn windows_key_control() {
     run_script("windows_key_control.py", "keyless");
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "proves one key-bearing row on the disposable Windows System service"]
+fn windows_key_row() {
+    let row = std::env::var("ETD_WINDOWS_KEY_ROW").expect("proof matrix row");
+    assert!(matches!(
+        row.as_str(),
+        "own_keys" | "credential" | "managed_credentials"
+    ));
+    run_script("windows_key_row.py", &row);
+}

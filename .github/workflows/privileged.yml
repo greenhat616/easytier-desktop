@@ -8,6 +8,11 @@ on:
         description: Qualify the installed Windows service on the key-proof branch
         type: boolean
         default: false
+      windows_key_row:
+        description: Select a Windows proof row after the key-free control qualifies
+        type: choice
+        options: [keyless, all, own_keys, credential, managed_credentials]
+        default: keyless
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
         type: boolean
@@ -403,9 +408,15 @@ jobs:
   windows-key-control:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CA-windows-key-proof' && inputs.windows_key_control }}
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(inputs.windows_key_row == 'all' && '["own_keys","credential","managed_credentials"]' || format('["{0}"]', inputs.windows_key_row || 'keyless')) }}
     env:
       ETD_G2_CI: '1'
+      ETD_WINDOWS_KEY_ROW: ${{ matrix.row }}
+      ETD_WINDOWS_KEY_PROOF: ${{ matrix.row != 'keyless' && 'CA-windows-key-proof' || '' }}
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
@@ -439,6 +450,13 @@ jobs:
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           cargo build --locked -p etd-host -p etd-ctl
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV
+          if ($env:ETD_WINDOWS_KEY_ROW -ne 'keyless') {
+            $artifacts = cargo test --locked -p etd-core-easytier --test key_fixture --no-run --message-format=json
+            $images = @($artifacts | ForEach-Object { ConvertFrom-Json $_ } |
+              Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'key_fixture' -and $_.executable })
+            if ($images.Count -ne 1 -or !(Test-Path -LiteralPath $images[0].executable)) { throw 'Missing proof fixture' }
+            "ETD_G2_KEY_FIXTURE=$($images[0].executable)" >> $env:GITHUB_ENV
+          }
       - name: Qualify the plain peer and Windows event channels
         shell: pwsh
         run: |
@@ -449,7 +467,8 @@ jobs:
           @'
 
           [[profile.privileged.overrides]]
-          filter = 'test(=windows_key_control)'
-          slow-timeout = { period = "120s", terminate-after = 20 }
+          filter = 'test(=windows_key_control) | test(=windows_key_row)'
+          slow-timeout = { period = "120s", terminate-after = 45 }
           '@ >> .config/nextest.toml
-          cargo nextest run --locked -p etd-testkit --test tier3 --profile privileged --run-ignored only -E 'test(=windows_key_control)' --success-output immediate
+          $filter = if ($env:ETD_WINDOWS_KEY_ROW -eq 'keyless') { 'test(=windows_key_control)' } else { 'test(=windows_key_row)' }
+          cargo nextest run --locked -p etd-testkit --test tier3 --profile privileged --run-ignored only -E $filter --success-output immediate

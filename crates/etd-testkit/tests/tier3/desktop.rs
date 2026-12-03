@@ -3,15 +3,16 @@ use etd_client::stub::host_service_client::HostServiceClient;
 use etd_contract::{
     VERSION_MAJOR, VERSION_METADATA_KEY, VERSION_MINOR,
     v1::{
-        ApplyRequest, ClientKind, Desired, GetReceiptRequest, Hello, HostMode, MutationHeader,
-        NetworkFlags, NetworkSpec, QueryKind, QueryRequest, StreamLogsRequest, network_spec::Ipv4,
-        query_response,
+        ApplyRequest, ClientKind, Desired, EventCursor, GetReceiptRequest, GetReclaimReportRequest,
+        Hello, HostMode, MutationHeader, NetworkFlags, NetworkSpec, QueryKind, QueryRequest,
+        SnapshotRequest, StreamLogsRequest, SubscribeRequest, network_spec::Ipv4, query_response,
     },
     version_metadata_value,
 };
 use etd_ipc::{
     Endpoint, ServerExpectation, ServerRequirement, platform::LocalConnector, tonic_io::ClientIo,
 };
+use prost::Message;
 use serde_json::json;
 use std::{env, fs, path::PathBuf, sync::Arc};
 
@@ -22,6 +23,69 @@ fn request<T>(body: T) -> tonic::Request<T> {
         version_metadata_value().parse().unwrap(),
     );
     request
+}
+
+/// Occurrences of any private marker in `data`.
+fn key_hits(data: &[u8], patterns: &[Vec<u8>]) -> usize {
+    assert!(
+        patterns.iter().all(|pattern| !pattern.is_empty()),
+        "empty secret marker"
+    );
+    patterns
+        .iter()
+        .map(|pattern| {
+            data.windows(pattern.len())
+                .filter(|part| *part == pattern.as_slice())
+                .count()
+        })
+        .sum()
+}
+
+/// The only leak report: a fixed output category and a count, never the
+/// matched bytes. `batch_a_keys.py` parses exactly this form.
+fn leak_report(sink: &'static str, hits: usize) -> String {
+    format!("KEY_LEAK sink={sink} hits={hits}")
+}
+
+fn fail_on_hits(sink: &'static str, hits: usize) {
+    if hits > 0 {
+        eprintln!("{}", leak_report(sink, hits));
+        panic!("KEY_PUBLICATION_LEAK");
+    }
+}
+
+fn check_key_bytes(sink: &'static str, data: &[u8], patterns: &[Vec<u8>]) {
+    fail_on_hits(sink, key_hits(data, patterns));
+}
+
+fn check_key_message<T: Message + std::fmt::Debug>(
+    sink: &'static str,
+    value: &T,
+    patterns: &[Vec<u8>],
+) {
+    fail_on_hits(
+        sink,
+        key_hits(&value.encode_to_vec(), patterns)
+            + key_hits(format!("{value:?}").as_bytes(), patterns),
+    );
+}
+
+fn is_fixture_host_prefix(value: &str) -> bool {
+    let (address, length) = value.split_once('/').unwrap_or((value, "32"));
+    address.parse::<std::net::Ipv4Addr>().ok() == Some(std::net::Ipv4Addr::new(203, 0, 113, 73))
+        && length.parse::<u8>().ok() == Some(32)
+}
+
+// Return only counts and the expected test-owned peer verdict.
+fn node_summary(nodes: &etd_contract::v1::NodeList, peer: &str) -> serde_json::Value {
+    let remote = nodes.nodes.iter().filter(|node| !node.is_self);
+    json!({
+        "peer_seen": remote.clone().any(|node| node.ipv4_cidr.split('/').next() == Some(peer)),
+        "nodes": nodes.nodes.len(),
+        "remote_nodes": remote.clone().count(),
+        "remote_ipv4": remote.clone().filter(|node| !node.ipv4_cidr.is_empty()).count(),
+        "remote_tunnel_indicators": remote.map(|node| node.tunnels.len()).sum::<usize>(),
+    })
 }
 
 // Invoked directly by the test binary. Ordinary nextest discovery does no IO.
@@ -63,6 +127,13 @@ async fn peer() -> anyhow::Result<()> {
             HostMode::Service,
         ),
     };
+    let key_proof = matches!(
+        action.as_str(),
+        "proof_key_admission" | "proof_key_publication" | "proof_key_stopped"
+    );
+    if key_proof {
+        eprintln!("KEY_PROOF_STAGE=transport");
+    }
     let connector = Arc::new(LocalConnector { expectation });
     // A session host started just before this peer publishes its pipe only
     // after its start-up checks: keep trying for a minute, like the UI.
@@ -82,6 +153,9 @@ async fn peer() -> anyhow::Result<()> {
         }
     };
     let mut client = HostServiceClient::new(channel);
+    if key_proof {
+        eprintln!("KEY_PROOF_STAGE=handshake");
+    }
     let hello = client
         .handshake(request(Hello {
             major: VERSION_MAJOR,
@@ -135,9 +209,9 @@ async fn peer() -> anyhow::Result<()> {
                 .receipt
         }
         "proof_baseline_nodes" => {
-            let peer: String =
-                serde_json::from_str(&std::io::read_to_string(std::io::stdin().lock())?)?;
-            let response = client
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let peer: String = serde_json::from_str(&input)?;
+            let nodes = client
                 .query(request(QueryRequest {
                     expected_epoch: None,
                     instance_id: instance,
@@ -145,16 +219,193 @@ async fn peer() -> anyhow::Result<()> {
                 }))
                 .await?
                 .into_inner();
-            let Some(query_response::Result::Nodes(nodes)) = response.result else {
+            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
                 anyhow::bail!("expected node query response");
             };
-            let seen = nodes
-                .nodes
+            fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
+            return Ok(());
+        }
+        "proof_key_admission" | "proof_key_publication" | "proof_key_stopped" => {
+            // Secret markers are stdin-only, never command-line or environment values.
+            eprintln!("KEY_PROOF_STAGE=markers");
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let (patterns, peer, expected_active): (Vec<Vec<u8>>, String, bool) =
+                serde_json::from_str(&input)
+                    .map_err(|_| anyhow::anyhow!("invalid private fixture"))?;
+            assert!(!patterns.is_empty(), "empty secret markers");
+            check_key_message("hello", &hello, &patterns);
+            eprintln!("KEY_PROOF_STAGE=snapshot");
+            let snapshot = client
+                .snapshot(request(SnapshotRequest {}))
+                .await?
+                .into_inner();
+            check_key_message("snapshot", &snapshot, &patterns);
+            let stopped = action == "proof_key_stopped";
+            if !stopped {
+            eprintln!("KEY_PROOF_STAGE=nodes");
+            let nodes = client
+                .query(request(QueryRequest {
+                    expected_epoch: None,
+                    instance_id: instance.clone(),
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            check_key_message("query-nodes", &nodes, &patterns);
+            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
+                anyhow::bail!("expected node query response");
+            };
+            let admitted = nodes.nodes.iter().any(|node| {
+                !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
+            });
+            if action == "proof_key_admission" {
+                fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
+                return Ok(());
+            }
+            if expected_active {
+                assert!(admitted, "admission not observed");
+            }
+            }
+            eprintln!("KEY_PROOF_STAGE=redacted-spec");
+            let view = snapshot
+                .instances
                 .iter()
-                .any(|n| !n.is_self && n.ipv4_cidr.split('/').next() == Some(peer.as_str()));
+                .find(|view| {
+                    view.desired
+                        .as_ref()
+                        .is_some_and(|desired| desired.instance_id == instance)
+                })
+                .expect("test instance view");
+            let epoch = view.status.as_ref().expect("test instance status").epoch;
+            let spec = view
+                .desired
+                .as_ref()
+                .and_then(|desired| desired.spec.as_ref())
+                .expect("test instance spec");
+            // Secret-bearing fields published in the redacted spec.
+            fail_on_hits(
+                "redacted-spec",
+                etd_contract::configuration_secrets(spec).len()
+                    + usize::from(spec.network_secret.is_some()),
+            );
+            assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
+            if !stopped {
+            for (kind, stage, sink) in [
+                (QueryKind::Routes, "routes", "query-routes"),
+                (QueryKind::Traffic, "traffic", "query-traffic"),
+            ] {
+                eprintln!("KEY_PROOF_STAGE={stage}");
+                let response = client
+                    .query(request(QueryRequest {
+                        expected_epoch: None,
+                        instance_id: instance.clone(),
+                        kind: kind as i32,
+                    }))
+                    .await?
+                    .into_inner();
+                check_key_message(sink, &response, &patterns);
+            }
+            }
+            eprintln!("KEY_PROOF_STAGE=receipt");
+            let receipt = client
+                .get_receipt(request(GetReceiptRequest { request_id: tag }))
+                .await?
+                .into_inner();
+            assert!(receipt.receipt.is_some(), "expected durable receipt");
+            check_key_message("receipt", &receipt, &patterns);
+            eprintln!("KEY_PROOF_STAGE=reclaim");
+            let report = client
+                .get_reclaim_report(request(GetReclaimReportRequest {}))
+                .await?
+                .into_inner();
+            check_key_message("reclaim-report", &report, &patterns);
+            eprintln!("KEY_PROOF_STAGE=typed-error");
+            let error = client
+                .query(request(QueryRequest {
+                    expected_epoch: None,
+                    instance_id: instance.clone(),
+                    kind: QueryKind::Unspecified as i32,
+                }))
+                .await;
+            let Err(error) = error else {
+                anyhow::bail!("expected typed invalid query");
+            };
+            check_key_bytes("typed-error-message", error.message().as_bytes(), &patterns);
+            check_key_bytes("typed-error-details", error.details(), &patterns);
+            eprintln!("KEY_PROOF_STAGE=log-stream-open");
+            let mut host_logs = client.stream_logs(request(StreamLogsRequest {
+                instance_id: String::new(), tail_lines: 1000, follow: false,
+            })).await?.into_inner();
+            let mut host_count = 0;
+            while let Some(line) = host_logs.message().await? {
+                check_key_message("host-stream-logs", &line, &patterns);
+                host_count += 1;
+            }
+            let mut logs = client
+                .stream_logs(request(StreamLogsRequest {
+                    instance_id: instance.clone(),
+                    tail_lines: 1000,
+                    follow: false,
+                }))
+                .await?
+                .into_inner();
+            eprintln!("KEY_PROOF_STAGE=log-stream-read");
+            let mut log_count = 0;
+            let mut non_key_sample = false;
+            while let Some(line) = logs.message().await? {
+                check_key_message("stream-logs", &line, &patterns);
+                if expected_active {
+                    // Key-bearing publication contains host records only;
+                    // a successfully empty finite stream is valid.
+                    assert_eq!(
+                        line.source(),
+                        etd_contract::v1::LogSource::Host,
+                        "raw kernel output published for key-bearing configuration"
+                    );
+                } else if line.epoch == epoch
+                    && matches!(
+                        line.source(),
+                        etd_contract::v1::LogSource::CoreStdout
+                            | etd_contract::v1::LogSource::CoreStderr
+                    )
+                {
+                    non_key_sample = true;
+                }
+                log_count += 1;
+            }
+            if !stopped && !expected_active && !non_key_sample {
+                eprintln!("KEY_PROOF_STAGE=log-stream-empty");
+            }
+            assert!(
+                stopped || expected_active || non_key_sample,
+                "empty non-key publication log sample"
+            );
+            eprintln!("KEY_PROOF_STAGE=event-stream");
+            let cursor = snapshot.cursor.expect("snapshot cursor");
+            let mut events = client
+                .subscribe(request(SubscribeRequest {
+                    after: Some(EventCursor {
+                        stream_id: cursor.stream_id.clone(),
+                        seq: 0,
+                    }),
+                }))
+                .await?
+                .into_inner();
+            let mut event_count = 0;
+            let mut observed = 0;
+            while observed < cursor.seq {
+                let event =
+                    tokio::time::timeout(std::time::Duration::from_secs(15), events.message())
+                        .await??
+                        .expect("event before snapshot cursor");
+                check_key_message("events", &event, &patterns);
+                observed = event.cursor.expect("event cursor").seq;
+                event_count += 1;
+            }
+            assert!(event_count > 0, "empty publication event sample");
             fs::write(
                 reply,
-                serde_json::to_vec(&serde_json::json!({"peer_seen": seen}))?,
+                serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count}))?,
             )?;
             return Ok(());
         }
@@ -220,4 +471,25 @@ async fn peer() -> anyhow::Result<()> {
         }))?,
     )?;
     Ok(())
+}
+
+/// Inert sentinels only: a hit is counted per fixed output category and
+/// fails with that category and the count, never the matched bytes.
+#[test]
+fn key_leak_reports_category_and_count_only() {
+    let patterns = vec![b"etd-inert-sentinel".to_vec(), b"696e657274".to_vec()];
+    let data: &[u8] = b"a etd-inert-sentinel b etd-inert-sentinel c 696e657274";
+    assert_eq!(key_hits(data, &patterns), 3);
+    assert_eq!(key_hits(b"nothing private", &patterns), 0);
+    assert_eq!(
+        leak_report("query-routes", 3),
+        "KEY_LEAK sink=query-routes hits=3"
+    );
+    check_key_bytes("query-traffic", b"nothing private", &patterns);
+    let failure = std::panic::catch_unwind(|| check_key_bytes("query-traffic", data, &patterns))
+        .expect_err("a hit must fail");
+    assert_eq!(
+        failure.downcast_ref::<&str>(),
+        Some(&"KEY_PUBLICATION_LEAK")
+    );
 }

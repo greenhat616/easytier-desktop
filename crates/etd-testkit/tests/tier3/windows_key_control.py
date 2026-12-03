@@ -25,8 +25,11 @@ class FixtureFailure(RuntimeError):
 
 
 def docker(*args, timeout=60):
-    result = subprocess.run(["docker.exe", *args], stdin=subprocess.DEVNULL, capture_output=True,
-                            timeout=timeout, creationflags=NO_WINDOW)
+    try:
+        result = subprocess.run(["docker.exe", *args], stdin=subprocess.DEVNULL, capture_output=True,
+                                timeout=timeout, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        raise FixtureFailure(f"docker {args[0]} timeout") from None
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").lower()
         code = next((label for phrase, label in (

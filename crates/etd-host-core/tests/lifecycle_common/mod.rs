@@ -364,6 +364,8 @@ pub struct KernelSim {
     pub driver: Arc<TestDriver>,
     pub behaviour: Mutex<KernelBehaviour>,
     pub spawned: Mutex<Vec<(ProcessIdentity, ProcCommand)>>,
+    /// Same-owner process in the snapshot whose executable cannot be read.
+    pub unreadable_image_argv: Mutex<Option<Vec<std::ffi::OsString>>>,
     /// The system's objects as each spawn saw them.
     pub objects_at_spawn: Mutex<Vec<Vec<etd_testkit::fakes::system::FakeObject>>>,
     /// Injected into the system right after the next spawn (after the
@@ -453,7 +455,27 @@ impl ProcessEngine for KernelSim {
         &self,
         marker: &ProcessMarker,
     ) -> Result<Vec<ProcessIdentity>, ProcessError> {
-        self.engine.find_marked(marker).await
+        let verified = self.engine.find_marked(marker).await?;
+        if let Some(argv) = self.unreadable_image_argv.lock().unwrap().as_deref()
+            && etd_proc::processkit_engine::marker_evidence(marker, Some(true), None, argv)
+                == etd_proc::processkit_engine::MarkerEvidence::Candidate
+        {
+            let pending = etd_proc::identity::UnconfirmedMarker::new(
+                u32::MAX,
+                None,
+                argv,
+                &marker.cmdline_root,
+                ProcessError::Enumeration("candidate image unavailable".into()),
+            );
+            return Err(
+                std::io::Error::other(etd_proc::identity::IncompleteMarkerScan {
+                    verified,
+                    unresolved: vec![pending],
+                })
+                .into(),
+            );
+        }
+        Ok(verified)
     }
 }
 
@@ -768,6 +790,7 @@ impl World {
             driver: test_driver.clone(),
             behaviour: Mutex::new(KernelBehaviour::default()),
             spawned: Mutex::new(Vec::new()),
+            unreadable_image_argv: Mutex::new(None),
             objects_at_spawn: Mutex::new(Vec::new()),
             faults_after_spawn: Mutex::new(Vec::new()),
         });

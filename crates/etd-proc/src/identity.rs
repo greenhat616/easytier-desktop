@@ -1,10 +1,57 @@
 //! Start-token based process identity and liveness checks. Owned by P1.
-use crate::ProcessError;
+use crate::{ProcessError, ProcessIdentity};
 use std::{
     io,
     path::{Path, PathBuf},
 };
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+/// An entry admitted to marker verification that remained unreadable.
+#[derive(Debug)]
+pub struct UnconfirmedMarker {
+    pub pid: u32,
+    pub start_token: Option<String>,
+    pub argument_under_root: bool,
+    /// A single pair of path components under the query root seen in argv.
+    /// Only the host knows whether this names a real generation directory.
+    pub directory_hint: Option<PathBuf>,
+    pub error: ProcessError,
+}
+
+/// A readable process snapshot with unresolved candidates. Ordinary callers
+/// get an error; the boot sweep can quarantine individual generation directories.
+#[derive(Debug)]
+pub struct IncompleteMarkerScan {
+    pub verified: Vec<ProcessIdentity>,
+    pub unresolved: Vec<UnconfirmedMarker>,
+}
+
+impl std::fmt::Display for IncompleteMarkerScan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} unconfirmed marker candidate(s)",
+            self.unresolved.len()
+        )?;
+        if let Some(candidate) = self.unresolved.first() {
+            write!(f, ": {}", candidate.error)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for IncompleteMarkerScan {}
+
+impl IncompleteMarkerScan {
+    /// Preserve the frozen engine error signature and expose structured
+    /// candidate failures only to callers that can act on a partial snapshot.
+    pub fn from_error(error: ProcessError) -> Result<Self, ProcessError> {
+        match error {
+            ProcessError::Io(e) => e.downcast::<Self>().map_err(ProcessError::Io),
+            other => Err(other),
+        }
+    }
+}
 
 /// Fresh snapshot; do not reuse cached path, owner, or argv data after PID reuse.
 ///

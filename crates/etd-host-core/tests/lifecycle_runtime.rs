@@ -221,13 +221,34 @@ async fn saved_console_level_follows_the_next_launch_only() {
 
 #[tokio::test]
 async fn saved_console_level_requires_the_current_verified_catalog_row_before_launch() {
+    let mut configured = spec("net");
+    configured.console_log_level = Some(KernelLogLevel::Trace as i32);
+    check_catalog_before_launch(
+        configured,
+        etd_contract::capability::CONFIG_CONSOLE_LOG_LEVEL,
+    )
+    .await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_key_launch_requires_a_matching_catalog_row() {
+    let mut configured = spec("net");
+    configured.managed_credentials = Some(Default::default());
+    check_catalog_before_launch(
+        configured,
+        etd_contract::capability::CONFIG_MANAGED_CREDENTIALS,
+    )
+    .await;
+}
+
+async fn check_catalog_before_launch(configured: etd_contract::NetworkSpec, row: &'static str) {
     use etd_contract::{
-        ErrorCode, capability,
+        ErrorCode,
         v1::{CoreEntry, CoreSupport},
     };
 
     let world = World::new();
-    let row = capability::CONFIG_CONSOLE_LOG_LEVEL;
     world.driver.set_config_capabilities(&[row]);
     let descriptor = world.driver.descriptor();
     let entry = CoreEntry {
@@ -241,8 +262,6 @@ async fn saved_console_level_requires_the_current_verified_catalog_row_before_la
     *world.store.listed.lock().unwrap() = vec![entry.clone()];
     let mut h = world.start();
     h.wait_serving().await;
-    let mut configured = spec("net");
-    configured.console_log_level = Some(KernelLogLevel::Trace as i32);
     h.apply("a", configured, Desired::Stopped).await;
     for unproved in [
         CoreEntry {

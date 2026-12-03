@@ -222,10 +222,17 @@ fn file_logging_stays_off_for_ordinary_and_key_bearing_launches() {
     }
 }
 
-/// Linux, verified System release: the three key rows plan and render, and
+/// For proven System releases the three key rows plan and render, and
 /// upstream's loader reads them back. Fresh throwaway keys; never printed.
 #[test]
-fn linux_key_rows_render_and_parse_back_for_system_release() {
+fn key_rows_render_and_parse_back_for_system_release() {
+    check_key_rendering(Platform::Linux);
+    if cfg!(target_arch = "aarch64") {
+        check_key_rendering(Platform::MacOs);
+    }
+}
+
+fn check_key_rendering(platform: Platform) {
     use easytier_core::config::normalize_secure_mode_config;
     use easytier_proto::common::SecureModeConfig;
     use etd_contract::v1::{
@@ -264,7 +271,7 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         })),
     });
     let launch = release(spec);
-    let rendered = plan_private(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, platform);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
     let loaded = load_private(&toml_of(&rendered));
@@ -289,7 +296,7 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         })),
     });
     let launch = release(spec);
-    let rendered = plan_private(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, platform);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
     let loaded = load_private(&toml_of(&rendered));
@@ -322,7 +329,7 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
         }],
     });
     let launch = release(spec);
-    let rendered = plan_private(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, platform);
     check_invariants(&launch, &rendered);
     assert!(file_logger_off(&rendered));
     let text = toml_of(&rendered);
@@ -355,7 +362,7 @@ fn linux_key_rows_render_and_parse_back_for_system_release() {
 
     // Cleared: nothing key-bearing is written.
     let launch = release(basic());
-    let rendered = plan_private(&launch, Platform::Linux);
+    let rendered = plan_private(&launch, platform);
     assert!(!file_logger_off(&rendered));
     let text = toml_of(&rendered);
     let raw = table_private(&text);
@@ -622,7 +629,7 @@ fn credential_mode_has_no_legacy_network_secret_and_derives_key() {
         })),
     });
     // Pure renderer coverage: on Windows the production planner still
-    // rejects the key rows (Linux proof only, topic#69).
+    // rejects the key rows.
     let ctx = ctx(spec);
     assert!(matches!(
         plan_for(&ctx, Platform::Windows),

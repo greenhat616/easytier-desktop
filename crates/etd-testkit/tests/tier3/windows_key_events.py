@@ -27,6 +27,9 @@ class EventWindow:
         require_runner()
         if os.name != "nt" or os.environ.get("GITHUB_REF_NAME") != "wbs/CA-windows-key-proof":
             raise EventFailure("unexpected event proof target")
+        self.pwsh = Path(os.environ["ETD_PROOF_PWSH"])
+        if not self.pwsh.is_absolute() or not self.pwsh.is_file():
+            raise EventFailure("runner PowerShell executable missing")
         self.start = timestamp()
         self.channels = set(SOURCES)
         self.canaries = {name: set() for name in SOURCES}
@@ -35,10 +38,20 @@ class EventWindow:
     def mark(self):
         for log, provider in SOURCES.items():
             marker = f"etd-proof-{uuid.uuid4()}"
-            result = subprocess.run(["eventcreate.exe", "/L", log, "/SO", provider, "/ID", "147",
-                                     "/T", "INFORMATION", "/D", marker],
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=30, creationflags=NO_WINDOW)
+            # Use the same verified shell as the reader. Some runner images do
+            # not have the legacy eventcreate utility on the test process PATH.
+            script = (
+                "$ErrorActionPreference='Stop'; $p=[Console]::In.ReadToEnd() | ConvertFrom-Json; "
+                "if (![Diagnostics.EventLog]::SourceExists($p.source)) { "
+                "[Diagnostics.EventLog]::CreateEventSource($p.source,$p.log) }; "
+                "if ([Diagnostics.EventLog]::LogNameFromSourceName($p.source,'.') -ne $p.log) {exit 3}; "
+                "[Diagnostics.EventLog]::WriteEntry($p.source,$p.probe,"
+                "[Diagnostics.EventLogEntryType]::Information,147)"
+            )
+            result = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-Command", script],
+                                    input=json.dumps(dict(source=provider, log=log, probe=marker)).encode(),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=30, creationflags=NO_WINDOW)
             if result.returncode:
                 raise EventFailure(f"probe write failed in {log}")
             self.canaries[log].add(marker)
@@ -56,7 +69,7 @@ class EventWindow:
                        probes=sorted(set.union(*self.canaries.values())), sentinel=sentinel,
                        patterns=[base64.b64encode(p).decode("ascii") for p in patterns],
                        binaryPatterns=[base64.b64encode(p).decode("ascii") for p in binary_patterns])
-        proc = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script),
+        proc = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-File", str(script),
                                "full" if full else "required"], input=json.dumps(payload).encode(),
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               creationflags=NO_WINDOW, timeout=600 if full else 180)
@@ -86,7 +99,7 @@ class EventWindow:
         self.mark()
         raw_probe = f"etd-raw-{uuid.uuid4()}"
         # Only this public control appears in event data, never a key marker.
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        result = subprocess.run([self.pwsh, "-NoProfile", "-NonInteractive", "-Command",
                                  "$b=[Text.Encoding]::Unicode.GetBytes([Console]::In.ReadToEnd()); "
                                  "[Diagnostics.EventLog]::WriteEntry('ETDProofApplication','Binary control',"
                                  "[Diagnostics.EventLogEntryType]::Information,148,0,$b)"],

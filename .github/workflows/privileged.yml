@@ -447,6 +447,7 @@ jobs:
           $python = mise which python
           & $python -m pip install psutil==7.0.0
           "ETD_G2_PYTHON=$python" >> $env:GITHUB_ENV
+          "ETD_PROOF_PWSH=$(Join-Path $PSHOME 'pwsh.exe')" >> $env:GITHUB_ENV
           cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
           cargo build --locked -p etd-host -p etd-ctl
           "ETD_G2_BIN=$env:GITHUB_WORKSPACE/target/debug" >> $env:GITHUB_ENV

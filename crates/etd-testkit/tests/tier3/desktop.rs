@@ -242,29 +242,29 @@ async fn peer() -> anyhow::Result<()> {
             check_key_message("snapshot", &snapshot, &patterns);
             let stopped = action == "proof_key_stopped";
             if !stopped {
-            eprintln!("KEY_PROOF_STAGE=nodes");
-            let nodes = client
-                .query(request(QueryRequest {
-                    expected_epoch: None,
-                    instance_id: instance.clone(),
-                    kind: QueryKind::Nodes as i32,
-                }))
-                .await?
-                .into_inner();
-            check_key_message("query-nodes", &nodes, &patterns);
-            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
-                anyhow::bail!("expected node query response");
-            };
-            let admitted = nodes.nodes.iter().any(|node| {
-                !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
-            });
-            if action == "proof_key_admission" {
-                fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
-                return Ok(());
-            }
-            if expected_active {
-                assert!(admitted, "admission not observed");
-            }
+                eprintln!("KEY_PROOF_STAGE=nodes");
+                let nodes = client
+                    .query(request(QueryRequest {
+                        expected_epoch: None,
+                        instance_id: instance.clone(),
+                        kind: QueryKind::Nodes as i32,
+                    }))
+                    .await?
+                    .into_inner();
+                check_key_message("query-nodes", &nodes, &patterns);
+                let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
+                    anyhow::bail!("expected node query response");
+                };
+                let admitted = nodes.nodes.iter().any(|node| {
+                    !node.is_self && node.ipv4_cidr.split('/').next() == Some(peer.as_str())
+                });
+                if action == "proof_key_admission" {
+                    fs::write(reply, serde_json::to_vec(&node_summary(&nodes, &peer))?)?;
+                    return Ok(());
+                }
+                if expected_active {
+                    assert!(admitted, "admission not observed");
+                }
             }
             eprintln!("KEY_PROOF_STAGE=redacted-spec");
             let view = snapshot
@@ -290,21 +290,21 @@ async fn peer() -> anyhow::Result<()> {
             );
             assert_eq!(etd_contract::has_sensitive_config(spec), expected_active);
             if !stopped {
-            for (kind, stage, sink) in [
-                (QueryKind::Routes, "routes", "query-routes"),
-                (QueryKind::Traffic, "traffic", "query-traffic"),
-            ] {
-                eprintln!("KEY_PROOF_STAGE={stage}");
-                let response = client
-                    .query(request(QueryRequest {
-                        expected_epoch: None,
-                        instance_id: instance.clone(),
-                        kind: kind as i32,
-                    }))
-                    .await?
-                    .into_inner();
-                check_key_message(sink, &response, &patterns);
-            }
+                for (kind, stage, sink) in [
+                    (QueryKind::Routes, "routes", "query-routes"),
+                    (QueryKind::Traffic, "traffic", "query-traffic"),
+                ] {
+                    eprintln!("KEY_PROOF_STAGE={stage}");
+                    let response = client
+                        .query(request(QueryRequest {
+                            expected_epoch: None,
+                            instance_id: instance.clone(),
+                            kind: kind as i32,
+                        }))
+                        .await?
+                        .into_inner();
+                    check_key_message(sink, &response, &patterns);
+                }
             }
             eprintln!("KEY_PROOF_STAGE=receipt");
             let receipt = client
@@ -333,9 +333,14 @@ async fn peer() -> anyhow::Result<()> {
             check_key_bytes("typed-error-message", error.message().as_bytes(), &patterns);
             check_key_bytes("typed-error-details", error.details(), &patterns);
             eprintln!("KEY_PROOF_STAGE=log-stream-open");
-            let mut host_logs = client.stream_logs(request(StreamLogsRequest {
-                instance_id: String::new(), tail_lines: 1000, follow: false,
-            })).await?.into_inner();
+            let mut host_logs = client
+                .stream_logs(request(StreamLogsRequest {
+                    instance_id: String::new(),
+                    tail_lines: 1000,
+                    follow: false,
+                }))
+                .await?
+                .into_inner();
             let mut host_count = 0;
             while let Some(line) = host_logs.message().await? {
                 check_key_message("host-stream-logs", &line, &patterns);
@@ -405,7 +410,9 @@ async fn peer() -> anyhow::Result<()> {
             assert!(event_count > 0, "empty publication event sample");
             fs::write(
                 reply,
-                serde_json::to_vec(&json!({"logs": log_count, "host_logs": host_count, "events": event_count}))?,
+                serde_json::to_vec(
+                    &json!({"logs": log_count, "host_logs": host_count, "events": event_count}),
+                )?,
             )?;
             return Ok(());
         }

@@ -23,6 +23,11 @@ pub(crate) const RELEASE_ONLY_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    // NAT rows, Linux x86_64 (topic#128).
+    capability::CONFIG_MAPPED_LISTENERS,
+    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+    capability::CONFIG_DISABLE_UPNP,
+    capability::CONFIG_PORT_WHITELIST,
 ];
 /// WireGuard portal operations, offered on the service host with an entry
 /// that keeps the proven portal row (topic#118 msg#4100).

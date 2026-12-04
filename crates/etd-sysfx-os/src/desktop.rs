@@ -102,6 +102,16 @@ pub fn set_launch_at_login(enabled: bool) -> Result<(), DesktopError> {
     native::set_launch_at_login(enabled)
 }
 
+/// Lets process `pid` bring its window to the front: Windows
+/// `AllowSetForegroundWindow`, called by a second launch before it hands
+/// over to the running instance. Nothing elsewhere.
+pub fn allow_foreground(pid: u32) {
+    #[cfg(windows)]
+    native::allow_foreground(pid);
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
 pub fn reveal_folder(path: &Path) -> Result<(), DesktopError> {
     let invalid = DesktopError::Unavailable(UnavailableReason::InvalidFolder);
     if !path.is_absolute() {

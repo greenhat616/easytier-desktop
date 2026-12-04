@@ -17,7 +17,7 @@ use windows::{
         },
         UI::{
             Shell::{IShellItem, SHCreateItemFromParsingName, ShellExecuteW},
-            WindowsAndMessaging::SW_SHOWNORMAL,
+            WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL},
         },
     },
     core::{HSTRING, PCWSTR, w},
@@ -220,6 +220,14 @@ fn toast(title: &str, body: &str) -> windows::core::Result<ToastNotification> {
             .AppendChild(&doc.CreateTextNode(&HSTRING::from(text))?)?;
     }
     ToastNotification::CreateToastNotification(&doc)
+}
+
+pub(crate) fn allow_foreground(pid: u32) {
+    // SAFETY: takes a process id only. A refusal (this process may not set
+    // the foreground itself) leaves the window where it is.
+    if let Err(error) = unsafe { AllowSetForegroundWindow(pid) } {
+        tracing::debug!(%error, "AllowSetForegroundWindow failed");
+    }
 }
 
 pub(crate) fn reveal_folder(path: &Path) -> Result<(), DesktopError> {

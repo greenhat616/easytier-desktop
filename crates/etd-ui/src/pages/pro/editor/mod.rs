@@ -20,7 +20,7 @@ use crate::{
     kit::{
         controls::{Handler, combo_box},
         field::{FieldState as InputStatus, field},
-        layout::{expander, expander_items},
+        layout::{expander, expander_items_described},
         secret_field::SecretField,
         theme_transition::Move,
         toc::table_of_contents,
@@ -422,6 +422,14 @@ impl NetworkEditorState {
             ..Default::default()
         };
         self.load(None, &spec, false, window, cx);
+        // A new network needs only the basic card; the groups start folded.
+        self.expanded = [false; 11];
+    }
+
+    /// Opens every group after a failed save. Validation messages do not name
+    /// their group, so a field they point at must not stay folded.
+    pub(crate) fn reveal_groups(&mut self) {
+        self.expanded = [true; 11];
     }
 
     pub fn load_existing(
@@ -593,7 +601,8 @@ impl NetworkEditorState {
 
     pub(crate) fn show_access_section(&self) {
         if let Some(index) = groups().iter().position(|(id, _, _)| *id == "editor-acl") {
-            self.scroll.scroll_to_top_of_item(index);
+            // The basic card is the scroll container's first section.
+            self.scroll.scroll_to_top_of_item(index + 1);
         }
     }
 
@@ -1051,6 +1060,14 @@ pub(super) fn field_label(row: &FieldRow) -> &'static str {
     }
 }
 
+fn field_help(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "display_name" => t!("UI3-editor.help.display_name"),
+        "network_name" => t!("UI3-editor.help.network_name"),
+        _ => return None,
+    })
+}
+
 fn switch_help(id: &str) -> Option<&'static str> {
     Some(match id {
         "dhcp" => t!("UI3-editor.help.dhcp"),
@@ -1335,15 +1352,45 @@ pub(super) fn locked_reason(row: &FieldRow, view: &MainView, cx: &App) -> Option
     }
 }
 
-#[inline(never)]
+/// Rows shown in the basic card ahead of the groups; their groups omit them.
+const BASIC_ROWS: [&str; 6] = [
+    "display_name",
+    "network_name",
+    "network_secret",
+    "ipv4_cidr",
+    "dhcp",
+    "peers",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Basic,
+    Rest,
+}
+
+/// A group's rows outside the basic card.
 pub(super) fn rows(
     group: FieldGroup,
+    view: &MainView,
+    cx: &mut Context<MainView>,
+    custom: impl FnMut(&'static FieldRow, &MainView, &mut Context<MainView>) -> Option<AnyElement>,
+) -> Vec<AnyElement> {
+    rows_part(group, Part::Rest, view, cx, custom)
+}
+
+#[inline(never)]
+pub(super) fn rows_part(
+    group: FieldGroup,
+    part: Part,
     view: &MainView,
     cx: &mut Context<MainView>,
     mut custom: impl FnMut(&'static FieldRow, &MainView, &mut Context<MainView>) -> Option<AnyElement>,
 ) -> Vec<AnyElement> {
     let mut result = Vec::new();
-    for row in FIELDS.iter().filter(|row| row.group == group) {
+    for row in FIELDS
+        .iter()
+        .filter(|row| row.group == group && BASIC_ROWS.contains(&row.id) == (part == Part::Basic))
+    {
         let model = view.controller.model.read(cx);
         let rejection = view
             .editor
@@ -1425,7 +1472,7 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
         return field(
             SharedString::from(format!("editor-{}", row.id.replace('_', "-"))),
             label,
-            None,
+            field_help(row.id).map(SharedString::from),
             input,
             if let Some(reason) = locked {
                 InputStatus::Locked(reason.into())
@@ -1595,7 +1642,8 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     };
     let header = render_editor_header(title, view.editor.host_backed, local, can_apply, cx);
     let groups = groups();
-    let names = groups.map(|(_, title, _)| title);
+    let mut names = vec![t!("UI3-editor.basic")];
+    names.extend(groups.iter().map(|(_, title, _)| *title));
     let toc = table_of_contents(
         "editor-toc",
         t!("UI3-editor.contents"),
@@ -1641,7 +1689,19 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             None,
         )
     };
-    let mut sections = Vec::new();
+    let rejected = view
+        .editor
+        .editing_instance
+        .as_ref()
+        .or(Some(&view.editor.new_draft_id))
+        .is_some_and(|id| {
+            view.controller
+                .model
+                .read(cx)
+                .apply_field_rejections
+                .contains_key(id)
+        });
+    let mut sections = vec![render_basic(view, cx)];
     for (i, (id, title, render)) in groups.into_iter().enumerate() {
         let toggle: Handler = Rc::new(cx.listener(move |this, _, _, cx| {
             this.editor.expanded[i] = !this.editor.expanded[i];
@@ -1661,12 +1721,15 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             }
             cx.notify();
         }));
-        sections.push(expander_items(
+        // A host rejection marks its field inline, so its group cannot stay folded.
+        let expanded = view.editor.expanded[i] || rejected;
+        sections.push(expander_items_described(
             id,
             title,
+            (!expanded).then(|| group_summary(id, view, cx)).flatten(),
             render(view, cx),
             12.,
-            view.editor.expanded[i],
+            expanded,
             toggle,
             cx,
         ));
@@ -1711,7 +1774,8 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .overflow_hidden()
         .child(header)
         .children(runtime::render(view, cx))
-        .child(transfer::toolbar(view, cx))
+        // TOML import and export act on a saved network, never on a new draft.
+        .children(is_edit.then(|| transfer::toolbar(view, cx)))
         .children(
             view.editor
                 .validation_error
@@ -1723,6 +1787,101 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .child(form)
         .children(transfer::dialog(view, cx))
         .into_any_element()
+}
+
+/// The fields every network needs, ahead of the folded groups. The "More
+/// settings" heading closes this section so the contents list keeps one
+/// entry per scroll section.
+#[inline(never)]
+fn render_basic(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+    let mut rows = identity::render_basic(view, cx);
+    rows.extend(address::render_basic(view, cx));
+    rows.extend(peers::render_basic(view, cx));
+    let heading = |id: &'static str, text: &'static str| {
+        div()
+            .id(id)
+            .test_support()
+            .role(Role::Heading)
+            .aria_label(text)
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .font_semibold()
+            .child(text)
+    };
+    div()
+        .id("editor-basic")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(heading("editor-basic-heading", t!("UI3-editor.basic")))
+        .child(
+            div()
+                .id("editor-basic-card")
+                .test_support()
+                .p(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(crate::theme::card_stroke(cx))
+                .bg(crate::theme::card_fill(cx))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .children(rows),
+        )
+        .child(div().pt_2().child(heading(
+            "editor-more-heading",
+            t!("UI3-editor.more_settings"),
+        )))
+        .into_any_element()
+}
+
+/// One line of current values for a folded group, where the editor already
+/// holds them; other groups show no summary.
+fn group_summary(id: &str, view: &MainView, cx: &App) -> Option<SharedString> {
+    let editor = &view.editor;
+    let text = match id {
+        "editor-peers-group" if editor.checked("no_listener") => {
+            t!("UI3-editor.summary.no_listeners").to_owned()
+        }
+        "editor-peers-group" if editor.listeners.is_empty() => {
+            t!("UI3-editor.summary.not_set").to_owned()
+        }
+        "editor-peers-group" => {
+            let ports: std::collections::BTreeSet<String> = editor
+                .listeners
+                .iter()
+                .filter_map(|row| {
+                    let value = row.value.read(cx).value();
+                    value.rsplit_once(':').map(|(_, port)| port.to_owned())
+                })
+                .collect();
+            t!(
+                "UI3-editor.summary.listeners",
+                count = editor.listeners.len(),
+                ports = ports.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        }
+        "editor-routes" => {
+            let proxies = editor.proxy_cidrs.read(cx).values_for_submit(cx).len();
+            let exits = editor.exit_nodes.read(cx).values_for_submit(cx).len();
+            if proxies == 0 && exits == 0 {
+                t!("UI3-editor.summary.not_set").to_owned()
+            } else {
+                t!(
+                    "UI3-editor.summary.routes",
+                    proxies = proxies,
+                    exits = exits
+                )
+            }
+        }
+        "editor-services" if editor.forwards.is_empty() => {
+            t!("UI3-editor.summary.not_set").to_owned()
+        }
+        "editor-services" => t!("UI3-editor.summary.forwards", count = editor.forwards.len()),
+        _ => return None,
+    };
+    Some(text.into())
 }
 
 #[inline(never)]

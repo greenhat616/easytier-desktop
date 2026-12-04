@@ -559,6 +559,8 @@ fn main_thread_constrained_stack_renders_all_views_banners_and_editor_without_ov
                 assert!(window.find("banner-reconnecting").visible());
                 assert!(window.find("banner-cut-unconfirmed").visible());
                 window.click("btn-new-network", cx);
+                // Render every group's rows on the constrained stack.
+                super::harness::expand_editor_groups(window, cx);
                 super::harness::click_scrolled(
                     window,
                     "network-editor-scroll",

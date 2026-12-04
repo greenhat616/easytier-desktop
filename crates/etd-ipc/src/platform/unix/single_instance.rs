@@ -47,6 +47,7 @@ pub(super) fn bind(app: &str) -> io::Result<Option<Listener>> {
     let paths = paths(app)?;
     let lock = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .mode(0o600)
         .open(&paths.lock)?;

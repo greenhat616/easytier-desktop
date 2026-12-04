@@ -462,7 +462,7 @@ fn firewall_details<'a>(message: &'a str, reason: &str) -> Option<&'a str> {
 fn firewall_refusal(message: &str) -> String {
     match firewall_cause(message) {
         Some(("fw_unavailable", build)) => format!(
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version{}, so it wasn't started.",
             build.map(|b| format!(" (build {b})")).unwrap_or_default()
         ),
@@ -492,7 +492,7 @@ fn firewall_refusal(message: &str) -> String {
             } else if let Some((_, why)) = details.split_once(" is not started: ") {
                 format!(
                     "PowerShell wasn't used to manage firewall rules because it failed \
-                     EasyTier's safety check of its files: {why}."
+                     Easytier++'s safety check of its files: {why}."
                 )
             } else {
                 format!("Firewall rules couldn't be managed through PowerShell: {details}")
@@ -753,7 +753,7 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 }
 
 pub fn doctor() -> Result<()> {
-    println!("EasyTier Desktop host {}", env!("CARGO_PKG_VERSION"));
+    println!("Easytier++ host {}", env!("CARGO_PKG_VERSION"));
     for mode in [HostMode::User, HostMode::Service] {
         // An elevated doctor gets no user layout: the user folder is never
         // resolved for an elevated token.
@@ -1966,12 +1966,12 @@ mod firewall_text_tests {
     fn a_refused_launch_says_what_the_user_can_do() {
         assert_eq!(
             firewall_refusal("fw_unavailable build=26300: T=400 X=90"),
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version (build 26300), so it wasn't started."
         );
         assert_eq!(
             firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version, so it wasn't started."
         );
         assert_eq!(
@@ -2010,7 +2010,7 @@ mod firewall_text_tests {
             firewall_refusal(
                 r"fw_powershell_failed: C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write"
             ),
-            "PowerShell wasn't used to manage firewall rules because it failed EasyTier's safety \
+            "PowerShell wasn't used to manage firewall rules because it failed Easytier++'s safety \
              check of its files: C:\\Program Files\\PowerShell\\7 is not protected from \
              non-administrators: Users may write."
         );

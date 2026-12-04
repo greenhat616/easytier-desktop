@@ -131,7 +131,7 @@ impl LeftInPlace {
         let mut sentences = Vec::new();
         if unproven > 0 {
             sentences.push(format!(
-                "{} EasyTier couldn't prove {} its own {} left in place.",
+                "{} Easytier++ couldn't prove {} its own {} left in place.",
                 plural(unproven, "item", "items"),
                 if unproven == 1 { "was" } else { "were" },
                 if unproven == 1 { "was" } else { "were" },
@@ -322,10 +322,10 @@ fn firewall_details(cause: &Cause) -> Option<&str> {
 fn powershell_failed(cause: &Cause) -> String {
     let details = firewall_details(cause).unwrap_or("");
     if details.contains("the host ended PowerShell") {
-        "The clean-up was stopped while PowerShell was removing firewall rules, so it isn't known whether all of EasyTier's firewall rules are gone. Press Clean Up to try again.".into()
+        "The clean-up was stopped while PowerShell was removing firewall rules, so it isn't known whether all of Easytier++'s firewall rules are gone. Press Clean Up to try again.".into()
     } else if let Some((_, why)) = details.split_once(" is not started: ") {
         format!(
-            "PowerShell wasn't used to remove firewall rules because it failed EasyTier's safety check of its files: {why}. Firewall rules weren't removed. Press Clean Up to try again."
+            "PowerShell wasn't used to remove firewall rules because it failed Easytier++'s safety check of its files: {why}. Firewall rules weren't removed. Press Clean Up to try again."
         )
     } else if details.is_empty() {
         "Removing firewall rules through PowerShell failed. Press Clean Up to try again.".into()
@@ -357,27 +357,27 @@ fn unverified(cause: &Cause) -> String {
     };
     match cause.reason.as_deref() {
         Some("fw_unavailable") => format!(
-            "Firewall rules can't be checked {version}, so it isn't known whether any of EasyTier's firewall rules remain."
+            "Firewall rules can't be checked {version}, so it isn't known whether any of Easytier++'s firewall rules remain."
         ),
         Some("fw_service_stopped") => "The Windows Defender Firewall service isn't running, so firewall rules couldn't be checked. Start that service, then press Clean Up again.".into(),
         Some("fw_check_interrupted") => "The check of Windows Firewall was interrupted before it finished, so firewall rules weren't checked. Press Clean Up to try again.".into(),
         Some("fw_powershell_failed") => powershell_failed(cause),
         // In the fallback a request may have been carried out before the
         // time ran out: say what is not known (the next clean-up checks).
-        Some("fw_timeout") if firewall_details(cause).is_some_and(|d| d.contains("PowerShell")) => "PowerShell didn't finish removing firewall rules in time, so it isn't known whether all of EasyTier's firewall rules are gone. Press Clean Up to try again; the next clean-up checks again.".into(),
+        Some("fw_timeout") if firewall_details(cause).is_some_and(|d| d.contains("PowerShell")) => "PowerShell didn't finish removing firewall rules in time, so it isn't known whether all of Easytier++'s firewall rules are gone. Press Clean Up to try again; the next clean-up checks again.".into(),
         Some("fw_timeout") => "Windows Firewall didn't answer in time, so firewall rules weren't checked. Press Clean Up to try again.".into(),
-        Some("fw_list_incomplete") => "Windows returned some firewall rules that couldn't be read, so it isn't known whether any of EasyTier's rules remain. Press Clean Up to try again.".into(),
-        Some("fw_rule_damaged") => rule("A firewall rule that looks like one of EasyTier's{rule} can't be read, so it was left in place. You can remove it in Windows Firewall settings."),
-        Some("fw_rule_changed") => rule("A firewall rule EasyTier created{rule} was changed by something else, so it was left in place. You can remove it in Windows Firewall settings."),
+        Some("fw_list_incomplete") => "Windows returned some firewall rules that couldn't be read, so it isn't known whether any of Easytier++'s rules remain. Press Clean Up to try again.".into(),
+        Some("fw_rule_damaged") => rule("A firewall rule that looks like one of Easytier++'s{rule} can't be read, so it was left in place. You can remove it in Windows Firewall settings."),
+        Some("fw_rule_changed") => rule("A firewall rule Easytier++ created{rule} was changed by something else, so it was left in place. You can remove it in Windows Firewall settings."),
         Some("fw_still_present") => rule("Windows accepted the request to remove a firewall rule{rule}, but the rule is still there. Press Clean Up to try again."),
         _ => match cause.component.as_deref() {
             Some("firewall") => format!(
-                "Firewall rules couldn't be checked {version}, so it isn't known whether any of EasyTier's firewall rules remain."
+                "Firewall rules couldn't be checked {version}, so it isn't known whether any of Easytier++'s firewall rules remain."
             ),
             Some(part) => format!(
-                "The {part} part of the clean-up couldn't be checked, so it isn't known whether any of EasyTier's changes there remain."
+                "The {part} part of the clean-up couldn't be checked, so it isn't known whether any of Easytier++'s changes there remain."
             ),
-            None => "Part of the clean-up couldn't be checked, so it isn't known whether all of EasyTier's changes are gone.".into(),
+            None => "Part of the clean-up couldn't be checked, so it isn't known whether all of Easytier++'s changes are gone.".into(),
         },
     }
 }
@@ -402,23 +402,24 @@ impl CleanupReport {
         let failed = self.count(&[CauseClass::Error, CauseClass::Refused]);
         if records > 0 {
             sentences.push(format!(
-                "{} EasyTier made could not be undone yet; they stay on record, and the next Clean Up or Connect retries them.",
+                "{} Easytier++ made could not be undone yet; they stay on record, and the next Clean Up or Connect retries them.",
                 plural(records, "network change", "network changes")
             ));
         } else if self.own_ledger_only && failed == 0 && self.omitted == 0 {
-            sentences.push("EasyTier's records of its own network changes are all closed.".into());
+            sentences
+                .push("Easytier++'s records of its own network changes are all closed.".into());
         }
         let candidates = self.count(&[CauseClass::Candidate]);
         if candidates > 0 {
             sentences.push(format!(
-                "{} named for this EasyTier installation could not be removed.",
+                "{} named for this Easytier++ installation could not be removed.",
                 plural(candidates, "object", "objects")
             ));
         }
         let conflicts = self.count(&[CauseClass::Conflict]);
         if conflicts > 0 {
             sentences.push(format!(
-                "{} EasyTier used now belong to something else, so they were left alone.",
+                "{} Easytier++ used now belong to something else, so they were left alone.",
                 plural(conflicts, "name", "names")
             ));
         }
@@ -493,7 +494,7 @@ mod tests {
         let report = parse(SMOKE.as_bytes(), NONCE, 1, true).unwrap();
         assert_eq!(
             report.headline().unwrap(),
-            "EasyTier's records of its own network changes are all closed. Firewall rules couldn't be checked on this Windows version (build 10.0.26300), so it isn't known whether any of EasyTier's firewall rules remain."
+            "Easytier++'s records of its own network changes are all closed. Firewall rules couldn't be checked on this Windows version (build 10.0.26300), so it isn't known whether any of Easytier++'s firewall rules remain."
         );
         assert_eq!(report.details().len(), 2);
         assert!(report.details()[0].starts_with("Not checked: sweep failed"));
@@ -596,7 +597,7 @@ mod tests {
         };
         assert_eq!(
             unverified(&cause("fw_unavailable", Some("26300"), None)),
-            "Firewall rules can't be checked on this Windows version (build 26300), so it isn't known whether any of EasyTier's firewall rules remain."
+            "Firewall rules can't be checked on this Windows version (build 26300), so it isn't known whether any of Easytier++'s firewall rules remain."
         );
         assert_eq!(
             unverified(&cause(
@@ -604,7 +605,7 @@ mod tests {
                 None,
                 Some("EasyTier x - Inbound")
             )),
-            "A firewall rule that looks like one of EasyTier's (\"EasyTier x - Inbound\") can't be read, so it was left in place. You can remove it in Windows Firewall settings."
+            "A firewall rule that looks like one of Easytier++'s (\"EasyTier x - Inbound\") can't be read, so it was left in place. You can remove it in Windows Firewall settings."
         );
         assert_eq!(
             unverified(&cause("fw_still_present", None, None)),
@@ -650,7 +651,7 @@ mod tests {
             .headline()
             .unwrap();
         assert!(
-            open.starts_with("2 network changes EasyTier made could not be undone yet"),
+            open.starts_with("2 network changes Easytier++ made could not be undone yet"),
             "{open}"
         );
         assert!(!open.contains("all closed"));
@@ -658,7 +659,7 @@ mod tests {
         assert_eq!(error, "The clean-up stopped with an error: x.");
         let candidate = report(&[CauseClass::Candidate]).headline().unwrap();
         assert!(
-            candidate.contains("1 object named for this EasyTier installation"),
+            candidate.contains("1 object named for this Easytier++ installation"),
             "{candidate}"
         );
         assert_eq!(report(&[]).headline(), None);
@@ -688,7 +689,7 @@ mod tests {
         let headline = report.headline().unwrap();
         assert!(!headline.contains("all closed"), "{headline}");
         assert!(
-            headline.starts_with("1 network change EasyTier made"),
+            headline.starts_with("1 network change Easytier++ made"),
             "{headline}"
         );
         assert!(headline.contains("61 objects named"), "{headline}");
@@ -745,7 +746,7 @@ mod tests {
             r"C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write",
         ));
         assert!(
-            checks.contains("failed EasyTier's safety check of its files: C:\\Program Files\\PowerShell\\7 is not protected"),
+            checks.contains("failed Easytier++'s safety check of its files: C:\\Program Files\\PowerShell\\7 is not protected"),
             "{checks}"
         );
         let other = unverified(&sweep(
@@ -808,7 +809,7 @@ mod tests {
             left(&[LeftStanding::NotProvenOurs, LeftStanding::NotProvenOurs])
                 .summary()
                 .unwrap(),
-            "2 items EasyTier couldn't prove were its own were left in place. See Details."
+            "2 items Easytier++ couldn't prove were its own were left in place. See Details."
         );
         assert_eq!(
             left(&[
@@ -818,7 +819,7 @@ mod tests {
             ])
             .summary()
             .unwrap(),
-            "1 item EasyTier couldn't prove was its own was left in place. 2 shared drivers also used by other software were left in place. See Details."
+            "1 item Easytier++ couldn't prove was its own was left in place. 2 shared drivers also used by other software were left in place. See Details."
         );
         assert!(
             !left(&[LeftStanding::NotProvenOurs])

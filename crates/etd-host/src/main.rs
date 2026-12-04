@@ -22,7 +22,7 @@ use std::process::ExitCode;
 #[command(
     name = "etd-host",
     version,
-    about = "EasyTier Desktop host",
+    about = "Easytier++ host",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {

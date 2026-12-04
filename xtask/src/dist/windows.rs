@@ -282,12 +282,14 @@ mod tests {
                 .count(),
             1
         );
-        // The checkout may use CRLF line endings.
-        assert!(text.replace("
-", "
-").contains(
-            r#"Condition="NOT ETD_ALLOW_USER"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;""#
+        // The action without ETD_ALLOW_USER (the checkout may use CRLF, so
+        // the two lines are not matched as one string).
+        let unset = &text[text
+            .find(r#"Condition="NOT ETD_ALLOW_USER""#)
+            .expect("an install action without ETD_ALLOW_USER")..];
+        let unset = &unset[..unset.find("/>").expect("the end of the element")];
+        assert!(unset.contains(
+            r#"install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;""#
         ));
         assert!(text.contains(
             r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT""#

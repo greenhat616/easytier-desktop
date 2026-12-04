@@ -484,8 +484,11 @@ def scenario(name, *, sym=False, host_flags=(), b_flags=(), both_flags=(), mappe
                       listen=[f"tcp://0.0.0.0:{PORT}", f"udp://0.0.0.0:{PORT}"],
                       peer=f"tcp://{R1}:{PORT}", flags=list(both_flags) + list(host_flags),
                       extra=host_extra, log=True)
+        # Mapped cells: B on the WAN has no listener, so the host cannot
+        # dial it (it did in run 47235085354) and B can only reach the host
+        # through what the host advertises.
         b = Kernel(stack, "b", "lanB", ip="10.144.144.2",
-                   listen=[f"tcp://0.0.0.0:{PORT}", f"udp://0.0.0.0:{PORT}"],
+                   listen=[] if mapped else [f"tcp://0.0.0.0:{PORT}", f"udp://0.0.0.0:{PORT}"],
                    peer=f"tcp://{R1}:{PORT}", flags=list(both_flags) + list(b_flags), log=True)
         types = wait_for("nat types", lambda: (lambda t: t if all(v not in (None, 0, "Unknown")
                                                                     for v in t) else None)(

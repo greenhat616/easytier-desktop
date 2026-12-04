@@ -241,6 +241,10 @@ class MacProof(Proof):
         stack.enter_context(servers(None, [ports["out_ok"], ports["out"],
                                            ports["fwd_ok"], ports["fwd_drop"]]))
 
+    def whitelist_servers(self, stack, tcp_ports, udp_ports):
+        """Echo servers on the host's overlay address for the whitelist cell."""
+        stack.enter_context(servers(None, tcp_ports, udp_ports))
+
     def __init__(self, case):
         super().__init__(case, None, (self.portal_address, self.forward_address))
         self.service_log = self.service_log_type(Service())
@@ -448,6 +452,80 @@ class MacProof(Proof):
             self.lifecycle(stages["A"], verify("A"),
                            [(stages[stage], verify(stage)) for stage in "BCD"], after_stop=after_stop)
             self.observations.append((0, "refusals", refused))
+
+    # -- port whitelist (topic#128) ------------------------------------------------
+    def whitelist_case(self):
+        """tcp_whitelist / udp_whitelist through the peer's forwards to the
+        host's overlay address: listed ports open, other TCP and UDP dropped
+        (upstream's whitelist chain has no ICMP rule). The stages move the
+        lists, then clear them."""
+        tcp_names = ("listed", "other", "range_low", "range_high")
+        ports = {name: local_port() for name in tcp_names}
+        low, high = sorted((ports["range_low"], ports["range_high"]))
+        udp = {name: free_udp_port() for name in ("listed", "other")}
+        forwards = {name: local_port() for name in tcp_names}
+        udp_forwards = {name: free_udp_port() for name in udp}
+        peer_port = local_port()
+        base = self.base_spec(peer_port)
+        self.understood_extra = ["config.port_whitelist"]
+        stages = {
+            "A": {**base, "tcp_whitelist": [str(ports["listed"]), f"{low}-{high}"],
+                  "udp_whitelist": [str(udp["listed"])]},
+            "B": {**base, "tcp_whitelist": [str(ports["other"])],
+                  "udp_whitelist": [str(udp["other"])]},
+            "C": dict(base),
+        }
+        expected = {
+            "A": {"listed": 1, "other": 0, "range_low": 1, "range_high": 1,
+                  "udp_listed": 1, "udp_other": 0},
+            "B": {"listed": 0, "other": 1, "range_low": 0, "range_high": 0,
+                  "udp_listed": 0, "udp_other": 1},
+            "C": {"listed": 1, "other": 1, "range_low": 1, "range_high": 1,
+                  "udp_listed": 1, "udp_other": 1},
+        }
+        burst = 10
+
+        def verify(stage):
+            def run(host, instance, view, snapshot):
+                self.stage = f"whitelist {stage} epoch {view['epoch']}"
+                self.diagnostic[:] = ["rendered-whitelist"]
+                configuration = rendered(host, instance, view)
+                listed = (len(configuration.get("tcp_whitelist", [])),
+                          len(configuration.get("udp_whitelist", [])))
+                require(listed == {"A": (2, 1), "B": (1, 1), "C": (0, 0)}[stage],
+                        "rendered-whitelist")
+                self.admitted()
+                self.diagnostic[:] = ["data-path"]
+                # The port open in every stage first, so a 0 below is the
+                # whitelist and not a missing path.
+                open_port = "range_low" if stage != "B" else "other"
+                eventually("peer reaches the host over the overlay",
+                           lambda: self.forward_tcp(forwards[open_port]),
+                           lambda n: n == 1, timeout=90)
+                seen = {}
+                for name in tcp_names:
+                    self.diagnostic[:] = [f"tcp-{name}"]
+                    seen[name] = self.forward_tcp(forwards[name])
+                for name in udp:
+                    self.diagnostic[:] = [f"udp-{name}"]
+                    replies = traffic(None, "udp", self.forward_address, str(udp_forwards[name]),
+                                      str(burst), "3")
+                    seen[f"udp_{name}"] = int(replies >= burst - 2)
+                for name, want in expected[stage].items():
+                    require(seen[name] == want, f"whitelist-{stage}-{name}")
+                self.observe(view, stage, **seen)
+                self.publication(host, view, PEER_IP, True)
+            return run
+
+        with ExitStack() as stack:
+            self.whitelist_servers(stack, [ports[name] for name in tcp_names], list(udp.values()))
+            peer_forwards = [("tcp", forwards[name], f"{HOST_IP}:{ports[name]}")
+                             for name in tcp_names]
+            peer_forwards += [("udp", udp_forwards[name], f"{HOST_IP}:{udp[name]}") for name in udp]
+            stack.enter_context(self.peer(peer_port, base["network_name"], self.network_secret,
+                                          f"etd-peer-{secrets.token_hex(4)}",
+                                          forwards=peer_forwards))
+            self.lifecycle(stages["A"], verify("A"), [(stages[s], verify(s)) for s in "BC"])
 
     # -- WireGuard portal -----------------------------------------------------
     def wireguard_case(self):
@@ -781,7 +859,7 @@ class MacProof(Proof):
 
     def run(self):
         {"acl": self.acl_case, "wireguard": self.wireguard_case, "dns": self.dns_case,
-         "dns_external": self.dns_external_case}[self.case]()
+         "dns_external": self.dns_external_case, "whitelist": self.whitelist_case}[self.case]()
 
 
 def observations(case, proof):
@@ -794,8 +872,8 @@ def observations(case, proof):
 def run(case):
     require_runner()
     assert sys.platform == "darwin" and os.uname().machine == "arm64"
-    assert os.environ.get("GITHUB_REF_NAME") == "wbs/CB-proof-2"
-    assert case in ("acl", "wireguard", "dns", "dns_external")
+    assert os.environ.get("GITHUB_REF_NAME") in ("wbs/CB-proof-2", "wbs/CB-proof-3")
+    assert case in ("acl", "wireguard", "dns", "dns_external", "whitelist")
     require(os.environ.get("ETD_G2_SHA") == RELEASE_SHA256, "release-digest")
     sentinel_self_test()
     linux.batch_b_self_test()

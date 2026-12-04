@@ -5,13 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       macos_batch_b:
-        description: Batch B macOS proof (wbs/CB-proof-2 only)
+        description: Batch B macOS proof (wbs/CB-proof-2 and -3 only)
         type: boolean
         default: false
       macos_batch_b_case:
         description: Batch B macOS case
         type: choice
-        options: [q0, acl, wireguard, dns, dns_external]
+        options: [q0, acl, wireguard, dns, dns_external, whitelist]
         default: q0
       static_ipv6_only:
         description: Run only the four static IPv6 acceptance cells
@@ -418,7 +418,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   macos-batch-b:
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CB-proof-2' && inputs.macos_batch_b }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (github.ref_name == 'wbs/CB-proof-2' || github.ref_name == 'wbs/CB-proof-3') && inputs.macos_batch_b }}
     runs-on: macos-latest
     timeout-minutes: 90
     env:

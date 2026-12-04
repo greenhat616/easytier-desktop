@@ -248,6 +248,13 @@ fn batch_b_macos_dns_external() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "proves the port whitelist with a loopback smoltcp peer on disposable hosted macOS"]
+fn batch_b_macos_whitelist() {
+    run_script("batch_b_macos.py", "whitelist");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "proves the three key rows individually on disposable hosted macOS"]
 fn macos_key_row() {
     let case = std::env::var("ETD_MACOS_KEY_ROW").expect("CI matrix row");

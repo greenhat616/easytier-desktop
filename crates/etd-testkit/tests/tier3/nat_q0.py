@@ -538,13 +538,18 @@ def main():
     which = sys.argv[1:] or ["cone", "cone_noupnp", "sym", "sym_off", "sym2", "sym_off2",
                              "tcp", "tcp_off", "mapped0", "mapped"]
     no_udp = ["disable_udp_hole_punching = true"]
+    no_tcp = ["disable_tcp_hole_punching = true"]
     plans = {
-        "cone": {},
-        "cone_noupnp": {"host_flags": ["disable_upnp = true"]},
-        "sym": {"sym": True},
-        "sym_off": {"sym": True, "host_flags": ["disable_sym_hole_punching = true"]},
-        "sym2": {"sym": True},
-        "sym_off2": {"sym": True, "host_flags": ["disable_sym_hole_punching = true"]},
+        # UDP cells: TCP punching off on both sides, so only UDP can go direct
+        # (with it on, TCP punched first in run 47234840113).
+        "cone": {"both_flags": no_tcp},
+        "cone_noupnp": {"both_flags": no_tcp, "host_flags": ["disable_upnp = true"]},
+        "sym": {"sym": True, "both_flags": no_tcp},
+        "sym_off": {"sym": True, "both_flags": no_tcp,
+                    "host_flags": ["disable_sym_hole_punching = true"]},
+        "sym2": {"sym": True, "both_flags": no_tcp},
+        "sym_off2": {"sym": True, "both_flags": no_tcp,
+                     "host_flags": ["disable_sym_hole_punching = true"]},
         "tcp": {"both_flags": no_udp + ["disable_upnp = true"]},
         "tcp_off": {"both_flags": no_udp + ["disable_upnp = true"],
                     "host_flags": ["disable_tcp_hole_punching = true"]},

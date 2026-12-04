@@ -282,6 +282,9 @@ conflict is never replayed: if the other EasyTier never used Magic DNS and exits
 state stays in the key until the next EasyTier that enables Magic DNS cleans it (our next
 start included) or an administrator keeps the record.
 
+If cleanup reports an unverified owner of TCP port 49813, use the reported PID to
+identify the listening application. Once that application releases the port, retry cleanup.
+
 **Fence.** Key = UUIDv5(sublayer, `instance:epoch:port`). `install` adds, in one WFP
 transaction, four filters at `ALE_AUTH_CONNECT` (IPv4 and IPv6 × permit and block) for
 TCP to `127.0.0.1` / `::1` on the port: permit when the connecting token matches the

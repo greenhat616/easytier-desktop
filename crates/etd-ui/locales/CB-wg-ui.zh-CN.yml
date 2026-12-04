@@ -74,3 +74,4 @@ CB-wg-ui.free_address: "请选择网络范围内的空闲地址，并避开设�
 CB-wg-ui.undeclared_group: "请选择“访问控制”中已声明的群组，或移除未声明的群组。"
 CB-wg-ui.declare_groups: "请先在“访问控制”中声明群组，再在此选择。"
 CB-wg-ui.draft_name: "停用时可使用 1–64 个 ASCII 字母、数字、句点、下划线或连字符。启用时限 1–63 个 ASCII 字母、数字或连字符，首尾必须是字母或数字。"
+CB-wg-ui.export_private_permissions: "此位置无法将文件权限限制为仅当前用户可访问。请选择其他位置，设备配置仍可在此导出。"

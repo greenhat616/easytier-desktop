@@ -357,6 +357,7 @@ fn export(view: &mut MainView, cx: &mut Context<MainView>) {
                             view.wireguard.busy = false;
                             view.wireguard.notice = Some(match error {
                                 ErrorKind::AlreadyExists => t!("CB-wg-ui.export_exists"),
+                                ErrorKind::Unsupported => t!("CB-wg-ui.export_private_permissions"),
                                 ErrorKind::PermissionDenied => t!("CB-wg-ui.export_permission"),
                                 ErrorKind::NotFound => t!("CB-wg-ui.export_missing_folder"),
                                 _ => t!("CB-wg-ui.export_open_failed"),
@@ -416,14 +417,20 @@ fn take_for_export<T>(path: &Path, slot: &mut Option<T>) -> Result<Option<(File,
     if slot.is_none() {
         return Ok(None);
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let file = options.open(path).map_err(|error| error.kind())?;
+    #[cfg(windows)]
+    let file = etd_sysfx_os::service::create_private_export(path);
+    #[cfg(not(windows))]
+    let file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        options.open(path)
+    };
+    let file = file.map_err(|error| error.kind())?;
     Ok(slot.take().map(|config| (file, config)))
 }
 

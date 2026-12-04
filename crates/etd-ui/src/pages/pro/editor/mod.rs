@@ -426,6 +426,12 @@ impl NetworkEditorState {
         self.expanded = [false; 11];
     }
 
+    /// Opens every group after a failed save. Validation messages do not name
+    /// their group, so a field they point at must not stay folded.
+    pub(crate) fn reveal_groups(&mut self) {
+        self.expanded = [true; 11];
+    }
+
     pub fn load_existing(
         &mut self,
         id: InstanceId,
@@ -1683,6 +1689,18 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             None,
         )
     };
+    let rejected = view
+        .editor
+        .editing_instance
+        .as_ref()
+        .or(Some(&view.editor.new_draft_id))
+        .is_some_and(|id| {
+            view.controller
+                .model
+                .read(cx)
+                .apply_field_rejections
+                .contains_key(id)
+        });
     let mut sections = vec![render_basic(view, cx)];
     for (i, (id, title, render)) in groups.into_iter().enumerate() {
         let toggle: Handler = Rc::new(cx.listener(move |this, _, _, cx| {
@@ -1703,7 +1721,8 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             }
             cx.notify();
         }));
-        let expanded = view.editor.expanded[i];
+        // A host rejection marks its field inline, so its group cannot stay folded.
+        let expanded = view.editor.expanded[i] || rejected;
         sections.push(expander_items_described(
             id,
             title,

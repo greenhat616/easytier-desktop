@@ -270,6 +270,7 @@ impl MainView {
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);
+                self.editor.reveal_groups();
                 cx.notify();
             }
         }
@@ -306,6 +307,7 @@ impl MainView {
             }
             Err(error) => {
                 self.editor.validation_error = Some(error);
+                self.editor.reveal_groups();
                 cx.notify();
             }
         }

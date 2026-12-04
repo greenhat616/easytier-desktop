@@ -46,6 +46,30 @@ fn new_network_leads_with_basic_fields_and_folds_the_groups(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn a_failed_save_unfolds_the_groups_so_the_named_field_is_reachable(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("editor-performance-header").expanded(), Some(false));
+        // The network name is empty, so the draft is refused locally.
+        w.click("editor-submit-save", cx);
+        w.render_frame(cx);
+        assert!(w.find("editor-validation-error").visible());
+        for id in ["editor-peers-group-header", "editor-performance-header"] {
+            assert_eq!(w.find(id).expanded(), Some(true), "{id}");
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp(
     cx: &mut TestAppContext,
 ) {

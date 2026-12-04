@@ -248,9 +248,18 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
   same cells on the batch B harness. Upstream's whitelist chain has no ICMP
   rule, so the macOS and Windows inbound ICMP limits do not apply.
 
-Mapped listeners, UPnP and the hole-punching controls remain unadvertised on
-macOS and Windows pending a ruling. The adapter refuses any active unadvertised
-row instead of rendering it as an older default.
+- Mapped listeners, UPnP (`disable_upnp`) and the hole-punching controls also
+  on the macOS arm64 and Windows x86_64 system services, for their exact
+  release binaries, on the Linux native proof (run 47244257342) and
+  per-platform render tests (human ruling topic#128 msg#4701). These rows only
+  change what the kernel advertises or attempts; none changes the host OS. The
+  render tests read the TOML back through upstream's loader, check that the
+  router mapping is recorded only without `disable_upnp`, and check the fixed
+  refusal texts (`plan_snapshots.rs`
+  `nat_rows_render_parse_back_and_refuse_for_system_release`).
+
+The adapter refuses any active unadvertised row instead of rendering it as an
+older default.
 
 `identify` runs the binary with `--version` from its bundle directory, with an empty
 environment and a fixed system `PATH`, a 10 s timeout and a 4 KiB output limit, and

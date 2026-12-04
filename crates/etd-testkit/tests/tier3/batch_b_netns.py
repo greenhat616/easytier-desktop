@@ -458,6 +458,38 @@ def batch_b_self_test():
             os.scandir = listing
 
 
+def whitelist_ports():
+    """TCP ports for the whitelist cells: `listed`, `other` and a narrow
+    range, all distinct, with `listed` and `other` outside the range (astra
+    msg#4690: independently drawn endpoints could span `other`)."""
+    def free(port):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+                return True
+            except OSError:
+                return False
+    listed, other = local_port(), local_port()
+    while other == listed:
+        other = local_port()
+    for _ in range(200):
+        low = local_port()
+        for high in range(low + 1, min(low + 16, 65536)):
+            if free(high) and not any(low <= port <= high for port in (listed, other)):
+                ports = {"listed": listed, "other": other, "range_low": low, "range_high": high}
+                require(len(set(ports.values())) == 4, "whitelist-ports-distinct")
+                return ports
+    raise ProofFailure("whitelist-ports-unavailable")
+
+
+def whitelist_fixture(ports):
+    """The fixture condition the cells rely on, as booleans."""
+    low, high = ports["range_low"], ports["range_high"]
+    return {"ports_distinct": len(set(ports.values())) == len(ports),
+            "listed_other_outside_range": not any(low <= ports[name] <= high
+                                                  for name in ("listed", "other"))}
+
+
 class Proof:
     def __init__(self, case, namespace, link):
         self.case = case
@@ -735,7 +767,10 @@ class Proof:
         """tcp_whitelist / udp_whitelist: upstream builds an inbound chain that
         allows the listed ports and drops other TCP and UDP to the host. The
         stages move the lists, then clear them."""
-        tcp = {name: local_port() for name in ("listed", "other", "range_low", "range_high")}
+        tcp = whitelist_ports()
+        fixture = whitelist_fixture(tcp)
+        require(all(fixture.values()), "whitelist-fixture")
+        self.observations.append((0, "fixture", fixture))
         udp = {name: free_udp_port() for name in ("listed", "other")}
         control = local_port()
         peer_port = local_port()

@@ -57,10 +57,30 @@ pub fn expander(
 
 /// Stack fields directly inside the expander card rather than nesting another
 /// flex column. This matters on the Windows main-thread stack.
-#[inline(never)]
+#[inline]
 pub fn expander_items(
     id: &'static str,
     header: impl Into<SharedString>,
+    content: Vec<AnyElement>,
+    gap: f32,
+    expanded: bool,
+    on_toggle: Handler,
+    cx: &App,
+) -> AnyElement {
+    expander_items_described(id, header, None, content, gap, expanded, on_toggle, cx)
+}
+
+/// An [`expander_items`] whose header shows `description` as a secondary
+/// line under the title (SettingsExpander's Description).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors expander_items plus one line"
+)]
+#[inline(never)]
+pub fn expander_items_described(
+    id: &'static str,
+    header: impl Into<SharedString>,
+    description: Option<SharedString>,
     content: Vec<AnyElement>,
     gap: f32,
     expanded: bool,
@@ -116,7 +136,22 @@ pub fn expander_items(
         .text_size(px(14.))
         .line_height(px(20.))
         .text_color(fg)
-        .child(div().flex_1().min_w_0().child(header))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .py(px(if description.is_some() { 6. } else { 0. }))
+                .child(header)
+                .children(description.map(|text| {
+                    div()
+                        .id(SharedString::from(format!("{id}-summary")))
+                        .test_support()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(theme::text_secondary(cx))
+                        .child(text)
+                })),
+        )
         .child(chevron);
     head = if expanded {
         head.rounded_t(px(4.))

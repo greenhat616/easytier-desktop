@@ -1,5 +1,5 @@
 //! Peers, listeners and STUN servers.
-use super::{EndpointRow, can_edit, endpoint_row, field_label, is_local, rows};
+use super::{EndpointRow, Part, can_edit, endpoint_row, field_label, is_local, rows, rows_part};
 use crate::{
     i18n::t,
     kit::{
@@ -9,7 +9,10 @@ use crate::{
     },
     shell::MainView,
 };
-use etd_app::{SUGGESTED_LISTENERS, pro::fields::FieldGroup};
+use etd_app::{
+    SUGGESTED_LISTENERS,
+    pro::fields::{FieldGroup, FieldRow},
+};
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
@@ -166,62 +169,70 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
 
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
-    rows(FieldGroup::Listeners, view, cx, |row, view, cx| {
-        let peers = match row.id {
-            "peers" => true,
-            "listeners" => false,
-            _ => return None,
-        };
-        let mut content = div()
-            .id(SharedString::from(format!("editor-row-{}", row.id)))
-            .test_support()
-            .aria_label(field_label(row))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(field_label(row))
-            .child(list(view, peers, cx));
-        if can_edit(view, cx) {
-            if peers {
-                content = content.child(action_button(
-                    "editor-compose-peer",
-                    t!("UI3-editor.open_peer_composer"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                    cx.listener(|this, _, _, cx| {
-                        if can_edit(this, cx) {
-                            this.editor.show_peer_composer = true;
-                            cx.notify();
-                        }
-                    }),
-                ));
-            } else {
-                content = content.child(action_button(
-                    "btn-suggested-listeners",
-                    t!("UI3-editor.use_suggested_11010_set"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small),
-                    cx.listener(|this, _, window, cx| {
-                        if can_edit(this, cx) {
-                            this.editor.toggles.insert("no_listener", false);
-                            for uri in SUGGESTED_LISTENERS {
-                                if !this
-                                    .editor
+    rows(FieldGroup::Listeners, view, cx, endpoints)
+}
+
+/// The peer servers belong to the editor's basic card.
+#[inline(never)]
+pub(super) fn render_basic(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElement> {
+    rows_part(FieldGroup::Listeners, Part::Basic, view, cx, endpoints)
+}
+
+fn endpoints(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+    let peers = match row.id {
+        "peers" => true,
+        "listeners" => false,
+        _ => return None,
+    };
+    let mut content = div()
+        .id(SharedString::from(format!("editor-row-{}", row.id)))
+        .test_support()
+        .aria_label(field_label(row))
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(field_label(row))
+        .child(list(view, peers, cx));
+    if can_edit(view, cx) {
+        if peers {
+            content = content.child(action_button(
+                "editor-compose-peer",
+                t!("UI3-editor.open_peer_composer"),
+                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                cx.listener(|this, _, _, cx| {
+                    if can_edit(this, cx) {
+                        this.editor.show_peer_composer = true;
+                        cx.notify();
+                    }
+                }),
+            ));
+        } else {
+            content = content.child(action_button(
+                "btn-suggested-listeners",
+                t!("UI3-editor.use_suggested_11010_set"),
+                BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                cx.listener(|this, _, window, cx| {
+                    if can_edit(this, cx) {
+                        this.editor.toggles.insert("no_listener", false);
+                        for uri in SUGGESTED_LISTENERS {
+                            if !this
+                                .editor
+                                .listeners
+                                .iter()
+                                .any(|row| row.value.read(cx).value().as_ref() == uri)
+                            {
+                                this.editor
                                     .listeners
-                                    .iter()
-                                    .any(|row| row.value.read(cx).value().as_ref() == uri)
-                                {
-                                    this.editor
-                                        .listeners
-                                        .push(endpoint_row(uri, false, true, window, cx));
-                                }
+                                    .push(endpoint_row(uri, false, true, window, cx));
                             }
-                            cx.notify();
                         }
-                    }),
-                ));
-            }
+                        cx.notify();
+                    }
+                }),
+            ));
         }
-        Some(content.into_any_element())
-    })
+    }
+    Some(content.into_any_element())
 }
 
 // Mount the composite control outside the nested row list/expander: a

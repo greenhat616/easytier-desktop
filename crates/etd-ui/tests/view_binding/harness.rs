@@ -221,6 +221,31 @@ impl TestHarness {
 }
 
 /// Bring a control's center into the visible part of its scroll container before clicking it.
+/// A new network's editor starts with its groups folded. Open every group,
+/// without motion, so a test can reach and render all of their rows.
+pub(super) fn expand_editor_groups(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
+    cx.set_reduce_motion(true);
+    for id in [
+        "editor-identity-header",
+        "editor-address-header",
+        "editor-peers-group-header",
+        "editor-routes-header",
+        "editor-services-header",
+        "editor-dns-header",
+        "editor-wireguard-header",
+        "editor-acl-header",
+        "editor-relay-header",
+        "editor-p2p-header",
+        "editor-performance-header",
+    ] {
+        window.render_frame(cx);
+        if window.find(id).expanded() == Some(false) {
+            click_scrolled(window, "network-editor-scroll", id, cx);
+        }
+    }
+    window.render_frame(cx);
+}
+
 pub(super) fn click_scrolled(
     window: &mut gpui_kit::Window,
     scroll: &'static str,

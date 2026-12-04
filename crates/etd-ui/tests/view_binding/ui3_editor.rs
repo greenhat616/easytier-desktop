@@ -1,6 +1,7 @@
 //! Network editor and its password control.
 use super::harness::{
-    FakeInstaller, FakeTray, TestHarness, click_scrolled, connected_store, make_entry,
+    FakeInstaller, FakeTray, TestHarness, click_scrolled, connected_store, expand_editor_groups,
+    make_entry,
 };
 use etd_app::{SUGGESTED_LISTENERS, Secret, SecretInput, UserCommand};
 use etd_contract::v1::ManagementAccess;
@@ -8,6 +9,41 @@ use etd_contract::{Desired, InstanceId, InstanceState, capability};
 use etd_ui::SecretMode;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
+
+#[gpui_kit::test]
+fn new_network_leads_with_basic_fields_and_folds_the_groups(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        w.render_frame(cx);
+        let first_group = w.find("editor-identity").bounds().origin.y;
+        for id in [
+            "editor-display-name",
+            "editor-network-name",
+            "editor-row-network_secret",
+            "editor-ipv4-cidr",
+            "editor-dhcp",
+            "editor-row-peers",
+        ] {
+            assert!(w.find(id).bounds().origin.y < first_group, "{id}");
+        }
+        // TOML transfer and the running-change check act on a saved network.
+        assert!(w.try_find("editor-toml-toolbar").is_none());
+        assert!(w.try_find("runtime-check").is_none());
+        assert_eq!(w.find("editor-peers-group-header").expanded(), Some(false));
+        assert!(w.try_find("editor-routes-summary").is_some());
+        click_scrolled(w, "network-editor-scroll", "editor-peers-group-header", cx);
+        assert_eq!(w.find("editor-peers-group-header").expanded(), Some(true));
+        assert!(w.try_find("editor-peers-group-summary").is_none());
+    })
+    .unwrap();
+}
 
 #[gpui_kit::test]
 fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp(
@@ -44,6 +80,7 @@ fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp
             cx,
         );
         window.input(&secret, cx);
+        expand_editor_groups(window, cx);
         click_scrolled(
             window,
             "network-editor-scroll",
@@ -858,6 +895,7 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
     let material = etd_app::new_instance_id().0;
     cx.update_window(h.window, |_, w, cx| {
         w.click("btn-new-network", cx);
+        expand_editor_groups(w, cx);
         assert!(w.try_find("editor-current-ipv6_cidr").is_none());
         assert!(w.try_find("editor-current-manual_routes").is_some());
         click_scrolled(w, "network-editor-scroll", "editor-network-name", cx);

@@ -127,6 +127,13 @@ def nat(ns, wan_if, sym):
     nft_chain(ns, "post", "postrouting", 100)
     run("nft", "add", "rule", "ip", "etdq0", "post", "oifname", wan_if, "masquerade",
         *(["random,fully-random"] if sym else []), ns=ns)
+    # Like a home router, drop unsolicited packets to the gateway itself.
+    # Dropped before confirmation, they leave no conntrack entry that would
+    # take the tuple a later outbound punch needs and force a new port.
+    run("nft", "add", "chain", "ip", "etdq0", "in",
+        "{ type filter hook input priority 0 ; }", ns=ns)
+    run("nft", "add", "rule", "ip", "etdq0", "in", "iifname", wan_if, "ct", "state", "new",
+        "counter", "drop", ns=ns)
 
 
 def dnat_mapped():

@@ -262,6 +262,21 @@ mod tests {
     }
 
     #[test]
+    fn the_ui_component_registers_the_url_scheme() {
+        let text = template();
+        let ui = &text[text.find(r#"<Component Id="EtdUi">"#).unwrap()..];
+        let ui = &ui[..ui.find("</Component>").unwrap()];
+        for line in [
+            r#"<RegistryKey Root="HKLM" Key="SOFTWARE\Classes\easytierpp">"#,
+            r#"<RegistryValue Name="URL Protocol" Type="string" Value="" />"#,
+            r#"<RegistryKey Key="shell\open\command">"#,
+            r#"<RegistryValue Type="string" Value="&quot;[#EtdUi]&quot; &quot;%1&quot;" />"#,
+        ] {
+            assert!(ui.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn the_custom_actions_follow_doc16() {
         let text = template();
         // Uninstall only on a full removal, never while an upgrade removes

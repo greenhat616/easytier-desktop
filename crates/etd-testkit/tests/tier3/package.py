@@ -16,9 +16,10 @@ The case walks one machine through:
    when it is an account SID, otherwise etd-host notes it skipped it;
    then a full uninstall;
 2. a first install (A) with ETD_ALLOW_USER: payload, Start menu shortcut,
-   App Paths, and a serving service whose image is the payload's, recorded
-   as owned by A's ProductCode; then a rebuild of the same version (A2)
-   upgrades it in place, keeping install id, install key and settings;
+   App Paths, the easytierpp:// URL scheme, and a serving service whose
+   image is the payload's, recorded as owned by A's ProductCode; then a
+   rebuild of the same version (A2) upgrades it in place, keeping install
+   id, install key and settings;
 3. a major upgrade (B): the service runs B's image and keeps its install
    id, install key, ledger settings (allow list) and state;
 4. an upgrade (C) whose new host never serves: etd-host rolls the service
@@ -30,7 +31,7 @@ The case walks one machine through:
 6. a full uninstall, whose driver reference check runs under the Windows
    Installer service's token, without SeDebugPrivilege: Service.installed
    compares the machine with before step 2, and no payload, shortcut, App
-   Paths entry or product remains.
+   Paths entry, URL scheme or product remains.
 """
 
 import json
@@ -49,6 +50,7 @@ PAYLOAD = Path(os.environ["ProgramFiles"]) / "EasyTier Desktop"
 MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
 MAINTENANCE = Path(os.environ["ProgramData"]) / "EasyTierDesk.maintenance"
 APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe"
+URL_SCHEME = r"SOFTWARE\Classes\easytierpp"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 SERVICE = "easytier-desk-host"
 # A well-formed SID enrolled through ETD_ALLOW_USER; no account needs it.
@@ -94,6 +96,19 @@ def app_path():
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, APP_PATHS, 0,
                             winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
             return winreg.QueryValueEx(key, "")[0], winreg.QueryValueEx(key, "Path")[0]
+    except FileNotFoundError:
+        return None
+
+
+def url_handler():
+    """The easytierpp:// command, if the scheme is registered as a URL protocol."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, URL_SCHEME, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            assert winreg.QueryValueEx(key, "URL Protocol")[0] == "", "no URL Protocol value"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, URL_SCHEME + r"\shell\open\command", 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            return winreg.QueryValueEx(key, "")[0]
     except FileNotFoundError:
         return None
 
@@ -323,6 +338,7 @@ def msi_lifecycle():
                 "test(=windows::desktop::tests::installed_shortcut_toast)",
                 cwd=os.environ["GITHUB_WORKSPACE"], timeout=120)
         assert app_path() == (str(PAYLOAD / "etd-ctl.exe"), str(PAYLOAD) + "\\"), app_path()
+        assert url_handler() == f'"{PAYLOAD / "etd-ui.exe"}" "%1"', url_handler()
         icon = Path(product_icon(code_a))
         assert icon.is_file() and icon.read_bytes()[:4] == b"\0\0\1\0", f"product icon {icon}"
         print(f"product icon: {icon}", flush=True)
@@ -394,9 +410,11 @@ def msi_lifecycle():
     assert not PAYLOAD.exists(), f"uninstall left {PAYLOAD}"
     assert not MENU.exists(), f"uninstall left {MENU}"
     assert app_path() is None, "uninstall left the App Paths entry"
+    assert url_handler() is None, "uninstall left the easytierpp:// URL scheme"
     assert not products(), products()
     assert not service_registered()
-    print("uninstalled: no payload, shortcut, App Paths entry, product or service", flush=True)
+    print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
+          flush=True)
 
 
 if __name__ == "__main__":

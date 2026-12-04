@@ -908,3 +908,210 @@ fn optional_flags_omit_defaults_and_honor_explicit_false() {
         assert_eq!(loaded.bind_device, value.unwrap_or(true));
     }
 }
+
+/// NAT rows on the pinned System release (topic#128): mapped listeners, the
+/// hole punching controls, disable_upnp and the port whitelist render to
+/// upstream's keys, read back through upstream's loader, predict the router
+/// mapping only without disable_upnp, and refuse bad input with fixed texts.
+/// macOS arm64 and Windows x64 rest on these render tests and the Linux
+/// native proof (human ruling msg#4701); the development profile stays
+/// refused everywhere.
+#[test]
+fn nat_rows_render_parse_back_and_refuse_for_system_release() {
+    check_nat_rendering(Platform::Linux);
+    if cfg!(target_arch = "x86_64") {
+        check_nat_rendering(Platform::Windows);
+    }
+    if cfg!(target_arch = "aarch64") {
+        check_nat_rendering(Platform::MacOs);
+    }
+}
+
+fn check_nat_rendering(platform: Platform) {
+    use etd_contract::{
+        capability,
+        v1::{AclChain, AclDirection, AclPolicy, AclVerdict},
+    };
+    use etd_core_api::CoreError;
+    use etd_sysfx::EffectKind;
+    let release = |spec: NetworkSpec| {
+        let mut launch = ctx(spec);
+        launch.inputs.core.profile = Some("2.7.1-0d9c52b".into());
+        launch.inputs.core.proto_revision = "0d9c52b1".into();
+        launch
+    };
+    let nat = |disable_upnp: bool| {
+        let mut spec = basic();
+        spec.listeners = vec!["tcp://0.0.0.0:11010".into(), "udp://0.0.0.0:11010".into()];
+        spec.mapped_listeners = vec!["tcp://203.0.113.1:5001".into()];
+        spec.tcp_whitelist = vec!["11010".into(), "8000-8010".into()];
+        spec.udp_whitelist = vec!["11010".into()];
+        let flags = spec.flags.get_or_insert_with(Default::default);
+        flags.disable_tcp_hole_punching = true;
+        flags.disable_sym_hole_punching = true;
+        flags.disable_upnp = disable_upnp;
+        spec
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let upnp = |plan: &LaunchPlan| {
+        plan.effects
+            .iter()
+            .filter(|e| e.kind == EffectKind::UpnpMapping)
+            .count()
+    };
+
+    for disable_upnp in [true, false] {
+        let launch = release(nat(disable_upnp));
+        let rendered = plan_private(&launch, platform);
+        check_invariants(&launch, &rendered);
+        let text = toml_of(&rendered);
+        let raw = table_private(&text);
+        let strings = |key: &str| -> Vec<String> {
+            raw.get(key)
+                .and_then(toml::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            strings("mapped_listeners"),
+            ["tcp://203.0.113.1:5001"],
+            "{platform:?}"
+        );
+        // The adapter keeps ranges in its own canonical order.
+        assert_eq!(
+            sorted(strings("tcp_whitelist")),
+            ["11010", "8000-8010"],
+            "{platform:?}"
+        );
+        assert_eq!(strings("udp_whitelist"), ["11010"], "{platform:?}");
+        let flags = raw.get("flags").and_then(toml::Value::as_table);
+        let flag = |name: &str| {
+            flags
+                .and_then(|f| f.get(name))
+                .and_then(toml::Value::as_bool)
+        };
+        assert_eq!(
+            flag("disable_tcp_hole_punching"),
+            Some(true),
+            "{platform:?}"
+        );
+        assert_eq!(
+            flag("disable_sym_hole_punching"),
+            Some(true),
+            "{platform:?}"
+        );
+        // An off flag is omitted (upstream's default), like the other flags.
+        assert_eq!(
+            flag("disable_upnp").unwrap_or(false),
+            disable_upnp,
+            "{platform:?}"
+        );
+        let loaded = load_private(&text);
+        assert_eq!(
+            loaded
+                .get_mapped_listeners()
+                .iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>(),
+            ["tcp://203.0.113.1:5001"],
+            "{platform:?}"
+        );
+        assert_eq!(sorted(loaded.get_tcp_whitelist()), ["11010", "8000-8010"]);
+        assert_eq!(loaded.get_udp_whitelist(), ["11010"]);
+        let read = loaded.get_flags();
+        assert!(read.disable_tcp_hole_punching && read.disable_sym_hole_punching);
+        assert_eq!(read.disable_upnp, disable_upnp, "{platform:?}");
+        // The router mapping lease record follows the flag only.
+        assert_eq!(upnp(&rendered), usize::from(!disable_upnp), "{platform:?}");
+    }
+
+    // Typed refusals with their fixed texts (no URL, port or chain name).
+    let refused = |edit: &dyn Fn(&mut NetworkSpec), fixed: &str| {
+        let mut spec = nat(true);
+        spec.mapped_listeners.clear();
+        spec.tcp_whitelist.clear();
+        spec.udp_whitelist.clear();
+        edit(&mut spec);
+        match plan_for(&release(spec), platform) {
+            Err(CoreError::InvalidSpec(message)) => {
+                assert_eq!(message, fixed, "{platform:?}");
+            }
+            _ => panic!("expected a fixed refusal on {platform:?}: {fixed}"),
+        }
+    };
+    let requires =
+        "mapped_listeners: requires a supported listener protocol and an advertised host and port";
+    refused(
+        &|s| s.mapped_listeners = vec!["::bad".into()],
+        "mapped_listeners: invalid URL",
+    );
+    refused(
+        &|s| s.mapped_listeners = vec!["tcp://user@203.0.113.1:5001".into()],
+        requires,
+    );
+    refused(
+        &|s| s.mapped_listeners = vec!["wss://203.0.113.1:5001".into()],
+        requires,
+    );
+    refused(
+        &|s| s.tcp_whitelist = vec!["9-8".into()],
+        "tcp_whitelist: reversed range",
+    );
+    refused(
+        &|s| s.udp_whitelist = vec!["70000".into()],
+        "udp_whitelist: invalid port",
+    );
+    refused(
+        &|s| {
+            s.tcp_whitelist = vec!["80".into()];
+            s.acl = Some(AclPolicy {
+                chains: vec![AclChain {
+                    name: "inbound".into(),
+                    direction: AclDirection::In as i32,
+                    enabled: true,
+                    default_action: AclVerdict::Allow as i32,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        },
+        "acl.chains[0] is an enabled inbound chain. A port whitelist already creates an inbound chain.",
+    );
+
+    // The development profile never offers them.
+    for (row, edit) in [
+        (
+            capability::CONFIG_MAPPED_LISTENERS,
+            (|s: &mut NetworkSpec| s.mapped_listeners = vec!["tcp://203.0.113.1:5001".into()])
+                as fn(&mut NetworkSpec),
+        ),
+        (capability::CONFIG_HOLE_PUNCHING_CONTROLS, |s| {
+            s.flags
+                .get_or_insert_with(Default::default)
+                .disable_sym_hole_punching = true
+        }),
+        (capability::CONFIG_DISABLE_UPNP, |s| {
+            s.flags.get_or_insert_with(Default::default).disable_upnp = true
+        }),
+        (capability::CONFIG_PORT_WHITELIST, |s| {
+            s.tcp_whitelist = vec!["80".into()]
+        }),
+    ] {
+        let mut spec = basic();
+        spec.listeners = vec!["tcp://0.0.0.0:11010".into()];
+        edit(&mut spec);
+        assert!(
+            matches!(plan_for(&ctx(spec), platform),
+                Err(CoreError::FeatureRejected { ref feature, .. }) if feature == row),
+            "{row} {platform:?}"
+        );
+    }
+}

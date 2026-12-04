@@ -787,15 +787,19 @@ class Proof:
                 # is stateful, its drop is not; doc#49).
                 self.diagnostic[:] = ["local-initiated"]
                 seen["host_initiated"] = traffic(None, "tcp", PEER_IP, str(control), TCP_TIMEOUT)
+                failed = []
                 for name, want in expected[stage].items():
                     if name.startswith("udp_"):
                         ok = seen[name] >= burst - 2 if want else seen[name] == 0
                     else:
                         ok = seen[name] == want
-                    require(ok, f"whitelist-{stage}-{name}")
+                    if not ok:
+                        failed.append(name)
                 for name in udp:
                     seen[f"udp_{name}"] = f"{seen[f'udp_{name}']}/{burst}"
+                # Counts first, so a failing generation still reports them.
                 self.observe(view, stage, **seen)
+                require(not failed, f"whitelist-{stage}-{'+'.join(failed)}")
                 self.publication(host, view, PEER_IP, False)
             return run
 

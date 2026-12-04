@@ -92,4 +92,7 @@ jobs:
         shell: pwsh
         run: |
           $env:ETD_G2_SHA = (Get-FileHash -LiteralPath $env:ETD_G2_CORE).Hash.ToLowerInvariant()
+          # The pinned shared fixtures (49ec4bc) admit only the harness branch this
+          # one copies (wbs/CB-windows-network-proof); this run is that harness.
+          $env:GITHUB_REF_NAME = 'wbs/CB-windows-network-proof'
           & $env:ETD_G2_PYTHON crates/etd-testkit/tests/tier3/windows_batch_b.py

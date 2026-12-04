@@ -512,15 +512,19 @@ class MacProof(Proof):
                                       str(burst), "3")
                     # Raw replies; judged below: a dropped port exactly 0 (astra msg#4687).
                     seen[f"udp_{name}"] = replies
+                failed = []
                 for name, want in expected[stage].items():
                     if name.startswith("udp_"):
                         ok = seen[name] >= burst - 2 if want else seen[name] == 0
                     else:
                         ok = seen[name] == want
-                    require(ok, f"whitelist-{stage}-{name}")
+                    if not ok:
+                        failed.append(name)
                 for name in udp:
                     seen[f"udp_{name}"] = f"{seen[f'udp_{name}']}/{burst}"
+                # Counts first, so a failing generation still reports them.
                 self.observe(view, stage, **seen)
+                require(not failed, f"whitelist-{stage}-{'+'.join(failed)}")
                 self.publication(host, view, PEER_IP, False)
             return run
 

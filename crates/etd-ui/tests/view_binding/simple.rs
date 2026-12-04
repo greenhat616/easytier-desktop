@@ -807,6 +807,11 @@ fn simple_mode_shows_profile_storage_failures_with_the_original_detail(cx: &mut 
         assert!(!banner.label().unwrap().contains(reason));
         window.click("infobar-details-toggle", cx);
         assert_eq!(window.find("infobar-details-text").label(), Some(reason));
+        window.render_frame(cx);
+        // 8 px below the open text, plus the bar's 4 px padding and border.
+        let gap = window.find("banner-profile-error").bounds().bottom()
+            - window.find("infobar-details-text").bounds().bottom();
+        assert!(gap >= gpui_kit::px(13.), "{gap:?}");
     })
     .unwrap();
 }

@@ -197,6 +197,9 @@ impl FluentInfoBar {
             .role(self.role)
             .test_support()
             .aria_label(aria_label)
+            // Banners sit in flex columns above a growing page; shrinking
+            // would clip the opened details against the bottom edge.
+            .flex_shrink_0()
             .min_h(px(48.))
             .ps(px(16.), cx)
             .pe(close_inset, cx)
@@ -257,6 +260,9 @@ impl RenderOnce for Details {
             .flex()
             .flex_col()
             .items_start()
+            // The toggle's own height spaces a collapsed bar; open text would
+            // otherwise end on the bar's 4 px edge.
+            .pb(px(if open { 8. } else { 0. }))
             .child(toggle)
             .children(open.then(|| {
                 div()

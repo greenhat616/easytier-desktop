@@ -7,6 +7,7 @@ on:
       - crates/etd-testkit/tests/tier3/windows_batch_b.py
       - crates/etd-testkit/tests/tier3/windows_dns_checks.py
       - crates/etd-testkit/tests/tier3/windows_control.rs
+      - crates/etd-testkit/tests/tier3/batch_b_macos.py
 permissions:
   contents: read
 

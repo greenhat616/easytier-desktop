@@ -46,6 +46,9 @@ def inventory_differences(output):
                 for segment in ("magicdns", "dnspolicyconfig", "interfaces", "profiles", "signatures"):
                     if segment in path:
                         category = "registry/" + segment
+                        # The value name only (a fixed Windows field name, never data).
+                        if segment == "profiles" and re.fullmatch(r"[A-Za-z]{1,32}", path[-1]):
+                            category += "/" + path[-1]
                         break
             elif kind == "service" and name in {"wintun", "windivert"}:
                 category = "service/" + name

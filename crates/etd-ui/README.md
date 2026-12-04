@@ -23,6 +23,11 @@ The binary looks for `etd-host` next to its own executable (to start a user host
 run the service installer) and for an installed service host at the platform's
 protected install directory. Start-up wiring in `src/main.rs`:
 
+0. `single_instance::acquire` (etd-ipc): a later launch hands its arguments to the
+   running window and exits here. The running window comes to the front, and a
+   share link or code among the arguments opens the simple-mode join form prefilled
+   (`UiController::serve_launches`, `shell/controller/launch.rs`). Arguments are
+   only read as share links or codes, never as switches or paths, and never logged.
 1. `build_local_services()`: real gRPC client factory (`GrpcHostClient` over
    `LocalConnector`), `LocalHostLauncher` wrapped in `ElevatedAwareLauncher`, and
    `TomlProfileStore` at its default path.

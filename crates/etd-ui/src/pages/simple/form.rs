@@ -368,6 +368,12 @@ impl RoomForm {
             self.error = Some(RoomError::NoInvitation);
             return;
         };
+        self.import_invitation(&text, window, cx);
+    }
+
+    /// Fills the join form from a share link or code (pasted, or handed over
+    /// by a second launch). Only the room and servers change.
+    pub(crate) fn import_invitation(&mut self, text: &str, window: &mut Window, cx: &mut App) {
         // An invitation replaces the room and servers, so malformed old
         // server text must not prevent importing a usable invitation.
         let current = SimpleView {

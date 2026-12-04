@@ -214,7 +214,7 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
 
 - Mapped listeners, UPnP (`disable_upnp`), the TCP and symmetric hole-punching
   controls and the port whitelist, on the Linux x86_64 system service, for the
-  exact release binary (topic#128, reviewed by opus). The service
+  exact release binary (topic#128, reviewed by opus and astra). The service
   runs in the runner's root namespace. Only traffic to a test WAN goes through
   test-owned NAT gateway namespaces, with miniupnpd as the router's IGD and
   coturn as the two STUN servers. Each row ran five host epochs with the native

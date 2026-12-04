@@ -33,7 +33,8 @@ from pathlib import Path
 IP = "/usr/sbin/ip"
 WAN = "11.22.33"
 R1, R2, GWA_WAN, GWB_WAN, B_WAN = (f"{WAN}.10", f"{WAN}.11", f"{WAN}.1", f"{WAN}.2", f"{WAN}.20")
-# TCP STUN: EasyTier listeners answer UDP STUN only; coturn answers TCP.
+# STUN: two coturn servers (UDP and TCP). EasyTier relays as UDP STUN
+# servers answered each other's responses in a loop (Q0 run 47233505408).
 T1, T2, STUN_PORT = f"{WAN}.12", f"{WAN}.13", 3478
 HOST_LAN, GWA_LAN, B_LAN, GWB_LAN = "172.30.1.2", "172.30.1.1", "172.30.2.2", "172.30.2.1"
 PORT = 11010
@@ -282,7 +283,7 @@ class Kernel:
         lines = [f'hostname = "q0-{name}"', f'instance_name = "q0-{name}"',
                  f'instance_id = "{uuid.uuid4()}"',
                  f'listeners = [{", ".join(json.dumps(u) for u in listen)}]',
-                 f'stun_servers = ["{R1}:{PORT}", "{R2}:{R2_PORT}"]', "stun_servers_v6 = []",
+                 f'stun_servers = ["{T1}:{STUN_PORT}", "{T2}:{STUN_PORT}"]', "stun_servers_v6 = []",
                  f'tcp_stun_servers = ["{T1}:{STUN_PORT}", "{T2}:{STUN_PORT}"]']
         if ip:
             lines.append(f'ipv4 = "{ip}/24"')

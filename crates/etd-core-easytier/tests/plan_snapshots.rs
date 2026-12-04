@@ -918,8 +918,10 @@ fn optional_flags_omit_defaults_and_honor_explicit_false() {
 /// refused everywhere.
 #[test]
 fn nat_rows_render_parse_back_and_refuse_for_system_release() {
-    check_nat_rendering(Platform::Linux);
+    // Each platform's rows are offered only for its proven architecture
+    // (Linux and Windows x86_64, macOS aarch64).
     if cfg!(target_arch = "x86_64") {
+        check_nat_rendering(Platform::Linux);
         check_nat_rendering(Platform::Windows);
     }
     if cfg!(target_arch = "aarch64") {

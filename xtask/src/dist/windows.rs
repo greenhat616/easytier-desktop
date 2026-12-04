@@ -275,6 +275,17 @@ mod tests {
         // and a first install over an existing service is refused up front.
         assert!(text.contains("uninstall --only-owner [ProductCode]"));
         assert!(text.contains("install --owner [ProductCode]"));
+        // A double-click install enrolls its installer; with ETD_ALLOW_USER
+        // only that account is added.
+        assert_eq!(
+            text.matches("--enroll-installer &quot;[UserSID]&quot;")
+                .count(),
+            1
+        );
+        assert!(text.contains(
+            r#"Condition="NOT ETD_ALLOW_USER"
+                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;""#
+        ));
         assert!(text.contains(
             r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT""#
         ));

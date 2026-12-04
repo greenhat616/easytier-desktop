@@ -55,7 +55,11 @@
          only account SIDs. A value with a quote or space is refused. Not
          Secure: from a non-elevated prompt Windows Installer drops it, so
          set it in an elevated msiexec (a standard user's elevated install
-         cannot pass it). -->
+         cannot pass it). Without it, the installing account (UserSID, set
+         by Windows Installer to the user who started the install) is
+         enrolled instead, so a double-click install leaves the service
+         usable by its installer; etd-host skips a SID that is not an
+         enrollable account. -->
     <Property Id="ETD_QUOTE" Value="&quot;" />
     <Launch Condition="NOT ETD_ALLOW_USER OR NOT (ETD_ALLOW_USER &gt;&lt; ETD_QUOTE OR ETD_ALLOW_USER &gt;&lt; &quot; &quot;)"
             Message="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
@@ -107,7 +111,7 @@
          same name. [INSTALLFOLDER] ends with a backslash. -->
     <SetProperty Id="InstallHostService" Action="SetInstallHostService" Sequence="execute"
                  Before="InstallHostService" Condition="NOT ETD_ALLOW_USER"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode]" />
+                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;" />
     <SetProperty Id="InstallHostService" Action="SetInstallHostServiceAllowUser" Sequence="execute"
                  Before="InstallHostService" Condition="ETD_ALLOW_USER"
                  Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --allow-user &quot;[ETD_ALLOW_USER]&quot;" />

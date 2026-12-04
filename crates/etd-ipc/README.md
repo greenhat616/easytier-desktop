@@ -35,6 +35,19 @@ Implementation (`platform`, `tonic_io`):
 - `platform::LocalConnector { expectation }` implements `Connector`.
 - `platform::current_user()`; on Unix also `platform::user_runtime_dir()`, which
   returns `PathBuf` on Linux and `io::Result<PathBuf>` on macOS.
+- `platform::single_instance::acquire(app, args, allow_foreground)`: one desktop UI
+  per user and logon session. The first caller gets `Primary` and serves later
+  launches with `Primary::serve(deliver)`; a later caller hands its arguments over
+  and gets `Secondary`; `Unguarded` means the guard cannot be used and the caller
+  runs without it. Windows: pipe `\\.\pipe\<app>-<SID>-<session>`, owned by the
+  user's SID, open only to it, Medium no-write-up/no-read-up label (an elevated
+  instance still accepts a normal launch); a launch hands over only after checking
+  the pipe's owner, the server's logon session and that its image is the caller's
+  own. Unix: `<user runtime dir>/<app>.sock` in a private directory, both sides
+  check the peer uid, and a `flock` on `<app>.lock` makes probing a stale socket,
+  removing it and binding one step. A launch that meets an exiting instance
+  (`deliver` returned `false`) retries for up to 10 s to take over, then exits.
+  One length-prefixed message (64 KiB at most) and a one-byte reply.
 - `tonic_io::incoming(listener)` gives a stream for `serve_with_incoming`. Its
   `connect_info` is the `PeerIdentity`. `tonic_io::ClientIo` is a tower connector for
   `connect_with_connector`; every reconnect is verified again.

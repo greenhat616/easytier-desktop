@@ -15,6 +15,7 @@ mod native;
 #[cfg(unix)]
 #[path = "unix/mod.rs"]
 mod native;
+pub mod single_instance;
 #[cfg(unix)]
 pub use native::user_runtime_dir;
 pub use native::{LocalListener, PolicyHandle};

@@ -282,7 +282,10 @@ mod tests {
                 .count(),
             1
         );
-        assert!(text.contains(
+        // The checkout may use CRLF line endings.
+        assert!(text.replace("
+", "
+").contains(
             r#"Condition="NOT ETD_ALLOW_USER"
                  Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;""#
         ));

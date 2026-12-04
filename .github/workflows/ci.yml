@@ -148,7 +148,7 @@ jobs:
         if: runner.os == 'Windows'
         env:
           ETD_IPC_CI_ACCOUNTS: '1'
-        run: cargo nextest run --locked --profile privileged -p etd-ipc --run-ignored only --test session_pipe_acl --test session_clients --test session_server_verify --no-fail-fast --success-output immediate
+        run: cargo nextest run --locked --profile privileged -p etd-ipc --run-ignored only --test session_pipe_acl --test session_clients --test session_server_verify --test single_instance_elevated --no-fail-fast --success-output immediate
       - name: Elevated session fence on Windows (administrator runner)
         if: runner.os == 'Windows'
         run: cargo nextest run --locked --profile privileged -p etd-sysfx-os --run-ignored only --test windows_fence -E 'test(session_fence)' --no-fail-fast --success-output immediate

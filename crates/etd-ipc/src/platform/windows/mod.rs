@@ -37,7 +37,7 @@ use windows::{
     },
     core::HSTRING,
 };
-mod identity;
+pub(super) mod identity;
 
 pub(super) fn current_user() -> io::Result<OsUserId> {
     identity::current_user()
@@ -367,7 +367,7 @@ fn open_once(name: &str) -> io::Result<std::fs::File> {
 /// tonic connect) wait up to `BUSY_WAIT`. A `WaitNamedPipeW` already running
 /// when an outer timeout fires cannot be cancelled and keeps its blocking
 /// thread until it returns, at most `BUSY_WAIT` later.
-async fn open_client(name: &str) -> io::Result<std::fs::File> {
+pub(super) async fn open_client(name: &str) -> io::Result<std::fs::File> {
     let deadline = std::time::Instant::now() + BUSY_WAIT;
     loop {
         let error = match open_once(name) {
@@ -392,7 +392,7 @@ async fn open_client(name: &str) -> io::Result<std::fs::File> {
     }
 }
 
-fn win_error(error: windows::core::Error) -> io::Error {
+pub(super) fn win_error(error: windows::core::Error) -> io::Error {
     io::Error::from_raw_os_error(error.code().0 & 0xffff)
 }
 

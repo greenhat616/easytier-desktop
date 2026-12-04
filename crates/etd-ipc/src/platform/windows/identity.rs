@@ -13,7 +13,7 @@ use windows::{
     core::PWSTR,
 };
 
-pub(super) struct Allocation(pub HLOCAL);
+pub(in crate::platform) struct Allocation(pub HLOCAL);
 impl Drop for Allocation {
     fn drop(&mut self) {
         unsafe {
@@ -171,12 +171,21 @@ fn effectively_elevated(token_elevated: bool, integrity: u32) -> bool {
 /// The account and Windows session of this process: the elevated session
 /// host's, read once when the listener binds, or the connecting client's.
 #[derive(Debug, Clone)]
-pub(super) struct SessionOwner {
+pub(in crate::platform) struct SessionOwner {
     user: OsUserId,
     session: u32,
 }
 
-pub(super) fn session_owner() -> io::Result<SessionOwner> {
+impl SessionOwner {
+    pub(in crate::platform) fn user(&self) -> &OsUserId {
+        &self.user
+    }
+    pub(in crate::platform) fn session(&self) -> u32 {
+        self.session
+    }
+}
+
+pub(in crate::platform) fn session_owner() -> io::Result<SessionOwner> {
     // SAFETY: the pseudo handle of the current process needs no closing.
     let token = process_token(unsafe { GetCurrentProcess() })?;
     Ok(SessionOwner {
@@ -263,7 +272,7 @@ pub(super) fn client_peer(pipe: &NamedPipeServer) -> io::Result<PeerIdentity> {
     token_peer(&pipe_token(pipe)?, pid)
 }
 
-fn pipe_owner(pipe: HANDLE) -> io::Result<String> {
+pub(in crate::platform) fn pipe_owner(pipe: HANDLE) -> io::Result<String> {
     use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     let mut sid = PSID::default();
     let mut sd = PSECURITY_DESCRIPTOR::default();
@@ -329,7 +338,7 @@ fn server_token(process: HANDLE, pid: u32) -> io::Result<(PeerIdentity, u32)> {
 }
 
 /// The Windows session of the pipe's server process.
-fn pipe_server_session(pipe: HANDLE) -> io::Result<u32> {
+pub(in crate::platform) fn pipe_server_session(pipe: HANDLE) -> io::Result<u32> {
     let mut session = 0;
     // SAFETY: the pipe handle is open for the duration of the call and
     // `session` is a live u32.

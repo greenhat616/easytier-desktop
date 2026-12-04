@@ -1,6 +1,7 @@
 //! Main-thread UI controller coordinating `AppBridge`, `WindowTray`, `TrayDriver`,
 //! `ExitGate`, window generation tracking, and service installation.
 
+mod launch;
 mod notify;
 mod pro;
 mod rooms;

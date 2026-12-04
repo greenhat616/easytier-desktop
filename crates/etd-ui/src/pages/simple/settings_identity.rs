@@ -19,13 +19,7 @@ pub(super) fn overview(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
     } else {
         name.to_string()
     };
-    let server_count = view
-        .simple_form
-        .servers
-        .read(cx)
-        .value()
-        .split_whitespace()
-        .count();
+    let server_count = view.simple_form.servers.len();
     let name_card = settings_card(
         "settings-name",
         None,
@@ -81,40 +75,29 @@ pub(super) fn render_for(
     page: SettingsPage,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let (label, id, state) = if page == SettingsPage::Servers {
-        (
-            t!("UI2-settings.servers"),
-            "settings-server-input",
-            &view.simple_form.servers,
-        )
+    let editor = if page == SettingsPage::Servers {
+        super::server_list::render(&view.simple_form, false, cx)
     } else {
-        (
-            t!("UI2-settings.my_name"),
+        let label = t!("UI2-settings.my_name");
+        text_field(
+            label,
             "settings-name-input",
+            label,
             &view.simple_form.hostname,
+            false,
+            cx,
         )
     };
     div()
         .flex()
         .flex_col()
         .gap_3()
-        .child(text_field(label, id, label, state, false, cx))
+        .child(editor)
         .child(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(t!("UI2-settings.identity_next_join")),
-        )
-        .children((page == SettingsPage::Servers).then(|| {
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI2-settings.server_hint"))
-        }))
-        .children(
-            (page == SettingsPage::Servers)
-                .then(|| super::servers::open_button(false, cx))
-                .flatten(),
         )
         .into_any_element()
 }

@@ -5,6 +5,7 @@ pub(crate) mod invite;
 pub(crate) mod lobby;
 pub(crate) mod members;
 pub(crate) mod recent;
+pub(crate) mod server_list;
 pub(crate) mod servers;
 pub(crate) mod settings;
 pub(crate) mod settings_appearance;
@@ -165,6 +166,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
             cx,
         ))
         .child(frame)
+        .child(server_list::dialog(view, cx))
         .into_any_element()
 }
 

@@ -697,7 +697,17 @@ fn exercise_states(output: Option<&Path>) {
         c.page("s4-name", "settings-name-input");
         c.click("simple-settings-back");
         c.click("settings-servers");
-        c.page("s4-servers", "settings-server-input");
+        c.page("s4-servers", "simple-servers");
+        c.app
+            .update_window(c.main, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(("simple-server-more", 0usize), cx);
+            })
+            .unwrap();
+        c.page("s4-server-menu", "simple-server-template");
+        c.click("simple-server-template");
+        c.page("s4-server-dialog", "simple-server-dialog-primary");
+        c.click("simple-server-dialog-close");
         use etd_app::simple::public_nodes::{PublicNode, PublicNodesError, PublicNodesState};
         {
             c.app.update(MainView::enable_public_nodes_fixture);

@@ -125,7 +125,7 @@ fn node_card(
             BtnStyle::new(ButtonVariant::Default, Size::Small)
                 .full_width()
                 .disabled(disabled),
-            cx.listener(move |this, _, window, cx| {
+            cx.listener(move |this, _, _, cx| {
                 let current = this.controller.model.read(cx);
                 if !this.simple_form.public_nodes_open
                     || (!this.simple_form.public_nodes_from_settings
@@ -135,16 +135,8 @@ fn node_card(
                 {
                     return;
                 }
-                let entered = this.simple_form.servers.read(cx).value().to_string();
-                if !entered.split_whitespace().any(|entry| entry == uri) {
-                    let value = if entered.trim().is_empty() {
-                        uri.clone()
-                    } else {
-                        format!("{} {}", entered.trim_end(), uri)
-                    };
-                    this.simple_form.servers.update(cx, |input, cx| {
-                        input.set_value(value, window, cx);
-                    });
+                if !this.simple_form.servers.contains(&uri) {
+                    this.simple_form.servers.push(uri.clone());
                 }
                 close(this, cx);
             }),

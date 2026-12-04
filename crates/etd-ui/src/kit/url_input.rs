@@ -24,6 +24,9 @@ pub struct UrlInput {
     protocol: Entity<SelectState<SearchableVec<SharedString>>>,
     host: Entity<InputState>,
     port: Entity<InputState>,
+    protocols: Vec<SharedString>,
+    default_port: Option<fn(&str) -> Option<u16>>,
+    last_protocol: Option<SharedString>,
 }
 
 impl UrlInput {
@@ -38,7 +41,7 @@ impl UrlInput {
     ) -> Self {
         let first = (!protocols.is_empty()).then(|| IndexPath::new(0));
         let protocol =
-            cx.new(|cx| SelectState::new(SearchableVec::new(protocols), first, window, cx));
+            cx.new(|cx| SelectState::new(SearchableVec::new(protocols.clone()), first, window, cx));
         let host = cx.new(|cx| InputState::new(window, cx).default_value(host));
         let port = cx.new(|cx| {
             InputState::new(window, cx)
@@ -47,9 +50,14 @@ impl UrlInput {
                 .min(0.)
                 .max(65535.)
         });
-        cx.subscribe(
+        cx.subscribe_in(
             &protocol,
-            |_, _, _: &SelectEvent<SearchableVec<SharedString>>, cx| cx.notify(),
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                let SelectEvent::Confirm(chosen) = event;
+                this.follow_default_port(chosen.clone(), window, cx);
+                cx.notify();
+            },
         )
         .detach();
         for input in [&host, &port] {
@@ -60,12 +68,66 @@ impl UrlInput {
             })
             .detach();
         }
+        let last_protocol = protocols.first().cloned();
         Self {
             id,
             protocol,
             host,
             port,
+            protocols,
+            default_port: None,
+            last_protocol,
         }
+    }
+
+    /// When the protocol changes while the port still holds the previous
+    /// protocol's default, the port follows to the new protocol's default.
+    pub fn with_default_ports(mut self, default_port: fn(&str) -> Option<u16>) -> Self {
+        self.default_port = Some(default_port);
+        self
+    }
+
+    fn follow_default_port(
+        &mut self,
+        chosen: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::replace(&mut self.last_protocol, chosen.clone());
+        let (Some(default_port), Some(previous), Some(chosen)) =
+            (self.default_port, previous, chosen)
+        else {
+            return;
+        };
+        let entered = self.port.read(cx).value().trim().parse::<u16>().ok();
+        if let Some(next) = default_port(&chosen)
+            && entered.is_some()
+            && entered == default_port(&previous)
+        {
+            self.port.update(cx, |input, cx| {
+                input.set_value(next.to_string(), window, cx)
+            });
+        }
+    }
+
+    /// Loads `uri` into the fields when [`split_endpoint`] accepts it for
+    /// this input's protocols; otherwise leaves them unchanged and returns
+    /// false, so an address the fields cannot show is never rewritten.
+    pub fn prefill(&mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let protocols: Vec<&str> = self.protocols.iter().map(SharedString::as_ref).collect();
+        let Some((scheme, host, port)) = split_endpoint(uri, &protocols) else {
+            return false;
+        };
+        let scheme = SharedString::from(scheme.to_owned());
+        self.protocol.update(cx, |select, cx| {
+            select.set_selected_value(&scheme, window, cx)
+        });
+        self.host
+            .update(cx, |input, cx| input.set_value(host.to_owned(), window, cx));
+        self.port
+            .update(cx, |input, cx| input.set_value(port.to_owned(), window, cx));
+        self.last_protocol = Some(scheme);
+        true
     }
     pub fn endpoint(&self, cx: &App) -> Result<String, EndpointError> {
         let scheme = self
@@ -73,31 +135,46 @@ impl UrlInput {
             .read(cx)
             .selected_value()
             .ok_or(EndpointError::Protocol)?;
-        let host = self.host.read(cx).value();
-        let port = self
-            .port
-            .read(cx)
-            .value()
-            .trim()
-            .parse::<u16>()
-            .map_err(|_| EndpointError::Port)?;
-        let host = host.trim();
-        let address = host
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or(host);
-        if let Ok(ip) = address.parse::<Ipv6Addr>() {
-            return Ok(format!("{scheme}://[{ip}]:{port}"));
-        }
-        if host.is_empty()
-            || host
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || ":/@?#[]\\%".contains(c))
-        {
-            return Err(EndpointError::Host);
-        }
-        Ok(format!("{scheme}://{host}:{port}"))
+        compose(
+            scheme,
+            &self.host.read(cx).value(),
+            &self.port.read(cx).value(),
+        )
     }
+}
+
+/// `scheme://host:port`, with an IPv6 host in brackets.
+fn compose(scheme: &str, host: &str, port: &str) -> Result<String, EndpointError> {
+    let port = port
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| EndpointError::Port)?;
+    let host = host.trim();
+    let address = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = address.parse::<Ipv6Addr>() {
+        return Ok(format!("{scheme}://[{ip}]:{port}"));
+    }
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ":/@?#[]\\%".contains(c))
+    {
+        return Err(EndpointError::Host);
+    }
+    Ok(format!("{scheme}://{host}:{port}"))
+}
+
+/// The protocol, host and port of `uri` when composing them gives `uri`
+/// back unchanged and the protocol is one of `protocols`; `None` for an
+/// address with a path, user, query or unknown protocol.
+pub fn split_endpoint<'a>(uri: &'a str, protocols: &[&str]) -> Option<(&'a str, &'a str, &'a str)> {
+    let (scheme, authority) = uri.split_once("://")?;
+    let (host, port) = authority.rsplit_once(':')?;
+    (protocols.contains(&scheme) && compose(scheme, host, port).as_deref() == Ok(uri))
+        .then_some((scheme, host, port))
 }
 
 impl Render for UrlInput {
@@ -179,4 +256,32 @@ fn column(label: &'static str, input: AnyElement) -> AnyElement {
         .child(label)
         .child(input)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_endpoint;
+
+    const PROTOCOLS: [&str; 3] = ["tcp", "udp", "ws"];
+
+    #[test]
+    fn only_addresses_the_fields_reproduce_exactly_are_split() {
+        assert_eq!(
+            split_endpoint("tcp://public.easytier.top:11010", &PROTOCOLS),
+            Some(("tcp", "public.easytier.top", "11010"))
+        );
+        assert_eq!(
+            split_endpoint("udp://[2001:db8::1]:11010", &PROTOCOLS),
+            Some(("udp", "[2001:db8::1]", "11010"))
+        );
+        for uri in [
+            "ws://relay.example:11011/path",
+            "wss://relay.example:11012",
+            "tcp://relay.example",
+            "tcp://user@relay.example:11010",
+            "tcp://[2001:0db8::1]:11010",
+        ] {
+            assert_eq!(split_endpoint(uri, &PROTOCOLS), None, "{uri}");
+        }
+    }
 }

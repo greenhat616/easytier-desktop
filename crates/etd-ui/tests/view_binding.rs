@@ -40,6 +40,8 @@ mod ui2_lobby;
 mod ui2_nodes;
 #[path = "view_binding/ui2_os.rs"]
 mod ui2_os;
+#[path = "view_binding/ui2_servers.rs"]
+mod ui2_servers;
 #[path = "view_binding/ui2_settings.rs"]
 mod ui2_settings;
 #[path = "view_binding/ui3_admin.rs"]

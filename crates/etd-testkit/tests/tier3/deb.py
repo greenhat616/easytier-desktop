@@ -130,6 +130,9 @@ def package_files_present():
     for link, target in LINKS.items():
         assert link.is_symlink() and link.resolve() == target, f"{link} -> {os.readlink(link)}"
     assert DESKTOP.is_file(), "no desktop entry"
+    entry = DESKTOP.read_text(encoding="utf-8").splitlines()
+    assert "MimeType=x-scheme-handler/easytierpp;" in entry, "the desktop entry has no easytierpp:// handler"
+    assert "Exec=easytier-desktop %u" in entry, "the desktop entry does not pass the link on"
     assert all(icon.is_file() for icon in ICONS), [str(i) for i in ICONS if not i.is_file()]
 
 

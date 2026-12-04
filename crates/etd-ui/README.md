@@ -28,6 +28,8 @@ protected install directory. Start-up wiring in `src/main.rs`:
    share link or code among the arguments opens the simple-mode join form prefilled
    (`UiController::serve_launches`, `shell/controller/launch.rs`). Arguments are
    only read as share links or codes, never as switches or paths, and never logged.
+   The installers register the `easytierpp://` URL scheme to start the app with the
+   link as its argument (`easytierpp://join?cfg=...`, the official link's payload).
 1. `build_local_services()`: real gRPC client factory (`GrpcHostClient` over
    `LocalConnector`), `LocalHostLauncher` wrapped in `ElevatedAwareLauncher`, and
    `TomlProfileStore` at its default path.

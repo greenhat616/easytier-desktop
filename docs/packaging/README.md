@@ -29,6 +29,14 @@ Remove Programs, Start menu folder and shortcut, service display name); the inte
 names stay: payload folder `EasyTier Desktop`, service `easytier-desk-host`, pipe,
 AppUserModelID `EasyTier.Desktop` and UpgradeCode.
 
+The MSI registers the `easytierpp://` URL scheme for all users
+(`HKLM\SOFTWARE\Classes\easytierpp`, command `"etd-ui.exe" "%1"`), and the Linux
+desktop entry declares `MimeType=x-scheme-handler/easytierpp;` with `Exec=... %u`. A link
+`easytierpp://join?cfg=<payload>` carries the payload of the official
+`https://easytier.cn/comp_cfg?cfg=<payload>` link: it starts Easytier++ (or hands the link to
+the running window) and opens the simple-mode join form prefilled; it never joins by
+itself. Uninstalling removes the registration. macOS does not register the scheme yet.
+
 The Windows binaries link the C runtime statically (`.cargo/config.toml` sets
 `target-feature=+crt-static` for `x86_64-pc-windows-msvc`), so neither the MSI nor the
 portable layout needs the VC++ Redistributable. The bundled `easytier-core.exe` imports

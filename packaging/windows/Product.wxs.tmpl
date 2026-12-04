@@ -83,6 +83,19 @@
           <ShortcutProperty Key="System.AppUserModel.ID" Value="EasyTier.Desktop" />
         </Shortcut>
         <RemoveFolder Id="RemoveProgramMenuDir" Directory="ProgramMenuDir" On="uninstall" />
+        <!-- The easytierpp:// URL scheme: a link such as
+             easytierpp://join?cfg=... opens the join form prefilled (never
+             joins). The component removes the key on uninstall. -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\Classes\easytierpp">
+          <RegistryValue Type="string" Value="URL:Easytier++" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[#EtdUi]&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[#EtdUi]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
       </Component>
       <Component Id="EtdHost">
         <File Id="EtdHost" Source="@PAYLOAD@\etd-host.exe" KeyPath="yes" />

@@ -200,6 +200,10 @@ const MAX_PAYLOAD: usize = 64 * 1024;
 const MAX_INPUT: usize = MAX_PAYLOAD * 4;
 const MAX_ROOM_NAME_CHARS: usize = 256;
 const SHARE_URL: &str = "https://easytier.cn/comp_cfg";
+/// The app's own URL scheme, which the installers register so that a web
+/// page can open the join form: `easytierpp://join?cfg=<payload>`, where the
+/// payload is the official link's `cfg`.
+const APP_URL_SCHEME: &str = "easytierpp";
 
 // The adapter supports these IP and peer-discovery schemes (plan/spec.rs).
 // The upstream connectors may use scheme-specific default ports. Invitations
@@ -307,8 +311,9 @@ pub fn encode_share_link(share: &RoomShare) -> Result<String, ShareError> {
     ))
 }
 
-/// Import an official HTTPS comp_cfg link or EasytierGame share code. Only
-/// room identity and servers are imported, never local/professional settings.
+/// Import an official HTTPS comp_cfg link, its `easytierpp://join` form, or an
+/// EasytierGame share code. Only room identity and servers are imported, never
+/// local/professional settings.
 pub fn decode_share(input: &str) -> Result<RoomShare, ShareError> {
     let input = input.trim();
     if input.len() > MAX_INPUT {
@@ -326,9 +331,14 @@ pub fn decode_share(input: &str) -> Result<RoomShare, ShareError> {
 
 fn decode_official(input: &str) -> Result<RoomShare, ShareError> {
     let url = url::Url::parse(input).map_err(|_| ShareError::Invalid)?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("easytier.cn")
-        || url.path() != "/comp_cfg"
+    let official = url.scheme() == "https"
+        && url.host_str() == Some("easytier.cn")
+        && url.path() == "/comp_cfg";
+    // A browser may add a slash after the host.
+    let ours = url.scheme() == APP_URL_SCHEME
+        && url.host_str() == Some("join")
+        && matches!(url.path(), "" | "/");
+    if !(official || ours)
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -895,6 +905,38 @@ mod tests {
         assert_eq!(draft.password, share.password);
         assert_eq!(draft.view.hostname, current.hostname);
         assert!(!draft.view.private_mode); // the sample's hidden local option is ignored
+    }
+
+    #[test]
+    fn the_app_scheme_carries_the_official_payload() {
+        let share = RoomShare {
+            room_name: "room".into(),
+            password: Secret::new(uuid::Uuid::new_v4().to_string()),
+            servers: vec![DEFAULT_SERVER.into()],
+        };
+        let official = encode_share_link(&share).unwrap();
+        let cfg = official.split_once("?cfg=").unwrap().1;
+        for link in [
+            format!("easytierpp://join?cfg={cfg}"),
+            format!("easytierpp://join/?cfg={cfg}"),
+            format!("EasyTierPP://join?cfg={cfg}"),
+        ] {
+            assert!(decode_share(&link).unwrap() == share);
+        }
+        for link in [
+            format!("easytierpp://other?cfg={cfg}"),
+            format!("easytierpp://join/comp_cfg?cfg={cfg}"),
+            format!("easytierpp://join:1?cfg={cfg}"),
+            format!("easytierpp://user@join?cfg={cfg}"),
+            format!("easytierpp://join?cfg={cfg}&cfg={cfg}"),
+            format!("easytierpp:join?cfg={cfg}"),
+            format!("https://join?cfg={cfg}"),
+        ] {
+            assert!(
+                decode_share(&link) == Err(ShareError::Invalid),
+                "{link:.40}"
+            );
+        }
     }
 
     #[test]

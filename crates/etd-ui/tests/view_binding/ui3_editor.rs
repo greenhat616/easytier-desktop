@@ -1391,5 +1391,21 @@ pub(super) fn capture_editor_screenshots() {
                     .unwrap();
             }
         }
+        // A new network opens with the basic card first and the groups folded.
+        cx.update_window(handle, |_, w, cx| {
+            w.click("editor-cancel", cx);
+            w.render_frame(cx);
+            if w.try_find("btn-new-network").is_none() {
+                w.click("pro-back-networks", cx);
+                w.render_frame(cx);
+            }
+            w.click("btn-new-network", cx);
+            w.render_frame(cx);
+        })
+        .unwrap();
+        cx.capture_screenshot(handle)
+            .unwrap()
+            .save(output.join(format!("pro-editor-new-{locale}-{theme}.png")))
+            .unwrap();
     }
 }

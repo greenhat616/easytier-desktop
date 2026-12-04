@@ -38,8 +38,9 @@ STUN = [f"{q0.T1}:{q0.STUN_PORT}", f"{q0.T2}:{q0.STUN_PORT}"]
 MAPPED = f"tcp://{q0.GWA_WAN}:{q0.MAPPED_PORT}"
 NAT_ROWS = ["config.mapped_listeners", "config.hole_punching_controls", "config.disable_upnp",
             "config.port_whitelist"]
-# Symmetric NAT with SymToCone: Q0 saw 87 and 86 distinct NAT ports toward
-# the peer by default and 1 and 1 with disable_sym_hole_punching.
+# Symmetric NAT with SymToCone: distinct NAT ports toward the peer within
+# any 5 s. Run 47242703574: 86-87 per generation by default, in one round;
+# with disable_sym_hole_punching 9 over 9 retry rounds (one port each).
 SPRAY_MIN, SPRAY_OFF_MAX = 20, 4
 DIRECT_WINDOW, RELAY_HOLD = 180, 90
 KNOWN_NAT = re.compile(r"[A-Za-z]{1,24}")
@@ -69,6 +70,18 @@ class Recorder:
 
     def since(self, start):
         return [port for when, port in list(self.packets) if when >= start]
+
+    def burst(self, start, span=5.0):
+        """The most distinct source ports seen within any `span` seconds:
+        one punch round's signature. The relayed peer is retried every few
+        seconds, so a generation's total grows with the waiting time."""
+        packets = sorted((when, port) for when, port in list(self.packets) if when >= start)
+        best, first = 0, 0
+        for last in range(len(packets)):
+            while packets[last][0] - packets[first][0] > span:
+                first += 1
+            best = max(best, len({port for _, port in packets[first:last + 1]}))
+        return best
 
     def close(self):
         if self.process.poll() is None:
@@ -249,6 +262,7 @@ class NatProof(Proof):
         require(seen["direct"] == direct, f"{self.case}-{stage}-host-direct")
         require((cost == "p2p") == direct, f"{self.case}-{stage}-peer-direct")
         values["udp_ports_to_b"] = len(set(lab.udp_out.since(born)))
+        values["udp_burst_to_b"] = lab.udp_out.burst(born)
         values["syn_to_b"] = len(lab.syn_out.since(born))
         values["ssdp"] = len(lab.ssdp.since(born))
         values["natpmp_at_gwA"] = len(lab.pmp_gwa.since(born))
@@ -321,9 +335,9 @@ class NatProof(Proof):
                 # Classified from STUN in this same generation (astra msg#4673).
                 require("symmetric" in values["host_nat"].lower(), f"sym-{stage}-classified")
                 if spray:
-                    require(values["udp_ports_to_b"] >= SPRAY_MIN, f"sym-{stage}-spray")
+                    require(values["udp_burst_to_b"] >= SPRAY_MIN, f"sym-{stage}-spray")
                 else:
-                    require(values["udp_ports_to_b"] <= SPRAY_OFF_MAX, "sym-B-no-spray")
+                    require(values["udp_burst_to_b"] <= SPRAY_OFF_MAX, "sym-B-no-spray")
             return run
 
         with ExitStack() as stack:

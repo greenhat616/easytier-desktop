@@ -333,15 +333,24 @@ class Kernel:
                 counts[found.group(1) if found else "-"] += 1
         return counts.most_common(25)
 
-    def punch_log(self, limit=40):
-        """Hole punching lines from a test kernel's own log (test network only)."""
-        lines = []
-        for path in sorted(p for p in self.logs.rglob("*") if p.is_file()) if self.logs.exists() else []:
-            for line in path.read_text(errors="replace").splitlines():
-                lowered = line.lower()
-                if any(w in lowered for w in ("punch", "hole", "upnp", "igd", "port mapping"))                         and "secret" not in lowered and SECRET not in line:
-                    lines.append(line[:220])
-        return lines[-limit:]
+    def punch_log(self, limit=60):
+        """Hole punching lines from a test kernel's own log (test network
+        only), plus the first few STUN responder lines."""
+        lines, responder = [], []
+        files = sorted((p for p in self.logs.rglob("*") if p.is_file()),
+                       key=lambda p: p.stat().st_mtime) if self.logs.exists() else []
+        for path in files:
+            with open(path, errors="replace") as handle:
+                for line in handle:
+                    line = line.rstrip()
+                    if "secret" in line.lower() or SECRET in line:
+                        continue
+                    if "stun::responder" in line or "socket::udp::layer" in line:
+                        if len(responder) < 6:
+                            responder.append(line[:260])
+                    elif "hole_punch" in line or "port_mapping" in line:
+                        lines.append(line[:260])
+        return responder + lines[:limit]
 
     def stop(self):
         if self.process.poll() is None:

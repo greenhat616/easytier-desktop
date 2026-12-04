@@ -15,7 +15,7 @@ that embeds the trusted kernel table. Binary only.
 | Command | Purpose |
 | --- | --- |
 | `run [--mode user\|service]` | Run a host (default `user`). `service` is what the service manager starts. |
-| `install [--allow-user <SID\|UID>]...` | Install the system service (administrator). |
+| `install [--allow-user <SID\|UID>]... [--enroll-installer <SID\|UID>]` | Install the system service (administrator). |
 | `upgrade` | Replace the installed service with this build and merge its kernels, keeping all state (administrator; run from the new payload). |
 | `uninstall` / `uninstall --status` | Stop, reclaim everything, remove the service; or report an unfinished uninstall. |
 | `resume-service` | Re-enable a service disabled by an uninstall that stopped before reclaim finished. |

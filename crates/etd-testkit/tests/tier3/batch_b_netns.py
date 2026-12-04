@@ -730,6 +730,76 @@ class Proof:
             self.lifecycle(stages["A"], verify("A"),
                            [(stages[stage], verify(stage)) for stage in "BCD"])
 
+    # -- port whitelist (topic#128) ------------------------------------------------
+    def whitelist_case(self):
+        """tcp_whitelist / udp_whitelist: upstream builds an inbound chain that
+        allows the listed ports and drops other TCP and UDP to the host. The
+        stages move the lists, then clear them."""
+        tcp = {name: local_port() for name in ("listed", "other", "range_low", "range_high")}
+        udp = {name: free_udp_port() for name in ("listed", "other")}
+        control = local_port()
+        peer_port = local_port()
+        low, high = sorted((tcp["range_low"], tcp["range_high"]))
+        base = self.base_spec(peer_port)
+        self.understood_extra = ["config.port_whitelist"]
+        stages = {
+            "A": {**base, "tcp_whitelist": [str(tcp["listed"]), f"{low}-{high}"],
+                  "udp_whitelist": [str(udp["listed"])]},
+            "B": {**base, "tcp_whitelist": [str(tcp["other"])],
+                  "udp_whitelist": [str(udp["other"])]},
+            "C": dict(base),
+        }
+        expected = {
+            "A": {"listed": 1, "other": 0, "range_low": 1, "range_high": 1,
+                  "udp_listed": 1, "udp_other": 0},
+            "B": {"listed": 0, "other": 1, "range_low": 0, "range_high": 0,
+                  "udp_listed": 0, "udp_other": 1},
+            "C": {"listed": 1, "other": 1, "range_low": 1, "range_high": 1,
+                  "udp_listed": 1, "udp_other": 1},
+        }
+        burst = 10
+
+        def verify(stage):
+            def run(host, instance, view, snapshot):
+                self.stage = f"whitelist {stage} epoch {view['epoch']}"
+                self.diagnostic[:] = ["rendered-whitelist"]
+                rendered_spec = rendered(host, instance, view)
+                listed = (len(rendered_spec.get("tcp_whitelist", [])),
+                          len(rendered_spec.get("udp_whitelist", [])))
+                require(listed == {"A": (2, 1), "B": (1, 1), "C": (0, 0)}[stage],
+                        "rendered-whitelist")
+                self.admitted()
+                self.diagnostic[:] = ["data-path"]
+                # No ICMP rule in the whitelist chain: ping passes in every stage.
+                eventually("peer reaches the host over the TUN",
+                           lambda: ping(self.namespace, HOST_IP, 1), lambda n: n == 1, timeout=90)
+                seen = {}
+                for name in tcp:
+                    self.diagnostic[:] = [f"tcp-{name}"]
+                    seen[name] = traffic(self.namespace, "tcp", HOST_IP, str(tcp[name]),
+                                         TCP_TIMEOUT)
+                for name in udp:
+                    self.diagnostic[:] = [f"udp-{name}"]
+                    replies = traffic(self.namespace, "udp", HOST_IP, str(udp[name]), str(burst), "3")
+                    seen[f"udp_{name}"] = int(replies >= burst - 2) if replies else 0
+                # Traffic the host starts: observed (the whitelist's TCP allow
+                # is stateful, its drop is not; doc#49).
+                self.diagnostic[:] = ["local-initiated"]
+                seen["host_initiated"] = traffic(None, "tcp", PEER_IP, str(control), TCP_TIMEOUT)
+                for name, want in expected[stage].items():
+                    require(seen[name] == want, f"whitelist-{stage}-{name}")
+                self.observe(view, stage, **seen)
+                self.publication(host, view, PEER_IP, True)
+            return run
+
+        with ExitStack() as stack:
+            stack.enter_context(servers(None, list(tcp.values()), list(udp.values())))
+            stack.enter_context(servers(self.namespace, [control]))
+            stack.enter_context(tun_peer(self.namespace, self.peer_address, peer_port,
+                                         base["network_name"], self.network_secret,
+                                         f"etd-peer-{secrets.token_hex(4)}"))
+            self.lifecycle(stages["A"], verify("A"), [(stages[s], verify(s)) for s in "BC"])
+
     # -- Magic DNS -----------------------------------------------------------
     def dns_case(self):
         peer_port = local_port()
@@ -1008,7 +1078,7 @@ class Proof:
 
     def run(self):
         {"acl": self.acl_case, "dns": self.dns_case, "dns_overlap": self.dns_overlap_case,
-         "wireguard": self.wireguard_case}[self.case]()
+         "wireguard": self.wireguard_case, "whitelist": self.whitelist_case}[self.case]()
 
 
 def settle_link(namespace):
@@ -1057,7 +1127,7 @@ def failure_context(error, captured, proof):
 def run(case):
     require_runner()
     assert sys.platform == "linux"
-    assert case in ("acl", "dns", "dns_overlap", "wireguard")
+    assert case in ("acl", "dns", "dns_overlap", "wireguard", "whitelist")
     sentinel_self_test()
     batch_b_self_test()
     print("sentinel self-test passed: marker set, counted failure paths, device-key derivation",

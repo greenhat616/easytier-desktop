@@ -182,6 +182,42 @@ fn batch_b_netns_wireguard() {
     run_script("batch_b_netns.py", "wireguard");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires an isolated network namespace with a TUN peer on a disposable hosted runner"]
+fn batch_b_netns_whitelist() {
+    run_script("batch_b_netns.py", "whitelist");
+}
+
+// NAT rows (topic#128): test-owned NAT gateways, router and STUN servers.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires test-owned NAT gateway namespaces and the installed service on a disposable hosted runner"]
+fn nat_netns_upnp() {
+    run_script("nat_netns.py", "upnp");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires test-owned NAT gateway namespaces and the installed service on a disposable hosted runner"]
+fn nat_netns_sym() {
+    run_script("nat_netns.py", "sym");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires test-owned NAT gateway namespaces and the installed service on a disposable hosted runner"]
+fn nat_netns_tcp() {
+    run_script("nat_netns.py", "tcp");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires test-owned NAT gateway namespaces and the installed service on a disposable hosted runner"]
+fn nat_netns_mapped() {
+    run_script("nat_netns.py", "mapped");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "proves batch B ACL with a loopback smoltcp peer on disposable hosted macOS"]

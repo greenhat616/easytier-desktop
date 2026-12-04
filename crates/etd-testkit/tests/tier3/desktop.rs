@@ -236,6 +236,44 @@ async fn peer() -> anyhow::Result<()> {
             }))?)?;
             return Ok(());
         }
+        "proof_nat_peer" => {
+            // topic#128: how the host reaches one test-owned peer. Fixed
+            // protocol names and numbers only.
+            let input = std::io::read_to_string(std::io::stdin().lock())?;
+            let peer: String = serde_json::from_str(&input)?;
+            let nodes = client
+                .query(request(QueryRequest {
+                    expected_epoch: None,
+                    instance_id: instance,
+                    kind: QueryKind::Nodes as i32,
+                }))
+                .await?
+                .into_inner();
+            let Some(query_response::Result::Nodes(nodes)) = nodes.result else {
+                anyhow::bail!("expected node query response");
+            };
+            let node = nodes
+                .nodes
+                .iter()
+                .find(|node| !node.is_self && node.ipv4_cidr.split('/').next() == Some(&peer));
+            const KNOWN: [&str; 4] = ["tcp", "udp", "quic", "wg"];
+            let mut tunnels: Vec<&str> = node
+                .map(|node| {
+                    node.tunnels
+                        .iter()
+                        .map(|t| KNOWN.into_iter().find(|k| t == k).unwrap_or("other"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            tunnels.sort_unstable();
+            fs::write(reply, serde_json::to_vec(&json!({
+                "seen": node.is_some(),
+                "tunnels": tunnels,
+                "cost": node.map(|node| node.cost),
+                "self_nat": nodes.nodes.iter().find(|node| node.is_self).map(|node| node.nat_type.clone()),
+            }))?)?;
+            return Ok(());
+        }
         "proof_baseline_nodes" => {
             let input = std::io::read_to_string(std::io::stdin().lock())?;
             let peer: String = serde_json::from_str(&input)?;

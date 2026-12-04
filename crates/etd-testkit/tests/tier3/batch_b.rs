@@ -207,6 +207,9 @@ pub(super) fn spec(value: &Value) -> Result<(NetworkSpec, Vec<String>)> {
     let flags = value.get("flags").map(|flags| NetworkFlags {
         disable_ipv6: flag(flags, "disable_ipv6"),
         disable_udp_hole_punching: flag(flags, "disable_udp_hole_punching"),
+        disable_tcp_hole_punching: flag(flags, "disable_tcp_hole_punching"),
+        disable_sym_hole_punching: flag(flags, "disable_sym_hole_punching"),
+        disable_upnp: flag(flags, "disable_upnp"),
         ..Default::default()
     });
     let spec = NetworkSpec {
@@ -224,6 +227,9 @@ pub(super) fn spec(value: &Value) -> Result<(NetworkSpec, Vec<String>)> {
         stun_servers: string_list(value, "stun_servers"),
         stun_servers_v6: string_list(value, "stun_servers_v6"),
         tcp_stun_servers: string_list(value, "tcp_stun_servers"),
+        mapped_listeners: texts(value, "mapped_listeners"),
+        tcp_whitelist: texts(value, "tcp_whitelist"),
+        udp_whitelist: texts(value, "udp_whitelist"),
         acl: value.get("acl").map(acl).transpose()?,
         dns: value.get("dns").map(dns).transpose()?,
         vpn_portal: value.get("vpn_portal").map(portal),
@@ -239,6 +245,24 @@ pub(super) fn spec(value: &Value) -> Result<(NetworkSpec, Vec<String>)> {
         ),
         (capability::CONFIG_ACL, spec.acl.is_some()),
         (capability::CONFIG_DNS, spec.dns.is_some()),
+        (
+            capability::CONFIG_MAPPED_LISTENERS,
+            !spec.mapped_listeners.is_empty(),
+        ),
+        (
+            capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+            spec.flags.as_ref().is_some_and(|flags| {
+                flags.disable_tcp_hole_punching || flags.disable_sym_hole_punching
+            }),
+        ),
+        (
+            capability::CONFIG_DISABLE_UPNP,
+            spec.flags.as_ref().is_some_and(|flags| flags.disable_upnp),
+        ),
+        (
+            capability::CONFIG_PORT_WHITELIST,
+            !spec.tcp_whitelist.is_empty() || !spec.udp_whitelist.is_empty(),
+        ),
         (capability::CONFIG_VPN_PORTAL, spec.vpn_portal.is_some()),
     ] {
         if present {
@@ -569,6 +593,35 @@ fn proof_spec_builder_maps_rows_and_claims_markers() {
     assert_eq!(portal.devices[0].virtual_ipv4_cidr, "192.0.2.50/28");
     assert_eq!(portal.key_generation, 0);
     assert!(built.magic_dns && built.flags.unwrap().disable_ipv6);
+    // The NAT rows (topic#128).
+    let (built, understood) = spec(&json!({
+        "network_name": "n", "mapped_listeners": ["tcp://11.22.33.1:5001"],
+        "tcp_whitelist": ["7", "9-10"], "udp_whitelist": ["8"],
+        "flags": {"disable_tcp_hole_punching": true, "disable_sym_hole_punching": true,
+                  "disable_upnp": true},
+    }))
+    .unwrap();
+    assert_eq!(
+        understood,
+        [
+            capability::CONFIG_MAPPED_LISTENERS,
+            capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+            capability::CONFIG_DISABLE_UPNP,
+            capability::CONFIG_PORT_WHITELIST,
+        ]
+    );
+    assert_eq!(built.mapped_listeners, ["tcp://11.22.33.1:5001"]);
+    assert_eq!(
+        (&built.tcp_whitelist[..], &built.udp_whitelist[..]),
+        (
+            &["7".to_owned(), "9-10".to_owned()][..],
+            &["8".to_owned()][..]
+        )
+    );
+    let flags = built.flags.unwrap();
+    assert!(
+        flags.disable_tcp_hole_punching && flags.disable_sym_hole_punching && flags.disable_upnp
+    );
     let (plain, rows) = spec(&json!({"network_name": "n"})).unwrap();
     assert!(rows.is_empty() && plain.acl.is_none() && plain.stun_servers.is_none());
     assert!(spec(&json!({})).is_err());

@@ -283,7 +283,7 @@ class Capture:
 
 class Kernel:
     def __init__(self, stack, name, ns, *, ip=None, listen=(), peer=None, flags=(),
-                 extra=(), network=NETWORK, rpc=15888, log=False):
+                 extra=(), network=NETWORK, rpc=15888, log=False, secret=None, prefix=24):
         root = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix=f"q0-{name}-"))
         stack.callback(shutil.rmtree, root, True)
         self.ns, self.rpc = ns, f"127.0.0.1:{rpc}"
@@ -293,10 +293,10 @@ class Kernel:
                  f'stun_servers = ["{T1}:{STUN_PORT}", "{T2}:{STUN_PORT}"]', "stun_servers_v6 = []",
                  f'tcp_stun_servers = ["{T1}:{STUN_PORT}", "{T2}:{STUN_PORT}"]']
         if ip:
-            lines.append(f'ipv4 = "{ip}/24"')
+            lines.append(f'ipv4 = "{ip}/{prefix}"')
         lines += list(extra)
         lines += ["[network_identity]", f'network_name = "{network}"',
-                  f'network_secret = "{SECRET}"']
+                  f'network_secret = "{secret or SECRET}"']
         if peer:
             lines += ["[[peer]]", f'uri = "{peer}"']
         lines += ["[flags]", "no_tun = true", "enable_ipv6 = false"] + list(flags)

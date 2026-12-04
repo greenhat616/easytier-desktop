@@ -25,6 +25,10 @@ on:
         description: Space-separated Q0 scenarios (empty = all)
         type: string
         default: ''
+      nat_rows:
+        description: Run only the NAT row and port whitelist proofs
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -57,7 +61,7 @@ permissions:
 
 jobs:
   installed-product:
-    if: ${{ !inputs.static_ipv6_only && !inputs.macos_batch_b && !inputs.nat_q0 }}
+    if: ${{ !inputs.static_ipv6_only && !inputs.macos_batch_b && !inputs.nat_q0 && !inputs.nat_rows }}
     strategy:
       fail-fast: false
       matrix:
@@ -328,7 +332,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          ETD_G2_FILTER: ${{ matrix.suite == 'takeover' && 'test(/^takeover_/)' || matrix.suite == 'deb' && 'test(=deb_installs_upgrades_rolls_back_and_purges)' || 'not test(/^takeover_/) and not test(/^batch_a_/) and not test(=deb_installs_upgrades_rolls_back_and_purges)' }}
+          ETD_G2_FILTER: ${{ matrix.suite == 'takeover' && 'test(/^takeover_/)' || matrix.suite == 'deb' && 'test(=deb_installs_upgrades_rolls_back_and_purges)' || 'not test(/^takeover_/) and not test(/^batch_a_/) and not test(/^nat_netns_/) and not test(=batch_b_netns_whitelist) and not test(=deb_installs_upgrades_rolls_back_and_purges)' }}
         run: |
           cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
           sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
@@ -339,7 +343,7 @@ jobs:
             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "$ETD_G2_FILTER" --no-fail-fast --success-output immediate
 
   static-ipv6:
-    if: ${{ !inputs.macos_batch_b && !inputs.nat_q0 }}
+    if: ${{ !inputs.macos_batch_b && !inputs.nat_q0 && !inputs.nat_rows }}
     strategy:
       fail-fast: false
       matrix:
@@ -472,6 +476,74 @@ jobs:
   # Proof branch only (topic#128): can Linux netns model the NAT rows? The
   # pinned release kernel and its CLI, checked against packaging/cores.toml;
   # no product. Fixed labels and counts only.
+  # NAT rows (topic#128): one lifecycle per runner, each behind its own
+  # test-owned NAT gateway namespaces; and the port whitelist on a plain link.
+  nat-rows:
+    if: ${{ !inputs.static_ipv6_only && !inputs.macos_batch_b && !inputs.nat_q0 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [nat_netns_upnp, nat_netns_sym, nat_netns_tcp, nat_netns_mapped, batch_b_netns_whitelist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      ETD_G2_CI: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux libraries, NAT, UPnP, STUN and capture tools
+        run: |
+          bash .github/scripts/install-ubuntu-packages.sh libdbus-1-dev libssl-dev mold nftables iproute2
+          sudo systemctl start systemd-resolved
+          export DEBIAN_FRONTEND=noninteractive
+          echo "miniupnpd miniupnpd/start_daemon boolean false" | sudo debconf-set-selections
+          sudo apt-get install -yq --no-install-recommends conntrack tcpdump miniupnpd-nftables coturn unzip
+          sudo systemctl disable --now miniupnpd coturn 2>/dev/null || true
+      - uses: ./.github/actions/setup-tools
+        with:
+          tools: protoc cargo-nextest python
+      - name: Set up the tier-three Python interpreter
+        run: |
+          python=$(mise which python)
+          "$python" -m pip install psutil==7.0.0
+          echo "ETD_G2_PYTHON=$python" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          save-if: false
+      - name: Allow for five generations with hole punching windows
+        run: |
+          cat >> .config/nextest.toml <<'EOF'
+          [[profile.privileged.overrides]]
+          filter = 'test(/^nat_netns_/) | test(=batch_b_netns_whitelist)'
+          slow-timeout = { period = "120s", terminate-after = 30 }
+          EOF
+      - name: Fetch the verified release kernel beside the host image
+        run: cargo xtask fetch-cores --target host --bundle target/debug/cores --github-env ETD_G2_CORE
+      - name: Fetch the pinned release CLI for the test peer
+        run: |
+          set -euo pipefail
+          archive=$(python3 -c "import tomllib;d=tomllib.load(open('packaging/cores.toml','rb'));t=[t for t in d['target'] if t['triple']=='x86_64-unknown-linux-gnu'][0];print(t['archive'],t['sha256'],d['release']['tag'],d['release']['repository'])")
+          read -r name sha tag repo <<<"$archive"
+          dir="$RUNNER_TEMP/nat-cli"; mkdir -p "$dir"
+          curl -fsSL -o "$dir/$name" "https://github.com/$repo/releases/download/$tag/$name"
+          echo "$sha  $dir/$name" | sha256sum -c --quiet
+          unzip -q -j "$dir/$name" '*/easytier-cli' -d "$dir"
+          chmod +x "$dir/easytier-cli"
+          echo "ETD_Q0_CLI=$dir/easytier-cli" >> "$GITHUB_ENV"
+      - name: Build the host with the committed release hashes
+        run: |
+          cargo build --locked -p etd-host -p etd-ctl
+          echo "ETD_G2_BIN=$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_ENV"
+          echo "ETD_G2_SHA=$(sha256sum "$ETD_G2_CORE" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Native proof (root)
+        run: |
+          cargo nextest archive --locked -p etd-testkit --test tier3 --archive-file "$RUNNER_TEMP/tier3.tar.zst"
+          sudo env "PATH=$PATH" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}"             "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "RUNNER_TEMP=$RUNNER_TEMP" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"             "ETD_G2_CI=$ETD_G2_CI" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"             "ETD_G2_PYTHON=$ETD_G2_PYTHON" "ETD_G2_BIN=$ETD_G2_BIN" "ETD_G2_SHA=$ETD_G2_SHA" "ETD_Q0_CLI=$ETD_Q0_CLI"             "$(command -v cargo-nextest)" nextest run --profile privileged --run-ignored only --archive-file "$RUNNER_TEMP/tier3.tar.zst" --workspace-remap "$GITHUB_WORKSPACE" -E "test(=${{ matrix.test }})" --success-output immediate
+
   nat-q0:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'wbs/CB-proof-3' && inputs.nat_q0 }}
     runs-on: ubuntu-latest

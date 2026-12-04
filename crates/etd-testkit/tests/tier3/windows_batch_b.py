@@ -335,7 +335,7 @@ def main():
             prior = prior.__context__
         if proof:
             observations(case, proof)
-            if case == "dns":
+            if case in ("dns", "whitelist"):
                 proof.dns_samples.extend(inventory_differences(captured.getvalue()))
         raise SystemExit(1) from None
     finally:

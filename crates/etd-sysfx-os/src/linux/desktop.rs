@@ -124,7 +124,7 @@ pub(super) fn show_toast(title: &str, body: &str) -> Result<(), DesktopError> {
             .call(
                 "Notify",
                 &(
-                    "EasyTier Desktop",
+                    "Easytier++",
                     0u32,
                     "easytier-desktop",
                     title,

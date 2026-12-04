@@ -444,7 +444,7 @@ mod tests {
     fn tooltip_uses_all_nonzero_counts_and_their_indicator() {
         use etd_app::window_tray::TrayCounts;
         let idle = localized_summary(TrayCounts::default(), 0);
-        assert_eq!(idle.tooltip, "EasyTier Desktop: 0 running");
+        assert_eq!(idle.tooltip, "Easytier++: 0 running");
         let active = localized_summary(
             TrayCounts {
                 running: 1,
@@ -456,7 +456,7 @@ mod tests {
         );
         assert_eq!(
             active.tooltip,
-            "EasyTier Desktop: 1 running, 2 connecting, 3 failed, 4 need attention"
+            "Easytier++: 1 running, 2 connecting, 3 failed, 4 need attention"
         );
         assert_eq!(active.indicator, TrayIndicator::Error);
     }

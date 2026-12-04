@@ -205,7 +205,7 @@ impl LaunchFailure {
 
 /// Text for an operation the host refused with `ELEVATION_REQUIRED`: admin
 /// operations need an elevated UI (msg#1408 ruling 3).
-pub const ELEVATION_REQUIRED_GUIDANCE: &str = "Run EasyTier Desktop as administrator to do this.";
+pub const ELEVATION_REQUIRED_GUIDANCE: &str = "Run Easytier++ as administrator to do this.";
 
 /// Whether the instance data can take further events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

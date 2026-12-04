@@ -24,7 +24,10 @@ verifies against its embedded `cores.lock`; the service never runs them from the
 `packaging/windows/Product.wxs.tmpl` is rendered by `cargo xtask dist` and built with
 **WiX 7.0.1**: a per-machine MSI, unsigned this release (msg#1395, issue #2: users see an
 unknown-publisher warning), with a fixed UpgradeCode for major upgrades and a Start menu
-shortcut to `etd-ui.exe`.
+shortcut to `etd-ui.exe`. Users see the product as **Easytier++** (product name in Add or
+Remove Programs, Start menu folder and shortcut, service display name); the internal
+names stay: payload folder `EasyTier Desktop`, service `easytier-desk-host`, pipe,
+AppUserModelID `EasyTier.Desktop` and UpgradeCode.
 
 The Windows binaries link the C runtime statically (`.cargo/config.toml` sets
 `target-feature=+crt-static` for `x86_64-pc-windows-msvc`), so neither the MSI nor the
@@ -62,7 +65,7 @@ msiexec /x easytier-desktop-<version>-x86_64.msi /qn
 Without `ETD_ALLOW_USER`, the package enrolls the account that started the install
 (Windows Installer's `UserSID`, passed to `etd-host install --enroll-installer`), so a
 double-click install leaves the service usable by its installer's non-elevated
-EasyTier Desktop window. A SID that is not an enrollable account (the built-in Administrator,
+Easytier++ window. A SID that is not an enrollable account (the built-in Administrator,
 LocalSystem under a deployment tool, an Entra ID `S-1-12-1-...` account) is skipped
 with a line in the MSI log; such an account uses the service elevated, or an
 administrator adds it to the allow list.

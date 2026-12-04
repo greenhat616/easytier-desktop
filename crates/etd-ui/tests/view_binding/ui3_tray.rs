@@ -280,7 +280,7 @@ fn professional_tray_uses_host_state_for_checks_actions_and_cleanup(cx: &mut Tes
     assert_eq!(items[4].label, "Cleanup report (1 pending)");
     assert_eq!(
         updates.lock().unwrap().last().unwrap().1,
-        "EasyTier Desktop: 1 running, 1 failed, 1 pending cleanup"
+        "Easytier++: 1 running, 1 failed, 1 pending cleanup"
     );
     let click = |index: usize| {
         events
@@ -431,13 +431,13 @@ fn professional_tray_distinguishes_network_attention_from_actionable_cleanup(
             .iter()
             .any(|item| item.id == "pro.cleanup")
     };
-    assert_eq!(tooltip(), "EasyTier Desktop: 0 running, 1 needs attention");
+    assert_eq!(tooltip(), "Easytier++: 0 running, 1 needs attention");
     assert!(!has_report());
     store.reclaim.candidates.push(Default::default());
     harness.push_store(store.clone(), cx);
     assert_eq!(
         tooltip(),
-        "EasyTier Desktop: 0 running, 1 needs attention, 1 pending cleanup"
+        "Easytier++: 0 running, 1 needs attention, 1 pending cleanup"
     );
     assert!(has_report());
     store
@@ -447,7 +447,7 @@ fn professional_tray_distinguishes_network_attention_from_actionable_cleanup(
         .capabilities
         .retain(|cap| cap != capability::RECLAIM);
     harness.push_store(store, cx);
-    assert_eq!(tooltip(), "EasyTier Desktop: 0 running, 1 needs attention");
+    assert_eq!(tooltip(), "Easytier++: 0 running, 1 needs attention");
     assert!(!has_report());
 }
 
@@ -506,7 +506,7 @@ fn professional_tray_shows_why_a_command_could_not_be_sent(cx: &mut TestAppConte
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
         let error = w.find("background-stopped");
-        assert!(error.visible() && error.label().unwrap().contains("Reopen EasyTier Desktop"));
+        assert!(error.visible() && error.label().unwrap().contains("Reopen Easytier++"));
     })
     .unwrap();
 }

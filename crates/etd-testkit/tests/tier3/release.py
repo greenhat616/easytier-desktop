@@ -49,7 +49,7 @@ def msi_release():
         [(code, version)] = msi.products()
         for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (msi.PAYLOAD / name).is_file(), f"payload misses {name}"
-        assert (msi.MENU / "EasyTier Desktop.lnk").is_file(), "no Start menu shortcut"
+        assert (msi.MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         assert digest(service.host) == digest(msi.PAYLOAD / "etd-host.exe")
         record = msi.journal()
         assert record.get("owner") == code, record

@@ -46,7 +46,7 @@ from service import Service, command, eventually, require_runner
 from inventory import digest
 
 PAYLOAD = Path(os.environ["ProgramFiles"]) / "EasyTier Desktop"
-MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\EasyTier Desktop"
+MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
 MAINTENANCE = Path(os.environ["ProgramData"]) / "EasyTierDesk.maintenance"
 APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -68,7 +68,7 @@ def products():
                     name = winreg.QueryValueEx(key, "DisplayName")[0]
                 except FileNotFoundError:
                     continue
-                if name == "EasyTier Desktop":
+                if name == "Easytier++":
                     found.append((code, winreg.QueryValueEx(key, "DisplayVersion")[0]))
     return sorted(found)
 
@@ -110,7 +110,7 @@ def msiexec(action, target, name, *properties):
     raw = log.read_bytes() if log.exists() else b""
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
     for line in text.splitlines():
-        if "WixQuietExec" in line or "Return value 3" in line or "Product: EasyTier Desktop" in line:
+        if "WixQuietExec" in line or "Return value 3" in line or "Product: Easytier++" in line:
             print(f"  {line.strip()[:400]}", flush=True)
     return result
 
@@ -317,7 +317,7 @@ def msi_lifecycle():
         assert version == "0.1.0", version
         for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
-        assert (MENU / "EasyTier Desktop.lnk").is_file(), "no Start menu shortcut"
+        assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
                 "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
                 "test(=windows::desktop::tests::installed_shortcut_toast)",

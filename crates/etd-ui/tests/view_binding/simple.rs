@@ -1,6 +1,7 @@
 //! User-visible routing and actions in simple mode, with a fake host and tray.
 use super::harness::{
     FakeInstaller, FakeTray, StaticFactory, TestHarness, connected_store, make_entry,
+    replace_room_servers, room_servers,
 };
 use etd_app::window_tray::WindowInput;
 use etd_app::{
@@ -123,7 +124,6 @@ fn lobby_connect_passes_entered_room_and_options_to_the_join_command(cx: &mut Te
             ("simple-room", "Friday game"),
             ("simple-password", password.as_str()),
             ("simple-hostname", "guest-desktop"),
-            ("simple-servers", "tcp://room.example:11010"),
         ] {
             window.click(id, cx);
             window.press(
@@ -136,6 +136,7 @@ fn lobby_connect_passes_entered_room_and_options_to_the_join_command(cx: &mut Te
             );
             window.input(value, cx);
         }
+        replace_room_servers(window, "room.example", cx);
         assert!(window.find("simple-password").value().is_none());
         window.click("simple-identity-header", cx);
         window.click("simple-more-header", cx);
@@ -750,10 +751,7 @@ fn session_relaunch_prefills_the_selected_profile_without_a_snapshot(cx: &mut Te
         assert_eq!(window.find("simple-room").value(), Some("Friday game"));
         window.click("simple-identity-header", cx);
         assert_eq!(window.find("simple-hostname").value(), Some("Gaming PC"));
-        assert_eq!(
-            window.find("simple-servers").value(),
-            Some("tcp://friend.example:11010")
-        );
+        assert_eq!(room_servers(window), ["tcp://friend.example:11010"]);
         window.click("simple-identity-header", cx);
         window.click("simple-primary", cx);
     })

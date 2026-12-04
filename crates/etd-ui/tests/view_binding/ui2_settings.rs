@@ -1,5 +1,8 @@
 //! S4 routes, fake desktop operations, service removal confirmation and startup reconnect.
-use super::harness::{FakeInstaller, FakeTray, TestHarness, connected_store, make_entry};
+use super::harness::{
+    FakeInstaller, FakeTray, TestHarness, connected_store, make_entry, replace_room_servers,
+    room_servers,
+};
 use etd_app::{
     HostLink, Profile, StateStore, UserCommand,
     launcher_session::{HostChoice, UiElevation},
@@ -105,16 +108,7 @@ fn settings_subpages_share_lobby_fields_and_unavailable_platform_controls(cx: &m
         window.input("Game PC", cx);
         window.click("simple-settings-back", cx);
         window.click("settings-servers", cx);
-        window.click("settings-server-input", cx);
-        window.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        window.input("tcp://friend.example:11010", cx);
+        replace_room_servers(window, "friend.example", cx);
         window.click("simple-settings-back", cx);
         scroll_to(window, "settings-launch-at-login", cx);
         assert_eq!(
@@ -132,10 +126,7 @@ fn settings_subpages_share_lobby_fields_and_unavailable_platform_controls(cx: &m
         window.click("simple-settings-back", cx);
         window.click("simple-identity-header", cx);
         assert_eq!(window.find("simple-hostname").value(), Some("Game PC"));
-        assert_eq!(
-            window.find("simple-servers").value(),
-            Some("tcp://friend.example:11010")
-        );
+        assert_eq!(room_servers(window), ["tcp://friend.example:11010"]);
     })
     .unwrap();
     cx.update(|cx| assert!(h.controller.model.read(cx).reconnect_on_start));

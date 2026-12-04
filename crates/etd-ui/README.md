@@ -10,7 +10,7 @@ what exists today.
 When a public-directory source is configured, the simple server settings and lobby
 identity fields can open a picker; loading, empty and failure states leave manual
 server entry available.
-Selecting a row appends its URI to the in-memory server field. The source is currently
+Selecting a row appends its URI to the in-memory server list. The source is currently
 unset; both entry points are hidden until a working official directory is configured.
 
 ## Running
@@ -129,7 +129,11 @@ invitation with an explicitly empty password creates a separate room if the
 matching selection is protected. After an identity-change refusal, confirming a
 separate room keeps the previous room in the professional list.
 Editing an existing room preserves fields managed by professional mode. The password
-stays in memory. S4 Settings contains name and server subpages sharing the room form,
+stays in memory. Servers are a list in the lobby's identity section and the S4 server subpage.
+Add and Edit open a dialog with a protocol choice, host and port; a row can be
+used as a template for a new one, moved up or deleted. A row whose address the
+dialog cannot reproduce (a path, user or other protocol) can only be moved or
+deleted. S4 Settings contains name and server subpages sharing the room form,
 startup/quit preferences, member notification preference, language, theme, mode,
 service status, installation and confirmed removal, and a link to pending cleanup.
 The elevated session always disconnects on quit. Opt-in startup reconnect opens the

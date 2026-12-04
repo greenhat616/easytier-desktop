@@ -329,3 +329,28 @@ pub(super) fn make_entry(
         },
     }
 }
+
+/// The simple room's server URIs in list order, from the rows' labels.
+pub(super) fn room_servers(window: &mut gpui_kit::Window) -> Vec<String> {
+    (0..)
+        .map_while(|index: usize| window.try_find(("simple-server-row", index)))
+        .map(|row| row.label().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Replaces the simple room's servers with `tcp://<host>:11010` through the
+/// row menus and the add dialog, as a user would.
+pub(super) fn replace_room_servers(
+    window: &mut gpui_kit::Window,
+    host: &str,
+    cx: &mut gpui_kit::App,
+) {
+    while window.try_find(("simple-server-row", 0usize)).is_some() {
+        window.click(("simple-server-more", 0usize), cx);
+        window.click("simple-server-delete", cx);
+    }
+    window.click("simple-server-add", cx);
+    window.click("simple-server-endpoint-host", cx);
+    window.input(host, cx);
+    window.click("simple-server-dialog-primary", cx);
+}

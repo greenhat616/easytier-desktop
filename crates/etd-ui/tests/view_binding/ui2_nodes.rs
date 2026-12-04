@@ -1,6 +1,8 @@
 //! Public server picker, driven by fake state publications only.
 use super::{
-    harness::{FakeInstaller, FakeTray, TestHarness, connected_store},
+    harness::{
+        FakeInstaller, FakeTray, TestHarness, connected_store, replace_room_servers, room_servers,
+    },
     simple::harness,
 };
 use etd_app::{
@@ -44,19 +46,7 @@ fn settings_picker_loads_explicitly_and_fills_only_the_server_field(cx: &mut Tes
     cx.update_window(h.window, |_, w, cx| {
         w.click("simple-settings", cx);
         w.click("settings-servers", cx);
-        w.click("settings-server-input", cx);
-        w.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        w.input(
-            "tcp://manual.example.invalid:11010 udp://second.example.invalid:11010",
-            cx,
-        );
+        replace_room_servers(w, "manual.example.invalid", cx);
         w.click("public-nodes-open", cx);
         assert!(w.find("public-nodes-not-loaded").visible());
         assert_ne!(w.find("public-nodes-refresh").disabled(), Some(true));
@@ -105,8 +95,11 @@ fn settings_picker_loads_explicitly_and_fills_only_the_server_field(cx: &mut Tes
         assert!(w.find(("public-node-uri", 0usize)).visible());
         w.click("public-node-select-0", cx);
         assert_eq!(
-            w.find("settings-server-input").value(),
-            Some("tcp://manual.example.invalid:11010 udp://second.example.invalid:11010 tcp://relay.example.invalid:11010")
+            room_servers(w),
+            [
+                "tcp://manual.example.invalid:11010",
+                "tcp://relay.example.invalid:11010"
+            ]
         );
     })
     .unwrap();
@@ -127,10 +120,14 @@ fn settings_picker_loads_explicitly_and_fills_only_the_server_field(cx: &mut Tes
         w.click("public-nodes-open", cx);
         w.click("public-node-select-0", cx);
         assert_eq!(
-            w.find("settings-server-input").value(),
-            Some("tcp://manual.example.invalid:11010 udp://second.example.invalid:11010 tcp://relay.example.invalid:11010")
+            room_servers(w),
+            [
+                "tcp://manual.example.invalid:11010",
+                "tcp://relay.example.invalid:11010"
+            ]
         );
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
@@ -208,20 +205,8 @@ fn offline_picker_failure_keeps_manual_entry_and_back_cancels(cx: &mut TestAppCo
                 cx,
             );
         }
-        w.click("simple-servers", cx);
-        w.press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        w.input("tcp://manual.example.invalid:11010", cx);
-        assert_eq!(
-            w.find("simple-servers").value(),
-            Some("tcp://manual.example.invalid:11010")
-        );
+        replace_room_servers(w, "manual.example.invalid", cx);
+        assert_eq!(room_servers(w), ["tcp://manual.example.invalid:11010"]);
     })
     .unwrap();
     assert!(

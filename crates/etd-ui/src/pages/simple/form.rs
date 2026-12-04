@@ -33,7 +33,11 @@ pub(crate) struct RoomForm {
     pub(crate) room: Entity<InputState>,
     pub(crate) password: Entity<InputState>,
     pub(crate) hostname: Entity<InputState>,
-    pub(crate) servers: Entity<InputState>,
+    /// Server URIs in the host's representation; entries come from a host
+    /// snapshot, an invitation, the public directory or the server dialog.
+    pub(crate) servers: Vec<String>,
+    pub(in crate::pages::simple) server_dialog: Option<super::super::server_list::ServerDialog>,
+    pub(in crate::pages::simple) server_menu: Option<usize>,
     latency_first: bool,
     disable_p2p: bool,
     private_mode: bool,
@@ -72,7 +76,6 @@ enum BlankPassword {
 pub(super) enum RoomError {
     PasswordNeeded,
     EmptyRoom,
-    InvalidServer(usize),
     NoInvitation,
     Invitation(ShareError),
 }
@@ -85,7 +88,6 @@ impl RoomError {
             Self::Invitation(ShareError::TooLarge) => t!("UI2-lobby.invite_too_large").to_owned(),
             Self::PasswordNeeded => t!("UI2-lobby.reenter_before_join").to_owned(),
             Self::EmptyRoom => t!("UI2-lobby.room_required").to_owned(),
-            Self::InvalidServer(position) => t!("UI2-lobby.invalid_server", position = position),
         }
     }
 }
@@ -111,7 +113,9 @@ impl RoomForm {
             room: field("", false, window, cx),
             password,
             hostname: field(&defaults.hostname, false, window, cx),
-            servers: field(&defaults.servers.join(" "), false, window, cx),
+            servers: defaults.servers.clone(),
+            server_dialog: None,
+            server_menu: None,
             latency_first: false,
             disable_p2p: false,
             private_mode: false,
@@ -222,14 +226,11 @@ impl RoomForm {
             window,
             cx,
         );
-        sync_field(
-            &self.servers,
-            &self.baseline.servers.join(" "),
-            &next.servers.join(" "),
-            switched,
-            window,
-            cx,
-        );
+        if switched || self.servers == self.baseline.servers {
+            self.servers = next.servers.clone();
+            self.server_dialog = None;
+            self.server_menu = None;
+        }
         if switched || self.latency_first == self.baseline.latency_first {
             self.latency_first = next.latency_first;
         }
@@ -245,15 +246,6 @@ impl RoomForm {
     fn current_view(&mut self, cx: &App) -> Option<SimpleView> {
         let room_name = self.room.read(cx).value();
         let hostname = self.hostname.read(cx).value();
-        let entered = self.servers.read(cx).value();
-        let servers = match server_values(&entered, &self.baseline.servers) {
-            Ok(servers) => servers,
-            Err(error) => {
-                self.error = Some(error);
-                self.editing_identity = true;
-                return None;
-            }
-        };
         // Keep the exact names from a host snapshot when these fields were
         // untouched; the room name is also its network identity.
         let visible_name = |value: &str, baseline: &str| {
@@ -266,7 +258,7 @@ impl RoomForm {
         let fields = SimpleView {
             room_name: visible_name(&room_name, &self.baseline.room_name),
             hostname: visible_name(&hostname, &self.baseline.hostname),
-            servers,
+            servers: self.servers.clone(),
             latency_first: self.latency_first,
             disable_p2p: self.disable_p2p,
             private_mode: self.private_mode,
@@ -314,10 +306,12 @@ impl RoomForm {
         for (field, value) in [
             (&self.room, fields.room_name.clone()),
             (&self.hostname, fields.hostname.clone()),
-            (&self.servers, fields.servers.join(" ")),
         ] {
             field.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        self.servers = fields.servers.clone();
+        self.server_dialog = None;
+        self.server_menu = None;
         self.latency_first = fields.latency_first;
         self.disable_p2p = fields.disable_p2p;
         self.private_mode = fields.private_mode;
@@ -412,27 +406,9 @@ impl RoomForm {
         self.blank_password == BlankPassword::Keep
             && snapshot.is_some_and(|spec| {
                 self.room.read(cx).value().as_ref() == spec.room_name
-                    && self.servers.read(cx).value().as_ref() == spec.servers.join(" ")
+                    && self.servers == spec.servers
             })
     }
-}
-
-/// Leave untouched values in the host's representation. A comma is legal
-/// inside a URL, so separate edited server addresses with whitespace only.
-fn server_values(entered: &str, baseline: &[String]) -> Result<Vec<String>, RoomError> {
-    if entered == baseline.join(" ") {
-        return Ok(baseline.to_vec());
-    }
-    entered
-        .split_whitespace()
-        .enumerate()
-        .map(|(index, uri)| match uri.split_once("://") {
-            Some((scheme, address)) if !scheme.is_empty() && !address.is_empty() => {
-                Ok(uri.to_owned())
-            }
-            _ => Err(RoomError::InvalidServer(index + 1)),
-        })
-        .collect()
 }
 
 fn fresh_room() -> SimpleView {
@@ -523,14 +499,13 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
     } else {
         name.as_ref()
     };
-    let servers = form.servers.read(cx).value();
-    let summary = if servers.trim() == etd_app::simple::DEFAULT_SERVER {
+    let summary = if form.servers == [etd_app::simple::DEFAULT_SERVER] {
         t!("UI2-lobby.default_identity", name = name)
     } else {
         t!(
             "UI2-lobby.custom_identity",
             name = name,
-            count = servers.split_whitespace().count()
+            count = form.servers.len()
         )
     };
     let fields = [
@@ -542,14 +517,15 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
             disabled,
             cx,
         ),
-        text_field(
-            t!("UI2-lobby.servers"),
-            "simple-servers",
-            t!("UI2-lobby.servers"),
-            &form.servers,
-            disabled,
-            cx,
-        ),
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().child(t!("UI2-lobby.servers")))
+            .child(crate::pages::simple::server_list::render(
+                form, disabled, cx,
+            ))
+            .into_any_element(),
     ];
     settings_expander(
         "simple-identity",
@@ -569,7 +545,6 @@ pub(super) fn identity(form: &RoomForm, disabled: bool, cx: &mut Context<MainVie
                 .gap_2()
                 .p_3()
                 .children(fields)
-                .children(crate::pages::simple::servers::open_button(disabled, cx))
                 .into_any_element(),
         ],
         cx,
@@ -624,24 +599,4 @@ fn options(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>) -> AnyEl
         options.into_iter().collect(),
         cx,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{RoomError, server_values};
-
-    #[test]
-    fn room_server_edits_preserve_uri_punctuation_and_locate_invalid_entries() {
-        let saved = vec!["wss://relay.example/room,a".to_owned()];
-        assert!(server_values(&saved[0], &saved).is_ok_and(|values| values == saved));
-        let edited = "wss://relay.example/room,a udp://relay.example:11010";
-        assert!(
-            server_values(edited, &saved)
-                .is_ok_and(|values| values == [saved[0].as_str(), "udp://relay.example:11010"])
-        );
-        assert!(matches!(
-            server_values("udp://relay.example:11010 tcp://", &saved),
-            Err(RoomError::InvalidServer(2))
-        ));
-    }
 }

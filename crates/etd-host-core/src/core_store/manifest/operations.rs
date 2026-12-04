@@ -43,6 +43,11 @@ const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    // NAT rows (topic#128): the whitelist native, the rest on the Linux
+    // native proof plus render tests (human ruling msg#4701).
+    capability::CONFIG_MAPPED_LISTENERS,
+    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+    capability::CONFIG_DISABLE_UPNP,
     capability::CONFIG_PORT_WHITELIST,
 ];
 const MACOS_ARM64_KEY_SHA256: &str =
@@ -52,6 +57,10 @@ const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    // NAT rows (topic#128), as on Windows.
+    capability::CONFIG_MAPPED_LISTENERS,
+    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+    capability::CONFIG_DISABLE_UPNP,
     capability::CONFIG_PORT_WHITELIST,
 ];
 
@@ -362,6 +371,9 @@ mod tests {
                     capability::CONFIG_ACL,
                     capability::CONFIG_DNS,
                     capability::CONFIG_VPN_PORTAL,
+                    capability::CONFIG_MAPPED_LISTENERS,
+                    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+                    capability::CONFIG_DISABLE_UPNP,
                     capability::CONFIG_PORT_WHITELIST
                 ]
             );
@@ -405,12 +417,7 @@ mod tests {
 
     #[test]
     fn macos_arm64_release_keeps_batch_b_but_not_the_log_level() {
-        let rows = [
-            capability::CONFIG_CONSOLE_LOG_LEVEL,
-            capability::CONFIG_ACL,
-            capability::CONFIG_DNS,
-            capability::CONFIG_VPN_PORTAL,
-        ];
+        let rows = RELEASE_ONLY_ROWS;
         let release = CoreEntry {
             support: CoreSupport::Profiled as i32,
             version: "2.7.1".into(),
@@ -426,7 +433,11 @@ mod tests {
                 [
                     capability::CONFIG_ACL,
                     capability::CONFIG_DNS,
-                    capability::CONFIG_VPN_PORTAL
+                    capability::CONFIG_VPN_PORTAL,
+                    capability::CONFIG_MAPPED_LISTENERS,
+                    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+                    capability::CONFIG_DISABLE_UPNP,
+                    capability::CONFIG_PORT_WHITELIST
                 ]
             );
             // Portal operations only: no diagnostics, TOML or kernel events.

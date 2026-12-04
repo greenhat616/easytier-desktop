@@ -147,9 +147,16 @@ const LINUX_X86_64_NAT_ROWS: &[&str] = &[
     capability::CONFIG_DISABLE_UPNP,
     capability::CONFIG_PORT_WHITELIST,
 ];
-// The port whitelist on the macOS arm64 and Windows x64 service hosts
-// (topic#128 lead msg#4671): native cells on the batch B harness.
-const MACOS_WINDOWS_WHITELIST_ROWS: &[&str] = &[capability::CONFIG_PORT_WHITELIST];
+// The NAT rows on the macOS arm64 and Windows x64 service hosts: the port
+// whitelist from native cells on the batch B harness (lead msg#4671); mapped
+// listeners, hole punching controls and disable_upnp from the Linux native
+// proof plus per-platform render tests (human ruling topic#128 msg#4701).
+const MACOS_WINDOWS_NAT_ROWS: &[&str] = &[
+    capability::CONFIG_MAPPED_LISTENERS,
+    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+    capability::CONFIG_DISABLE_UPNP,
+    capability::CONFIG_PORT_WHITELIST,
+];
 // Batch B on macOS arm64 (topic#120, reviewed by opus and astra): ACL and
 // the WireGuard portal (runs 47072395361, 47077766378), and DNS zones with
 // Magic DNS (runs 47094024613, 47094045850). The adapter also refuses in
@@ -173,7 +180,7 @@ static RELEASE_SYSTEM_WINDOWS_X64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             .iter()
             .chain(KEY_ROWS)
             .chain(WINDOWS_X64_BATCH_B_ROWS)
-            .chain(MACOS_WINDOWS_WHITELIST_ROWS)
+            .chain(MACOS_WINDOWS_NAT_ROWS)
             .copied()
             .collect()
     });
@@ -183,7 +190,7 @@ static RELEASE_SYSTEM_MACOS_ARM64_ROWS: std::sync::LazyLock<Vec<&'static str>> =
             .iter()
             .chain(KEY_ROWS)
             .chain(MACOS_ARM64_BATCH_B_ROWS)
-            .chain(MACOS_WINDOWS_WHITELIST_ROWS)
+            .chain(MACOS_WINDOWS_NAT_ROWS)
             .copied()
             .collect()
     });
@@ -301,8 +308,8 @@ mod tests {
         capability::CONFIG_CREDENTIAL,
         capability::CONFIG_MANAGED_CREDENTIALS,
     ];
-    /// Rows covered by the Linux x86_64 NAT proof (topic#128); the last,
-    /// the port whitelist, also on macOS arm64 and Windows x64.
+    /// The NAT rows (topic#128): Linux x86_64 native proof; on macOS arm64
+    /// and Windows x64 the whitelist natively, the rest on render tests.
     const NAT_ROWS: [&str; 4] = [
         capability::CONFIG_MAPPED_LISTENERS,
         capability::CONFIG_HOLE_PUNCHING_CONTROLS,
@@ -350,21 +357,15 @@ mod tests {
                     )) {
                         expected.extend(BATCH_B_ROWS);
                     }
-                    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-                        expected.extend(NAT_ROWS);
-                    } else if cfg!(any(
+                    if cfg!(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
                         all(target_os = "macos", target_arch = "aarch64"),
                         all(windows, target_arch = "x86_64")
                     )) {
-                        expected.push(capability::CONFIG_PORT_WHITELIST);
+                        expected.extend(NAT_ROWS);
                     }
                 }
                 assert_eq!(rows, expected);
-                if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-                    for locked in &NAT_ROWS[..3] {
-                        assert!(!rows.contains(locked));
-                    }
-                }
             }
         }
     }
@@ -388,18 +389,12 @@ mod tests {
                     for row in KEY_ROWS {
                         assert_eq!(rows.contains(&row), unlocked, "{row} {platform:?}");
                     }
-                    let linux = platform == Platform::Linux && cfg!(target_arch = "x86_64");
-                    for row in &NAT_ROWS[..3] {
-                        assert_eq!(rows.contains(row), release && linux, "{row} {platform:?}");
-                    }
-                    let whitelist = linux
+                    let proven = platform == Platform::Linux && cfg!(target_arch = "x86_64")
                         || platform == Platform::MacOs && cfg!(target_arch = "aarch64")
                         || platform == Platform::Windows && cfg!(target_arch = "x86_64");
-                    assert_eq!(
-                        rows.contains(&capability::CONFIG_PORT_WHITELIST),
-                        release && whitelist,
-                        "{platform:?}"
-                    );
+                    for row in NAT_ROWS {
+                        assert_eq!(rows.contains(&row), release && proven, "{row} {platform:?}");
+                    }
                     for row in BATCH_B_ROWS {
                         let macos = platform == Platform::MacOs && cfg!(target_arch = "aarch64");
                         let windows = platform == Platform::Windows && cfg!(target_arch = "x86_64");
@@ -427,10 +422,7 @@ mod tests {
         }
         assert_eq!(MACOS_ARM64_BATCH_B_ROWS, BATCH_B_ROWS);
         assert_eq!(super::LINUX_X86_64_NAT_ROWS, NAT_ROWS);
-        assert_eq!(
-            MACOS_WINDOWS_WHITELIST_ROWS,
-            [capability::CONFIG_PORT_WHITELIST]
-        );
+        assert_eq!(MACOS_WINDOWS_NAT_ROWS, NAT_ROWS);
         for row in NAT_ROWS {
             assert!(!super::KEY_ROWS.contains(&row), "{row}");
             assert!(!RELEASE_SYSTEM_ROWS.contains(&row), "{row}");

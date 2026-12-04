@@ -258,7 +258,8 @@ class NatProof(Proof):
         if extra:
             values.update(extra())
         self.observe(view, stage, **values)
-        self.publication(service, view, PEER_IP, True)
+        # No key-bearing configuration (only the network secret).
+        self.publication(service, view, PEER_IP, False)
         return values
 
     # -- cases -------------------------------------------------------------------

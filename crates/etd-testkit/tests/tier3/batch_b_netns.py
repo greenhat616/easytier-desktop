@@ -789,7 +789,7 @@ class Proof:
                 for name, want in expected[stage].items():
                     require(seen[name] == want, f"whitelist-{stage}-{name}")
                 self.observe(view, stage, **seen)
-                self.publication(host, view, PEER_IP, True)
+                self.publication(host, view, PEER_IP, False)
             return run
 
         with ExitStack() as stack:

@@ -135,11 +135,15 @@ class Lab:
         self.pmp_gwa = Recorder(stack, "gwA", "etdA1",
                                 f"udp dst port 5351 and src host {q0.HOST_LAN}")
         peer = q0.B_WAN if mapped else q0.GWB_WAN
+        # Punch traffic only: not the direct connector's dials to peer B's
+        # advertised listener port (run 47240575078 counted those too).
         self.udp_out = Recorder(stack, "gwA", "gwAw",
-                                f"udp and src host {q0.GWA_WAN} and dst host {peer}")
+                                f"udp and src host {q0.GWA_WAN} and dst host {peer}"
+                                f" and not dst port {PORT}")
         self.syn_out = Recorder(stack, "gwA", "gwAw",
                                 f"tcp[tcpflags] & tcp-syn != 0 and tcp[tcpflags] & tcp-ack == 0"
-                                f" and src host {q0.GWA_WAN} and dst host {peer}")
+                                f" and src host {q0.GWA_WAN} and dst host {peer}"
+                                f" and not dst port {PORT}")
         # The relay is a member of the proof network; peer B is the observed peer.
         self.r1 = q0.Kernel(stack, "r1", "wan", listen=[f"tcp://{q0.R1}:{PORT}",
                                                         f"udp://{q0.R1}:{PORT}"],

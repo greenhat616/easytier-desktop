@@ -237,7 +237,9 @@ impl Default for LauncherTimings {
 enum Reach {
     Verified,
     Absent,
-    /// Verification failed or access was refused.
+    /// The operating system refused this account access to the endpoint.
+    Denied(String),
+    /// The server failed verification.
     Refused(String),
 }
 
@@ -309,8 +311,14 @@ impl LocalHostLauncher {
         let connector = self.connectors.connector(expectation);
         match timeout(self.timings.connect, connector.connect(endpoint)).await {
             Ok(Ok(_)) => Reach::Verified,
+            // The OS refusing to open the endpoint carries its error code;
+            // a failed server verification (etd-ipc) does not.
             Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => {
-                Reach::Refused(error.to_string())
+                if error.raw_os_error().is_some() {
+                    Reach::Denied(error.to_string())
+                } else {
+                    Reach::Refused(error.to_string())
+                }
             }
             Ok(Err(_)) | Err(_) => Reach::Absent,
         }
@@ -322,6 +330,7 @@ impl LocalHostLauncher {
         loop {
             match self.reach(&config.endpoint, &config.expectation).await {
                 Reach::Verified => return Ok(config.target()),
+                Reach::Denied(_) => return Err(LaunchError::NotAuthorized),
                 Reach::Refused(reason) => return Err(refused(&reason)),
                 Reach::Absent => {}
             }
@@ -345,7 +354,7 @@ impl LocalHostLauncher {
             .map_err(|error| LaunchError::Io(format!("cannot prepare the endpoint: {error}")))?;
         match self.reach(&config.endpoint, &config.expectation).await {
             Reach::Verified => return Ok(config.target()),
-            Reach::Refused(reason) => return Err(refused(&reason)),
+            Reach::Denied(reason) | Reach::Refused(reason) => return Err(refused(&reason)),
             Reach::Absent => {}
         }
         // A host we started that is still running is only slow: wait for it
@@ -372,7 +381,7 @@ impl LocalHostLauncher {
                 // Also covers a host that exited because another one already
                 // holds the user's lock and now answers.
                 Reach::Verified => return Ok(config.target()),
-                Reach::Refused(reason) => return Err(refused(&reason)),
+                Reach::Denied(reason) | Reach::Refused(reason) => return Err(refused(&reason)),
                 Reach::Absent => {}
             }
             if let Some(status) = exit {
@@ -595,6 +604,7 @@ impl HostLauncher for LocalHostLauncher {
         if let Some(service) = &self.service {
             match self.reach(&service.endpoint, &service.expectation).await {
                 Reach::Verified => return Ok(Some(service.target())),
+                Reach::Denied(_) => return Err(LaunchError::NotAuthorized),
                 Reach::Refused(reason) => return Err(refused(&reason)),
                 Reach::Absent => {
                     if installed(&service.program)? {
@@ -629,7 +639,7 @@ impl HostLauncher for LocalHostLauncher {
         if let Some(user) = &self.user {
             match self.reach(&user.endpoint, &user.expectation).await {
                 Reach::Verified => return Ok(Some(user.target())),
-                Reach::Refused(reason) => return Err(refused(&reason)),
+                Reach::Denied(reason) | Reach::Refused(reason) => return Err(refused(&reason)),
                 Reach::Absent => {}
             }
         }

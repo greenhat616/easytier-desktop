@@ -88,6 +88,7 @@ pub(crate) fn launch_failure(failure: &LaunchFailure) -> &'static str {
         LaunchFailureKind::Unsupported => t!("launch.unsupported"),
         LaunchFailureKind::Spawn => t!("launch.spawn"),
         LaunchFailureKind::Timeout => t!("launch.timeout"),
+        LaunchFailureKind::NotAuthorized => t!("launch.not_authorized"),
         LaunchFailureKind::Other => t!("launch.other"),
     }
 }

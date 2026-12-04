@@ -124,6 +124,9 @@ pub enum LaunchFailureKind {
     /// The session pipe name is held by a process that is not our elevated
     /// host (also: identity check of the session endpoint failed).
     EndpointOccupied,
+    /// The system service refused this account: it is not on the service's
+    /// allow list.
+    NotAuthorized,
     Other,
 }
 
@@ -155,6 +158,7 @@ impl LaunchFailure {
             LaunchError::SessionRefused(SessionRefusal::EndpointOccupied) => {
                 LaunchFailureKind::EndpointOccupied
             }
+            LaunchError::NotAuthorized => LaunchFailureKind::NotAuthorized,
             _ => LaunchFailureKind::Other,
         };
         Self {
@@ -184,6 +188,9 @@ impl LaunchFailure {
             }
             LaunchFailureKind::EndpointOccupied => {
                 "Another program is using EasyTier's connection name, or the program answering is not EasyTier. Restart the computer, or ask an administrator to find the program."
+            }
+            LaunchFailureKind::NotAuthorized => {
+                "This account is not allowed to use the Easytier++ service. Ask an administrator to add it under Access control, or uninstall and reinstall with the installer, which adds the account that installs it."
             }
             LaunchFailureKind::Unsupported if self.mode == Some(HostMode::ElevatedSession) => {
                 "This account is not an administrator. Install the EasyTier system service (needs an administrator's password once)."

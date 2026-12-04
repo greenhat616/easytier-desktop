@@ -4,7 +4,7 @@ use etd_app::launcher_user::{
     ConnectorFactory, HostSpawner, LauncherTimings, LocalHostLauncher, ServiceHostConfig,
     SpawnedHost, TokioSpawner, USER_HOST_ARGS, UserHostConfig,
 };
-use etd_app::{HostLauncher, LaunchError};
+use etd_app::{HostLauncher, LaunchError, LaunchFailure, LaunchFailureKind};
 use etd_contract::HostMode;
 use etd_ipc::{
     BoxConn, Connector, Endpoint, OsUserId, PeerIdentity, ServerExpectation, ServerIdentity,
@@ -23,6 +23,8 @@ enum Answer {
     Verified,
     Absent,
     Impostor,
+    /// The OS refuses this account access to the endpoint (its ACL).
+    Denied,
 }
 
 /// What each endpoint answers.
@@ -77,6 +79,12 @@ impl Connector for FakeConnector {
                 io::ErrorKind::PermissionDenied,
                 "unexpected server image",
             )),
+            // ERROR_ACCESS_DENIED / EACCES, as opening the endpoint reports it.
+            Answer::Denied => Err(io::Error::from_raw_os_error(if cfg!(windows) {
+                5
+            } else {
+                13
+            })),
             Answer::Verified => {
                 let (client, _server) = tokio::io::duplex(8);
                 let identity = ServerIdentity {
@@ -269,6 +277,37 @@ async fn nothing_is_started_over_an_impostor() {
         Err(LaunchError::Io(_))
     ));
     assert_eq!(world.spawns(), 0);
+}
+
+/// An account the service's ACL refuses gets a typed `NotAuthorized`, told
+/// apart from a server that fails verification; nothing is started.
+#[tokio::test]
+async fn an_account_the_service_refuses_is_not_authorized() {
+    let world = World::default();
+    world.answer(&pipe("service"), Answer::Denied);
+    let launcher = launcher(&world, true);
+    assert!(matches!(
+        launcher.probe().await,
+        Err(LaunchError::NotAuthorized)
+    ));
+    assert!(matches!(
+        launcher.ensure(HostMode::Service).await,
+        Err(LaunchError::NotAuthorized)
+    ));
+    // The user host's endpoint is the user's own: a refusal there is not
+    // about the service's allow list.
+    world.answer(&pipe("service"), Answer::Absent);
+    world.answer(&pipe("user"), Answer::Denied);
+    let launcher = self::launcher(&world, false);
+    assert!(matches!(
+        launcher.ensure(HostMode::User).await,
+        Err(LaunchError::Io(_))
+    ));
+    assert_eq!(world.spawns(), 0);
+
+    let failure = LaunchFailure::new(Some(HostMode::Service), &LaunchError::NotAuthorized);
+    assert_eq!(failure.kind, LaunchFailureKind::NotAuthorized);
+    assert!(failure.guidance().is_some());
 }
 
 /// The Unix connector reports a missing socket as refused. That must still

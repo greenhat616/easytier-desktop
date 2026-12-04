@@ -460,7 +460,10 @@ class MacProof(Proof):
         (upstream's whitelist chain has no ICMP rule). The stages move the
         lists, then clear them."""
         tcp_names = ("listed", "other", "range_low", "range_high")
-        ports = {name: local_port() for name in tcp_names}
+        ports = linux.whitelist_ports()
+        fixture = linux.whitelist_fixture(ports)
+        require(all(fixture.values()), "whitelist-fixture")
+        self.observations.append((0, "fixture", fixture))
         low, high = sorted((ports["range_low"], ports["range_high"]))
         udp = {name: free_udp_port() for name in ("listed", "other")}
         forwards = {name: local_port() for name in tcp_names}

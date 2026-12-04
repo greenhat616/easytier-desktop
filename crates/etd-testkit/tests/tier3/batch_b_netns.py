@@ -781,13 +781,20 @@ class Proof:
                 for name in udp:
                     self.diagnostic[:] = [f"udp-{name}"]
                     replies = traffic(self.namespace, "udp", HOST_IP, str(udp[name]), str(burst), "3")
-                    seen[f"udp_{name}"] = int(replies >= burst - 2) if replies else 0
+                    # Raw replies; judged below: a dropped port exactly 0 (astra msg#4687).
+                    seen[f"udp_{name}"] = replies
                 # Traffic the host starts: observed (the whitelist's TCP allow
                 # is stateful, its drop is not; doc#49).
                 self.diagnostic[:] = ["local-initiated"]
                 seen["host_initiated"] = traffic(None, "tcp", PEER_IP, str(control), TCP_TIMEOUT)
                 for name, want in expected[stage].items():
-                    require(seen[name] == want, f"whitelist-{stage}-{name}")
+                    if name.startswith("udp_"):
+                        ok = seen[name] >= burst - 2 if want else seen[name] == 0
+                    else:
+                        ok = seen[name] == want
+                    require(ok, f"whitelist-{stage}-{name}")
+                for name in udp:
+                    seen[f"udp_{name}"] = f"{seen[f'udp_{name}']}/{burst}"
                 self.observe(view, stage, **seen)
                 self.publication(host, view, PEER_IP, False)
             return run

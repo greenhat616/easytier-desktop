@@ -29,6 +29,10 @@ on:
         description: Run only the NAT row and port whitelist proofs
         type: boolean
         default: false
+      nat_rows_tests:
+        description: JSON list of nat-rows tests (empty = all)
+        type: string
+        default: ''
   push:
     branches: [main]
     paths:
@@ -483,7 +487,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [nat_netns_upnp, nat_netns_sym, nat_netns_tcp, nat_netns_mapped, batch_b_netns_whitelist]
+        test: ${{ fromJSON(inputs.nat_rows_tests || '["nat_netns_upnp", "nat_netns_sym", "nat_netns_tcp", "nat_netns_mapped", "batch_b_netns_whitelist"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

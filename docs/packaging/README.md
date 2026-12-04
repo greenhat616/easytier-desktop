@@ -65,7 +65,9 @@ msiexec /x easytier-desktop-<version>-x86_64.msi /qn
 Without `ETD_ALLOW_USER`, the package enrolls the account that started the install
 (Windows Installer's `UserSID`, passed to `etd-host install --enroll-installer`), so a
 double-click install leaves the service usable by its installer's non-elevated
-Easytier++ window. A SID that is not an enrollable account (the built-in Administrator,
+Easytier++ window. That account gets the service's Admin role, the same as
+`ETD_ALLOW_USER`, also when it is a standard user whose install an administrator's
+password elevated (over the shoulder): `UserSID` is the user who started the install. A SID that is not an enrollable account (the built-in Administrator,
 LocalSystem under a deployment tool, an Entra ID `S-1-12-1-...` account) is skipped
 with a line in the MSI log; such an account uses the service elevated, or an
 administrator adds it to the allow list.

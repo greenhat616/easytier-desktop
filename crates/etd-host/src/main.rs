@@ -22,7 +22,7 @@ use std::process::ExitCode;
 #[command(
     name = "etd-host",
     version,
-    about = "EasyTier Desktop host",
+    about = "Easytier++ host",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -77,6 +77,12 @@ enum Action {
         /// or above) on Windows, a UID elsewhere. Repeatable.
         #[arg(long, value_name = "SID_OR_UID")]
         allow_user: Vec<String>,
+        /// The installing account (an MSI passes its UserSID): enrolled
+        /// like --allow-user when it is an account, otherwise skipped with
+        /// a note (the built-in Administrator and LocalSystem already
+        /// administer the service).
+        #[arg(long, value_name = "SID_OR_UID")]
+        enroll_installer: Option<String>,
         /// Record who installs (an MSI passes its ProductCode); see
         /// `uninstall --only-owner`.
         #[arg(long, value_name = "TAG", value_parser = owner_tag)]
@@ -236,8 +242,16 @@ fn execute(cli: Cli) -> Result<()> {
         Action::RemoveCore { mode, version } => {
             run_bounded(runtime, host::remove_core(mode.into(), &version)).0
         }
-        Action::Install { allow_user, owner } => {
-            run_bounded(runtime, host::install(&allow_user, owner)).0
+        Action::Install {
+            allow_user,
+            enroll_installer,
+            owner,
+        } => {
+            run_bounded(
+                runtime,
+                host::install(&allow_user, enroll_installer.as_deref(), owner),
+            )
+            .0
         }
         Action::Upgrade { only_owner } => {
             run_bounded(runtime, host::upgrade::upgrade(only_owner.as_deref())).0

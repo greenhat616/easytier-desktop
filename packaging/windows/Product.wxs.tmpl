@@ -27,13 +27,13 @@
   product whose registration is gone) is refused before any change.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="EasyTier Desktop" Manufacturer="EasyTier Desktop" Version="@VERSION@"
+  <Package Name="Easytier++" Manufacturer="EasyTier Desktop" Version="@VERSION@"
            UpgradeCode="89AB7D73-819C-4BB3-BA52-DCB90C01C4ED" Scope="perMachine" Language="1033">
     <!-- Same-version rebuilds upgrade too, instead of installing a second
          product over the same service (ICE61 flags this by design; wix
          build does not run ICE validation). -->
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of EasyTier Desktop is already installed." />
+                  DowngradeErrorMessage="A newer version of Easytier++ is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -47,7 +47,7 @@
                       Name="Type" Type="raw" Bitness="always64" />
     </Property>
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT"
-            Message="EasyTier Desktop's service is already installed on this computer. Uninstall it first (etd-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
+            Message="Easytier++'s service is already installed on this computer. Uninstall it first (etd-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
 
     <!-- ETD_ALLOW_USER (optional, set by an administrator on the command
          line): one more account SID allowed to administer the service,
@@ -55,7 +55,11 @@
          only account SIDs. A value with a quote or space is refused. Not
          Secure: from a non-elevated prompt Windows Installer drops it, so
          set it in an elevated msiexec (a standard user's elevated install
-         cannot pass it). -->
+         cannot pass it). Without it, the installing account (UserSID, set
+         by Windows Installer to the user who started the install) is
+         enrolled instead, so a double-click install leaves the service
+         usable by its installer; etd-host skips a SID that is not an
+         enrollable account. -->
     <Property Id="ETD_QUOTE" Value="&quot;" />
     <Launch Condition="NOT ETD_ALLOW_USER OR NOT (ETD_ALLOW_USER &gt;&lt; ETD_QUOTE OR ETD_ALLOW_USER &gt;&lt; &quot; &quot;)"
             Message="ETD_ALLOW_USER must be one account SID (S-1-5-21-...) without quotes or spaces." />
@@ -68,13 +72,13 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ProgramMenuDir" Name="EasyTier Desktop" />
+      <Directory Id="ProgramMenuDir" Name="Easytier++" />
     </StandardDirectory>
 
     <ComponentGroup Id="Payload" Directory="INSTALLFOLDER">
       <Component Id="EtdUi">
         <File Id="EtdUi" Source="@PAYLOAD@\etd-ui.exe" KeyPath="yes" />
-        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir" Name="EasyTier Desktop"
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir" Name="Easytier++"
                   Target="[#EtdUi]" WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="EasyTier.Desktop" />
         </Shortcut>
@@ -98,7 +102,7 @@
 @CORE_COMPONENTS@
     </ComponentGroup>
 
-    <Feature Id="Main" Title="EasyTier Desktop">
+    <Feature Id="Main" Title="Easytier++">
       <ComponentGroupRef Id="Payload" />
       <ComponentGroupRef Id="Kernel" />
     </Feature>
@@ -107,7 +111,7 @@
          same name. [INSTALLFOLDER] ends with a backslash. -->
     <SetProperty Id="InstallHostService" Action="SetInstallHostService" Sequence="execute"
                  Before="InstallHostService" Condition="NOT ETD_ALLOW_USER"
-                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode]" />
+                 Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;" />
     <SetProperty Id="InstallHostService" Action="SetInstallHostServiceAllowUser" Sequence="execute"
                  Before="InstallHostService" Condition="ETD_ALLOW_USER"
                  Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; install --owner [ProductCode] --allow-user &quot;[ETD_ALLOW_USER]&quot;" />

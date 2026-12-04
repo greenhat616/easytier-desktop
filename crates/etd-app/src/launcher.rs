@@ -21,6 +21,10 @@ pub enum LaunchError {
     /// The elevated session host started and refused to serve.
     #[error("the elevated session host refused to start: {0}")]
     SessionRefused(SessionRefusal),
+    /// The operating system refused this account access to the host
+    /// service's endpoint: the account is not on the service's allow list.
+    #[error("this account is not authorized to use the host service")]
+    NotAuthorized,
 }
 
 /// Why an elevated session host refused to serve (its exit codes 3 to 6).

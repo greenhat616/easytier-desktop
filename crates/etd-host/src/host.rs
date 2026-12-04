@@ -462,7 +462,7 @@ fn firewall_details<'a>(message: &'a str, reason: &str) -> Option<&'a str> {
 fn firewall_refusal(message: &str) -> String {
     match firewall_cause(message) {
         Some(("fw_unavailable", build)) => format!(
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version{}, so it wasn't started.",
             build.map(|b| format!(" (build {b})")).unwrap_or_default()
         ),
@@ -492,7 +492,7 @@ fn firewall_refusal(message: &str) -> String {
             } else if let Some((_, why)) = details.split_once(" is not started: ") {
                 format!(
                     "PowerShell wasn't used to manage firewall rules because it failed \
-                     EasyTier's safety check of its files: {why}."
+                     Easytier++'s safety check of its files: {why}."
                 )
             } else {
                 format!("Firewall rules couldn't be managed through PowerShell: {details}")
@@ -753,7 +753,7 @@ fn logging(layout: &HostLayout) -> Result<tracing_appender::non_blocking::Worker
 }
 
 pub fn doctor() -> Result<()> {
-    println!("EasyTier Desktop host {}", env!("CARGO_PKG_VERSION"));
+    println!("Easytier++ host {}", env!("CARGO_PKG_VERSION"));
     for mode in [HostMode::User, HostMode::Service] {
         // An elevated doctor gets no user layout: the user folder is never
         // resolved for an elevated token.
@@ -859,6 +859,29 @@ fn enrolled_users(users: &[String]) -> Result<Vec<AllowEntry>> {
     Ok(entries)
 }
 
+/// The accounts `install` enrolls: every `--allow-user`, each of which must
+/// be an account, and the installing account when it is one. A package
+/// passes its installer's SID without checking it (an MSI's UserSID); a SID
+/// that is not an enrollable account is reported and skipped rather than
+/// failing the install, since the built-in Administrator and LocalSystem
+/// administer the service already.
+fn install_users(users: &[String], installer: Option<&str>) -> Result<Vec<AllowEntry>> {
+    let mut entries = enrolled_users(users)?;
+    if let Some(account) = installer {
+        match enrolled_users(&[account.to_owned()]) {
+            Ok(found) => {
+                for item in found {
+                    if !entries.contains(&item) {
+                        entries.push(item);
+                    }
+                }
+            }
+            Err(error) => println!("installing account {account} not enrolled: {error:#}"),
+        }
+    }
+    Ok(entries)
+}
+
 fn seed_entries(users: Vec<AllowEntry>) -> Result<Vec<AllowEntry>> {
     #[cfg(windows)]
     let mut entries = vec![
@@ -899,8 +922,12 @@ async fn maintenance_change(ledger: &dyn Ledger, change: Change) -> Result<v1::R
         .await?)
 }
 
-pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
-    let users = enrolled_users(users)?;
+pub async fn install(
+    users: &[String],
+    installer: Option<&str>,
+    owner: Option<String>,
+) -> Result<()> {
+    let users = install_users(users, installer)?;
     let mode = HostMode::Service;
     let layout = layout(mode)?;
     ensure!(
@@ -1939,12 +1966,12 @@ mod firewall_text_tests {
     fn a_refused_launch_says_what_the_user_can_do() {
         assert_eq!(
             firewall_refusal("fw_unavailable build=26300: T=400 X=90"),
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version (build 26300), so it wasn't started."
         );
         assert_eq!(
             firewall_refusal("fw_unavailable: FirewallAPI.dll lacks FWEnumFirewallRules"),
-            "This network needs Windows Firewall rules, and EasyTier can't remove them again on \
+            "This network needs Windows Firewall rules, and Easytier++ can't remove them again on \
              this Windows version, so it wasn't started."
         );
         assert_eq!(
@@ -1983,7 +2010,7 @@ mod firewall_text_tests {
             firewall_refusal(
                 r"fw_powershell_failed: C:\Program Files\PowerShell\7\pwsh.exe is not started: C:\Program Files\PowerShell\7 is not protected from non-administrators: Users may write"
             ),
-            "PowerShell wasn't used to manage firewall rules because it failed EasyTier's safety \
+            "PowerShell wasn't used to manage firewall rules because it failed Easytier++'s safety \
              check of its files: C:\\Program Files\\PowerShell\\7 is not protected from \
              non-administrators: Users may write."
         );
@@ -3198,7 +3225,35 @@ mod lock_after_stop_tests {
 
 #[cfg(all(test, windows))]
 mod account_sid_tests {
-    use super::account_sid;
+    use super::{account_sid, enrolled_users, install_users};
+
+    #[test]
+    fn the_installing_account_is_enrolled_only_when_it_is_an_account() {
+        let user = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+        let other = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+        assert_eq!(
+            install_users(&[], Some(user)).unwrap(),
+            enrolled_users(&[user.to_owned()]).unwrap()
+        );
+        assert_eq!(
+            install_users(&[user.to_owned()], Some(user)).unwrap(),
+            enrolled_users(&[user.to_owned()]).unwrap()
+        );
+        assert_eq!(
+            install_users(&[other.to_owned()], Some(user)).unwrap(),
+            enrolled_users(&[other.to_owned(), user.to_owned()]).unwrap()
+        );
+        for skipped in [
+            "S-1-5-18",
+            "S-1-5-21-1111111111-2222222222-3333333333-500",
+            "S-1-12-1-1-2-3-4",
+            "",
+        ] {
+            assert_eq!(install_users(&[], Some(skipped)).unwrap(), []);
+        }
+        // An explicit --allow-user still has to be an account.
+        assert!(install_users(&["S-1-5-18".to_owned()], Some(user)).is_err());
+    }
 
     #[test]
     fn only_local_or_domain_account_sids_are_enrolled() {

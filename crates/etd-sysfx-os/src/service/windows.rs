@@ -548,7 +548,7 @@ pub(super) fn prepare_install(
 fn info(layout: &HostLayout, start_type: ServiceStartType) -> ServiceInfo {
     ServiceInfo {
         name: SERVICE_NAME.into(),
-        display_name: "EasyTier Desktop Host".into(),
+        display_name: "Easytier++ Host".into(),
         service_type: ServiceType::OWN_PROCESS,
         start_type,
         error_control: ServiceErrorControl::Normal,

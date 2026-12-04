@@ -15,7 +15,7 @@ Exit codes:
   8  rejected by the host
   9  the host does not offer the needed capability";
 
-/// Control an EasyTier Desktop host.
+/// Control an Easytier++ host.
 #[derive(Debug, Parser)]
 #[command(name = "etd-ctl", version, after_help = EXIT_CODES)]
 pub struct Cli {

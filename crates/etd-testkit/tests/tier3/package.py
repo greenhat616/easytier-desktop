@@ -11,6 +11,10 @@ The case walks one machine through:
    Windows Installer and etd-host leave nothing behind; then a service
    installed with the CLI: the MSI refuses to install over it before any
    change, and the service keeps running untouched;
+1b. a first install (A) without ETD_ALLOW_USER, as a double-click
+   install runs it: the installing account (the runner's) is enrolled
+   when it is an account SID, otherwise etd-host notes it skipped it;
+   then a full uninstall;
 2. a first install (A) with ETD_ALLOW_USER: payload, Start menu shortcut,
    App Paths, and a serving service whose image is the payload's, recorded
    as owned by A's ProductCode; then a rebuild of the same version (A2)
@@ -42,7 +46,7 @@ from service import Service, command, eventually, require_runner
 from inventory import digest
 
 PAYLOAD = Path(os.environ["ProgramFiles"]) / "EasyTier Desktop"
-MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\EasyTier Desktop"
+MENU = Path(os.environ["ProgramData"]) / r"Microsoft\Windows\Start Menu\Programs\Easytier++"
 MAINTENANCE = Path(os.environ["ProgramData"]) / "EasyTierDesk.maintenance"
 APP_PATHS = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\etd-ctl.exe"
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -64,7 +68,7 @@ def products():
                     name = winreg.QueryValueEx(key, "DisplayName")[0]
                 except FileNotFoundError:
                     continue
-                if name == "EasyTier Desktop":
+                if name == "Easytier++":
                     found.append((code, winreg.QueryValueEx(key, "DisplayVersion")[0]))
     return sorted(found)
 
@@ -106,7 +110,7 @@ def msiexec(action, target, name, *properties):
     raw = log.read_bytes() if log.exists() else b""
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
     for line in text.splitlines():
-        if "WixQuietExec" in line or "Return value 3" in line or "Product: EasyTier Desktop" in line:
+        if "WixQuietExec" in line or "Return value 3" in line or "Product: Easytier++" in line:
             print(f"  {line.strip()[:400]}", flush=True)
     return result
 
@@ -240,6 +244,47 @@ def refused_over_cli_install(service, msi):
           "kept serving with its install id, key and settings", flush=True)
 
 
+def runner_sid():
+    """The SID of the account running the case: the MSI's UserSID."""
+    line = command("whoami.exe", "/user", "/fo", "csv", "/nh").stdout.strip()
+    return line.rsplit(",", 1)[1].strip('"')
+
+
+def account_sid(sid):
+    """etd-host's enrollable accounts: S-1-5-21-a-b-c-RID, RID 1000 or above."""
+    parts = sid.split("-")
+    return len(parts) == 8 and parts[:4] == ["S", "1", "5", "21"] and int(parts[7]) >= 1000
+
+
+def msi_log(name):
+    raw = (LOGS / f"{name}.log").read_bytes()
+    return raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
+
+
+def default_install(service, msi):
+    """A double-click install (no ETD_ALLOW_USER) enrolls its installer, so
+    a non-elevated UI of that user may open the service pipe."""
+    installer = runner_sid()
+    result = msiexec("/i", msi, "install-default")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    try:
+        serving(service, "service of a default install")
+        if account_sid(installer):
+            assert installer.encode() in settings(service),                 f"the installing account {installer} was not enrolled"
+            verdict = "enrolled"
+        else:
+            assert installer.encode() not in settings(service)
+            assert f"installing account {installer} not enrolled" in msi_log("install-default"),                 "etd-host did not report skipping the installing account"
+            verdict = "skipped (not an enrollable account)"
+    finally:
+        for code, version in products():
+            result = msiexec("/x", code, f"uninstall-default-{version}")
+            assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    assert not products() and not service_registered(), "the default install was not removed"
+    print(f"default install: the installing account {installer} {verdict}; uninstalled", flush=True)
+    return installer
+
+
 def msi_lifecycle():
     service = Service()
     a, a2, b, c = (Path(os.environ[name])
@@ -248,6 +293,7 @@ def msi_lifecycle():
     assert len(set(images.values())) == 4, "the packages must carry distinct images"
     failed_first_install(service, a)
     refused_over_cli_install(service, a)
+    installer = default_install(service, a)
 
     def install():
         result = msiexec("/i", a, "install", f"ETD_ALLOW_USER={ALLOWED}")
@@ -271,7 +317,7 @@ def msi_lifecycle():
         assert version == "0.1.0", version
         for name in ("etd-ui.exe", "etd-host.exe", "etd-ctl.exe", r"cores\2.7.1\easytier-core.exe"):
             assert (PAYLOAD / name).is_file(), f"payload misses {name}"
-        assert (MENU / "EasyTier Desktop.lnk").is_file(), "no Start menu shortcut"
+        assert (MENU / "Easytier++.lnk").is_file(), "no Start menu shortcut"
         command("cargo", "nextest", "run", "--locked", "--profile", "privileged",
                 "--run-ignored", "only", "-p", "etd-sysfx-os", "--lib", "-E",
                 "test(=windows::desktop::tests::installed_shortcut_toast)",
@@ -282,6 +328,7 @@ def msi_lifecycle():
         print(f"product icon: {icon}", flush=True)
         assert digest(service.host) == images[a], "the service image is not the payload's"
         assert ALLOWED.encode() in settings(service), "ETD_ALLOW_USER did not reach the allow list"
+        assert installer.encode() not in settings(service),             "with ETD_ALLOW_USER the installing account is not enrolled"
         record = journal()
         assert record.get("owner") == code_a, record
         install_id = record["install_id"]

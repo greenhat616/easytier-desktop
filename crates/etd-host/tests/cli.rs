@@ -18,7 +18,7 @@ fn help_and_doctor_are_unprivileged() {
         .arg("doctor")
         .assert()
         .success()
-        .stdout(predicate::str::contains("EasyTier Desktop host"));
+        .stdout(predicate::str::contains("Easytier++ host"));
 }
 
 #[test]

@@ -98,7 +98,7 @@ impl UiController {
             let worker = adapter.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { worker.show_toast("EasyTier Desktop", &body) })
+                .spawn(async move { worker.show_toast("Easytier++", &body) })
                 .await;
             if let Err(error) = result {
                 cx.update(|cx| {

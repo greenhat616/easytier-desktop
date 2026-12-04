@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=EasyTier Desktop
+Name=Easytier++
 GenericName=Mesh VPN
 Comment=Manage EasyTier networks
 Exec=easytier-desktop

@@ -590,7 +590,7 @@ fn a_failed_clean_up_names_the_cause_it_reported() {
     );
     assert_eq!(
         error.user_text(),
-        "EasyTier's records of its own network changes are all closed. Firewall rules can't be checked on this Windows version (build 26300), so it isn't known whether any of EasyTier's firewall rules remain."
+        "Easytier++'s records of its own network changes are all closed. Firewall rules can't be checked on this Windows version (build 26300), so it isn't known whether any of Easytier++'s firewall rules remain."
     );
     assert_eq!(error.details().len(), 2);
 
@@ -645,7 +645,7 @@ fn a_failed_clean_up_names_the_cause_it_reported() {
     );
     assert_eq!(
         done.user_text(),
-        "Leftovers cleaned up. Press Connect to start again. 1 item EasyTier couldn't prove was its own was left in place. See Details."
+        "Leftovers cleaned up. Press Connect to start again. 1 item Easytier++ couldn't prove was its own was left in place. See Details."
     );
 }
 

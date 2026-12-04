@@ -50,13 +50,13 @@ pub enum UnavailableReason {
     InvalidFolder,
     #[error("The executable path cannot be represented in a login item")]
     InvalidLoginPath,
-    #[error("Another login item already occupies the EasyTier Desktop entry")]
+    #[error("Another login item already occupies the Easytier++ entry")]
     LoginConflict,
     #[error("The current user's home directory is unavailable")]
     MissingHome,
-    #[error("Install the EasyTier Desktop Start Menu shortcut to enable notifications")]
+    #[error("Install the Easytier++ Start Menu shortcut to enable notifications")]
     MissingShortcut,
-    #[error("Windows notifications are disabled for EasyTier Desktop")]
+    #[error("Windows notifications are disabled for Easytier++")]
     NotificationsDisabled,
     #[error("Windows notifications are turned off for this user")]
     NotificationsDisabledForUser,
@@ -64,7 +64,7 @@ pub enum UnavailableReason {
     NotificationsDisabledByPolicy,
     #[error("Windows startup settings contain an unrecognized approval record")]
     UnknownStartupApproval,
-    #[error("A disabled Windows startup entry has no matching EasyTier Desktop command")]
+    #[error("A disabled Windows startup entry has no matching Easytier++ command")]
     UnownedStartupApproval,
     #[error("The macOS desktop helper is unavailable")]
     MissingHelper,

@@ -187,7 +187,7 @@ pub struct TraySummary {
     pub tooltip: String,
 }
 
-pub const APP_TITLE: &str = "EasyTier Desktop";
+pub const APP_TITLE: &str = "Easytier++";
 
 /// Unlocalized tray state, including pending cleanup candidates and conflicts
 /// in the attention count. The view can format a localized tooltip from it.

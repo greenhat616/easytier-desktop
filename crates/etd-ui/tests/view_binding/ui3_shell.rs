@@ -203,6 +203,47 @@ fn navigation_selection_and_collapse_are_live(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    let mut store = connected_store(&[capability::INSTANCES, capability::LOGS]);
+    let entry = make_entry(
+        "a",
+        "Home",
+        InstanceState::Stopped,
+        ManagementAccess::Available,
+        false,
+    );
+    store.instances.insert(entry.id.clone(), entry);
+    harness.push_store(store, cx);
+    cx.simulate_window_resize(harness.window, gpui_kit::size(px(1600.), px(900.)));
+    cx.update_window(harness.window, |_, w, cx| {
+        w.render_frame(cx);
+        let pane = w.find("pane-title").bounds();
+        let row = w.find("btn-select-instance-a").bounds();
+        assert_eq!(row.origin.x, pane.origin.x + px(4.));
+        assert_eq!(row.right(), pane.right() - px(4.));
+        for id in ["nav-host-logs", "pro-settings"] {
+            let item = w.find(id).bounds();
+            assert_eq!(
+                (item.origin.x, item.right()),
+                (row.origin.x, row.right()),
+                "{id}"
+            );
+        }
+        for id in ["nav-instances", "nav-system"] {
+            assert_eq!(w.find(id).bounds().origin.x, row.origin.x, "{id}");
+        }
+        // A command, not a selectable row: it keeps its own width.
+        let new_network = w.find("btn-new-network").bounds();
+        assert_eq!(new_network.origin.x, row.origin.x);
+        assert!(new_network.right() < row.right());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn inserting_a_network_above_the_selection_keeps_the_indicator_on_its_row(cx: &mut TestAppContext) {
     let (tray, _, _) = FakeTray::available();
     let (installer, _) = FakeInstaller::ok();

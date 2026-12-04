@@ -171,6 +171,12 @@ fn network_item(
         .into_any_element()
 }
 
+/// The 4 px start/end and 2 px top/bottom item margin (NavigationViewItemButtonMargin
+/// 4,2) that network rows apply themselves; the pane has no padding of its own.
+fn inset(item: AnyElement) -> AnyElement {
+    div().px_1().py(px(2.)).child(item).into_any_element()
+}
+
 fn system_item(
     page: SystemPage,
     active: Section,
@@ -203,27 +209,29 @@ fn system_item(
     };
     let section = Section::from(page);
     let entity = cx.entity().downgrade();
-    PaneItem {
-        label: label.into(),
-        icon,
-        selected: active == section,
-        badge: (page == SystemPage::Cleanup && cleanup > 0).then(|| {
-            (
-                InfoBadge::Count(cleanup),
-                t!("shell.reclaim_count", reclaim_count = cleanup).into(),
-            )
-        }),
-    }
-    .render(
-        id,
-        compact,
-        move |_, cx| {
-            let _ = entity.update(cx, |view, cx| {
-                view.narrow_detail = true;
-                view.controller.select_section(section, cx);
-            });
-        },
-        cx,
+    inset(
+        PaneItem {
+            label: label.into(),
+            icon,
+            selected: active == section,
+            badge: (page == SystemPage::Cleanup && cleanup > 0).then(|| {
+                (
+                    InfoBadge::Count(cleanup),
+                    t!("shell.reclaim_count", reclaim_count = cleanup).into(),
+                )
+            }),
+        }
+        .render(
+            id,
+            compact,
+            move |_, cx| {
+                let _ = entity.update(cx, |view, cx| {
+                    view.narrow_detail = true;
+                    view.controller.select_section(section, cx);
+                });
+            },
+            cx,
+        ),
     )
 }
 
@@ -272,24 +280,37 @@ pub(super) fn pane(
     if compact {
         new_style = new_style.icon_only();
     }
-    let new_network = action_button(
-        "btn-new-network",
-        t!("shell.new_network"),
-        new_style,
-        cx.listener(|view, _, w, cx| view.open_new_editor(w, cx)),
-    );
+    // A row container keeps the command at its own width, starting where
+    // the item labels start, instead of stretching it across the pane.
+    let mut new_network = div().px_1().py(px(2.)).flex();
+    if compact {
+        new_network = new_network.justify_center();
+    }
+    let new_network = new_network
+        .child(action_button(
+            "btn-new-network",
+            t!("shell.new_network"),
+            new_style,
+            cx.listener(|view, _, w, cx| view.open_new_editor(w, cx)),
+        ))
+        .into_any_element();
     let mut body = vec![
-        group_header("nav-instances", t!("UI3-shell.networks"), compact, cx),
+        inset(group_header(
+            "nav-instances",
+            t!("UI3-shell.networks"),
+            compact,
+            cx,
+        )),
         list.into_any_element(),
         new_network,
     ];
     if vm.system_pages.iter().any(|p| *p != SystemPage::Settings) {
-        body.push(group_header(
+        body.push(inset(group_header(
             "nav-system",
             t!("UI3-shell.system"),
             compact,
             cx,
-        ));
+        )));
     }
     for page in vm
         .system_pages
@@ -299,6 +320,7 @@ pub(super) fn pane(
         body.push(system_item(page, active, vm.cleanup_count, compact, cx));
     }
     let footer = div()
+        .pb_1()
         .child(system_item(SystemPage::Settings, active, 0, compact, cx))
         .into_any_element();
     let header = div()

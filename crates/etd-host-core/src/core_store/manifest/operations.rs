@@ -23,6 +23,11 @@ pub(crate) const RELEASE_ONLY_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    // NAT rows, Linux x86_64 (topic#128).
+    capability::CONFIG_MAPPED_LISTENERS,
+    capability::CONFIG_HOLE_PUNCHING_CONTROLS,
+    capability::CONFIG_DISABLE_UPNP,
+    capability::CONFIG_PORT_WHITELIST,
 ];
 /// WireGuard portal operations, offered on the service host with an entry
 /// that keeps the proven portal row (topic#118 msg#4100).
@@ -38,6 +43,7 @@ const WINDOWS_X64_BATCH_B_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    capability::CONFIG_PORT_WHITELIST,
 ];
 const MACOS_ARM64_KEY_SHA256: &str =
     "08824503bdea341015ce9dbfed3153c953ee933a595f217063fb7010f205cb77";
@@ -46,6 +52,7 @@ const MACOS_ARM64_RELEASE_ROWS: &[&str] = &[
     capability::CONFIG_ACL,
     capability::CONFIG_DNS,
     capability::CONFIG_VPN_PORTAL,
+    capability::CONFIG_PORT_WHITELIST,
 ];
 
 /// Whether `sha256` is the exact macOS arm64 release binary (Magic DNS,
@@ -354,7 +361,8 @@ mod tests {
                 [
                     capability::CONFIG_ACL,
                     capability::CONFIG_DNS,
-                    capability::CONFIG_VPN_PORTAL
+                    capability::CONFIG_VPN_PORTAL,
+                    capability::CONFIG_PORT_WHITELIST
                 ]
             );
             assert_eq!(service.operation_capabilities, PORTAL_ROWS);

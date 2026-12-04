@@ -367,6 +367,13 @@ impl Settings {
         Ok(names.into_iter().collect())
     }
 
+    /// Whether the kernel may ask the router for a UDP port mapping while
+    /// hole punching (`config.disable_upnp`; upstream
+    /// `hole_punch/udp/binding.rs` skips IGD and NAT-PMP when it is set).
+    pub fn requests_router_mapping(&self) -> bool {
+        !self.extra.flags.disable_upnp
+    }
+
     /// Listener and peer schemes in use.
     pub fn uses_scheme(&self, scheme: &str) -> bool {
         self.listeners

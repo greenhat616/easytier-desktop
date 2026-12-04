@@ -212,10 +212,45 @@ installation the fixture created 32 QUARANTINE filters and 16 WF filters.
     set. Names learned from peers at run time are not predicted; the
     election winner removes them.
 
-Mapped listeners, UPnP, TCP/symmetric hole-punching controls and port
-whitelists remain unadvertised pending runner proof of their effects. The
-adapter refuses any active unadvertised row instead of rendering it as an older
-default.
+- Mapped listeners, UPnP (`disable_upnp`), the TCP and symmetric hole-punching
+  controls and the port whitelist, on the Linux x86_64 system service, for the
+  exact release binary (topic#128, reviewed by opus and astra). The service
+  runs in the runner's root namespace. Only traffic to a test WAN goes through
+  test-owned NAT gateway namespaces, with miniupnpd as the router's IGD and
+  coturn as the two STUN servers. Each row ran five host epochs with the native
+  cleanup comparison and the redaction scans of batch B. Each epoch was judged
+  by three things: what the gateways and a test peer saw since that epoch's
+  kernel started, the host's node query, and the ledger. Run 47244257342.
+  - UPnP: by default the kernel discovers the gateway's IGD and adds a UDP
+    mapping while it resolves a hole-punching socket, and the plan records the
+    300 s lease. With `disable_upnp`, no discovery, no mapping and no record,
+    and UDP hole punching still connects. NAT-PMP never left the test gateway.
+    Mappings are not reliably removed when the kernel stops: one run deleted
+    four, another none. After stop or uninstall a mapping can stay on the
+    router until its 300 s lease ends.
+  - Symmetric punching: behind a randomising NAT the host is classified
+    Symmetric and sends one round to 85–86 distinct NAT ports within 5 s,
+    then connects directly. With `disable_sym_hole_punching`, at most 2 ports
+    in any 5 s, and the peer stays relayed.
+  - TCP punching (UDP punching off): direct TCP by default; with
+    `disable_tcp_hole_punching`, no punch SYN and the peer stays relayed.
+  - Mapped listeners: a peer with no listener of its own reaches the host
+    through a gateway port forward to the advertised `tcp://` address. Without
+    the mapped listener the forward stays unused and the peer is relayed. Bad
+    URLs, credentials, a scheme without a listener, invalid or reversed
+    whitelist ports, and a whitelist beside an enabled inbound ACL chain are
+    refused with fixed texts, also for key-bearing specs.
+  - Port whitelist: listed TCP and UDP ports and ranges stay open from a peer
+    and others are dropped. Changing or clearing the lists takes effect in the
+    next generation, and traffic the host starts is unaffected.
+- The port whitelist also on the macOS arm64 (run 47240588201) and Windows x86_64
+  (run 47248484136) system services, for their exact release binaries, with the
+  same cells on the batch B harness. Upstream's whitelist chain has no ICMP
+  rule, so the macOS and Windows inbound ICMP limits do not apply.
+
+Mapped listeners, UPnP and the hole-punching controls remain unadvertised on
+macOS and Windows pending a ruling. The adapter refuses any active unadvertised
+row instead of rendering it as an older default.
 
 `identify` runs the binary with `--version` from its bundle directory, with an empty
 environment and a fixed system `PATH`, a 10 s timeout and a 4 KiB output limit, and
@@ -273,7 +308,7 @@ system or environment), so a committed generation replays to the same plan.
 | Windows | WinDivert driver (product scope); with TUN: wintun driver (product), wintun adapter, routes via the adapter, 2 program firewall rules (core-binary scope), 8 per-interface firewall rules, 7 Tcpip/Tcpip6/NetBT registry values (restore-if-ours), network-list profile, and with Magic DNS one upstream recovery record (`HKLM\SOFTWARE\EasyTier\MagicDNS`) |
 | Linux | TUN, routes via it, and with Magic DNS the systemd-resolved link settings |
 | macOS | utun with unknown name, routes via it |
-| all, also user hosts | UPnP / NAT-PMP mapping, record-only lease of 300 s |
+| all, also user hosts | Unless `disable_upnp`: UPnP / NAT-PMP mapping, record-only lease of 300 s (the router may keep it up to 300 s after stop) |
 
 Each entry in `plan/effects.rs` cites the upstream code that creates it. How the host
 records and reclaims these is described in

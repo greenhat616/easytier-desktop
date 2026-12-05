@@ -5,8 +5,9 @@ use crate::{
     kit::{
         controls::combo_box,
         log_view::LogView,
+        navigation::keyed_selector_bar,
         progress::{empty_state, loading_state},
-        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+        ui::{FluentInfoBar, InfoSeverity},
     },
 };
 use etd_app::{
@@ -17,10 +18,9 @@ use etd_contract::{capability, v1::LogSource};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    component::{Size, button::ButtonVariant},
-    div,
+    TestSupportExt as _, Window, div,
 };
+use std::rc::Rc;
 
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let model = &view.controller.model;
@@ -187,20 +187,27 @@ impl Render for LivePage {
         let source = self.source;
         let model = &self.page.model;
         let target = &self.page.target;
-        let toggle = action_button(
-            "logs-events",
-            if self.events_open {
-                t!("UI3-logs.back").to_string()
-            } else {
-                let count = super::host_logs::event_count(&model.read(cx).store, target);
-                t!("UI3-logs.events", count = count)
-            },
-            BtnStyle::new(ButtonVariant::Default, Size::Small),
-            cx.listener(|this, _, _, cx| {
-                this.events_open = !this.events_open;
-                this.menu_open = false;
-                cx.notify();
+        let events = if self.events_open { 1 } else { 0 };
+        let count = super::host_logs::event_count(&model.read(cx).store, target);
+        let page = cx.entity().downgrade();
+        let toggle = keyed_selector_bar(
+            "logs-view",
+            vec![
+                ("logs-view-logs".into(), t!("UI3-logs.logs").into()),
+                (
+                    "logs-events".into(),
+                    t!("UI3-logs.events", count = count).into(),
+                ),
+            ],
+            events,
+            Rc::new(move |index, _, cx| {
+                let _ = page.update(cx, |this, cx| {
+                    this.events_open = index == 1;
+                    this.menu_open = false;
+                    cx.notify();
+                });
             }),
+            cx,
         );
         if self.events_open {
             let store = &model.read(cx).store;
@@ -253,6 +260,7 @@ impl Render for LivePage {
             .flex()
             .flex_col()
             .gap_3()
+            .child(toggle)
             .child(
                 div()
                     .flex()
@@ -264,8 +272,7 @@ impl Render for LivePage {
                         div()
                             .text_sm()
                             .child(t!("UI3-logs.limit", limit = LOG_LIMIT)),
-                    )
-                    .child(toggle),
+                    ),
             )
             .children(levels(&self.page.target, &self.page.model.read(cx).store))
             .children((key_network && !kernel_source).then(|| {

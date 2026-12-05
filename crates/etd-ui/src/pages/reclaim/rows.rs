@@ -318,24 +318,13 @@ impl ReportView {
                     details,
                 )
             }));
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .child(self.choice(
-                &c.candidate_id,
-                "candidate",
-                CandidateAction::Delete,
-                enabled,
-                cx,
-            ))
-            .child(self.choice(
-                &c.candidate_id,
-                "candidate",
-                CandidateAction::Keep,
-                enabled,
-                cx,
-            ));
+        let actions = self.choices(
+            &c.candidate_id,
+            "candidate",
+            &[CandidateAction::Delete, CandidateAction::Keep],
+            enabled,
+            cx,
+        );
         if self.page.compact {
             row = row
                 .flex_col()
@@ -374,7 +363,7 @@ impl ReportView {
                         .child(network(m, &c.instance_id, c.epoch))
                         .into_any_element(),
                 ))
-                .child(cell(4, false, actions.into_any_element()));
+                .child(cell(4, false, actions));
         }
         row.into_any_element()
     }
@@ -414,10 +403,10 @@ impl ReportView {
                 SharedString::from(format!("conflict-info-{}", c.conflict_id)),
                 details,
             ))
-            .child(self.choice(
+            .child(self.choices(
                 &c.conflict_id,
                 "conflict",
-                CandidateAction::Keep,
+                &[CandidateAction::Keep],
                 enabled,
                 cx,
             ))

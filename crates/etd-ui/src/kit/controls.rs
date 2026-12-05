@@ -449,65 +449,7 @@ pub fn fluent_radio_group(
     for (ix, option) in options.iter().enumerate() {
         let checked = ix == selected;
         let hover_group = SharedString::from(format!("fluent-radio:{id}:{ix}"));
-        let state = |s| {
-            if disabled { ControlState::Disabled } else { s }
-        };
-        let (fill, fill_hover, fill_pressed) = if checked {
-            (
-                theme::accent_fill(state(ControlState::Rest), cx),
-                theme::accent_fill(state(ControlState::Hover), cx),
-                theme::accent_fill(state(ControlState::Pressed), cx),
-            )
-        } else {
-            (
-                theme::control_alt_fill(state(ControlState::Rest), cx),
-                theme::control_alt_fill(state(ControlState::Hover), cx),
-                theme::control_alt_fill(state(ControlState::Pressed), cx),
-            )
-        };
-        let stroke = if checked {
-            fill
-        } else if disabled {
-            theme::control_strong_stroke_disabled(cx)
-        } else {
-            theme::control_strong_stroke(cx)
-        };
-        let dot = div()
-            .id("fluent-radio-dot")
-            .test_support()
-            .size(px(12.))
-            .rounded_full()
-            .bg(theme::text_on_accent(cx));
-        let dot = if disabled {
-            dot
-        } else {
-            dot.group_hover(hover_group.clone(), |s| s.size(px(14.)))
-                .group_active(hover_group.clone(), |s| s.size(px(10.)))
-        };
-        let mut ring = div()
-            .id("fluent-radio-ring")
-            .flex_shrink_0()
-            .size(px(20.))
-            .rounded_full()
-            .border_1()
-            .border_color(stroke)
-            .bg(fill)
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(checked.then_some(dot));
-        if !disabled {
-            let pressed_stroke = if checked {
-                fill_pressed
-            } else {
-                theme::control_strong_stroke_disabled(cx)
-            };
-            ring = ring
-                .group_hover(hover_group.clone(), move |s| s.bg(fill_hover))
-                .group_active(hover_group.clone(), move |s| {
-                    s.bg(fill_pressed).border_color(pressed_stroke)
-                });
-        }
+        let ring = radio_ring(checked, disabled, hover_group.clone(), cx);
         let on_select = on_select.clone();
         let radio_id = SharedString::from(format!("{id}-{ix}"));
         let radio = BaseRadio::new(radio_id.clone())
@@ -539,6 +481,179 @@ pub fn fluent_radio_group(
         .child(body(header).text_color(cx.theme().foreground))
         .child(group)
         .into_any_element()
+}
+
+/// The 20 px RadioButton ring and dot described on [`fluent_radio_group`],
+/// reacting to pointer states of the `hover_group` around it.
+fn radio_ring(
+    checked: bool,
+    disabled: bool,
+    hover_group: SharedString,
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let state = |s| {
+        if disabled { ControlState::Disabled } else { s }
+    };
+    let (fill, fill_hover, fill_pressed) = if checked {
+        (
+            theme::accent_fill(state(ControlState::Rest), cx),
+            theme::accent_fill(state(ControlState::Hover), cx),
+            theme::accent_fill(state(ControlState::Pressed), cx),
+        )
+    } else {
+        (
+            theme::control_alt_fill(state(ControlState::Rest), cx),
+            theme::control_alt_fill(state(ControlState::Hover), cx),
+            theme::control_alt_fill(state(ControlState::Pressed), cx),
+        )
+    };
+    let stroke = if checked {
+        fill
+    } else if disabled {
+        theme::control_strong_stroke_disabled(cx)
+    } else {
+        theme::control_strong_stroke(cx)
+    };
+    let dot = div()
+        .id("fluent-radio-dot")
+        .test_support()
+        .size(px(12.))
+        .rounded_full()
+        .bg(theme::text_on_accent(cx));
+    let dot = if disabled {
+        dot
+    } else {
+        dot.group_hover(hover_group.clone(), |s| s.size(px(14.)))
+            .group_active(hover_group.clone(), |s| s.size(px(10.)))
+    };
+    let mut ring = div()
+        .id("fluent-radio-ring")
+        .flex_shrink_0()
+        .size(px(20.))
+        .rounded_full()
+        .border_1()
+        .border_color(stroke)
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(checked.then_some(dot));
+    if !disabled {
+        let pressed_stroke = if checked {
+            fill_pressed
+        } else {
+            theme::control_strong_stroke_disabled(cx)
+        };
+        ring = ring
+            .group_hover(hover_group.clone(), move |s| s.bg(fill_hover))
+            .group_active(hover_group, move |s| {
+                s.bg(fill_pressed).border_color(pressed_stroke)
+            });
+    }
+    ring
+}
+
+/// One option of a [`segmented_control`].
+pub struct Segment {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub disabled: bool,
+}
+
+impl Segment {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// A pick-one choice in one row: WinUI RadioButtons with MaxColumns set to
+/// the item count (RadioButtons.xaml, RadioButtons_themeresources.xaml).
+/// Each option is a RadioButton as in [`fluent_radio_group`]: the 20 px ring,
+/// at least 32 tall and 120 wide (RadioButton MinWidth) with the label 8 px
+/// after the ring (Padding 8,6,0,0); options sit 7 px apart
+/// (RadioButtonsColumnSpacing) and wrap with 8 px between rows
+/// (RadioButtonsRowSpacing). The group is a `RadioGroup` named `label`;
+/// Left/Up and Right/Down move the selection and focus to the previous or
+/// next enabled option, as RadioButtons does. `selected` may be `None`
+/// when no option applies yet. Each option keeps the caller's element id.
+#[inline(never)]
+pub fn segmented_control(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    segments: Vec<Segment>,
+    selected: Option<usize>,
+    on_select: crate::kit::navigation::IndexHandler,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let count = segments.len();
+    let enabled: Rc<[bool]> = segments.iter().map(|s| !s.disabled).collect();
+    let mut group = div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::RadioGroup)
+        .aria_label(label.into())
+        .aria_orientation(gpui_kit::accesskit::Orientation::Horizontal)
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(px(7.))
+        .gap_y(px(8.));
+    for (ix, segment) in segments.into_iter().enumerate() {
+        let checked = selected == Some(ix);
+        let disabled = segment.disabled;
+        let hover_group = SharedString::from(format!("fluent-segment:{id:?}:{ix}"));
+        let ring = radio_ring(checked, disabled, hover_group.clone(), cx);
+        let select = on_select.clone();
+        let keys = on_select.clone();
+        let enabled = enabled.clone();
+        let radio = BaseRadio::new(segment.id.clone())
+            .checked(checked)
+            .disabled(disabled)
+            .accessibility_label(segment.label.clone())
+            .set_position(ix + 1, count)
+            .on_change(move |_, _, window, cx| select(ix, window, cx))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let target = match event.keystroke.key.as_str() {
+                    "left" | "up" => (0..ix).rev().find(|i| enabled[*i]),
+                    "right" | "down" => (ix + 1..count).find(|i| enabled[*i]),
+                    _ => return,
+                };
+                let Some(target) = target else { return };
+                if target < ix {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+                keys(target, window, cx);
+            })
+            .group(hover_group)
+            .min_w(px(120.))
+            .min_h(px(32.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(ring)
+            .child(body(segment.label).text_color(if disabled {
+                theme::text_disabled(cx)
+            } else {
+                cx.theme().foreground
+            }));
+        group = group.child(keyboard_focus(segment.id, move |focus| {
+            radio.track_focus(focus).into_any_element()
+        }));
+    }
+    group.into_any_element()
 }
 
 /// WinUI ToggleButton (ToggleButton_themeresources.xaml): off it is a

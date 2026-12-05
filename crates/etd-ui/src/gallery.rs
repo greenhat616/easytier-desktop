@@ -1022,7 +1022,7 @@ mod tests {
             let last = window.find("popout-peer-8").bounds();
             assert!(last.bottom() > list.bottom(), "nine peers overflow 520 px");
             window.scroll(
-                "popout-peers-area",
+                "popout-peers",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
                 cx,
             );
@@ -1671,6 +1671,11 @@ mod tests {
             window.press("down", cx);
             window.render_frame(cx);
             assert_eq!(window.find(("nodes-list", 1usize)).selected(), Some(true));
+            assert_eq!(window.find("nodes-list-actions-1").selected(), Some(true));
+            window.click("nodes-list-actions-0", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-list-actions-0").selected(), Some(true));
+            assert!(window.find("nodes-list-actions-remove-1").visible());
             open(window, cx, "kit-table");
             tab_to(window, "node-table-column-0", cx);
             window.press("enter", cx);
@@ -1874,6 +1879,14 @@ mod tests {
             window.click("basic-radio-1", cx);
             window.render_frame(cx);
             assert_eq!(window.find("basic-radio-1").checked(), Some(true));
+            window.click("basic-segmented-2", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("basic-segmented-2").checked(), Some(true));
+            assert_eq!(window.find("basic-segmented-0").checked(), Some(false));
+            assert_eq!(
+                window.find("basic-segmented-disabled-1").disabled(),
+                Some(true)
+            );
             window.click("basic-number-Increase", cx);
             window.render_frame(cx);
             assert_eq!(view.read(cx).demo_number(cx).as_ref(), "13");
@@ -2161,6 +2174,8 @@ mod tests {
             assert_eq!(stack.size.height, px(40.));
             // ScrollViewer: the area is 200 tall and its content overflows.
             assert_eq!(window.find("layout-scroll").bounds().size.height, px(200.));
+            // Card: 320 wide, as the sample sets it.
+            assert_eq!(window.find("layout-card").bounds().size.width, px(320.));
         })
         .unwrap();
     }
@@ -2409,7 +2424,7 @@ mod tests {
                 assert!(window.find("layout-grid").visible());
                 // Scroll the ScrollViewer so its scroll bar shows.
                 window.scroll(
-                    "layout-scroll-area",
+                    "layout-scroll",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-60.))),
                     cx,
                 );

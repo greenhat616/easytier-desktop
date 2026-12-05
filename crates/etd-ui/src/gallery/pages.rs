@@ -22,13 +22,13 @@ use gpui_kit::{
 use super::{Gallery, Page, section};
 use crate::kit::{
     controls::{
-        combo_box, combo_box_disabled, dropdown_button, fluent_checkbox, fluent_radio_group,
-        fluent_slider, flyout, flyout_item, number_box, settings_card, settings_expander,
-        settings_expander_item, split_button, toggle_button,
+        Segment, combo_box, combo_box_disabled, dropdown_button, fluent_checkbox,
+        fluent_radio_group, fluent_slider, flyout, flyout_item, number_box, segmented_control,
+        settings_card, settings_expander, settings_expander_item, split_button, toggle_button,
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
-    layout::{expander, scroll_viewer},
+    layout::{card, expander, scroll_viewer},
     menus::{BarCommand, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar, menu_flyout},
     navigation::{
         IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item, selector_bar,
@@ -63,6 +63,7 @@ pub(super) struct DemoState {
     expanded: [bool; 2],
     checks: [CheckboxState; 2],
     radio: usize,
+    segment: usize,
     toggled: bool,
     split_color: usize,
     combo: usize,
@@ -126,6 +127,7 @@ impl DemoState {
             expanded: [true, false],
             checks: [CheckboxState::Checked, CheckboxState::Indeterminate],
             radio: 0,
+            segment: 0,
             toggled: false,
             split_color: 0,
             combo: 0,
@@ -661,6 +663,29 @@ pub(super) fn basic_input_page(
         }),
         cx,
     );
+    let segmented = segmented_control(
+        "basic-segmented",
+        t!("sample.segmented"),
+        vec![
+            Segment::new("basic-segmented-0", t!("sample.option_1")),
+            Segment::new("basic-segmented-1", t!("sample.option_2")),
+            Segment::new("basic-segmented-2", t!("sample.option_3")),
+        ],
+        Some(demo.segment),
+        index_handler(cx, |this, ix| this.demo.segment = ix),
+        cx,
+    );
+    let segmented_disabled = segmented_control(
+        "basic-segmented-disabled",
+        t!("UI3-detail.network.disabled"),
+        vec![
+            Segment::new("basic-segmented-disabled-0", t!("sample.option_1")),
+            Segment::new("basic-segmented-disabled-1", t!("sample.option_2")).disabled(true),
+        ],
+        Some(0),
+        Rc::new(|_, _, _| {}),
+        cx,
+    );
     let radios_disabled = fluent_radio_group(
         "basic-radio-disabled",
         t!("UI3-detail.network.disabled"),
@@ -748,6 +773,11 @@ pub(super) fn basic_input_page(
         section(
             t!("sample.radiobuttons"),
             [row(vec![radios, radios_disabled])],
+            cx,
+        ),
+        section(
+            t!("sample.segmented"),
+            [row(vec![segmented, segmented_disabled])],
             cx,
         ),
         section(
@@ -1606,8 +1636,30 @@ pub(super) fn layout_page(
         ))
         .into_any_element();
 
+    let cards = card("layout-card", cx)
+        .w(px(320.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_semibold()
+                .text_color(fg)
+                .child(t!("sample.card")),
+        )
+        .child(
+            div()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .text_color(fg)
+                .child(t!("sample.card_body")),
+        )
+        .into_any_element();
     vec![
         section(t!("sample.expander"), [expanders], cx),
+        section(t!("sample.card"), [cards], cx),
         section(t!("sample.stackpanel"), [stack_row], cx),
         section(t!("sample.grid"), [grid_row], cx),
         section(t!("sample.scrollviewer"), [scroller], cx),
@@ -2116,7 +2168,7 @@ impl Specimen {
 
 use crate::kit::{
     description::{description_list, stat_card},
-    list::{ListRow, selectable_list},
+    list::{ListRow, list_view, list_view_item, selectable_list},
     navigation::{InfoBadge, PaneItem, navigation_pane},
     search::search_box,
     table::{Column, DataTable, Row},
@@ -2207,6 +2259,7 @@ fn pane_sample(
     view: &Gallery,
     compact: bool,
     footer_sample: bool,
+    window: &mut Window,
     cx: &mut Context<Gallery>,
 ) -> AnyElement {
     use crate::kit::navigation::group_header;
@@ -2250,14 +2303,14 @@ fn pane_sample(
         .rounded(px(6.))
         .border_1()
         .border_color(crate::theme::card_stroke(cx))
-        .child(navigation_pane("sample-pane", body, footer))
+        .child(navigation_pane("sample-pane", body, footer, window, cx))
         .into_any_element()
 }
 
 pub(super) fn kit_page(
     view: &Gallery,
     page: Specimen,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<Gallery>,
 ) -> Vec<AnyElement> {
     let content = match page {
@@ -2271,6 +2324,7 @@ pub(super) fn kit_page(
             view,
             window.viewport_size().width < px(720.),
             page == Specimen::Footer,
+            window,
             cx,
         ),
         Specimen::Badges => {
@@ -2309,23 +2363,72 @@ pub(super) fn kit_page(
             }
             row.into_any_element()
         }
-        Specimen::List => selectable_list(
-            "nodes-list",
-            Rc::from([
-                ListRow {
-                    title: t!("sample.home").into(),
-                    secondary: "atlas · 192.0.2.10".into(),
-                },
-                ListRow {
-                    title: t!("sample.shared").into(),
-                    secondary: "juniper · 192.0.2.12".into(),
-                },
-            ]),
-            view.kit.selected,
-            &view.kit.rows,
-            px(200.),
-            index_handler(cx, |this, ix| this.kit.selected = Some(ix)),
-        ),
+        Specimen::List => {
+            let list = selectable_list(
+                "nodes-list",
+                Rc::from([
+                    ListRow {
+                        title: t!("sample.home").into(),
+                        secondary: "atlas · 192.0.2.10".into(),
+                    },
+                    ListRow {
+                        title: t!("sample.shared").into(),
+                        secondary: "juniper · 192.0.2.12".into(),
+                    },
+                ]),
+                view.kit.selected,
+                &view.kit.rows,
+                px(200.),
+                index_handler(cx, |this, ix| this.kit.selected = Some(ix)),
+            );
+            // The eager ListView whose rows carry their own actions.
+            let select = index_handler(cx, |this, ix| this.kit.selected = Some(ix));
+            let items = [
+                (t!("sample.home"), "atlas · 192.0.2.10"),
+                (t!("sample.shared"), "juniper · 192.0.2.12"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (title, secondary))| {
+                let select = select.clone();
+                list_view_item(
+                    SharedString::from(format!("nodes-list-actions-{ix}")),
+                    title,
+                    vec![secondary.into_any_element()],
+                    view.kit.selected == Some(ix),
+                    vec![action_button(
+                        SharedString::from(format!("nodes-list-actions-remove-{ix}")),
+                        t!("sample.remove"),
+                        BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/delete.svg"),
+                        |_, _, _| {},
+                    )],
+                    move |window, cx| select(ix, window, cx),
+                    cx,
+                )
+            })
+            .collect();
+            div()
+                .w(px(320.))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(list)
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_semibold()
+                        .child(t!("sample.list_actions")),
+                )
+                .child(list_view(
+                    "nodes-list-actions",
+                    t!("sample.list_actions"),
+                    items,
+                    view.kit.selected,
+                    select,
+                ))
+                .into_any_element()
+        }
         Specimen::Table => view.kit.table.clone().into_any_element(),
         Specimen::Search => {
             let query = view.kit.query.read(cx).value().to_lowercase();

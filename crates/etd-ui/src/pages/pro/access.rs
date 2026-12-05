@@ -8,6 +8,7 @@ use crate::{
     kit::{
         controls::fluent_radio_group,
         dialogs::{self, DialogButtons, DialogResult},
+        layout::{ScrollSize, card, scroll_handle, scroll_viewer_area},
         progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, text_field},
     },
@@ -23,7 +24,7 @@ use etd_contract::{
     v1::{GetAllowListResponse, os_principal::Id},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window,
     component::{Size, StyledExt as _, button::ButtonVariant, input::InputState},
@@ -461,15 +462,8 @@ impl AccessPage {
         let name = display(entry);
         let id = principal_label(entry);
         let role = role_label(entry.role);
-        div()
-            .id(SharedString::from(format!("access-row-{i}")))
-            .test_support()
+        card(SharedString::from(format!("access-row-{i}")), cx)
             .aria_label(format!("{name} · {id} · {role}"))
-            .border_1()
-            .rounded_md()
-            .border_color(theme::card_stroke(cx))
-            .bg(theme::card_fill(cx))
-            .p_3()
             .flex()
             .flex_row()
             .flex_wrap()
@@ -666,19 +660,19 @@ impl AccessPage {
 
 impl Render for AccessPage {
     #[inline(never)]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = scroll_handle("page-access", window, cx);
+        let page = self.page(cx);
+        scroll_viewer_area("page-access", ScrollSize::Full, &handle, page, cx)
+    }
+}
+
+impl AccessPage {
+    #[inline(never)]
+    fn page(&mut self, cx: &mut Context<Self>) -> Div {
         let model = self.controller.model.read(cx);
         let store = &model.store;
-        let mut page = div()
-            .id("page-access")
-            .test_support()
-            .size_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3();
+        let mut page = div().p_5().flex().flex_col().gap_3();
         if !model
             .pro_vm()
             .system_pages

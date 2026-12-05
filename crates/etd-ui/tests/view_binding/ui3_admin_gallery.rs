@@ -164,7 +164,12 @@ fn check_narrow_confirmation(w: &gpui_kit::Window, page: &str, real_fonts: bool)
             "access-policy-reason",
             "access-confirm-close",
         ],
-        "core-confirm" => &["core-confirm", "core-cancel"],
+        "core-confirm" => &[
+            "core-review-title",
+            "core-review-body",
+            "core-review-primary",
+            "core-review-close",
+        ],
         "uninstall-confirm" => &[
             "settings-uninstall-confirmation",
             "settings-confirm-uninstall",
@@ -307,13 +312,13 @@ fn exercise(output: Option<&Path>) {
                     capture(
                         &mut app,
                         main,
-                        "core-cancel",
+                        "core-review-close",
                         output,
                         "core-confirm",
                         locale,
                         theme,
                     );
-                    app.update_window(main, |_, w, cx| w.click("core-cancel", cx))
+                    app.update_window(main, |_, w, cx| w.click("core-review-close", cx))
                         .unwrap();
                 } else if page == "access" {
                     for (row, marker, name) in [

@@ -5,6 +5,7 @@ use crate::{
     kit::{
         controls::{combo_box, combo_box_disabled},
         field::{FieldState, field, number_field},
+        layout::card,
         theme_transition::{Move, reposition_scrolled},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -796,11 +797,10 @@ fn render_zone(
             }),
         ));
     }
-    let mut content = div()
+    let mut content = card(format!("editor-dns-zone-{z}-card"), cx)
         .flex()
         .flex_col()
         .gap_2()
-        .min_w_0()
         .child(header)
         .child(paired_fields(
             field(
@@ -853,12 +853,7 @@ fn render_zone(
             }),
         ));
     }
-    content
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .rounded_md()
-        .p_3()
-        .into_any_element()
+    content.into_any_element()
 }
 
 #[inline(never)]
@@ -899,11 +894,10 @@ fn render_record(
             }),
         ));
     }
-    div()
+    card(format!("editor-dns-zone-{z}-record-{r}-card"), cx)
         .flex()
         .flex_col()
         .gap_2()
-        .min_w_0()
         .child(header)
         .child(paired_fields(
             field(
@@ -934,10 +928,6 @@ fn render_record(
                 cx,
             ),
         ))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .rounded_md()
-        .p_3()
         .into_any_element()
 }
 

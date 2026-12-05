@@ -15,10 +15,9 @@ pub(crate) mod timeline;
 pub(crate) mod traffic;
 pub(crate) mod wireguard;
 
+// The kernel page and the editor need the Window for their scroll viewers.
 const _: &[crate::pages::PageRenderer] = &[
     access::render,
-    cores::render,
-    editor::render,
     host_logs::render,
     logs::render,
     nodes::render,

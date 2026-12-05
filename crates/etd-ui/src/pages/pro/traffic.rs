@@ -91,15 +91,8 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 tx_packets = stats.tx_packets
             );
             box_el = box_el.child(
-                div()
-                    .id("traffic-totals")
-                    .test_support()
+                crate::kit::layout::card("traffic-totals", cx)
                     .aria_label(SharedString::from(totals.clone()))
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(crate::theme::card_stroke(cx))
-                    .bg(crate::theme::card_fill(cx))
                     .text_sm()
                     .font_medium()
                     .child(totals),

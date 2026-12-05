@@ -3,6 +3,7 @@ use super::{MainView, SecretScope};
 use crate::{
     i18n::{host, t},
     kit::{
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -21,7 +22,7 @@ use etd_app::{
 use etd_contract::{Desired, InstanceId, capability, v1::ChangeMode};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Styled as _, Window,
     component::{Size, button::ButtonVariant},
     div,
 };
@@ -302,7 +303,11 @@ fn status(s: &RuntimeChangeState) -> (InfoSeverity, String) {
 }
 
 #[inline(never)]
-pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+pub(super) fn render(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> Option<AnyElement> {
     let id = view.editor.editing_instance.as_ref()?;
     if !view.editor.host_backed {
         return None;
@@ -370,13 +375,7 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
             ));
         }
     }
-    let mut outcomes = div()
-        .id("runtime-outcomes")
-        .max_h(gpui_kit::px(150.))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap_1();
+    let mut outcomes = div().flex().flex_col().gap_1();
     // The actor clears these requests on HostTarget changes, but reconciles
     // earlier receipts across verified reconnects to that same target.
     for c in store.runtime_changes.values().filter(|c| c.instance == *id) {
@@ -390,5 +389,12 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
                 .render(cx),
         );
     }
+    let outcomes = scroll_viewer_area(
+        "runtime-outcomes",
+        ScrollSize::Fit(Some(150.)),
+        &scroll_handle("runtime-outcomes", window, cx),
+        outcomes,
+        cx,
+    );
     Some(bar.child(outcomes).child(actions).into_any_element())
 }

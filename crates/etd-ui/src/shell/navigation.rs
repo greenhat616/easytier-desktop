@@ -14,7 +14,7 @@ use crate::{
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -250,6 +250,7 @@ pub(super) fn pane(
     view: &mut MainView,
     active: Section,
     narrow: bool,
+    window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let compact = !narrow && view.sidebar_collapsed;
@@ -372,12 +373,13 @@ pub(super) fn pane(
         .flex_col()
         .bg(theme::chrome_fill(cx, cx.theme().sidebar))
         .child(header)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(navigation_pane("sidebar-nav", body, footer)),
-        );
+        .child(div().flex_1().min_h_0().child(navigation_pane(
+            "sidebar-nav",
+            body,
+            footer,
+            window,
+            cx,
+        )));
     if narrow {
         pane = pane.w_full();
     } else {

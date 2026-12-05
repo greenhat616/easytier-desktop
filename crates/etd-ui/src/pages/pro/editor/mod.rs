@@ -20,7 +20,9 @@ use crate::{
     kit::{
         controls::{Handler, combo_box, combo_box_disabled},
         field::{FieldState as InputStatus, field, number_field},
-        layout::{expander, expander_items_described},
+        layout::{
+            ScrollSize, expander, expander_items_described, scroll_handle, scroll_viewer_area,
+        },
         secret_field::SecretField,
         theme_transition::Move,
         toc::table_of_contents,
@@ -1628,12 +1630,12 @@ fn groups() -> [(&'static str, &'static str, GroupRender); 11] {
     ]
 }
 
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    render_editor(view, cx)
-}
-
 #[inline(never)]
-pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub fn render_editor(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let model = view.controller.model.read(cx);
     let local = model.can_save_local_profile(view.editor.editing_instance.as_ref());
     let can_apply = model.can_apply_editor(view.editor.editing_instance.as_ref());
@@ -1662,15 +1664,16 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         (
             None,
             Some(
-                div()
-                    .id("editor-toc-rail")
-                    .test_support()
-                    .w(px(184.))
-                    .flex_shrink_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .child(toc)
-                    .into_any_element(),
+                scroll_viewer_area(
+                    "editor-toc-rail",
+                    ScrollSize::Fill,
+                    &scroll_handle("editor-toc-rail", window, cx),
+                    div().p_2().child(toc),
+                    cx,
+                )
+                .w(px(184.))
+                .flex_none()
+                .into_any_element(),
             ),
         )
     } else {
@@ -1678,13 +1681,14 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             Some(expander(
                 "editor-toc-expander",
                 t!("UI3-editor.contents"),
-                div()
-                    .id("editor-toc-scroll")
-                    .test_support()
-                    .overflow_y_scroll()
-                    .max_h(px(200.))
-                    .child(toc)
-                    .into_any_element(),
+                scroll_viewer_area(
+                    "editor-toc-scroll",
+                    ScrollSize::Fit(Some(200.)),
+                    &scroll_handle("editor-toc-scroll", window, cx),
+                    div().child(toc),
+                    cx,
+                )
+                .into_any_element(),
                 view.editor.toc_open,
                 toc_toggle,
                 cx,
@@ -1737,6 +1741,9 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx,
         ));
     }
+    // The form keeps a plain scrolling div: a ScrollViewer frame adds a
+    // layout level on the editor's deepest path and overflows the 768 KiB
+    // main-thread stack budget (ui3_shell constrained-stack test).
     let form = div()
         .id("network-editor-scroll")
         .test_support()
@@ -1776,7 +1783,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .size_full()
         .overflow_hidden()
         .child(header)
-        .children(runtime::render(view, cx))
+        .children(runtime::render(view, window, cx))
         // TOML import and export act on a saved network, never on a new draft.
         .children(is_edit.then(|| transfer::toolbar(view, cx)))
         .children(
@@ -1788,7 +1795,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .children(composer)
         .children(top_toc)
         .child(form)
-        .children(transfer::dialog(view, cx))
+        .children(transfer::dialog(view, window, cx))
         .into_any_element()
 }
 
@@ -1819,14 +1826,7 @@ fn render_basic(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .gap_2()
         .child(heading("editor-basic-heading", t!("UI3-editor.basic")))
         .child(
-            div()
-                .id("editor-basic-card")
-                .test_support()
-                .p(px(16.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(crate::theme::card_stroke(cx))
-                .bg(crate::theme::card_fill(cx))
+            crate::kit::layout::card("editor-basic-card", cx)
                 .flex()
                 .flex_col()
                 .gap(px(12.))

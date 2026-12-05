@@ -4,6 +4,7 @@ use crate::{
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
+        layout::card,
         progress::loading_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -614,16 +615,12 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         let guard = PortalClaimGuard::capture(&model.store, id, &device.name);
         let disabled = locked || guard.is_none();
         body = body.child(
-            div()
+            card(("wireguard-device", i), cx)
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
                 .child(
                     div()
                         .flex()
@@ -680,14 +677,10 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     }
     if has_config {
         body = body.child(
-            div()
+            card("wireguard-config", cx)
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
                 .child(div().font_semibold().child(t!("CB-wg-ui.config_preview")))
                 .child(div().text_sm().child(t!("CB-wg-ui.one_time")))
                 .child(preview(&state.config))

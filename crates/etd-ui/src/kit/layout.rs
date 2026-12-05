@@ -1,15 +1,15 @@
-//! WinUI layout pieces shown in the Fluent gallery: Expander and a
-//! ScrollViewer with the Fluent scroll bar. Values come from
+//! WinUI layout pieces shown in the Fluent gallery: Expander, a
+//! ScrollViewer with the Fluent scroll bar and the card container. Values come from
 //! `Expander_themeresources.xaml`, `Expander.xaml` and
 //! `ScrollBar_themeresources.xaml` in microsoft-ui-xaml, cited where used.
 //! StackPanel and Grid need no control of their own: the gallery lays them
 //! out with flex and grid styles, the way WinUI Gallery demonstrates them.
 
 use gpui_kit::{
-    AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    Window,
-    base::LogicalStyledExt as _,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    base::{LogicalStyledExt as _, ObservedElement},
     component::{ActiveTheme as _, Icon, Sizable as _, Size, scroll::Scrollbar},
     div, px,
 };
@@ -211,7 +211,15 @@ pub fn scroll_viewer(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    scroll_viewer_in(id, Some(height), content, window, cx)
+    let handle = scroll_handle(id, window, cx);
+    scroll_viewer_area(
+        id,
+        ScrollSize::Height(height),
+        &handle,
+        div().child(content),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// A [`scroll_viewer`] that fills the rest of a flex column instead of
@@ -222,48 +230,90 @@ pub fn scroll_viewer_fill(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    scroll_viewer_in(id, None, content, window, cx)
+    let handle = scroll_handle(id, window, cx);
+    scroll_viewer_area(id, ScrollSize::Fill, &handle, div().child(content), cx).into_any_element()
 }
 
-fn scroll_viewer_in(
-    id: &'static str,
-    height: Option<f32>,
-    content: AnyElement,
+/// How a [`scroll_viewer_area`] takes its height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollSize {
+    /// A fixed height.
+    Height(f32),
+    /// The rest of a flex column (`flex: 1`, no minimum height).
+    Fill,
+    /// The whole parent, for a page that is the only child of its frame.
+    Full,
+    /// As tall as the content, up to the given height (or up to what a
+    /// flex column with a maximum height leaves it), then scrolling.
+    Fit(Option<f32>),
+}
+
+/// The scroll position a [`scroll_viewer_area`] named `id` keeps between
+/// frames, for a viewer whose owner holds no [`ScrollHandle`] of its own.
+pub fn scroll_handle(
+    id: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
-) -> AnyElement {
-    let handle = window
+) -> ScrollHandle {
+    let id: SharedString = id.into();
+    window
         .use_keyed_state(
             SharedString::from(format!("{id}-fluent-scroll")),
             cx,
             |_, _| ScrollHandle::default(),
         )
         .read(cx)
-        .clone();
+        .clone()
+}
+
+/// The [`scroll_viewer`] behind every variant. `area` is the scrolling
+/// element itself: the caller lays it out and fills it, so the viewer adds
+/// only its outer frame and the scroll bar, not another level around the
+/// content. The outer frame carries `id`; the area is `{id}-area` and the
+/// bar `{id}-bar`. The area tracks `handle`: the owner's own (to scroll to
+/// a row from elsewhere) or one from [`scroll_handle`]. The frame is
+/// returned so the caller can name or size it (`aria_label`, `w`).
+#[inline(never)]
+pub fn scroll_viewer_area(
+    id: impl Into<SharedString>,
+    size: ScrollSize,
+    handle: &ScrollHandle,
+    area: Div,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let id: SharedString = id.into();
     let thumb = scroll_thumb(cx);
     let track = acrylic_in_app_fallback(cx);
     let transparent = gpui_kit::transparent_black();
-    let outer = div().id(id);
-    let outer = match height {
-        Some(height) => outer.h(px(height)),
-        None => outer.flex_1().min_h_0(),
+    let outer = div().id(id.clone());
+    let (outer, area) = match size {
+        ScrollSize::Height(height) => (outer.h(px(height)), area.size_full()),
+        ScrollSize::Fill => (outer.flex_1().min_h_0(), area.size_full()),
+        ScrollSize::Full => (outer.size_full().min_h_0(), area.size_full()),
+        ScrollSize::Fit(max) => {
+            let outer = outer.flex_auto().min_h_0().flex().flex_col();
+            (
+                match max {
+                    Some(max) => outer.max_h(px(max)),
+                    None => outer,
+                },
+                area.w_full().flex_auto().min_h_0(),
+            )
+        }
     };
     outer
         .test_support()
         .relative()
         .w_full()
         .child(
-            div()
-                .id(SharedString::from(format!("{id}-area")))
-                .test_support()
-                .size_full()
+            // Only the frame is observed: one level less on deep pages.
+            area.id(SharedString::from(format!("{id}-area")))
                 .overflow_y_scroll()
-                .track_scroll(&handle)
-                .child(content),
+                .track_scroll(handle),
         )
         .child(
             div().absolute().inset_0().child(
-                Scrollbar::vertical(&handle)
+                Scrollbar::vertical(handle)
                     .id(SharedString::from(format!("{id}-bar")))
                     .viewport_from_layout()
                     .styles(|s| {
@@ -282,5 +332,22 @@ fn scroll_viewer_in(
                     }),
             ),
         )
-        .into_any_element()
+}
+
+/// A card container as WinUI Gallery draws its sample and content cards:
+/// `CardBackgroundFillColorDefault` with a 1 px `CardStrokeColorDefault`
+/// border, 8 px corners (OverlayCornerRadius) and 16 px padding (the
+/// SettingsCard and ExpanderContentPadding inset). It returns the styled
+/// element itself, so the caller lays it out and adds children without a
+/// wrapper level.
+pub fn card(id: impl Into<ElementId>, cx: &App) -> ObservedElement<Stateful<Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .p(px(16.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::card_stroke(cx))
+        .bg(theme::card_fill(cx))
 }

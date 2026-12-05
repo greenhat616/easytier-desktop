@@ -1,6 +1,8 @@
 //! Kernel inventory and selection of the default for subsequent starts.
 use super::admin::page_visible;
+use crate::kit::dialogs::{DialogButtons, DialogResult, content_dialog};
 use crate::kit::feedback::{Status, status_badge};
+use crate::kit::layout::{ScrollSize, card, scroll_handle, scroll_viewer_area};
 use crate::kit::progress::{empty_state, loading_state};
 use crate::{
     UiModel,
@@ -20,10 +22,11 @@ use etd_contract::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{Size, StyledExt as _, button::ButtonVariant},
     div,
 };
+use std::rc::Rc;
 
 pub(super) fn support_label(support: CoreSupport) -> SharedString {
     match support {
@@ -154,16 +157,11 @@ fn row(
             }
         }),
     );
-    div()
+    card(SharedString::from(format!("core-row-{}", core.version)), cx)
         .w_full()
-        .p_3()
         .flex()
         .flex_col()
         .gap_1()
-        .rounded_md()
-        .bg(theme::card_fill(cx))
-        .border_1()
-        .border_color(theme::card_stroke(cx))
         .child(
             div()
                 .flex()
@@ -191,83 +189,86 @@ fn row(
         .into_any_element()
 }
 
+/// The kernel choice confirmation, a ContentDialog open while a choice is
+/// offered. Its Set as default button appears only while the offer is
+/// still current.
 #[inline(never)]
-fn review(view: &MainView, choice: &Confirmation, cx: &mut Context<MainView>) -> AnyElement {
-    let valid = choice.current(view, cx);
-    let offered = choice.clone();
-    let apply = action_button(
-        "core-confirm",
+fn review(
+    view: &MainView,
+    choice: Option<&Confirmation>,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let valid = choice.is_some_and(|choice| choice.current(view, cx));
+    let body = match choice {
+        Some(choice) => div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_semibold().child(t!(
+                "UI3-admin.core.confirm",
+                version = choice.target.version
+            )))
+            .child(metadata(&choice.target, cx))
+            .child(t!("UI3-admin.core.hint"))
+            .children((!valid).then(|| {
+                FluentInfoBar::new(
+                    "core-stale",
+                    InfoSeverity::Warning,
+                    t!("UI3-admin.session_changed"),
+                )
+                .status()
+                .render(cx)
+            })),
+        None => div(),
+    };
+    let offered = choice.cloned();
+    let weak = cx.entity().downgrade();
+    content_dialog(
+        "core-review",
+        choice.is_some(),
         t!("UI3-admin.core.choose"),
-        BtnStyle::new(ButtonVariant::Primary, Size::Small).disabled(!valid),
-        cx.listener(move |view, _, _, cx| {
-            if view.core_confirmation.as_ref() != Some(&offered) {
-                return;
-            }
-            view.core_confirmation = None;
-            view.core_error = if !offered.current(view, cx) {
-                Some(t!("UI3-admin.session_changed"))
-            } else {
-                view.controller.queue_command(UserCommand::SelectCore {
-                    version: offered.target.version.clone(),
-                    guard: offered.guard.clone(),
-                });
-                None
-            };
-            cx.notify();
+        body.into_any_element(),
+        DialogButtons {
+            primary: valid.then(|| t!("UI3-admin.core.choose")),
+            secondary: None,
+            close: t!("UI2-settings.cancel"),
+            default: DialogResult::None,
+        },
+        Rc::new(move |result, _, cx| {
+            let _ = weak.update(cx, |view, cx| {
+                let Some(offered) = &offered else {
+                    return;
+                };
+                if view.core_confirmation.as_ref() != Some(offered) {
+                    return;
+                }
+                view.core_confirmation = None;
+                if result == DialogResult::Primary {
+                    view.core_error = if !offered.current(view, cx) {
+                        Some(t!("UI3-admin.session_changed"))
+                    } else {
+                        view.controller.queue_command(UserCommand::SelectCore {
+                            version: offered.target.version.clone(),
+                            guard: offered.guard.clone(),
+                        });
+                        None
+                    };
+                }
+                cx.notify();
+            });
         }),
-    );
-    let cancel = action_button(
-        "core-cancel",
-        t!("UI2-settings.cancel"),
-        BtnStyle::new(ButtonVariant::Default, Size::Small),
-        cx.listener(|view, _, _, cx| {
-            view.core_confirmation = None;
-            cx.notify();
-        }),
-    );
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_md()
-        .bg(theme::card_fill(cx))
-        .child(div().font_semibold().child(t!(
-            "UI3-admin.core.confirm",
-            version = choice.target.version
-        )))
-        .child(metadata(&choice.target, cx))
-        .child(t!("UI3-admin.core.hint"))
-        .children((!valid).then(|| {
-            FluentInfoBar::new(
-                "core-stale",
-                InfoSeverity::Warning,
-                t!("UI3-admin.session_changed"),
-            )
-            .status()
-            .render(cx)
-        }))
-        .child(div().flex().flex_row().gap_2().child(cancel).child(apply))
-        .into_any_element()
+    )
 }
 
 #[inline(never)]
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn render(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let dialog = review(view, view.core_confirmation.as_ref(), cx);
     let store = &view.controller.model.read(cx).store;
-    let mut page = div()
-        .id("admin-cores")
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .px_5()
-        .pb_4()
-        .gap_2();
-    if let Some(choice) = &view.core_confirmation {
-        return page.child(review(view, choice, cx)).into_any_element();
-    }
+    let mut page = div().flex().flex_col().px_5().pb_4().gap_2().child(dialog);
     let refresh = action_button(
         "cores-refresh",
         t!("host.refresh"),
@@ -288,7 +289,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         page =
             page.child(FluentInfoBar::new("core-error", InfoSeverity::Warning, error).render(cx));
     }
-    match &store.cores {
+    let page = match &store.cores {
         LoadState::Idle | LoadState::Loading => page.child(loading_state(
             "cores-loading",
             t!("UI3-admin.core.loading"),
@@ -316,6 +317,7 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .map(|core| row(view, list, core, cx))
                 .collect::<Vec<_>>(),
         ),
-    }
-    .into_any_element()
+    };
+    let handle = scroll_handle("admin-cores", window, cx);
+    scroll_viewer_area("admin-cores", ScrollSize::Fill, &handle, page, cx).into_any_element()
 }

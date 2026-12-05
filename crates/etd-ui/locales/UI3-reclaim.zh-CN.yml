@@ -76,3 +76,4 @@ UI3-reclaim.sweep.timeout: "Windows 防火墙未能及时响应，无法检查�
 UI3-reclaim.sweep.unavailable: "Easytier++ 无法在此 Windows 版本上检查防火墙规则，可能仍有自己的规则残留。"
 UI3-reclaim.sweep.unknown: "部分清理结果无法验证，可能仍有网络更改残留。"
 UI3-reclaim.sweep.wfp: "Windows 网络筛选器"
+UI3-reclaim.reclaim.decision: "处理决定"

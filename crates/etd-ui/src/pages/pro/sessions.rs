@@ -208,19 +208,11 @@ fn card(
     title: &'static str,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
-    div()
-        .id(id)
-        .test_support()
+    crate::kit::layout::card(id, cx)
         .aria_label(title)
         .flex()
         .flex_col()
-        .min_w_0()
         .gap_2()
-        .p_3()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::card_stroke(cx))
-        .bg(theme::card_fill(cx))
         .child(div().text_base().child(title))
 }
 

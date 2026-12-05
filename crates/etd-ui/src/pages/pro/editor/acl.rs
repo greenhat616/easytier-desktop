@@ -7,6 +7,8 @@ use super::{SecretMode, can_clear, can_edit, locked_reason, locked_row, rows};
 use crate::{
     i18n::t,
     kit::{
+        controls::{Segment, segmented_control},
+        list::{list_view, list_view_item},
         theme_transition::reposition_scrolled,
         ui::{BtnStyle, action_button, fluent_input, fluent_switch},
     },
@@ -21,6 +23,7 @@ use gpui_kit::{
     component::{Size, button::ButtonVariant},
     div,
 };
+use std::rc::Rc;
 
 fn direction_label(direction: i32) -> &'static str {
     match AclDirection::try_from(direction) {
@@ -64,6 +67,36 @@ impl Controls<'_> {
         let style = BtnStyle::new(variant, Size::Small).disabled(!active);
         let run = self.handler(action, active, cx);
         action_button(id, label, style, move |_, w, cx| run(w, cx))
+    }
+    /// One pick-one choice; each option runs its own action.
+    #[inline(never)]
+    fn choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        options: Vec<(ElementId, SharedString, Action)>,
+        selected: Option<usize>,
+        cx: &mut Context<MainView>,
+    ) -> AnyElement {
+        let mut segments = Vec::with_capacity(options.len());
+        let mut runs = Vec::with_capacity(options.len());
+        for (option, text, action) in options {
+            let active = authorized(action, self.view, self.writable, cx);
+            segments.push(Segment::new(option, text).disabled(!active));
+            runs.push(self.handler(action, active, cx));
+        }
+        segmented_control(
+            id,
+            label,
+            segments,
+            selected,
+            Rc::new(move |ix, w, cx| {
+                if let Some(run) = runs.get(ix) {
+                    run(w, cx);
+                }
+            }),
+            cx,
+        )
     }
     fn toggle(
         &self,
@@ -189,6 +222,7 @@ fn toggle_label(on: bool) -> &'static str {
         t!("UI3-editor.value_off")
     }
 }
+const VERDICTS: [AclVerdict; 2] = [AclVerdict::Allow, AclVerdict::Drop];
 fn verdict_label(v: AclVerdict) -> &'static str {
     if v == AclVerdict::Drop {
         t!("CB-acl.drop")
@@ -268,27 +302,31 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> Vec<AnyElem
 fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
     let a = &ui.view.editor.acl;
     let selected = selected_chain(a);
-    let mut directions = line().child(t!("CB-acl.chains"));
-    for (id, d) in [
+    let options = [
         ("acl-in", AclDirection::In),
         ("acl-out", AclDirection::Out),
         ("acl-forward", AclDirection::Forward),
-    ] {
+    ]
+    .map(|(id, d)| {
         let exists = a.chains.iter().any(|c| c.direction == d as i32);
         let name = direction_label(d as i32);
-        directions = directions.child(ui.button(
-            id,
-            if exists {
-                name.to_string()
-            } else {
-                t!("CB-acl.add_direction", direction = name)
-            },
-            Action::Chain(d),
-            selected.is_some_and(|c| c.direction == d as i32),
-            true,
-            cx,
-        ));
-    }
+        let text: SharedString = if exists {
+            name.into()
+        } else {
+            t!("CB-acl.add_direction", direction = name).into()
+        };
+        (id.into(), text, Action::Chain(d))
+    });
+    let current = [AclDirection::In, AclDirection::Out, AclDirection::Forward]
+        .iter()
+        .position(|d| selected.is_some_and(|c| c.direction == *d as i32));
+    let directions = line().child(t!("CB-acl.chains")).child(ui.choice(
+        "acl-direction",
+        t!("CB-acl.chains"),
+        options.into(),
+        current,
+        cx,
+    ));
     let mut body = column().child(directions);
     let Some(c) = selected else {
         return body.into_any_element();
@@ -319,16 +357,23 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                     cx,
                 ))
                 .child(t!("CB-acl.default_action"))
-                .children([AclVerdict::Allow, AclVerdict::Drop].into_iter().map(|v| {
-                    ui.button(
-                        ("acl-default", v as usize),
-                        verdict_label(v),
-                        Action::DefaultVerdict(v),
-                        c.default_action == v as i32,
-                        true,
+                .child(
+                    ui.choice(
+                        "acl-default-action",
+                        t!("CB-acl.default_action"),
+                        VERDICTS
+                            .map(|v| {
+                                (
+                                    ("acl-default", v as usize).into(),
+                                    verdict_label(v).into(),
+                                    Action::DefaultVerdict(v),
+                                )
+                            })
+                            .into(),
+                        VERDICTS.iter().position(|v| c.default_action == *v as i32),
                         cx,
-                    )
-                }))
+                    ),
+                )
                 .child(ui.button(
                     "acl-remove-chain",
                     t!("CB-acl.remove_chain"),
@@ -338,8 +383,9 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                     cx,
                 )),
         );
-    let mut entries = column().child(t!("CB-acl.order_hint"));
     let order = c.ordered(cx);
+    let mut items = Vec::with_capacity(order.len());
+    let mut picks = Vec::with_capacity(order.len());
     for &idx in &order {
         let r = &c.rules[idx];
         let id = r.name.entity_id();
@@ -355,23 +401,39 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
             },
             enabled = toggle_label(r.enabled)
         );
-        let card = ui.button(
+        let pick = Rc::new(ui.handler(Action::SelectRule(id), true, cx));
+        let click = pick.clone();
+        let item = list_view_item(
             ("acl-select-rule", id),
             title,
-            Action::SelectRule(id),
+            Vec::new(),
             c.selected == Some(idx),
-            true,
+            Vec::new(),
+            move |w, cx| click(w, cx),
             cx,
         );
-        entries = entries.child(reposition_scrolled(
+        picks.push(pick);
+        items.push(reposition_scrolled(
             format!("acl-rule-{id:?}"),
             a.motion.movement,
-            card,
+            item,
             &ui.view.editor.scroll,
             a.motion.generation,
             r.added,
         ));
     }
+    let current = order.iter().position(|idx| c.selected == Some(*idx));
+    let entries = column().child(t!("CB-acl.order_hint")).child(list_view(
+        "acl-rules",
+        t!("CB-acl.rules"),
+        items,
+        current,
+        Rc::new(move |ix, w, cx| {
+            if let Some(pick) = picks.get(ix) {
+                pick(w, cx);
+            }
+        }),
+    ));
     body = body.child(entries).child(
         line()
             .child(ui.button(
@@ -439,37 +501,48 @@ fn rule(ui: &Controls<'_>, r: &Rule, cx: &mut Context<MainView>) -> AnyElement {
                 cx,
             ))
             .child(t!("CB-acl.action"))
-            .children([AclVerdict::Allow, AclVerdict::Drop].into_iter().map(|v| {
-                ui.button(
-                    ("acl-verdict", v as usize),
-                    verdict_label(v),
-                    Action::Verdict(v),
-                    r.action == v as i32,
-                    true,
+            .child(
+                ui.choice(
+                    "acl-rule-action",
+                    t!("CB-acl.action"),
+                    VERDICTS
+                        .map(|v| {
+                            (
+                                ("acl-verdict", v as usize).into(),
+                                verdict_label(v).into(),
+                                Action::Verdict(v),
+                            )
+                        })
+                        .into(),
+                    VERDICTS.iter().position(|v| r.action == *v as i32),
                     cx,
-                )
-            })),
+                ),
+            ),
     );
+    let protocols = [
+        (AclProtocol::Any, t!("CB-acl.any")),
+        (AclProtocol::Tcp, "TCP"),
+        (AclProtocol::Udp, "UDP"),
+        (AclProtocol::Icmp, "ICMP"),
+        (AclProtocol::Icmpv6, "ICMPv6"),
+    ];
     body = body.child(
-        line().child(t!("CC-ui.protocol")).children(
-            [
-                (AclProtocol::Any, t!("CB-acl.any")),
-                (AclProtocol::Tcp, "TCP"),
-                (AclProtocol::Udp, "UDP"),
-                (AclProtocol::Icmp, "ICMP"),
-                (AclProtocol::Icmpv6, "ICMPv6"),
-            ]
-            .into_iter()
-            .map(|(p, label)| {
-                ui.button(
-                    ("acl-protocol", p as usize),
-                    label,
-                    Action::Protocol(p),
-                    r.protocol == p as i32,
-                    true,
-                    cx,
-                )
-            }),
+        line().child(t!("CC-ui.protocol")).child(
+            ui.choice(
+                "acl-protocol-choice",
+                t!("CC-ui.protocol"),
+                protocols
+                    .map(|(p, label)| {
+                        (
+                            ("acl-protocol", p as usize).into(),
+                            label.into(),
+                            Action::Protocol(p),
+                        )
+                    })
+                    .into(),
+                protocols.iter().position(|(p, _)| r.protocol == *p as i32),
+                cx,
+            ),
         ),
     );
     body = body.child(
@@ -556,24 +629,30 @@ fn groups(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
             ui.writable,
         ));
         if ui.writable {
-            let mut choices = line();
+            let mut options = Vec::with_capacity(2);
             if keep {
-                choices = choices.child(ui.button(
-                    ("acl-keep", id),
-                    t!("kit.keep_existing"),
+                options.push((
+                    ("acl-keep", id).into(),
+                    t!("kit.keep_existing").into(),
                     Action::KeepGroup(id),
-                    !g.replacing,
-                    true,
-                    cx,
                 ));
             }
-            choices = choices
-                .child(ui.button(
-                    ("acl-set", id),
-                    t!("kit.enter_new_secret"),
-                    Action::SetGroup(id),
-                    g.secret.is_some(),
-                    g.secret.is_none(),
+            options.push((
+                ("acl-set", id).into(),
+                t!("kit.enter_new_secret").into(),
+                Action::SetGroup(id),
+            ));
+            let current = if keep && !g.replacing {
+                Some(0)
+            } else {
+                g.secret.is_some().then_some(options.len() - 1)
+            };
+            let choices = line()
+                .child(ui.choice(
+                    ("acl-group-secret-choice", id),
+                    t!("CB-acl.secret_choice"),
+                    options,
+                    current,
                     cx,
                 ))
                 .child(ui.button(

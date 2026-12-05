@@ -7,6 +7,7 @@ use crate::{
     i18n::t,
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::Section,
@@ -24,10 +25,10 @@ use etd_app::{
 use etd_contract::{InstanceId, RequestId, Revision, Role};
 use gpui_kit::{
     AnyElement, App, ClipboardEntry, ClipboardItem, Context, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
-    Styled as _, Task, TestSupportExt as _,
+    IntoElement as _, ParentElement as _, PathPromptOptions, Styled as _, Task,
+    TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
-    div, px,
+    div,
 };
 use std::{
     fs::File,
@@ -807,8 +808,10 @@ fn info(
 fn import_body(
     view: &MainView,
     open: &OpenTransfer,
+    window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> (AnyElement, Option<u64>) {
+    let fields_scroll = scroll_handle("toml-import-fields", window, cx);
     let model = view.controller.model.read(cx);
     if open.phase == Phase::Source {
         return (
@@ -871,20 +874,19 @@ fn import_body(
         if preview.changed.is_empty() {
             body = body.child(t!("CE-ui.no_changes"));
         } else {
-            body = body.child(
-                div()
-                    .id("toml-import-fields")
-                    .test_support()
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .children(preview.changed.iter().enumerate().map(|(i, which)| {
-                        div()
-                            .id(format!("toml-change-{i}"))
-                            .test_support()
-                            .py_1()
-                            .child(field(*which))
-                    })),
-            );
+            body = body.child(scroll_viewer_area(
+                "toml-import-fields",
+                ScrollSize::Fit(Some(220.)),
+                &fields_scroll,
+                div().children(preview.changed.iter().enumerate().map(|(i, which)| {
+                    div()
+                        .id(format!("toml-change-{i}"))
+                        .test_support()
+                        .py_1()
+                        .child(field(*which))
+                })),
+                cx,
+            ));
         }
         if let Err(reason) = availability {
             body = body.child(info(
@@ -943,8 +945,11 @@ fn display_text(text: &str) -> (&str, bool) {
 fn export_body(
     view: &MainView,
     open: &OpenTransfer,
-    cx: &Context<MainView>,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
 ) -> (AnyElement, Option<u64>) {
+    let text_scroll = scroll_handle("toml-export-text", window, cx);
+    let omitted_scroll = scroll_handle("toml-export-omitted", window, cx);
     let model = view.controller.model.read(cx);
     if open.phase == Phase::Saved {
         return (
@@ -967,18 +972,20 @@ fn export_body(
             .gap_2()
             .child(t!("CE-ui.export_saved_only"))
             .child(
-                div()
-                    .id("toml-export-text")
-                    .test_support()
-                    .max_h(px(210.))
-                    .overflow_y_scroll()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_sm()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(text.to_owned()),
+                scroll_viewer_area(
+                    "toml-export-text",
+                    ScrollSize::Fit(Some(210.)),
+                    &text_scroll,
+                    div()
+                        .p_2()
+                        .text_sm()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(text.to_owned()),
+                    cx,
+                )
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border),
             );
         if shortened {
             body = body.child(div().text_xs().child(t!("CE-ui.preview_shortened")));
@@ -986,20 +993,19 @@ fn export_body(
         if !preview.omitted_paths.is_empty() {
             body = body
                 .child(div().font_semibold().child(t!("CE-ui.omitted")))
-                .child(
-                    div()
-                        .id("toml-export-omitted")
-                        .test_support()
-                        .max_h(px(110.))
-                        .overflow_y_scroll()
-                        .children(preview.omitted_paths.iter().enumerate().map(|(i, path)| {
-                            div()
-                                .id(format!("toml-omitted-{i}"))
-                                .test_support()
-                                .text_sm()
-                                .child(omitted(path))
-                        })),
-                );
+                .child(scroll_viewer_area(
+                    "toml-export-omitted",
+                    ScrollSize::Fit(Some(110.)),
+                    &omitted_scroll,
+                    div().children(preview.omitted_paths.iter().enumerate().map(|(i, path)| {
+                        div()
+                            .id(format!("toml-omitted-{i}"))
+                            .test_support()
+                            .text_sm()
+                            .child(omitted(path))
+                    })),
+                    cx,
+                ));
         }
         return (
             body.child(t!("CE-ui.export_private")).into_any_element(),
@@ -1035,7 +1041,11 @@ fn export_body(
 }
 
 #[inline(never)]
-pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
+pub(super) fn dialog(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> Option<AnyElement> {
     let open = view.transfer.open.as_ref()?;
     if !open.scope.current(view, cx) {
         return None;
@@ -1043,9 +1053,9 @@ pub(super) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> Option<AnyE
     let tag = open.tag.clone();
     let importing = open.scope.operation == TomlOperation::Import;
     let (body, primary) = if importing {
-        import_body(view, open, cx)
+        import_body(view, open, window, cx)
     } else {
-        export_body(view, open, cx)
+        export_body(view, open, window, cx)
     };
     let body = div()
         .flex()

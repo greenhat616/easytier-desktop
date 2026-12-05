@@ -6,11 +6,11 @@ use crate::{
     UiModel,
     i18n::t,
     kit::{
-        controls::fluent_checkbox,
-        motion,
+        controls::dropdown_button,
+        menus::{MenuCheck, MenuEntry, MenuItem, menu_flyout},
         progress::{empty_state, loading_state},
         table::{self, LiveTable, Presentation, RowStyle},
-        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+        ui::{FluentInfoBar, InfoSeverity},
     },
     pages::simple::members,
     shell::MainView,
@@ -19,10 +19,7 @@ use etd_contract::{QueryKind, capability, v1::Node};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    base::CheckboxState,
-    component::{Size, button::ButtonVariant},
-    div, px,
+    TestSupportExt as _, Window, div, px,
 };
 use std::collections::BTreeSet;
 
@@ -344,42 +341,48 @@ impl NodeTable {
         let state = self.state.clone();
         let prefs = state.read(cx);
         let show_cols = prefs.columns_open;
-        let mut chooser = div().flex().flex_row().flex_wrap().gap_3();
+        let mut entries = Vec::new();
         for col in COLUMNS.into_iter().filter(|c| *c != Name) {
             let (id, label, _) = col.metadata();
-            let checked = if prefs.visible.contains(&col) {
-                CheckboxState::Checked
-            } else {
-                CheckboxState::Unchecked
-            };
+            let shown = prefs.visible.contains(&col);
             let state = self.state.clone();
-            chooser = chooser.child(fluent_checkbox(
-                SharedString::from(format!("nodes-toggle-{id}")),
-                label,
-                checked,
-                false,
-                move |check, window, cx| {
-                    state.update(cx, |s, _| {
-                        if *check == CheckboxState::Checked {
-                            s.visible.insert(col);
-                        } else {
-                            s.visible.remove(&col);
-                        }
-                    });
-                    window.refresh();
-                },
-                cx,
+            // The menu stays open so several columns can be chosen in a row.
+            entries.push(MenuEntry::Item(
+                MenuItem::new(SharedString::from(format!("nodes-toggle-{id}")), label)
+                    .check(MenuCheck::Toggle(shown))
+                    .on_click(move |_, window, cx| {
+                        state.update(cx, |s, _| {
+                            if !s.visible.remove(&col) {
+                                s.visible.insert(col);
+                            }
+                        });
+                        window.refresh();
+                    }),
             ));
         }
-        let toolbar = div().flex().flex_row().child(action_button(
+        let dismiss = state.clone();
+        let menu = menu_flyout(
+            "node-column-options",
+            show_cols,
+            entries,
+            None,
+            move |window, cx| {
+                dismiss.update(cx, |s, _| s.columns_open = false);
+                window.refresh();
+            },
+            cx,
+        );
+        let toolbar = dropdown_button(
             "nodes-columns",
             t!("UI3-detail.nodes.columns"),
-            BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+            show_cols,
             move |_, window, cx| {
                 state.update(cx, |s, _| s.columns_open = !s.columns_open);
                 window.refresh();
             },
-        ));
+            Some(menu),
+            cx,
+        );
         div()
             .w_full()
             .min_w_0()
@@ -387,11 +390,6 @@ impl NodeTable {
             .flex_col()
             .gap_2()
             .child(toolbar)
-            .child(motion::expander_content(
-                "node-column-options",
-                show_cols,
-                chooser.into_any_element(),
-            ))
             .child(table)
             .children(empty.then(|| {
                 empty_state(

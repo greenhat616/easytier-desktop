@@ -213,15 +213,29 @@ struct FluentButton {
     on_click: ClickHandler,
 }
 
+// The button is built by separate non-inlined steps: one render function
+// holding every builder temporary reserved ~330 KiB of stack in debug builds,
+// and it sits under every button in the app.
 impl gpui::RenderOnce for FluentButton {
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = self.style;
+        let focus = focus_for(&self.id, window, cx);
+        let group = SharedString::from(format!("fluent-button:{:?}", self.id));
+        let focused = focus.is_focused(window);
+        let btn = self.button(&focus, group.clone(), cx);
+        fluent_button_frame(btn, style, group, focused, window, cx)
+    }
+}
+
+impl FluentButton {
+    /// The Kit button with WinUI metrics, state colours, icon and label.
+    #[inline(never)]
+    fn button(self, focus: &FocusHandle, group: SharedString, cx: &App) -> Button {
         // The Kit button still owns disabled, loading and keyboard behavior,
         // variant contrast, and the existing hover/press fills.
         let id = self.id;
         let style = self.style;
-        let focus = focus_for(&id, window, cx);
-        let group = SharedString::from(format!("fluent-button:{id:?}"));
         // WinUI standard control metrics in effective pixels, independent
         // of Kit's XSmall/Small density. Larger explicit sizes remain valid.
         let height = button_height(style.size);
@@ -240,7 +254,7 @@ impl gpui::RenderOnce for FluentButton {
                 self.label.clone()
             })
             .selected(style.selected)
-            .track_focus(&focus)
+            .track_focus(focus)
             .focus_ring(false)
             .disabled(style.disabled || style.loading)
             .on_click(move |ev, window, cx| (self.on_click)(ev, window, cx));
@@ -295,39 +309,58 @@ impl gpui::RenderOnce for FluentButton {
         // own active color remains the background feedback. Don't scale
         // layout or make disabled targets respond.
         if !style.icon_only {
-            btn = btn.child(
-                div()
-                    .id("fluent-button-label")
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(14.))
-                    .line_height(px(19.))
-                    .group_active(group.clone(), move |s| {
-                        s.opacity(if style.disabled || style.loading {
-                            1.
-                        } else {
-                            0.86
-                        })
-                    })
-                    .child(self.label),
-            );
+            btn = btn.child(fluent_button_label(self.label, style, group));
         }
-        let elevate = !style.disabled
-            && !style.loading
-            && !matches!(
-                style.variant,
-                ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text
-            );
-        let mut frame = div().relative();
-        if style.full_width {
-            frame = frame.w_full();
-        }
-        frame
-            .group(group)
-            .child(btn)
-            .children(elevate.then(|| button_elevation_line(cx)))
-            .children(focus_visual(focus.is_focused(window), window, cx))
+        btn
     }
+}
+
+/// The label: the content fades slightly during a pointer press.
+#[inline(never)]
+fn fluent_button_label(label: SharedString, style: BtnStyle, group: SharedString) -> AnyElement {
+    div()
+        .id("fluent-button-label")
+        .min_w_0()
+        .truncate()
+        .text_size(px(14.))
+        .line_height(px(19.))
+        .group_active(group, move |s| {
+            s.opacity(if style.disabled || style.loading {
+                1.
+            } else {
+                0.86
+            })
+        })
+        .child(label)
+        .into_any_element()
+}
+
+/// The frame around the button: elevation line and focus visual.
+#[inline(never)]
+fn fluent_button_frame(
+    btn: Button,
+    style: BtnStyle,
+    group: SharedString,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let elevate = !style.disabled
+        && !style.loading
+        && !matches!(
+            style.variant,
+            ButtonVariant::Ghost | ButtonVariant::Link | ButtonVariant::Text
+        );
+    let mut frame = div().relative();
+    if style.full_width {
+        frame = frame.w_full();
+    }
+    frame
+        .group(group)
+        .child(btn)
+        .children(elevate.then(|| button_elevation_line(cx)))
+        .children(focus_visual(focused, window, cx))
+        .into_any_element()
 }
 
 fn button_height(size: Size) -> gpui_kit::Pixels {

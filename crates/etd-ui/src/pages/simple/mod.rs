@@ -29,8 +29,9 @@ const _: &[crate::pages::PageRenderer] = &[
 use crate::{
     i18n::t,
     kit::{
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         page_transition::{PageTransition, page_frame},
-        ui::{BtnStyle, action_button},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::SettingsPage,
     pages::onboarding,
@@ -44,8 +45,8 @@ use etd_app::{
     window_tray::ExitReason,
 };
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
@@ -291,25 +292,35 @@ fn render_page(
         outer = outer.child(header);
     }
     if view.controller.model.read(cx).keep_window_notice {
-        outer = outer.child(div().p_2().text_sm().child(t!("UI1-ui.no_tray")).child(
-            action_button(
-                "simple-quit",
-                t!("host.exit"),
-                BtnStyle::new(ButtonVariant::Default, Size::Small),
-                cx.listener(|this, _, _, cx| this.controller.request_exit(ExitReason::AppMenu, cx)),
+        let quit = action_button(
+            "simple-quit",
+            t!("host.exit"),
+            BtnStyle::new(ButtonVariant::Default, Size::Small),
+            cx.listener(|this, _, _, cx| this.controller.request_exit(ExitReason::AppMenu, cx)),
+        );
+        outer = outer.child(
+            div().p_2().child(
+                FluentInfoBar::new(
+                    "simple-no-tray",
+                    InfoSeverity::Informational,
+                    t!("UI1-ui.no_tray"),
+                )
+                .actions(vec![quit])
+                .status()
+                .render(cx),
             ),
-        ));
+        );
     }
+    let id = SharedString::from(format!("simple-scroll-{page}"));
+    let handle = scroll_handle(id.clone(), window, cx);
     outer
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .id(("simple-scroll", page))
-                .test_support()
-                .overflow_y_scroll()
-                .child(content),
-        )
+        .child(scroll_viewer_area(
+            id,
+            ScrollSize::Fill,
+            &handle,
+            div().child(content),
+            cx,
+        ))
         .into_any_element()
 }
 

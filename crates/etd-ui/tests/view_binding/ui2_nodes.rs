@@ -140,11 +140,11 @@ fn offline_picker_failure_keeps_manual_entry_and_back_cancels(cx: &mut TestAppCo
     cx.update_window(h.window, |_, w, cx| {
         w.click("simple-identity-header", cx);
         w.render_frame(cx);
-        let viewport = w.find(("simple-scroll", 3usize)).bounds();
+        let viewport = w.find("simple-scroll-3").bounds();
         let target = w.find("public-nodes-open").bounds();
         if !w.find("public-nodes-open").visible() {
             w.scroll(
-                ("simple-scroll", 3usize),
+                "simple-scroll-3",
                 ScrollDelta::Pixels(point(px(0.), viewport.center().y - target.center().y)),
                 cx,
             );
@@ -197,10 +197,10 @@ fn offline_picker_failure_keeps_manual_entry_and_back_cancels(cx: &mut TestAppCo
             w.render_frame(cx);
         }
         if !w.find("simple-servers").visible() {
-            let viewport = w.find(("simple-scroll", 3usize)).bounds();
+            let viewport = w.find("simple-scroll-3").bounds();
             let target = w.find("simple-servers").bounds();
             w.scroll(
-                ("simple-scroll", 3usize),
+                "simple-scroll-3",
                 ScrollDelta::Pixels(point(px(0.), viewport.center().y - target.center().y)),
                 cx,
             );

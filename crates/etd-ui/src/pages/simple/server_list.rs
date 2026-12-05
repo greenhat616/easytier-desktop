@@ -6,7 +6,8 @@ use crate::{
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
         menus::{MenuEntry, MenuItem, menu_flyout},
-        ui::{BtnStyle, action_button},
+        progress::empty_state,
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
         url_input::{EndpointError, UrlInput, split_endpoint},
     },
     shell::MainView,
@@ -266,14 +267,28 @@ pub(crate) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
         .enumerate()
         .map(|(index, uri)| row(index, uri, form.server_menu == Some(index), disabled, cx))
         .collect();
-    let empty = rows.is_empty().then(|| {
-        div()
-            .id("simple-servers-empty")
-            .test_support()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(t!("UI2-lobby.no_servers"))
-    });
+    let add = action_button(
+        "simple-server-add",
+        t!("UI2-lobby.add_server"),
+        BtnStyle::new(ButtonVariant::Default, Size::Small)
+            .icon("fluent/add.svg")
+            .disabled(disabled),
+        cx.listener(|view, _, window, cx| open_dialog(view, None, None, window, cx)),
+    );
+    // With no servers the Add button is the empty state's action.
+    let (empty, add) = if rows.is_empty() {
+        let empty = empty_state(
+            "simple-servers-empty",
+            "fluent/server.svg",
+            t!("UI2-lobby.no_servers"),
+            "",
+            Some(add),
+            cx,
+        );
+        (Some(empty), None)
+    } else {
+        (None, Some(add))
+    };
     div()
         .id("simple-servers")
         .test_support()
@@ -289,14 +304,7 @@ pub(crate) fn render(form: &RoomForm, disabled: bool, cx: &mut Context<MainView>
                 .flex_row()
                 .flex_wrap()
                 .gap_2()
-                .child(action_button(
-                    "simple-server-add",
-                    t!("UI2-lobby.add_server"),
-                    BtnStyle::new(ButtonVariant::Default, Size::Small)
-                        .icon("fluent/add.svg")
-                        .disabled(disabled),
-                    cx.listener(|view, _, window, cx| open_dialog(view, None, None, window, cx)),
-                ))
+                .children(add)
                 .children(super::servers::open_button(disabled, cx)),
         )
         .into_any_element()
@@ -315,16 +323,12 @@ pub(crate) fn dialog(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             .gap_2()
             .child(dialog.input.clone())
             .children(dialog.error.map(|error| {
-                div()
-                    .id("simple-server-error")
-                    .test_support()
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(match error {
-                        EndpointError::Protocol => t!("kit.choose_protocol"),
-                        EndpointError::Host => t!("kit.enter_host"),
-                        EndpointError::Port => t!("kit.enter_port"),
-                    })
+                let message = match error {
+                    EndpointError::Protocol => t!("kit.choose_protocol"),
+                    EndpointError::Host => t!("kit.enter_host"),
+                    EndpointError::Port => t!("kit.enter_port"),
+                };
+                FluentInfoBar::new("simple-server-error", InfoSeverity::Error, message).render(cx)
             }))
             .into_any_element(),
         None => div().into_any_element(),

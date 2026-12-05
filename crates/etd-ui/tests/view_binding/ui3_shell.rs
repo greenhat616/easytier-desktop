@@ -54,10 +54,10 @@ fn hosted_mode_switches_handoff_the_selected_room_and_its_watch(cx: &mut TestApp
         w.click("simple-settings", cx);
         assert!(harness.controller.members_window().is_some());
         assert!(harness.drain_commands().is_empty());
-        let viewport = w.find(("simple-scroll", 4usize)).bounds();
+        let viewport = w.find("simple-scroll-4").bounds();
         let target = w.find("simple-switch-pro").bounds();
         w.scroll(
-            ("simple-scroll", 4usize),
+            "simple-scroll-4",
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                 px(0.),
                 viewport.center().y - target.center().y,

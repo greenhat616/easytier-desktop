@@ -19,8 +19,8 @@ use etd_app::{
 use etd_contract::{Desired, HostMode};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    Styled as _, TestSupportExt as _, Window,
+    component::{Size, StyledExt as _, button::ButtonVariant},
     div, px,
 };
 
@@ -28,6 +28,7 @@ use crate::{
     i18n::t,
     kit::{
         connected::{ConnectedConfig, connected, prepare},
+        feedback::{Status, status_badge},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, progress_ring},
     },
@@ -237,24 +238,12 @@ pub(crate) fn render(
         .gap_2()
         .child(room_title(title_key, title))
         .children((vm.phase == SimplePhase::Connecting).then(|| {
-            if cx.reduce_motion() {
-                div()
-                    .id("simple-connecting-ring")
-                    .test_support()
-                    .role(gpui_kit::Role::ProgressIndicator)
-                    .aria_label(t!("host.connecting"))
-                    .size(px(20.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(cx.theme().primary)
-                    .into_any_element()
-            } else {
-                progress_ring(
-                    "simple-connecting-ring",
-                    t!("host.connecting"),
-                    Size::Medium,
-                )
-            }
+            // The kit ring shows a static ring under reduced motion.
+            progress_ring(
+                "simple-connecting-ring",
+                t!("host.connecting"),
+                Size::Medium,
+            )
         }));
     let mut content = div()
         .flex()
@@ -286,12 +275,12 @@ pub(crate) fn render(
             form::fields(view, vm.action != SimpleAction::Connect, password_hint, cx),
         ));
     } else if connected_now {
-        content = content.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI2-lobby.connected")),
-        );
+        content = content.child(div().flex().child(status_badge(
+            "simple-connected",
+            Status::Success,
+            t!("UI2-lobby.connected"),
+            cx,
+        )));
     }
     content = content.child(entrance(
         "simple-action-entrance",
@@ -570,20 +559,13 @@ fn acl_prompt(v: &MainView, cx: &mut Context<MainView>) -> Option<AnyElement> {
         }),
     );
     Some(
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                FluentInfoBar::new(
-                    "simple-acl-prompt",
-                    InfoSeverity::Warning,
-                    t!("CB-acl.room_prompt"),
-                )
-                .render(cx),
-            )
-            .child(open)
-            .into_any_element(),
+        FluentInfoBar::new(
+            "simple-acl-prompt",
+            InfoSeverity::Warning,
+            t!("CB-acl.room_prompt"),
+        )
+        .actions(vec![open])
+        .render(cx),
     )
 }
 

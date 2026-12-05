@@ -3,7 +3,9 @@
 use crate::{
     i18n::{Diagnostic, t},
     kit::{
-        progress::{ProgressState, progress_bar},
+        feedback::{Status, status_badge},
+        layout::card,
+        progress::{ProgressState, empty_state, progress_bar},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -13,8 +15,8 @@ use etd_app::simple::diagnose::{CheckStatus, DiagnosisCheck, DiagnosisReport, di
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
-    div, px,
+    component::{Size, StyledExt as _, button::ButtonVariant},
+    div,
 };
 use std::time::{Duration, Instant};
 
@@ -102,7 +104,20 @@ fn cleanup_button(cx: &mut Context<MainView>) -> AnyElement {
 #[inline(never)]
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let Some(run) = &view.diagnosis.run else {
-        return div().into_any_element();
+        let start = action_button(
+            "diagnose-start",
+            t!("UI2-diag.open"),
+            BtnStyle::new(ButtonVariant::Primary, Size::Medium),
+            cx.listener(|view, _, _, cx| run_now(view, cx)),
+        );
+        return empty_state(
+            "diagnose-empty",
+            "fluent/network-check.svg",
+            t!("UI2-diag.not_run"),
+            "",
+            Some(start),
+            cx,
+        );
     };
     // Entrance uses the measured 667 ms duration and 35 ms stagger in the
     // shared kit. Results are already known; the bar only accompanies reveal.
@@ -199,64 +214,30 @@ fn render_check(
 ) -> impl ParentElement + IntoElement + use<> {
     use CheckStatus::*;
     let (id, title, text) = wording(check);
-    let (mark, status, color) = match check.status() {
-        Confirmed => (
-            "✓",
-            t!("UI2-diag.confirmed"),
-            crate::theme::winui_brush(cx, 0x0F7B0FFF, 0x6CCB5FFF),
-        ),
-        Unconfirmed => (
-            "!",
-            t!("UI2-diag.unconfirmed"),
-            crate::theme::winui_brush(cx, 0x9D5D00FF, 0xFCE100FF),
-        ),
-        Blocked => (
-            "×",
-            t!("UI2-diag.blocked"),
-            crate::theme::winui_brush(cx, 0xC42B1CFF, 0xFF99A4FF),
-        ),
-        Hint => ("i", t!("UI2-diag.hint"), cx.theme().muted_foreground),
-        Skipped => ("–", t!("UI2-diag.skipped"), cx.theme().muted_foreground),
+    let (status, label) = match check.status() {
+        Confirmed => (Status::Success, t!("UI2-diag.confirmed")),
+        Unconfirmed => (Status::Caution, t!("UI2-diag.unconfirmed")),
+        Blocked => (Status::Critical, t!("UI2-diag.blocked")),
+        Hint => (Status::Informational, t!("UI2-diag.hint")),
+        Skipped => (Status::Neutral, t!("UI2-diag.skipped")),
     };
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(format!("{title}: {status}. {text}"))
+    card(id, cx)
+        .aria_label(format!("{title}: {label}. {text}"))
         .w_full()
-        .min_w_0()
         .flex()
         .flex_col()
         .gap_2()
-        .p_3()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .bg(crate::theme::card_fill(cx))
         .child(
             div()
                 .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
                 .gap_2()
-                .items_start()
-                .child(
-                    div()
-                        .w(px(18.))
-                        .flex_shrink_0()
-                        .font_semibold()
-                        .text_color(color)
-                        .child(mark),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().font_semibold().child(title))
-                        .child(div().text_xs().text_color(color).child(status))
-                        .child(div().text_sm().child(text)),
-                ),
+                .child(div().min_w_0().font_semibold().child(title))
+                .child(status_badge(format!("{id}-status"), status, label, cx)),
         )
+        .child(div().text_sm().child(text))
 }
 
 fn cleanup_message(count: usize) -> String {

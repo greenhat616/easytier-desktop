@@ -61,7 +61,7 @@ fn onboarding_remembers_session_without_starting_a_host_and_modes_switch_live(
         cx,
     );
     cx.update_window(harness.window, |_, window, cx| {
-        assert!(window.find("onboarding-simple").visible());
+        assert!(window.find("onboarding-mode-0").visible());
         window.click("onboarding-next", cx);
         assert!(window.find("onboarding-service").visible());
         window.click("onboarding-session", cx);
@@ -89,7 +89,7 @@ fn onboarding_remembers_session_without_starting_a_host_and_modes_switch_live(
                 break;
             }
             window.scroll(
-                ("simple-scroll", 4usize),
+                "simple-scroll-4",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                     gpui_kit::px(0.),
                     gpui_kit::px(-180.),

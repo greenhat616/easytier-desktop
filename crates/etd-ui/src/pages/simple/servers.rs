@@ -1,7 +1,10 @@
 //! Community server directory. Choosing a node only edits the room form.
 use crate::{
     i18n::t,
-    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    kit::{
+        progress::{empty_state, loading_state},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    },
     shell::MainView,
 };
 use etd_app::{
@@ -176,31 +179,31 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         ));
     match state {
         PublicNodesState::Idle => {
-            body = body.child(
-                div()
-                    .id("public-nodes-not-loaded")
-                    .test_support()
-                    .text_sm()
-                    .child(t!("UI2-nodes.not_loaded")),
-            );
+            body = body.child(empty_state(
+                "public-nodes-not-loaded",
+                "fluent/globe.svg",
+                t!("UI2-nodes.not_loaded"),
+                "",
+                None,
+                cx,
+            ));
         }
         PublicNodesState::Loading => {
-            body = body.child(
-                div()
-                    .id("public-nodes-loading")
-                    .test_support()
-                    .text_sm()
-                    .child(t!("UI2-nodes.loading")),
-            );
+            body = body.child(loading_state(
+                "public-nodes-loading",
+                t!("UI2-nodes.loading"),
+                cx,
+            ));
         }
         PublicNodesState::Ready(nodes) if nodes.is_empty() => {
-            body = body.child(
-                div()
-                    .id("public-nodes-empty")
-                    .test_support()
-                    .text_sm()
-                    .child(t!("UI2-nodes.empty")),
-            );
+            body = body.child(empty_state(
+                "public-nodes-empty",
+                "fluent/server.svg",
+                t!("UI2-nodes.empty"),
+                "",
+                None,
+                cx,
+            ));
         }
         PublicNodesState::Ready(nodes) => {
             for (index, node) in nodes.iter().enumerate() {

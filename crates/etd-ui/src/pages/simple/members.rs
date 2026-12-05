@@ -16,7 +16,9 @@ use crate::{
     i18n::t,
     kit::{
         feedback::copy_button_with,
+        layout::card,
         popout,
+        progress::{empty_state, loading_state},
         theme_transition::{self, Arrival, DELETE_FADE, Move, leaving_opacity},
         ui::{FluentInfoBar, InfoSeverity},
     },
@@ -184,19 +186,13 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
         .and_then(|id| copyable_ip(model, id).map(|ip| (id.clone(), ip)));
     let panel = panel.children(own_ip.map(|(selected, ip)| {
         let entity = entity.clone();
-        div()
+        card("simple-members-own-ip", cx)
             .flex()
             .flex_row()
             .flex_wrap()
             .items_center()
             .justify_between()
             .gap_2()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(crate::theme::card_stroke(cx))
-            .bg(crate::theme::card_fill(cx))
             .child(
                 div()
                     .min_w_0()
@@ -269,7 +265,15 @@ pub(crate) fn list(entity: &gpui_kit::Entity<UiModel>, cx: &App) -> AnyElement {
                 .and_then(|entry| entry.status.as_ref())
                 .map(|status| status.management()),
         ),
-        MembersState::Loading => t!("UI3-detail.members.loading"),
+        MembersState::Loading => {
+            return panel
+                .child(loading_state(
+                    "simple-members-loading",
+                    t!("UI3-detail.members.loading"),
+                    cx,
+                ))
+                .into_any_element();
+        }
     };
     panel
         .child(
@@ -431,14 +435,14 @@ impl gpui_kit::RenderOnce for MemberRows {
             } else {
                 ("simple-members-waiting", t!("UI3-detail.members.no_peers"))
             };
-            rows = rows.child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .text_sm()
-                    .text_color(crate::theme::text_secondary(cx))
-                    .child(message),
-            );
+            rows = rows.child(empty_state(
+                id,
+                "fluent/people-community.svg",
+                message,
+                "",
+                None,
+                cx,
+            ));
         }
         for row in motion.rows.iter() {
             let item = member_row(&row.node, cx);

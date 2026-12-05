@@ -1,7 +1,10 @@
 //! Name and server settings edit the same in-memory room form as the lobby.
 use crate::{
     i18n::t,
-    kit::{controls::settings_card, ui::text_field},
+    kit::{
+        controls::settings_card,
+        field::{FieldState, field},
+    },
     model::SettingsPage,
     shell::MainView,
 };
@@ -75,29 +78,30 @@ pub(super) fn render_for(
     page: SettingsPage,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let editor = if page == SettingsPage::Servers {
-        super::server_list::render(&view.simple_form, false, cx)
+    let note = t!("UI2-settings.identity_next_join");
+    if page == SettingsPage::Servers {
+        // The server list is not a text box, so the note follows it.
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(super::server_list::render(&view.simple_form, false, cx))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note),
+            )
+            .into_any_element()
     } else {
-        let label = t!("UI2-settings.my_name");
-        text_field(
-            label,
+        // The note is the text box's help text.
+        field(
             "settings-name-input",
-            label,
+            t!("UI2-settings.my_name"),
+            Some(note.into()),
             &view.simple_form.hostname,
-            false,
+            FieldState::Editable,
             cx,
         )
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(editor)
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI2-settings.identity_next_join")),
-        )
-        .into_any_element()
+    }
 }

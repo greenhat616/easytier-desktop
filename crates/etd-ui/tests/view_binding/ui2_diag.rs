@@ -59,10 +59,10 @@ fn room_store(other: bool) -> StateStore {
 
 fn scroll_to(w: &mut Window, id: &'static str, cx: &mut App) {
     w.render_frame(cx);
-    let viewport = w.find(("simple-scroll", 9usize)).bounds();
+    let viewport = w.find("simple-scroll-9").bounds();
     let target = w.find(id).bounds();
     w.scroll(
-        ("simple-scroll", 9usize),
+        "simple-scroll-9",
         ScrollDelta::Pixels(point(px(0.), viewport.center().y - target.center().y)),
         cx,
     );

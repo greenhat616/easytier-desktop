@@ -238,10 +238,11 @@ impl<'a> Capture<'a> {
         self.app
             .update_window(self.main, |_, window, cx| {
                 window.render_frame(cx);
-                let viewport = window.find(("simple-scroll", page)).bounds();
+                let scroll = gpui_kit::SharedString::from(format!("simple-scroll-{page}"));
+                let viewport = window.find(scroll.clone()).bounds();
                 let target = window.find(marker).bounds();
                 window.scroll(
-                    ("simple-scroll", page),
+                    scroll,
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
                         px(0.),
                         viewport.center().y - target.center().y,
@@ -380,7 +381,7 @@ fn capture_members(c: &mut Capture<'_>) {
     let mut store = room_store(InstanceState::ReadyFull);
     store.watched = None;
     c.store(store);
-    c.save(members, "s3-loading", "simple-members-empty");
+    c.save(members, "s3-loading", "simple-members-loading");
     let mut store = room_store(InstanceState::ReadyFull);
     store.watched.as_mut().unwrap().nodes = Some(vec![]);
     c.store(store);

@@ -4,17 +4,20 @@ use crate::{
     i18n::t,
     kit::{
         connected::{self, ConnectedConfig},
-        feedback::{Status, fluent_tooltip, status_badge},
-        navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
-        ui::{BtnStyle, action_button, keyboard_focus},
+        feedback::{Status, status_badge},
+        navigation::{
+            InfoBadge, PaneItem, group_header, nav_selection_indicator, nav_view_item_content,
+            navigation_pane,
+        },
+        ui::{BtnStyle, action_button},
     },
     model::{Section, UiModel},
     theme,
 };
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _, Window,
     base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -93,46 +96,22 @@ fn network_item(
         state.into(),
         cx,
     );
-    let hover = theme::subtle_fill_secondary(cx);
     let muted = theme::text_secondary(cx);
     let entity = cx.entity().downgrade();
     let tip: SharedString = accessible.into();
-    let mut button = div()
-        .id(button_id.clone())
-        .test_support()
-        .role(Role::Button)
-        .aria_label(tip.clone())
-        .aria_selected(selected)
-        .w_full()
-        .h(px(36.))
-        .rounded(px(4.))
-        .flex_row_dir(cx)
-        .items_center()
-        .px_3()
-        .gap_2()
-        .hover(move |el| el.bg(hover))
-        .tooltip(fluent_tooltip(tip))
-        .on_click(move |_, _, cx| {
-            let _ = entity.update(cx, |view, cx| {
-                if source {
-                    connected::prepare(origin.clone(), ConnectedConfig::Direct, cx);
-                }
-                view.narrow_detail = true;
-                view.controller
-                    .select_instance(Some(network.id.clone()), cx);
-            });
-        })
-        .child(badge);
-    if network.saved_only {
-        button = button.text_color(muted);
-    }
-    if selected {
-        button = button.bg(hover);
-    }
-    if compact {
-        button = button.justify_center();
-    } else {
-        let name = SharedString::from(network.name);
+    let on_click = move |_: &mut Window, cx: &mut App| {
+        let _ = entity.update(cx, |view, cx| {
+            if source {
+                connected::prepare(origin.clone(), ConnectedConfig::Direct, cx);
+            }
+            view.narrow_detail = true;
+            view.controller
+                .select_instance(Some(network.id.clone()), cx);
+        });
+    };
+    let mut trailing = Vec::new();
+    let label = (!compact).then(|| {
+        let name = SharedString::from(network.name.clone());
         let label = if source {
             connected::connected(title_key, move |_, _| {
                 div()
@@ -144,9 +123,8 @@ fn network_item(
         } else {
             div().truncate().text_sm().child(name).into_any_element()
         };
-        button = button.child(div().flex_1().min_w_0().h(px(20.)).child(label));
         if network.simple {
-            button = button.child(status_badge(
+            trailing.push(status_badge(
                 SharedString::from(format!("network-simple-{key}")),
                 Status::Neutral,
                 t!("UI3-shell.simple_badge"),
@@ -154,7 +132,7 @@ fn network_item(
             ));
         }
         if network.saved_only {
-            button = button.child(status_badge(
+            trailing.push(status_badge(
                 SharedString::from(format!("network-local-only-{key}")),
                 Status::Neutral,
                 state,
@@ -162,23 +140,26 @@ fn network_item(
             ));
         }
         if let Some(count) = count {
-            button = button.child(status_badge(
+            trailing.push(status_badge(
                 SharedString::from(format!("network-online-{key}")),
                 Status::Neutral,
                 count,
                 cx,
             ));
         }
-    }
+        let label = div().h(px(20.)).child(label);
+        if network.saved_only {
+            label.text_color(muted).into_any_element()
+        } else {
+            label.into_any_element()
+        }
+    });
     div()
         .id(row_id)
         .test_support()
-        .h(px(40.))
-        .px_1()
-        .py(px(2.))
-        .child(keyboard_focus(button_id, move |focus| {
-            button.track_focus(focus).into_any_element()
-        }))
+        .child(nav_view_item_content(
+            button_id, tip, badge, label, trailing, selected, on_click, cx,
+        ))
         .into_any_element()
 }
 

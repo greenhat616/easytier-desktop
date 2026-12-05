@@ -1741,24 +1741,21 @@ pub fn render_editor(
             cx,
         ));
     }
-    // The form keeps a plain scrolling div: a ScrollViewer frame adds a
-    // layout level on the editor's deepest path and overflows the 768 KiB
-    // main-thread stack budget (ui3_shell constrained-stack test).
-    let form = div()
-        .id("network-editor-scroll")
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .min_w_0()
-        .overflow_y_scroll()
-        .track_scroll(&view.editor.scroll)
-        .track_focus(&view.editor.form_focus)
-        .capture_any_mouse_down(cx.listener(|v, _, _, cx| v.resume_editor_input(cx)))
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_3()
-        .children(sections);
+    let form = scroll_viewer_area(
+        "network-editor-scroll",
+        ScrollSize::Fill,
+        &view.editor.scroll,
+        div()
+            .track_focus(&view.editor.form_focus)
+            .capture_any_mouse_down(cx.listener(|v, _, _, cx| v.resume_editor_input(cx)))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .children(sections),
+        cx,
+    )
+    .min_w_0();
     let composer =
         (view.editor.show_peer_composer && can_edit(view, cx)).then(|| peers::composer(view, cx));
     let form = if let Some(rail) = left_toc {

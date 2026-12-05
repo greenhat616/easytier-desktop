@@ -1,13 +1,15 @@
 //! WinUI ListView: a virtualized list and a short eager one, each with a
-//! single tab stop and arrow-key selection.
+//! single tab stop and arrow-key selection, and a virtualized read-only
+//! list in its own ScrollViewer for long event logs.
 use crate::{
     kit::{navigation::IndexHandler, ui::keyboard_focus},
     theme,
 };
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, ListState,
-    ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, list, px,
+    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent, ListState,
+    ParentElement as _, Pixels, Role, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, UniformListScrollHandle, Window, base::ObservedElement,
+    component::scroll::Scrollbar, div, list, px, uniform_list,
 };
 use std::rc::Rc;
 
@@ -216,4 +218,105 @@ pub fn list_view(
             .children(items)
             .into_any_element()
     })
+}
+
+/// The scroll position a [`virtual_list_view`] named `id` keeps between
+/// frames.
+pub fn virtual_list_handle(
+    id: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> UniformListScrollHandle {
+    let id: SharedString = id.into();
+    window
+        .use_keyed_state(
+            SharedString::from(format!("{id}-list-scroll")),
+            cx,
+            |_, _| UniformListScrollHandle::new(),
+        )
+        .read(cx)
+        .clone()
+}
+
+/// A WinUI ListView with `SelectionMode="None"` over a long item source,
+/// such as an event log. Like ListView's ItemsStackPanel it realizes only
+/// the rows in view, so every row is `item_height` tall; `item` builds row
+/// `index` (a [`virtual_list_item`]). The list is as tall as its rows up to
+/// `max_height`, then scrolls inside a ScrollViewer with the Fluent bar
+/// ([`crate::kit::layout::fluent_bar`]). The frame is `id` with the List
+/// role, the scrolling list `{id}-area` and the bar `{id}-bar`; `handle`
+/// comes from [`virtual_list_handle`] or the owner.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a list's parts; a struct would add a render level"
+)]
+#[inline(never)]
+pub fn virtual_list_view(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    count: usize,
+    item_height: f32,
+    max_height: f32,
+    handle: &UniformListScrollHandle,
+    item: impl Fn(usize, &mut App) -> AnyElement + 'static,
+    cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let height = (count as f32 * item_height).min(max_height);
+    div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::List)
+        .aria_label(label)
+        .relative()
+        .w_full()
+        .h(px(height))
+        .child(
+            uniform_list(
+                SharedString::from(format!("{id}-area")),
+                count,
+                move |range, _, cx| range.map(|index| item(index, cx)).collect::<Vec<_>>(),
+            )
+            .track_scroll(handle)
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(crate::kit::layout::fluent_bar(
+                    Scrollbar::vertical(handle),
+                    &id,
+                    cx,
+                )),
+        )
+        .into_any_element()
+}
+
+/// One row of a [`virtual_list_view`]: a full-width ListViewItem
+/// (ListViewItem_themeresources.xaml: 4 px corners, 16 px start and end
+/// padding, `SubtleFillColorSecondary` on hover) of the list's
+/// `item_height`, content centred vertically. The caller adds the
+/// content; text should truncate, since every row keeps one height.
+pub fn virtual_list_item(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    height: f32,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let hover = theme::subtle_fill_secondary(cx);
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::ListItem)
+        .aria_label(label)
+        .w_full()
+        .h(px(height))
+        .rounded(px(4.))
+        .hover(move |s| s.bg(hover))
+        .px(px(16.))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .overflow_hidden()
 }

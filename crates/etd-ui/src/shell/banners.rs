@@ -27,11 +27,13 @@ use gpui_kit::{
 };
 
 use etd_app::launcher_session::HostChoice;
+use std::rc::Rc;
 
 use crate::{
     kit::{
         dialogs::flyout_panel,
         feedback::{Status, status_badge},
+        menus::{BarCommand, MenuHandler, command_bar},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -178,71 +180,64 @@ pub fn render_header(
         )
     });
 
-    let svc_btn = action_button(
+    let command = |id: &'static str,
+                   label: &'static str,
+                   icon: &'static str,
+                   on_click: MenuHandler| BarCommand::Button {
+        id: id.into(),
+        label: label.into(),
+        icon,
+        toggled: None,
+        disabled: false,
+        on_click,
+    };
+    let connect = |mode: HostMode, cx: &mut Context<MainView>| -> MenuHandler {
+        Rc::new(cx.listener(move |this, _, _, _| {
+            this.controller.send_command(UserCommand::Connect(mode));
+        }))
+    };
+    let mut primary = vec![command(
         "btn-connect-service",
         t!("host.service"),
-        BtnStyle::new(ButtonVariant::Default, Size::XSmall)
-            .outline()
-            .icon("fluent/server.svg"),
-        cx.listener(|this, _, _, _| {
-            this.controller
-                .send_command(UserCommand::Connect(HostMode::Service));
-        }),
-    );
-    let user_btn = action_button(
-        "btn-connect-user",
-        t!("host.user_host"),
-        BtnStyle::new(ButtonVariant::Default, Size::XSmall)
-            .outline()
-            .icon("fluent/person.svg"),
-        cx.listener(|this, _, _, _| {
-            this.controller
-                .send_command(UserCommand::Connect(HostMode::User));
-        }),
-    );
-    let session_btn = session_available.then(|| {
-        action_button(
+        "fluent/server.svg",
+        connect(HostMode::Service, cx),
+    )];
+    if session_available {
+        primary.push(command(
             "btn-connect-session",
             t!("host.elevated_session"),
-            BtnStyle::new(ButtonVariant::Default, Size::XSmall)
-                .outline()
-                .icon("fluent/shield.svg"),
-            cx.listener(|this, _, _, _| {
-                this.controller
-                    .send_command(UserCommand::Connect(HostMode::ElevatedSession));
-            }),
-        )
-    });
-    let refresh_btn = action_button(
-        "btn-refresh",
-        t!("host.refresh"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::XSmall).icon("fluent/arrow-clockwise.svg"),
-        cx.listener(|this, _, _, _| {
-            this.controller.send_command(UserCommand::Refresh);
-        }),
-    );
-    let exit_btn = action_button(
-        "btn-app-exit",
-        t!("host.exit"),
-        BtnStyle::new(ButtonVariant::Danger, Size::XSmall).icon("fluent/sign-out.svg"),
-        cx.listener(|this, _, _, cx| {
-            this.controller.request_exit(ExitReason::AppMenu, cx);
-        }),
-    );
-
-    let commands = if compact {
-        div().flex_col()
-    } else {
-        div().flex_row().items_center()
-    };
-    let commands = commands
-        .flex()
-        .gap_2()
-        .child(svc_btn)
-        .children(session_btn)
-        .child(user_btn)
-        .child(refresh_btn)
-        .child(exit_btn);
+            "fluent/shield.svg",
+            connect(HostMode::ElevatedSession, cx),
+        ));
+    }
+    primary.extend([
+        command(
+            "btn-connect-user",
+            t!("host.user_host"),
+            "fluent/person.svg",
+            connect(HostMode::User, cx),
+        ),
+        BarCommand::Separator,
+        command(
+            "btn-refresh",
+            t!("host.refresh"),
+            "fluent/arrow-clockwise.svg",
+            Rc::new(cx.listener(|this, _, _, _| {
+                this.controller.send_command(UserCommand::Refresh);
+            })),
+        ),
+        command(
+            "btn-app-exit",
+            t!("host.exit"),
+            "fluent/sign-out.svg",
+            Rc::new(cx.listener(|this, _, _, cx| {
+                this.controller.request_exit(ExitReason::AppMenu, cx);
+            })),
+        ),
+    ]);
+    // In the status flyout the bar keeps its icons and shows each label
+    // as a tooltip (DefaultLabelPosition="Collapsed").
+    let commands = command_bar("header-commands", primary, None, !compact, cx);
     let right = if compact {
         let flyout_note = if width < gpui_kit::px(1000.) {
             tray_note.take()

@@ -808,15 +808,25 @@ impl FluentInput {
     /// costs a stack slot per call, and the editor renders deep trees of
     /// these on the Windows main-thread stack.
     #[inline(never)]
-    fn input(self, fill: Hsla, edge: Option<(Pixels, Hsla)>, cx: &App) -> AnyElement {
+    fn input(
+        self,
+        fill: Hsla,
+        hover: Option<Hsla>,
+        edge: Option<(Pixels, Hsla)>,
+        cx: &App,
+    ) -> AnyElement {
         let mut input = Input::new(&self.state)
             .id(self.id)
             .aria_label(self.aria_label)
             .disabled(self.disabled)
             .focus_ring(false)
             .rounded(px(4.))
-            .border_color(crate::theme::control_stroke(cx))
-            .bg(fill);
+            .border_color(if self.disabled {
+                crate::theme::control_stroke(cx)
+            } else {
+                crate::theme::text_control_frame(cx)
+            })
+            .bg(gpui_kit::transparent_black());
         if let Some((height, color)) = edge {
             // The bottom edge replaces the frame's bottom side.
             input = input.border_b_0().shadow(vec![BoxShadow {
@@ -842,7 +852,13 @@ impl FluentInput {
         if let Some(suffix) = self.suffix {
             input = input.suffix(suffix);
         }
-        input.into_any_element()
+        // The fill sits on a frame around the input so that pointer-over can
+        // restyle it without state; the input paints its frame on top.
+        let mut frame = div().w_full().rounded(px(4.)).bg(fill);
+        if let Some(hover) = hover {
+            frame = frame.hover(move |s| s.bg(hover));
+        }
+        frame.child(input).into_any_element()
     }
 }
 
@@ -853,12 +869,16 @@ impl RenderOnce for FluentInput {
     /// focused, the bottom becomes a 2 px accent line
     /// (`TextControlBorderThemeThicknessFocused` 1,1,1,2). The accent line is
     /// the keyboard focus indicator, as in WinUI; no extra focus rectangle.
+    /// The frame uses [`crate::theme::text_control_frame`], which makes up
+    /// for GPUI painting the border over the fill.
     ///
     /// The bottom edge is an inset shadow on the input itself rather than an
     /// overlay in a wrapper: it follows the corner curve the same way, and
-    /// the editor nests many text boxes within the Windows main-thread stack
-    /// budget, where every wrapper level counts. Without a wrapper there is
-    /// no pointer-over fill (`TextControlBackgroundPointerOver`).
+    /// the editor nests many text boxes within the main-thread stack budget,
+    /// where every wrapper level counts. The fill is on one plain frame
+    /// around the input, whose hover style gives the pointer-over fill
+    /// (`TextControlBackgroundPointerOver`, `ControlFillColorSecondary`)
+    /// except when focused or disabled, as in WinUI's CommonStates.
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         self.build(window, cx)
@@ -873,6 +893,8 @@ impl FluentInput {
     pub(crate) fn build(self, window: &Window, cx: &App) -> AnyElement {
         let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
         let fill = crate::theme::text_control_fill(focused, false, self.disabled, cx);
+        let hover = (!focused && !self.disabled)
+            .then(|| crate::theme::text_control_fill(false, true, false, cx));
         let edge = (!self.disabled).then(|| {
             if self.invalid {
                 let critical =
@@ -885,7 +907,7 @@ impl FluentInput {
                 (px(1.), crate::theme::control_strong_stroke(cx))
             }
         });
-        self.input(fill, edge, cx)
+        self.input(fill, hover, edge, cx)
     }
 }
 

@@ -4,13 +4,14 @@ use crate::{
     MainView,
     i18n::{host, t},
     kit::feedback::fluent_tooltip,
+    kit::list::{virtual_list_item, virtual_list_view},
     kit::progress::empty_state,
     theme,
 };
 use etd_app::{StateStore, pro::telemetry::LogTarget};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, div,
 };
 use std::{cmp::Reverse, collections::HashMap};
 
@@ -56,7 +57,15 @@ pub(super) fn event_count(store: &StateStore, target: &LogTarget) -> usize {
     }
 }
 
-pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyElement {
+/// Height of one event row: a caption line over a body line.
+const EVENT_ROW_HEIGHT: f32 = 54.;
+
+pub(super) fn events(
+    store: &StateStore,
+    target: &LogTarget,
+    scroll: &UniformListScrollHandle,
+    cx: &App,
+) -> AnyElement {
     let mut rows: Vec<_> = matching_events(store, target).collect();
     let heading = t!("UI3-logs.session_events");
     let page = div().flex().flex_col().gap_2().child(
@@ -110,75 +119,73 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
         })
         .collect();
     let muted = theme::text_secondary(cx);
-    let list = uniform_list("session-events", rows.len(), move |range, _, cx| {
-        range
-            .map(|index| {
-                let (at, event) = rows[index];
-                let (id, summary, details) = match event {
-                    EventIndex::Notice(i) => {
-                        let notice = &notices[i].notice;
-                        let diag = deferred.get(&i).map_or_else(
-                            || host::notice(notice),
-                            |summary| crate::i18n::Diagnostic::new(summary.clone(), ""),
-                        );
-                        (
-                            notice.instance_id.as_str(),
-                            diag.summary,
-                            diag.details.unwrap_or_default(),
-                        )
-                    }
-                    EventIndex::Exit(i) => {
-                        let exit = &exits.entries()[i].exited;
-                        let summary = t!("UI3-logs.exited", epoch = exit.epoch);
-                        let detail = exit
-                            .exit
-                            .as_ref()
-                            .and_then(|info| {
-                                info.signal
-                                    .map(|signal| t!("UI3-logs.signal", signal = signal))
-                                    .or_else(|| {
-                                        info.code.map(|code| t!("UI3-logs.exit_code", code = code))
-                                    })
-                            })
-                            .unwrap_or_default();
-                        (exit.instance_id.as_str(), summary, detail)
-                    }
-                };
-                let source = if id.is_empty() {
-                    t!("kit.log_host")
-                } else {
-                    names.get(id).map_or(id, String::as_str)
-                };
-                let timestamp = jiff::Timestamp::from_millisecond(at)
-                    .map(|stamp| stamp.strftime("%F %T UTC").to_string())
-                    .unwrap_or_else(|_| t!("UI3-logs.unknown_time").to_string());
-                let metadata = format!("{timestamp}  ·  {source}");
-                let body = if details.is_empty() {
-                    summary
-                } else {
-                    format!("{summary} — {details}")
-                };
-                let label = format!("{metadata}\n{body}");
-                div()
-                    .id(("session-event", index))
-                    .test_support()
-                    .role(Role::ListItem)
-                    .aria_label(label.clone())
-                    .tooltip(fluent_tooltip(label))
-                    .h(px(54.))
-                    .px_3()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .overflow_hidden()
-                    .border_b_1()
-                    .border_color(theme::card_stroke(cx))
-                    .child(div().text_xs().text_color(muted).truncate().child(metadata))
-                    .child(div().text_sm().truncate().child(body))
-            })
-            .collect()
-    })
-    .w_full()
-    .h(px(360.));
+    let count = rows.len();
+    let list = virtual_list_view(
+        "session-events",
+        heading,
+        count,
+        EVENT_ROW_HEIGHT,
+        360.,
+        scroll,
+        move |index, cx| {
+            let (at, event) = rows[index];
+            let (id, summary, details) = match event {
+                EventIndex::Notice(i) => {
+                    let notice = &notices[i].notice;
+                    let diag = deferred.get(&i).map_or_else(
+                        || host::notice(notice),
+                        |summary| crate::i18n::Diagnostic::new(summary.clone(), ""),
+                    );
+                    (
+                        notice.instance_id.as_str(),
+                        diag.summary,
+                        diag.details.unwrap_or_default(),
+                    )
+                }
+                EventIndex::Exit(i) => {
+                    let exit = &exits.entries()[i].exited;
+                    let summary = t!("UI3-logs.exited", epoch = exit.epoch);
+                    let detail = exit
+                        .exit
+                        .as_ref()
+                        .and_then(|info| {
+                            info.signal
+                                .map(|signal| t!("UI3-logs.signal", signal = signal))
+                                .or_else(|| {
+                                    info.code.map(|code| t!("UI3-logs.exit_code", code = code))
+                                })
+                        })
+                        .unwrap_or_default();
+                    (exit.instance_id.as_str(), summary, detail)
+                }
+            };
+            let source = if id.is_empty() {
+                t!("kit.log_host")
+            } else {
+                names.get(id).map_or(id, String::as_str)
+            };
+            let timestamp = jiff::Timestamp::from_millisecond(at)
+                .map(|stamp| stamp.strftime("%F %T UTC").to_string())
+                .unwrap_or_else(|_| t!("UI3-logs.unknown_time").to_string());
+            let metadata = format!("{timestamp}  ·  {source}");
+            let body = if details.is_empty() {
+                summary
+            } else {
+                format!("{summary} — {details}")
+            };
+            let label = format!("{metadata}\n{body}");
+            virtual_list_item(
+                ("session-event", index),
+                label.clone(),
+                EVENT_ROW_HEIGHT,
+                cx,
+            )
+            .tooltip(fluent_tooltip(label))
+            .child(div().text_xs().text_color(muted).truncate().child(metadata))
+            .child(div().text_sm().truncate().child(body))
+            .into_any_element()
+        },
+        cx,
+    );
     page.child(list).into_any_element()
 }

@@ -8,6 +8,8 @@ use crate::{
     kit::{
         chart::measured_peer_traffic,
         progress::{empty_state, loading_state},
+        table::{Column, LiveTable, Presentation, Row, RowStyle},
+        theme_transition::Move,
         ui::{FluentInfoBar, InfoSeverity},
     },
     shell::MainView,
@@ -16,8 +18,7 @@ use etd_contract::{QueryKind, v1::TrafficStats};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{ActiveTheme as _, StyledExt as _},
-    div,
+    component::StyledExt as _, div, px,
 };
 
 #[inline(never)]
@@ -30,7 +31,6 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     if !entry.management_available() {
         return render_management_unavailable("page-traffic", entry, cx);
     }
-    let theme = cx.theme();
     let traffic: Option<&TrafficStats> = store
         .watched
         .as_ref()
@@ -109,30 +109,72 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             } else {
                 box_el = box_el.child(measured_peer_traffic("traffic-by-peer", &stats.peers, cx));
             }
-            for peer in &stats.peers {
-                let row = t!(
-                    "UI3-detail.network.peer_traffic",
-                    peer = peer.peer_id,
-                    rx = format_bytes(peer.rx_bytes),
-                    tx = format_bytes(peer.tx_bytes)
-                );
-                box_el = box_el.child(
-                    div()
-                        .id(SharedString::from(format!("traffic-peer-{}", peer.peer_id)))
-                        .test_support()
-                        .aria_label(SharedString::from(row.clone()))
-                        .p_2()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .child(row),
-                );
+            if !stats.peers.is_empty() {
+                box_el = box_el.child(peer_table(&entry.id.0, stats));
             }
         }
     }
 
     box_el.into_any_element()
+}
+
+/// Received and sent bytes per peer, sortable by any column.
+#[inline(never)]
+fn peer_table(scope: &str, stats: &TrafficStats) -> AnyElement {
+    let columns = [
+        (t!("UI3-detail.traffic.peer"), 120.),
+        (t!("UI3-detail.traffic.received"), 140.),
+        (t!("UI3-detail.traffic.sent"), 140.),
+    ]
+    .into_iter()
+    .map(|(label, width)| Column {
+        label: label.into(),
+        width: px(width),
+    })
+    .collect();
+    let styles = stats
+        .peers
+        .iter()
+        .map(|peer| RowStyle {
+            accent: false,
+            leaving: None,
+            numeric: vec![
+                Some(peer.peer_id.into()),
+                Some(peer.rx_bytes),
+                Some(peer.tx_bytes),
+            ],
+        })
+        .collect();
+    let rows = stats
+        .peers
+        .iter()
+        .map(|peer| {
+            (
+                SharedString::from(format!("traffic-peer-{}", peer.peer_id)),
+                Row {
+                    cells: vec![
+                        format!("#{}", peer.peer_id).into(),
+                        format_bytes(peer.rx_bytes).into(),
+                        format_bytes(peer.tx_bytes).into(),
+                    ],
+                    details: None,
+                },
+            )
+        })
+        .collect();
+    LiveTable {
+        id: "traffic-peers",
+        scope: scope.to_owned().into(),
+        columns,
+        rows,
+        height: px(stats.peers.len().clamp(1, 10) as f32 * 42.),
+        presentation: Presentation {
+            columns: vec!["peer", "received", "sent"],
+            rows: styles,
+            movement: Move::reposition(0),
+        },
+    }
+    .into_any_element()
 }
 
 pub(crate) fn format_bytes(bytes: u64) -> String {

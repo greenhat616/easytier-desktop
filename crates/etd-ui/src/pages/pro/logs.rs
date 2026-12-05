@@ -183,7 +183,7 @@ impl LivePage {
 }
 
 impl Render for LivePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = self.source;
         let model = &self.page.model;
         let target = &self.page.target;
@@ -210,13 +210,14 @@ impl Render for LivePage {
             cx,
         );
         if self.events_open {
+            let scroll = crate::kit::list::virtual_list_handle("session-events", window, cx);
             let store = &model.read(cx).store;
             return div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(toggle)
-                .child(super::host_logs::events(store, target, cx))
+                .child(super::host_logs::events(store, target, &scroll, cx))
                 .into_any_element();
         }
         let key_network = target.has_saved_key_rows(&model.read(cx).store);

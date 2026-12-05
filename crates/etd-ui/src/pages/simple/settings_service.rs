@@ -3,7 +3,9 @@ use crate::{
     i18n::t,
     kit::{
         controls::settings_card,
-        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, progress_ring},
+        feedback::{Status, status_badge},
+        progress::loading_state,
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{InstallStatus, SettingsPage, UiModel},
     shell::{MainView, platform::DesktopFeature},
@@ -12,14 +14,14 @@ use etd_app::{HostLink, ui_prefs::UiMode};
 use etd_contract::HostMode;
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement as _, Styled as _,
-    component::{Size, StyledExt as _, button::ButtonVariant},
+    component::{Size, button::ButtonVariant},
     div,
 };
 use std::rc::Rc;
 
-fn service_status(m: &UiModel) -> &'static str {
+fn service_status(m: &UiModel) -> (Status, &'static str) {
     if matches!(m.uninstall_status, Some(InstallStatus::Succeeded)) {
-        t!("UI2-settings.service_absent")
+        (Status::Neutral, t!("UI2-settings.service_absent"))
     } else if m.store.link == HostLink::Connected
         && m.store.unverified_host.is_none()
         && m.store
@@ -27,11 +29,11 @@ fn service_status(m: &UiModel) -> &'static str {
             .as_ref()
             .is_some_and(|n| n.host_mode == HostMode::Service)
     {
-        t!("UI2-settings.service_running")
+        (Status::Success, t!("UI2-settings.service_running"))
     } else if m.service_installed {
-        t!("UI2-settings.service_installed")
+        (Status::Informational, t!("UI2-settings.service_installed"))
     } else {
-        t!("UI2-settings.service_absent")
+        (Status::Neutral, t!("UI2-settings.service_absent"))
     }
 }
 
@@ -43,7 +45,7 @@ pub(super) fn overview(view: &MainView, cx: &mut Context<MainView>) -> AnyElemen
         "settings-service",
         None,
         t!("host.system_service"),
-        Some(service_status(m)),
+        Some(service_status(m).1),
         None,
         simple.then(|| {
             Rc::new(cx.listener(|this, _, _, cx| {
@@ -104,29 +106,17 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     let installing = matches!(m.install_status, Some(InstallStatus::InProgress));
     let removing = matches!(m.uninstall_status, Some(InstallStatus::InProgress));
     let disabled = installing || removing || m.settings_read_only();
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(div().font_semibold().child(service_status(m)));
+    let mut body = div().flex().flex_col().gap_3().child(div().flex().child({
+        let (status, text) = service_status(m);
+        status_badge("settings-service-status", status, text, cx)
+    }));
     if installing || removing {
         let label = if removing {
             t!("UI2-settings.uninstalling")
         } else {
             t!("UI2-settings.installing")
         };
-        body = body.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(progress_ring(
-                    "settings-service-progress",
-                    label,
-                    Size::Medium,
-                ))
-                .child(label),
-        );
+        body = body.child(loading_state("settings-service-progress", label, cx));
     }
     for (id, status, success) in [
         (

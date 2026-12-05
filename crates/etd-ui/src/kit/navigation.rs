@@ -65,28 +65,7 @@ pub fn nav_view_item(
     let id = id.into();
     let key = id.clone();
     let fg = cx.theme().foreground;
-    let subtle = theme::subtle_fill_secondary(cx);
-    let pressed = theme::subtle_fill_tertiary(cx);
-    let mut item = div()
-        .id(id)
-        .test_support()
-        .role(Role::TreeItem)
-        .aria_label(SharedString::from(label))
-        .aria_selected(selected)
-        .relative()
-        .mx(px(4.))
-        .my(px(2.))
-        .min_h(px(36.))
-        .rounded(px(4.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .ps(px(31. * depth as f32), cx)
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .text_color(fg)
-        .hover(move |s| s.bg(subtle))
-        .active(move |s| s.bg(pressed))
+    let mut item = nav_item_frame(id, SharedString::from(label), depth, selected, cx)
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             div()
@@ -110,9 +89,94 @@ pub fn nav_view_item(
                 fg,
             )));
     }
-    if selected {
-        item = item.bg(subtle);
-    }
+    keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
+}
+
+/// The NavigationViewItem surface shared by [`nav_view_item`] and
+/// [`nav_view_item_content`]: margin, height, corners, text and the
+/// hover, pressed and selected fills.
+fn nav_item_frame(
+    id: ElementId,
+    label: SharedString,
+    depth: usize,
+    selected: bool,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    let subtle = theme::subtle_fill_secondary(cx);
+    let pressed = theme::subtle_fill_tertiary(cx);
+    let item = div()
+        .id(id)
+        .test_support()
+        .role(Role::TreeItem)
+        .aria_label(label)
+        .aria_selected(selected)
+        .relative()
+        .mx(px(4.))
+        .my(px(2.))
+        .min_h(px(36.))
+        .rounded(px(4.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .ps(px(31. * depth as f32), cx)
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_color(cx.theme().foreground)
+        .hover(move |s| s.bg(subtle))
+        .active(move |s| s.bg(pressed));
+    if selected { item.bg(subtle) } else { item }
+}
+
+/// A [`nav_view_item`] whose parts the caller builds, for an item with live
+/// content such as a network: `icon` sits in the 40 px compact column (an
+/// [`InfoBadge`] dot, say), `label` after it with the 4 px start margin
+/// (`None` in a compact pane, where only the icon shows), and `trailing`
+/// after the label with 8 px gaps, as NavigationViewItem's InfoBadge sits at
+/// the end of the row. `name` is the accessible name and the tooltip
+/// (ToolTipService.ToolTip on the item). The selection pill is the pane's
+/// [`nav_selection_indicator`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "an item's parts; a struct would add a render level"
+)]
+#[inline(never)]
+pub fn nav_view_item_content(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    icon: AnyElement,
+    label: Option<AnyElement>,
+    trailing: Vec<AnyElement>,
+    selected: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let key = id.clone();
+    let name = name.into();
+    let item = nav_item_frame(id, name.clone(), 0, selected, cx)
+        .tooltip(crate::kit::feedback::fluent_tooltip(name))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(40.))
+                .flex()
+                .justify_center()
+                .child(icon),
+        )
+        .children(label.map(|label| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .ms(px(4.), cx)
+                .me(px(8.), cx)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(label))
+                .children(trailing)
+        }));
     keyboard_focus(key, move |focus| item.track_focus(focus).into_any_element())
 }
 

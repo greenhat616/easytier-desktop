@@ -249,7 +249,7 @@ fn fly(f: &Flight, t: f32, destination: Visual, window: &mut Window, cx: &mut Ap
             .position(origin)
             .child(copy),
     )
-    .with_priority(2)
+    .with_priority(crate::kit::controls::layer::PAGE_FLIGHT)
     .into_any_element()
 }
 

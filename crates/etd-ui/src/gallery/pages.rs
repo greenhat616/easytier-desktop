@@ -29,11 +29,14 @@ use crate::kit::{
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
-    layout::{card, expander, scroll_viewer},
-    menus::{BarCommand, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar, menu_flyout},
+    layout::{card, expander, scroll_viewer, scroll_viewer_horizontal},
+    menus::{
+        BarCommand, BarOverflow, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar,
+        menu_flyout,
+    },
     navigation::{
-        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item, selector_bar,
-        tab_view,
+        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item,
+        nav_view_item_content, selector_bar, tab_view,
     },
     progress::{
         CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
@@ -979,7 +982,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         .into_any_element();
 
     // CommandBar: primary commands, a toggle and the overflow menu.
-    let overflow = Some({
+    let overflow_menu = {
         let settings = command(t!("gallery.settings"), cx);
         let refresh = command(t!("host.refresh"), cx);
         menu_flyout(
@@ -1002,13 +1005,16 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             dismiss(cx),
             cx,
         )
-    });
-    let button = |id, label, icon, cx: &mut Context<Gallery>| BarCommand::Button {
-        id,
-        label,
-        icon,
-        toggled: None,
-        on_click: command(label, cx),
+    };
+    let button = |id: &'static str, label: &'static str, icon, cx: &mut Context<Gallery>| {
+        BarCommand::Button {
+            id: id.into(),
+            label: label.into(),
+            icon,
+            toggled: None,
+            disabled: false,
+            on_click: command(label, cx),
+        }
     };
     let primary = vec![
         button("bar-add", t!("motion.add"), "fluent/add.svg", cx),
@@ -1021,23 +1027,52 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         button("bar-copy", t!("sample.copy"), "fluent/copy.svg", cx),
         BarCommand::Separator,
         BarCommand::Button {
-            id: "bar-preview",
-            label: t!("sample.preview"),
+            id: "bar-preview".into(),
+            label: t!("sample.preview").into(),
             icon: "fluent/eye.svg",
             toggled: Some(demo.preview),
+            disabled: false,
             on_click: Rc::new(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                 this.demo.preview = !this.demo.preview;
                 this.demo.last = t!("sample.toggle_preview").into();
                 cx.notify();
             })),
         },
+        BarCommand::Button {
+            id: "bar-delete".into(),
+            label: t!("sample.remove").into(),
+            icon: "fluent/delete.svg",
+            toggled: None,
+            disabled: true,
+            on_click: Rc::new(|_, _, _| {}),
+        },
     ];
     let bar = command_bar(
         "command-bar",
         primary,
-        demo.popup == Some(Popup::Overflow),
-        popup_toggle(Popup::Overflow, cx),
-        overflow,
+        Some(BarOverflow {
+            open: demo.popup == Some(Popup::Overflow),
+            on_more: Rc::new(popup_toggle(Popup::Overflow, cx)),
+            menu: overflow_menu,
+        }),
+        true,
+        cx,
+    );
+    // DefaultLabelPosition="Collapsed": icons only, labels in tooltips.
+    let compact_bar = command_bar(
+        "command-bar-compact",
+        vec![
+            button("bar-compact-add", t!("motion.add"), "fluent/add.svg", cx),
+            button(
+                "bar-compact-edit",
+                t!("UI3-detail.network.edit"),
+                "fluent/edit.svg",
+                cx,
+            ),
+            button("bar-compact-copy", t!("sample.copy"), "fluent/copy.svg", cx),
+        ],
+        None,
+        false,
         cx,
     );
 
@@ -1048,7 +1083,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             std::iter::once(target).chain(context),
             cx,
         ),
-        section(t!("sample.commandbar"), [bar], cx),
+        section(t!("sample.commandbar"), [bar, compact_bar], cx),
     ]
 }
 
@@ -1298,6 +1333,24 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
         4.,
         shown(demo.nav_prev),
         shown(demo.nav_selected),
+        cx,
+    ));
+    // An item with live content: a status dot, a name and a trailing badge,
+    // as the professional pane lists networks.
+    let network = t!("motion.weekend_lan");
+    let pane = pane.child(nav_view_item_content(
+        "nav-item-network",
+        network,
+        InfoBadge::Dot(Status::Success).render("nav-item-network-dot", network.into(), cx),
+        Some(div().truncate().child(network).into_any_element()),
+        vec![status_badge(
+            "nav-item-network-online",
+            Status::Neutral,
+            t!("UI3-shell.online_count", count = 2),
+            cx,
+        )],
+        false,
+        |_, _| {},
         cx,
     ));
     let nav = div()
@@ -1640,6 +1693,35 @@ pub(super) fn layout_page(
         ))
         .into_any_element();
 
+    let wide = (1..=24).map(|n| {
+        div()
+            .flex_shrink_0()
+            .w(px(96.))
+            .py(px(6.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(fg)
+            .child(SharedString::from(t!("sample.item_n", n = n)))
+    });
+    let handle = crate::kit::layout::scroll_handle("layout-scroll-horizontal", window, cx);
+    let sideways = div()
+        .w(px(320.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(crate::theme::card_stroke(cx))
+        .child(scroll_viewer_horizontal(
+            "layout-scroll-horizontal",
+            &handle,
+            div()
+                .px(px(12.))
+                .pb(px(12.))
+                .flex()
+                .flex_row()
+                .children(wide),
+            cx,
+        ))
+        .into_any_element();
+
     let cards = card("layout-card", cx)
         .w(px(320.))
         .flex()
@@ -1667,6 +1749,7 @@ pub(super) fn layout_page(
         section(t!("sample.stackpanel"), [stack_row], cx),
         section(t!("sample.grid"), [grid_row], cx),
         section(t!("sample.scrollviewer"), [scroller], cx),
+        section(t!("sample.scrollviewer_horizontal"), [sideways], cx),
     ]
 }
 
@@ -2172,13 +2255,18 @@ impl Specimen {
 
 use crate::kit::{
     description::{description_list, stat_card},
-    list::{ListRow, list_view, list_view_item, selectable_list},
+    list::{
+        ListRow, list_view, list_view_item, selectable_list, virtual_list_item, virtual_list_view,
+    },
     navigation::{InfoBadge, PaneItem, navigation_pane},
     search::search_box,
-    table::{Column, DataTable, Row},
+    table::{Column, DataTable, ElementColumn, Row, element_table, element_table_row},
     toc::table_of_contents,
 };
-use gpui_kit::{ListAlignment, ListState, ScrollHandle, StatefulInteractiveElement as _};
+use gpui_kit::{
+    ListAlignment, ListState, ScrollHandle, StatefulInteractiveElement as _,
+    UniformListScrollHandle,
+};
 
 const NODES: [(&str, &str, &str); 3] = [
     ("atlas", "192.0.2.10", "TCP"),
@@ -2193,6 +2281,10 @@ pub(super) struct KitDemo {
     selected: Option<usize>,
     pane_item: usize,
     anchors: ScrollHandle,
+    /// The virtualized ListView sample.
+    events: UniformListScrollHandle,
+    /// The element table sample's horizontal ScrollViewer.
+    cells: ScrollHandle,
     pub(super) content_focus: gpui_kit::FocusHandle,
 }
 
@@ -2233,6 +2325,8 @@ impl KitDemo {
             selected: Some(0),
             pane_item: 0,
             anchors: ScrollHandle::default(),
+            events: UniformListScrollHandle::new(),
+            cells: ScrollHandle::new(),
             content_focus: cx.focus_handle(),
         }
     }
@@ -2309,6 +2403,58 @@ fn pane_sample(
         .border_color(crate::theme::card_stroke(cx))
         .child(navigation_pane("sample-pane", body, footer, window, cx))
         .into_any_element()
+}
+
+/// An element table: a remove button in each row's last cell, scrolling
+/// sideways below 520 px.
+fn element_cells_sample(scroll: &ScrollHandle, cx: &App) -> AnyElement {
+    let columns = [
+        ElementColumn {
+            label: t!("kit.host").into(),
+            width: Some(px(140.)),
+        },
+        ElementColumn {
+            label: t!("UI3-detail.network.addresses").into(),
+            width: None,
+        },
+        ElementColumn {
+            label: t!("sample.remove").into(),
+            width: Some(px(140.)),
+        },
+    ];
+    let rows = NODES
+        .iter()
+        .enumerate()
+        .map(|(ix, &(name, ip, _))| {
+            element_table_row(
+                SharedString::from(format!("node-cells-row-{ix}")),
+                format!("{name} · {ip}"),
+                &columns,
+                px(520.),
+                vec![
+                    div().child(name).into_any_element(),
+                    div().child(ip).into_any_element(),
+                    action_button(
+                        SharedString::from(format!("node-cells-remove-{ix}")),
+                        t!("sample.remove"),
+                        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                        |_, _, _| {},
+                    ),
+                ],
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+    element_table(
+        "node-cells",
+        t!("sample.table_cells"),
+        &columns,
+        px(520.),
+        rows,
+        scroll,
+        cx,
+    )
 }
 
 pub(super) fn kit_page(
@@ -2431,9 +2577,44 @@ pub(super) fn kit_page(
                     view.kit.selected,
                     select,
                 ))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_semibold()
+                        .child(t!("sample.virtual_list")),
+                )
+                .child(virtual_list_view(
+                    "gallery-events",
+                    t!("sample.virtual_list"),
+                    500,
+                    40.,
+                    200.,
+                    &view.kit.events,
+                    |index, cx| {
+                        let text = t!("sample.item_n", n = index + 1);
+                        virtual_list_item(("gallery-event", index), text.clone(), 40., cx)
+                            .child(div().truncate().child(text))
+                            .into_any_element()
+                    },
+                    cx,
+                ))
                 .into_any_element()
         }
-        Specimen::Table => view.kit.table.clone().into_any_element(),
+        Specimen::Table => div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(view.kit.table.clone())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_semibold()
+                    .child(t!("sample.table_cells")),
+            )
+            .child(element_cells_sample(&view.kit.cells, cx))
+            .into_any_element(),
         Specimen::Search => {
             let query = view.kit.query.read(cx).value().to_lowercase();
             let mut results = div().flex().flex_col().gap_2().child(search_box(

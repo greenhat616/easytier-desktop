@@ -52,6 +52,8 @@ pub struct MainView {
     sidebar_collapsed: bool,
     narrow_detail: bool,
     pub(crate) host_status_open: bool,
+    /// The selected network's "More" commands are open.
+    pub(crate) network_more_open: bool,
     last_page: Option<(Section, Option<InstanceId>)>,
     pub(crate) last_simple_page: Option<usize>,
     page_generation: usize,
@@ -127,6 +129,7 @@ impl MainView {
             sidebar_collapsed: false,
             narrow_detail: false,
             host_status_open: false,
+            network_more_open: false,
             last_page: None,
             last_simple_page: None,
             page_generation: 0,

@@ -72,7 +72,7 @@ fn scroll_to(window: &mut Window, id: &'static str, cx: &mut App) {
             return;
         }
         window.scroll(
-            ("simple-scroll", 4usize),
+            "simple-scroll-4",
             ScrollDelta::Pixels(point(px(0.), px(-180.))),
             cx,
         );

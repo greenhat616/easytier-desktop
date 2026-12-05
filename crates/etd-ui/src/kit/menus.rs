@@ -362,16 +362,26 @@ pub fn menu_flyout(
 
 /// One CommandBar command.
 pub enum BarCommand {
-    /// AppBarButton, or AppBarToggleButton when `toggled` is set.
+    /// AppBarButton, or AppBarToggleButton when `toggled` is set. A
+    /// disabled button draws in `TextFillColorDisabled` and takes no input.
     Button {
-        id: &'static str,
-        label: &'static str,
+        id: SharedString,
+        label: SharedString,
         icon: &'static str,
         toggled: Option<bool>,
+        disabled: bool,
         on_click: MenuHandler,
     },
     /// AppBarSeparator.
     Separator,
+}
+
+/// The secondary commands behind a CommandBar's "More" button: `menu` is a
+/// [`menu_flyout`] shown while `open`, `on_more` toggles it.
+pub struct BarOverflow {
+    pub open: bool,
+    pub on_more: MenuHandler,
+    pub menu: AnyElement,
 }
 
 /// CommandBar with DefaultLabelPosition="Right" (CommandBar_themeresources,
@@ -382,27 +392,36 @@ pub enum BarCommand {
 /// AppBarToggleButton is `AccentFillColor*` with `TextOnAccentFillColorPrimary`.
 /// The 16 px icon starts 12 px in, the label is 8 px after it with 12 px
 /// on the right (AppBarButtonContentViewboxMargin 12, AppBarButtonTextLabelOnRightMargin 8,…,12).
-/// AppBarSeparator is 1 px wide with margin 2,8,2,8. The "More" button opens
-/// the secondary commands in a MenuFlyout at least 160 px wide (CommandBarOverflowMinWidth).
+/// With `labels` off it is DefaultLabelPosition="Collapsed": icons only,
+/// each label in a tooltip.
+/// AppBarSeparator is 1 px wide with margin 2,8,2,8. The "More" button
+/// (`{id}-more`) opens the secondary commands in a MenuFlyout at least 160 px
+/// wide (CommandBarOverflowMinWidth); like OverflowButtonVisibility="Auto"
+/// it is absent without secondary commands.
 #[inline(never)]
 pub fn command_bar(
-    id: &'static str,
+    id: impl Into<SharedString>,
     primary: Vec<BarCommand>,
-    overflow_open: bool,
-    on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    overflow: Option<AnyElement>,
+    overflow: Option<BarOverflow>,
+    labels: bool,
     cx: &App,
 ) -> AnyElement {
+    let id: SharedString = id.into();
     let fg = cx.theme().foreground;
+    let disabled_fg = theme::text_disabled(cx);
     let subtle = theme::subtle_fill_secondary(cx);
     let pressed = theme::subtle_fill_tertiary(cx);
     let button = |bid: SharedString,
-                  label: Option<&'static str>,
+                  label: Option<SharedString>,
                   icon: &'static str,
                   toggled: Option<bool>,
+                  disabled: bool,
                   cx: &App| {
         let on = toggled == Some(true);
-        let (fill, hover, down, ink) = if on {
+        let (fill, hover, down, ink) = if disabled {
+            let none = cx.theme().transparent;
+            (none, none, none, disabled_fg)
+        } else if on {
             (
                 theme::accent_fill(ControlState::Rest, cx),
                 theme::accent_fill(ControlState::Hover, cx),
@@ -412,14 +431,15 @@ pub fn command_bar(
         } else {
             (cx.theme().transparent, subtle, pressed, fg)
         };
+        let name = label
+            .clone()
+            .unwrap_or_else(|| t!("control.more_options").into());
         let group = SharedString::from(format!("appbar:{bid}"));
-        let mut el = div()
-            .id(bid)
-            .test_support()
-            .role(Role::Button)
-            .aria_label(SharedString::from(
-                label.unwrap_or(t!("control.more_options")),
-            ))
+        // The gpui-base button reports `disabled` to assistive technology
+        // and skips a disabled command during Tab traversal.
+        let mut el = gpui_kit::base::Button::new(bid)
+            .accessibility_label(name.clone())
+            .disabled(disabled)
             .group(group.clone())
             .h(px(48.))
             .px(px(2.))
@@ -442,15 +462,18 @@ pub fn command_bar(
                     .line_height(px(20.))
                     .text_color(ink)
                     .child(glyph(icon, 16., ink))
-                    .children(label),
+                    .children(label.filter(|_| labels)),
             );
+        if !labels {
+            el = el.tooltip(crate::kit::feedback::fluent_tooltip(name));
+        }
         if let Some(t) = toggled {
             el = el.aria_toggled(if t { Toggled::True } else { Toggled::False });
         }
         el
     };
     let mut bar = div()
-        .id(id)
+        .id(id.clone())
         .test_support()
         .role(Role::Toolbar)
         .h(px(48.))
@@ -471,24 +494,30 @@ pub fn command_bar(
                 label,
                 icon,
                 toggled,
+                disabled,
                 on_click,
             } => {
-                let el = button(SharedString::from(id), Some(label), icon, toggled, cx)
+                let el = button(id.clone(), Some(label), icon, toggled, disabled, cx)
                     .on_click(move |e, w, cx| on_click(e, w, cx));
                 keyboard_focus(id, move |focus| el.track_focus(focus).into_any_element())
             }
         });
     }
+    let Some(overflow) = overflow else {
+        return bar.into_any_element();
+    };
     let more_id = SharedString::from(format!("{id}-more"));
+    let on_more = overflow.on_more;
     let more = button(
         more_id.clone(),
         None,
         "fluent/more-horizontal.svg",
         None,
+        false,
         cx,
     )
-    .aria_expanded(overflow_open)
-    .on_click(on_more);
+    .aria_expanded(overflow.open)
+    .on_click(move |e, w, cx| on_more(e, w, cx));
     let more = keyboard_focus(more_id, move |focus| {
         more.track_focus(focus).into_any_element()
     });
@@ -497,6 +526,6 @@ pub fn command_bar(
         .flex_col()
         .items_start()
         .child(bar.child(more))
-        .children(overflow)
+        .child(overflow.menu)
         .into_any_element()
 }

@@ -1,20 +1,24 @@
 //! First-run mode and privilege choices. Session consent is requested by Connect.
 use crate::{
     i18n::t,
-    kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    kit::{
+        progress::{CardChoice, selection_cards},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+    },
     model::InstallStatus,
     shell::MainView,
 };
 use etd_app::{launcher_session::HostChoice, ui_prefs::UiMode};
 use gpui_kit::{
     AnyElement, Context, IntoElement, ParentElement as _, Styled as _,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
+    component::{Size, StyledExt as _, button::ButtonVariant},
     div,
 };
+use std::rc::Rc;
 
 pub(crate) fn mode(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let choice = view.controller.model.read(cx).onboarding_mode;
-    let mut form = div()
+    let form = div()
         .flex()
         .flex_col()
         .gap_3()
@@ -25,42 +29,34 @@ pub(crate) fn mode(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
                 .child(t!("UI1-ui.onboard.welcome")),
         )
         .child(div().text_sm().child(t!("UI1-ui.onboard.mode_hint")));
-    for (id, mode, label, detail) in [
-        (
-            "onboarding-simple",
-            UiMode::Simple,
-            t!("UI2-settings.mode"),
-            t!("UI1-ui.onboard.simple_detail"),
-        ),
-        (
-            "onboarding-pro",
-            UiMode::Pro,
-            t!("UI1-ui.pro_mode"),
-            t!("UI1-ui.onboard.pro_detail"),
-        ),
-    ] {
-        let button = action_button(
-            id,
-            label,
-            BtnStyle::new(ButtonVariant::Default, Size::Medium)
-                .selected(mode == choice)
-                .full_width(),
-            cx.listener(move |this, _, _, cx| {
+    const MODES: [UiMode; 2] = [UiMode::Simple, UiMode::Pro];
+    let entity = cx.entity().downgrade();
+    let form = form.child(selection_cards(
+        "onboarding-mode",
+        t!("UI1-ui.onboard.mode_hint"),
+        &[
+            CardChoice {
+                icon: "fluent/people-community.svg",
+                title: t!("UI2-settings.mode"),
+                description: t!("UI1-ui.onboard.simple_detail"),
+            },
+            CardChoice {
+                icon: "fluent/developer-board.svg",
+                title: t!("UI1-ui.pro_mode"),
+                description: t!("UI1-ui.onboard.pro_detail"),
+            },
+        ],
+        MODES.iter().position(|mode| *mode == choice).unwrap_or(0),
+        Rc::new(move |ix, _, cx| {
+            let _ = entity.update(cx, |this, cx| {
                 this.controller.model.update(cx, |m, cx| {
-                    m.onboarding_mode = mode;
+                    m.onboarding_mode = MODES[ix];
                     cx.notify();
                 })
-            }),
-        );
-        form = form.child(
-            div().flex().flex_col().gap_1().child(button).child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            ),
-        );
-    }
+            });
+        }),
+        cx,
+    ));
     form.child(action_button(
         "onboarding-next",
         t!("UI1-ui.onboard.next"),

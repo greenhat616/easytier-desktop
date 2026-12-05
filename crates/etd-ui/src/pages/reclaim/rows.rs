@@ -6,6 +6,7 @@ use crate::{
     kit::{
         feedback::{Status, status_badge},
         infobar::detail_disclosure,
+        table::{ElementColumn, element_table, element_table_row},
         theme_transition::{self, DELETE_FADE, Move, leaving_opacity},
     },
     theme,
@@ -17,14 +18,16 @@ use etd_contract::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::StyledExt as _, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, component::StyledExt as _, div, px,
 };
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct CandidateRows {
     pub(super) rows: Vec<(Candidate, Option<Instant>)>,
+    /// The candidate table's horizontal ScrollViewer.
+    scroll: ScrollHandle,
     session: Option<(HostMode, String, Option<u64>)>,
     closing_gap_until: Option<Instant>,
 }
@@ -140,28 +143,23 @@ fn network(m: &UiModel, id: &str, epoch: u64) -> String {
     }
 }
 
-// The editable table uses the same Fluent cell padding and separators as K1's
-// sortable text table. The action column contains real focusable controls.
-fn cell(col: usize, header: bool, content: AnyElement) -> AnyElement {
-    let mut cell = div()
-        .id(("cleanup-column", col))
-        .role(if header {
-            Role::ColumnHeader
-        } else {
-            Role::Cell
-        })
-        .px_2()
-        .py_2()
-        .min_w_0()
-        .child(content);
-    cell = match col {
-        0 => cell.w(px(100.)).flex_shrink_0(),
-        1 | 2 => cell.flex_1(),
-        3 => cell.w(px(126.)).flex_shrink_0(),
-        _ => cell.w(px(130.)).flex_shrink_0(),
-    };
-    cell.into_any_element()
+/// The candidate table's columns: type, object, reason, network, decision.
+fn columns() -> [ElementColumn; 5] {
+    [
+        (t!("UI3-reclaim.column.type"), Some(px(100.))),
+        (t!("UI3-reclaim.column.object"), None),
+        (t!("UI3-reclaim.column.reason"), None),
+        (t!("UI3-reclaim.column.network"), Some(px(126.))),
+        (t!("UI3-reclaim.column.action"), Some(px(130.))),
+    ]
+    .map(|(label, width)| ElementColumn {
+        label: label.into(),
+        width,
+    })
 }
+
+/// Below this width the candidate table scrolls sideways.
+const TABLE_MIN_WIDTH: f32 = 740.;
 
 impl ReportView {
     pub(super) fn review_line(
@@ -205,35 +203,11 @@ impl ReportView {
             "UI3-reclaim.reclaim.candidate_heading",
             count = m.store.reclaim.candidates.len()
         );
-        let mut grid = div()
-            .id("cleanup-candidates-table")
-            .test_support()
-            .role(Role::Table)
-            .aria_label(heading.clone())
-            .w_full()
-            .flex()
-            .flex_col();
-        if !compact {
-            let mut header = crate::kit::table::table_header("cleanup-column-headings", cx)
-                .text_xs()
-                .font_semibold();
-            for (i, label) in [
-                t!("UI3-reclaim.column.type"),
-                t!("UI3-reclaim.column.object"),
-                t!("UI3-reclaim.column.reason"),
-                t!("UI3-reclaim.column.network"),
-                t!("UI3-reclaim.column.action"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                header = header.child(cell(i, true, div().child(label).into_any_element()));
-            }
-            grid = grid.min_w(px(740.)).child(header);
-        }
+        let columns = columns();
         let now = cx.background_executor().now();
+        let mut rows = Vec::with_capacity(self.candidates.rows.len());
         for (candidate, since) in &self.candidates.rows {
-            let row = self.candidate_row(candidate, m, enabled && since.is_none(), cx);
+            let row = self.candidate_row(candidate, m, &columns, enabled && since.is_none(), cx);
             let key = SharedString::from(format!("cleanup-placement-{}", candidate.candidate_id));
             let row = if let Some(since) = since {
                 let opacity = leaving_opacity(now.saturating_duration_since(*since), DELETE_FADE)
@@ -244,7 +218,7 @@ impl ReportView {
             };
             // Start recording positions during the fade. Scrolling and entering
             // the page do not by themselves move rows relative to one another.
-            grid = grid.child(if self.candidates.closing_gap_until.is_some() {
+            rows.push(if self.candidates.closing_gap_until.is_some() {
                 theme_transition::reposition(key, Move::close_gap(), row)
             } else {
                 row
@@ -256,22 +230,37 @@ impl ReportView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_semibold().child(heading))
+            .child(div().font_semibold().child(heading.clone()))
             .child(
                 div()
                     .text_sm()
                     .child(t!("UI3-reclaim.reclaim.candidate_help")),
             );
+        if compact {
+            // One stacked row per candidate; there are no columns to scroll.
+            return section
+                .child(
+                    div()
+                        .id("cleanup-candidates-table")
+                        .test_support()
+                        .role(Role::Table)
+                        .aria_label(heading)
+                        .flex()
+                        .flex_col()
+                        .children(rows),
+                )
+                .into_any_element();
+        }
         section
-            .child(
-                div()
-                    .id("candidate-table-scroll")
-                    .flex_shrink_0()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .child(grid),
-            )
+            .child(element_table(
+                "cleanup-candidates-table",
+                heading,
+                &columns,
+                px(TABLE_MIN_WIDTH),
+                rows,
+                &self.candidates.scroll,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -280,6 +269,7 @@ impl ReportView {
         &self,
         c: &Candidate,
         m: &UiModel,
+        columns: &[ElementColumn],
         enabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -289,18 +279,7 @@ impl ReportView {
             identity = c.identity,
             origin = reason(c)
         );
-        let mut row = div()
-            .id(SharedString::from(format!(
-                "candidate-row-{}",
-                c.candidate_id
-            )))
-            .test_support()
-            .role(Role::Row)
-            .aria_label(summary)
-            .w_full()
-            .flex()
-            .border_t_1()
-            .border_color(theme::card_stroke(cx));
+        let id = SharedString::from(format!("candidate-row-{}", c.candidate_id));
         let details = [c.kind.as_str(), c.detail.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -326,46 +305,51 @@ impl ReportView {
             cx,
         );
         if self.page.compact {
-            row = row
+            return div()
+                .id(id)
+                .test_support()
+                .role(Role::Row)
+                .aria_label(summary)
+                .w_full()
+                .flex()
                 .flex_col()
                 .py_2()
                 .gap_2()
+                .border_t_1()
+                .border_color(theme::card_stroke(cx))
                 .child(
                     div()
                         .font_semibold()
                         .child(format!("{} · {}", kind(&c.kind), c.identity)),
                 )
                 .child(why)
-                .child(actions);
-        } else {
-            row = row
-                .child(cell(
-                    0,
-                    false,
-                    div().child(kind(&c.kind)).into_any_element(),
-                ))
-                .child(cell(
-                    1,
-                    false,
-                    div().child(c.identity.clone()).into_any_element(),
-                ))
-                .child(cell(2, false, why.into_any_element()))
-                .child(cell(
-                    3,
-                    false,
-                    div()
-                        .id(SharedString::from(format!(
-                            "candidate-network-{}",
-                            c.candidate_id
-                        )))
-                        .test_support()
-                        .aria_label(network(m, &c.instance_id, c.epoch))
-                        .child(network(m, &c.instance_id, c.epoch))
-                        .into_any_element(),
-                ))
-                .child(cell(4, false, actions));
+                .child(actions)
+                .into_any_element();
         }
-        row.into_any_element()
+        let network = network(m, &c.instance_id, c.epoch);
+        element_table_row(
+            id,
+            summary,
+            columns,
+            px(TABLE_MIN_WIDTH),
+            vec![
+                div().child(kind(&c.kind)).into_any_element(),
+                div().child(c.identity.clone()).into_any_element(),
+                why.into_any_element(),
+                div()
+                    .id(SharedString::from(format!(
+                        "candidate-network-{}",
+                        c.candidate_id
+                    )))
+                    .test_support()
+                    .aria_label(network.clone())
+                    .child(network)
+                    .into_any_element(),
+                actions,
+            ],
+            cx,
+        )
+        .into_any_element()
     }
 
     #[inline(never)]

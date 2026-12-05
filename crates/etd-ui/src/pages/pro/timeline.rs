@@ -3,6 +3,7 @@ use crate::{
     MainView, UiModel,
     i18n::t,
     kit::feedback::{Status, status_badge},
+    kit::list::{virtual_list_handle, virtual_list_item, virtual_list_view},
     kit::progress::{empty_state, loading_state},
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section},
@@ -19,10 +20,11 @@ use etd_contract::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, TestSupportExt as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
+use std::rc::Rc;
 
 /// Only proved networks get the tab. Retain an already-open watch across
 /// a transient refresh/stop so the actor can resume its validated cursor;
@@ -149,52 +151,78 @@ fn failure(error: &TimelineFailure) -> String {
     }
 }
 
+/// One line per event: time, event, peer and any warning badge.
+const ROW_HEIGHT: f32 = 40.;
+
 #[inline(never)]
 fn row(index: usize, entry: &TimelineEntry, cx: &App) -> AnyElement {
-    let mut row = div()
-        .id(format!("timeline-row-{index}"))
-        .test_support()
-        .flex()
-        .flex_wrap()
-        .gap_2()
-        .p_2()
-        .border_b_1()
-        .border_color(cx.theme().border);
-    let warning = match entry {
-        TimelineEntry::CursorReset => Some(t!("CE-ui.cursor_reset")),
+    let muted = cx.theme().muted_foreground;
+    let (event, warning) = match entry {
+        TimelineEntry::CursorReset => (None, Some(t!("CE-ui.cursor_reset"))),
         TimelineEntry::Item(item) => match &item.payload {
-            Some(Payload::Event(event)) => {
-                row = row
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(
-                                super::overview::timestamp(event.at_unix_ms)
-                                    .unwrap_or_else(|| "—".into()),
-                            ),
-                    )
-                    .child(div().text_sm().child(event_label(event.kind())))
-                    .children(
-                        event
-                            .peer_id
-                            .map(|id| div().text_sm().child(t!("CE-ui.event_peer", peer = id))),
-                    );
-                None
-            }
-            Some(Payload::Gap(gap)) => Some(gap_label(gap.reason())),
-            None => Some(t!("CE-ui.timeline_invalid")),
+            Some(Payload::Event(event)) => (Some(event), None),
+            Some(Payload::Gap(gap)) => (None, Some(gap_label(gap.reason()))),
+            None => (None, Some(t!("CE-ui.timeline_invalid"))),
         },
     };
-    row.children(
-        warning
-            .map(|text| status_badge(format!("timeline-gap-{index}"), Status::Caution, text, cx)),
-    )
-    .into_any_element()
+    let time = event
+        .map(|event| super::overview::timestamp(event.at_unix_ms).unwrap_or_else(|| "—".into()));
+    let label = event
+        .map(|event| {
+            let mut parts = vec![
+                time.clone().unwrap_or_default(),
+                event_label(event.kind()).to_owned(),
+            ];
+            parts.extend(
+                event
+                    .peer_id
+                    .map(|id| t!("CE-ui.event_peer", peer = id).to_string()),
+            );
+            parts.join(" · ")
+        })
+        .or_else(|| warning.map(str::to_owned))
+        .unwrap_or_default();
+    let mut line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .text_sm();
+    if let Some(event) = event {
+        line = line
+            .child(div().flex_shrink_0().text_color(muted).children(time))
+            .child(div().flex_shrink_0().child(event_label(event.kind())))
+            .children(event.peer_id.map(|id| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(t!("CE-ui.event_peer", peer = id))
+            }));
+    }
+    virtual_list_item(format!("timeline-row-{index}"), label, ROW_HEIGHT, cx)
+        .child(line.children(
+            warning.map(|text| {
+                status_badge(format!("timeline-gap-{index}"), Status::Caution, text, cx)
+            }),
+        ))
+        .into_any_element()
 }
 
 #[inline(never)]
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub(crate) fn render(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
+    let scroll = view
+        .controller
+        .model
+        .read(cx)
+        .selected_instance
+        .as_ref()
+        .map(|id| format!("timeline-events-{}", id.0))
+        .map(|key| virtual_list_handle(key, window, cx));
     let model = view.controller.model.read(cx);
     if model.detail_tab != DetailTab::Timeline
         || !view.controller.pro_page_visible(Section::Instances, cx)
@@ -320,14 +348,25 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx,
         ));
     }
-    page.children(
-        timeline
-            .entries
-            .iter()
-            .rev()
-            .take(TIMELINE_LIMIT)
-            .enumerate()
-            .map(|(i, entry)| row(i, entry, cx)),
-    )
+    let Some(scroll) = scroll else {
+        return page.into_any_element();
+    };
+    let entries: Rc<[TimelineEntry]> = timeline
+        .entries
+        .iter()
+        .rev()
+        .take(TIMELINE_LIMIT)
+        .cloned()
+        .collect();
+    page.child(virtual_list_view(
+        "timeline-events",
+        t!("CE-ui.timeline"),
+        entries.len(),
+        ROW_HEIGHT,
+        480.,
+        &scroll,
+        move |index, cx| row(index, &entries[index], cx),
+        cx,
+    ))
     .into_any_element()
 }

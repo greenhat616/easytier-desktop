@@ -24,7 +24,8 @@ use crate::kit::{
     controls::{
         Segment, combo_box, combo_box_disabled, dropdown_button, fluent_checkbox,
         fluent_radio_group, fluent_slider, flyout, flyout_item, number_box, segmented_control,
-        settings_card, settings_expander, settings_expander_item, split_button, toggle_button,
+        segmented_header, settings_card, settings_expander, settings_expander_item, split_button,
+        toggle_button,
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
@@ -665,7 +666,7 @@ pub(super) fn basic_input_page(
     );
     let segmented = segmented_control(
         "basic-segmented",
-        t!("sample.segmented"),
+        t!("sample.segmented_header"),
         vec![
             Segment::new("basic-segmented-0", t!("sample.option_1")),
             Segment::new("basic-segmented-1", t!("sample.option_2")),
@@ -675,6 +676,7 @@ pub(super) fn basic_input_page(
         index_handler(cx, |this, ix| this.demo.segment = ix),
         cx,
     );
+    let segmented = segmented_header(t!("sample.segmented_header"), segmented, cx);
     let segmented_disabled = segmented_control(
         "basic-segmented-disabled",
         t!("UI3-detail.network.disabled"),
@@ -686,6 +688,8 @@ pub(super) fn basic_input_page(
         Rc::new(|_, _, _| {}),
         cx,
     );
+    let segmented_disabled =
+        segmented_header(t!("UI3-detail.network.disabled"), segmented_disabled, cx);
     let radios_disabled = fluent_radio_group(
         "basic-radio-disabled",
         t!("UI3-detail.network.disabled"),

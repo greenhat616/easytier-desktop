@@ -629,7 +629,10 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                         .min_w_0()
                         .child(div().font_semibold().child(device.name.clone()))
                         .child(div().text_sm().child(device.virtual_ipv4_cidr.clone()))
-                        .child(div().text_xs().child(device.groups.join(", "))),
+                        .children(
+                            (!device.groups.is_empty())
+                                .then(|| div().text_xs().child(device.groups.join(", "))),
+                        ),
                 )
                 .child(action_button(
                     format!("wireguard-claim-{i}"),

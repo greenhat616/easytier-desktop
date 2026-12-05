@@ -656,6 +656,22 @@ pub fn segmented_control(
     group.into_any_element()
 }
 
+/// A [`segmented_control`] under its visible header, as RadioButtons.Header:
+/// body text 4 px above the options, like [`fluent_radio_group`].
+pub fn segmented_header(
+    header: impl Into<SharedString>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(body(header).text_color(cx.theme().foreground))
+        .child(control)
+        .into_any_element()
+}
+
 /// WinUI ToggleButton (ToggleButton_themeresources.xaml): off it is a
 /// standard button (`ControlFillColor*`), on it takes the accent fill
 /// (`ToggleButtonBackgroundChecked` = `AccentFillColorDefault`), exactly the

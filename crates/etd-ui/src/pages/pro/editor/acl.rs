@@ -7,7 +7,7 @@ use super::{SecretMode, can_clear, can_edit, locked_reason, locked_row, rows};
 use crate::{
     i18n::t,
     kit::{
-        controls::{Segment, segmented_control},
+        controls::{Segment, segmented_control, segmented_header},
         list::{list_view, list_view_item},
         theme_transition::reposition_scrolled,
         ui::{BtnStyle, action_button, fluent_input, fluent_switch},
@@ -85,7 +85,7 @@ impl Controls<'_> {
             segments.push(Segment::new(option, text).disabled(!active));
             runs.push(self.handler(action, active, cx));
         }
-        segmented_control(
+        let control = segmented_control(
             id,
             label,
             segments,
@@ -96,7 +96,8 @@ impl Controls<'_> {
                 }
             }),
             cx,
-        )
+        );
+        segmented_header(label, control, cx)
     }
     fn toggle(
         &self,
@@ -320,13 +321,13 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
     let current = [AclDirection::In, AclDirection::Out, AclDirection::Forward]
         .iter()
         .position(|d| selected.is_some_and(|c| c.direction == *d as i32));
-    let directions = line().child(t!("CB-acl.chains")).child(ui.choice(
+    let directions = ui.choice(
         "acl-direction",
         t!("CB-acl.chains"),
         options.into(),
         current,
         cx,
-    ));
+    );
     let mut body = column().child(directions);
     let Some(c) = selected else {
         return body.into_any_element();
@@ -356,24 +357,6 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                     Action::ChainEnabled,
                     cx,
                 ))
-                .child(t!("CB-acl.default_action"))
-                .child(
-                    ui.choice(
-                        "acl-default-action",
-                        t!("CB-acl.default_action"),
-                        VERDICTS
-                            .map(|v| {
-                                (
-                                    ("acl-default", v as usize).into(),
-                                    verdict_label(v).into(),
-                                    Action::DefaultVerdict(v),
-                                )
-                            })
-                            .into(),
-                        VERDICTS.iter().position(|v| c.default_action == *v as i32),
-                        cx,
-                    ),
-                )
                 .child(ui.button(
                     "acl-remove-chain",
                     t!("CB-acl.remove_chain"),
@@ -382,6 +365,23 @@ fn chains(ui: &Controls<'_>, cx: &mut Context<MainView>) -> AnyElement {
                     true,
                     cx,
                 )),
+        )
+        .child(
+            ui.choice(
+                "acl-default-action",
+                t!("CB-acl.default_action"),
+                VERDICTS
+                    .map(|v| {
+                        (
+                            ("acl-default", v as usize).into(),
+                            verdict_label(v).into(),
+                            Action::DefaultVerdict(v),
+                        )
+                    })
+                    .into(),
+                VERDICTS.iter().position(|v| c.default_action == *v as i32),
+                cx,
+            ),
         );
     let order = c.ordered(cx);
     let mut items = Vec::with_capacity(order.len());
@@ -491,33 +491,29 @@ fn rule(ui: &Controls<'_>, r: &Rule, cx: &mut Context<MainView>) -> AnyElement {
             &r.description,
             edit,
         ));
+    body = body.child(line().child(ui.toggle(
+        "acl-rule-enabled",
+        t!("CB-acl.rule_enabled"),
+        r.enabled,
+        Action::RuleEnabled,
+        cx,
+    )));
     body = body.child(
-        line()
-            .child(ui.toggle(
-                "acl-rule-enabled",
-                t!("CB-acl.rule_enabled"),
-                r.enabled,
-                Action::RuleEnabled,
-                cx,
-            ))
-            .child(t!("CB-acl.action"))
-            .child(
-                ui.choice(
-                    "acl-rule-action",
-                    t!("CB-acl.action"),
-                    VERDICTS
-                        .map(|v| {
-                            (
-                                ("acl-verdict", v as usize).into(),
-                                verdict_label(v).into(),
-                                Action::Verdict(v),
-                            )
-                        })
-                        .into(),
-                    VERDICTS.iter().position(|v| r.action == *v as i32),
-                    cx,
-                ),
-            ),
+        ui.choice(
+            "acl-rule-action",
+            t!("CB-acl.action"),
+            VERDICTS
+                .map(|v| {
+                    (
+                        ("acl-verdict", v as usize).into(),
+                        verdict_label(v).into(),
+                        Action::Verdict(v),
+                    )
+                })
+                .into(),
+            VERDICTS.iter().position(|v| r.action == *v as i32),
+            cx,
+        ),
     );
     let protocols = [
         (AclProtocol::Any, t!("CB-acl.any")),
@@ -527,22 +523,20 @@ fn rule(ui: &Controls<'_>, r: &Rule, cx: &mut Context<MainView>) -> AnyElement {
         (AclProtocol::Icmpv6, "ICMPv6"),
     ];
     body = body.child(
-        line().child(t!("CC-ui.protocol")).child(
-            ui.choice(
-                "acl-protocol-choice",
-                t!("CC-ui.protocol"),
-                protocols
-                    .map(|(p, label)| {
-                        (
-                            ("acl-protocol", p as usize).into(),
-                            label.into(),
-                            Action::Protocol(p),
-                        )
-                    })
-                    .into(),
-                protocols.iter().position(|(p, _)| r.protocol == *p as i32),
-                cx,
-            ),
+        ui.choice(
+            "acl-protocol-choice",
+            t!("CC-ui.protocol"),
+            protocols
+                .map(|(p, label)| {
+                    (
+                        ("acl-protocol", p as usize).into(),
+                        label.into(),
+                        Action::Protocol(p),
+                    )
+                })
+                .into(),
+            protocols.iter().position(|(p, _)| r.protocol == *p as i32),
+            cx,
         ),
     );
     body = body.child(

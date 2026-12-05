@@ -158,7 +158,7 @@ pub(crate) fn frame(view: &mut MainView, cx: &mut Context<MainView>) -> AnyEleme
         .size_full()
         .flex()
         .flex_col()
-        .bg(cx.theme().background)
+        .bg(crate::theme::chrome_fill(cx, cx.theme().background))
         .text_color(cx.theme().foreground)
         .children(banners::render_background_stopped(view, cx))
         .children(banners::render_preferences_banner(cx))
@@ -314,13 +314,10 @@ fn render_page(
     let id = SharedString::from(format!("simple-scroll-{page}"));
     let handle = scroll_handle(id.clone(), window, cx);
     outer
-        .child(scroll_viewer_area(
-            id,
-            ScrollSize::Fill,
-            &handle,
-            div().child(content),
-            cx,
-        ))
+        .child(
+            scroll_viewer_area(id, ScrollSize::Fill, &handle, div().child(content), cx)
+                .bg(crate::theme::content_layer_fill(cx)),
+        )
         .into_any_element()
 }
 

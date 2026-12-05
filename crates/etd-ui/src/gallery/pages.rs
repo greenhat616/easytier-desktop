@@ -29,7 +29,7 @@ use crate::kit::{
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
-    layout::{card, expander, scroll_viewer},
+    layout::{card, expander, scroll_viewer, scroll_viewer_horizontal},
     menus::{BarCommand, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar, menu_flyout},
     navigation::{
         IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item, selector_bar,
@@ -1640,6 +1640,35 @@ pub(super) fn layout_page(
         ))
         .into_any_element();
 
+    let wide = (1..=24).map(|n| {
+        div()
+            .flex_shrink_0()
+            .w(px(96.))
+            .py(px(6.))
+            .text_size(px(14.))
+            .line_height(px(20.))
+            .text_color(fg)
+            .child(SharedString::from(t!("sample.item_n", n = n)))
+    });
+    let handle = crate::kit::layout::scroll_handle("layout-scroll-horizontal", window, cx);
+    let sideways = div()
+        .w(px(320.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(crate::theme::card_stroke(cx))
+        .child(scroll_viewer_horizontal(
+            "layout-scroll-horizontal",
+            &handle,
+            div()
+                .px(px(12.))
+                .pb(px(12.))
+                .flex()
+                .flex_row()
+                .children(wide),
+            cx,
+        ))
+        .into_any_element();
+
     let cards = card("layout-card", cx)
         .w(px(320.))
         .flex()
@@ -1667,6 +1696,7 @@ pub(super) fn layout_page(
         section(t!("sample.stackpanel"), [stack_row], cx),
         section(t!("sample.grid"), [grid_row], cx),
         section(t!("sample.scrollviewer"), [scroller], cx),
+        section(t!("sample.scrollviewer_horizontal"), [sideways], cx),
     ]
 }
 
@@ -2172,13 +2202,18 @@ impl Specimen {
 
 use crate::kit::{
     description::{description_list, stat_card},
-    list::{ListRow, list_view, list_view_item, selectable_list},
+    list::{
+        ListRow, list_view, list_view_item, selectable_list, virtual_list_item, virtual_list_view,
+    },
     navigation::{InfoBadge, PaneItem, navigation_pane},
     search::search_box,
-    table::{Column, DataTable, Row},
+    table::{Column, DataTable, ElementColumn, Row, element_table, element_table_row},
     toc::table_of_contents,
 };
-use gpui_kit::{ListAlignment, ListState, ScrollHandle, StatefulInteractiveElement as _};
+use gpui_kit::{
+    ListAlignment, ListState, ScrollHandle, StatefulInteractiveElement as _,
+    UniformListScrollHandle,
+};
 
 const NODES: [(&str, &str, &str); 3] = [
     ("atlas", "192.0.2.10", "TCP"),
@@ -2193,6 +2228,10 @@ pub(super) struct KitDemo {
     selected: Option<usize>,
     pane_item: usize,
     anchors: ScrollHandle,
+    /// The virtualized ListView sample.
+    events: UniformListScrollHandle,
+    /// The element table sample's horizontal ScrollViewer.
+    cells: ScrollHandle,
     pub(super) content_focus: gpui_kit::FocusHandle,
 }
 
@@ -2233,6 +2272,8 @@ impl KitDemo {
             selected: Some(0),
             pane_item: 0,
             anchors: ScrollHandle::default(),
+            events: UniformListScrollHandle::new(),
+            cells: ScrollHandle::new(),
             content_focus: cx.focus_handle(),
         }
     }
@@ -2309,6 +2350,58 @@ fn pane_sample(
         .border_color(crate::theme::card_stroke(cx))
         .child(navigation_pane("sample-pane", body, footer, window, cx))
         .into_any_element()
+}
+
+/// An element table: a remove button in each row's last cell, scrolling
+/// sideways below 520 px.
+fn element_cells_sample(scroll: &ScrollHandle, cx: &App) -> AnyElement {
+    let columns = [
+        ElementColumn {
+            label: t!("kit.host").into(),
+            width: Some(px(140.)),
+        },
+        ElementColumn {
+            label: t!("UI3-detail.network.addresses").into(),
+            width: None,
+        },
+        ElementColumn {
+            label: t!("sample.remove").into(),
+            width: Some(px(140.)),
+        },
+    ];
+    let rows = NODES
+        .iter()
+        .enumerate()
+        .map(|(ix, &(name, ip, _))| {
+            element_table_row(
+                SharedString::from(format!("node-cells-row-{ix}")),
+                format!("{name} · {ip}"),
+                &columns,
+                px(520.),
+                vec![
+                    div().child(name).into_any_element(),
+                    div().child(ip).into_any_element(),
+                    action_button(
+                        SharedString::from(format!("node-cells-remove-{ix}")),
+                        t!("sample.remove"),
+                        BtnStyle::new(ButtonVariant::Secondary, Size::Small),
+                        |_, _, _| {},
+                    ),
+                ],
+                cx,
+            )
+            .into_any_element()
+        })
+        .collect();
+    element_table(
+        "node-cells",
+        t!("sample.table_cells"),
+        &columns,
+        px(520.),
+        rows,
+        scroll,
+        cx,
+    )
 }
 
 pub(super) fn kit_page(
@@ -2431,9 +2524,44 @@ pub(super) fn kit_page(
                     view.kit.selected,
                     select,
                 ))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .font_semibold()
+                        .child(t!("sample.virtual_list")),
+                )
+                .child(virtual_list_view(
+                    "gallery-events",
+                    t!("sample.virtual_list"),
+                    500,
+                    40.,
+                    200.,
+                    &view.kit.events,
+                    |index, cx| {
+                        let text = t!("sample.item_n", n = index + 1);
+                        virtual_list_item(("gallery-event", index), text.clone(), 40., cx)
+                            .child(div().truncate().child(text))
+                            .into_any_element()
+                    },
+                    cx,
+                ))
                 .into_any_element()
         }
-        Specimen::Table => view.kit.table.clone().into_any_element(),
+        Specimen::Table => div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(view.kit.table.clone())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_semibold()
+                    .child(t!("sample.table_cells")),
+            )
+            .child(element_cells_sample(&view.kit.cells, cx))
+            .into_any_element(),
         Specimen::Search => {
             let query = view.kit.query.read(cx).value().to_lowercase();
             let mut results = div().flex().flex_col().gap_2().child(search_box(

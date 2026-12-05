@@ -1,6 +1,8 @@
-//! Sortable columns and virtualized, variable-height row details.
+//! Sortable columns and virtualized, variable-height row details, and a
+//! short table whose cells are elements.
 use crate::{
     kit::{
+        layout::scroll_viewer_horizontal,
         theme_transition::{self, DELETE_FADE, Move},
         ui::keyboard_focus,
     },
@@ -8,7 +10,7 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
-    ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, SharedString,
+    ListState, ParentElement as _, Pixels, Render, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, list, px,
 };
 use std::{
@@ -86,6 +88,8 @@ pub struct DataTable {
     expanded: Option<usize>,
     hovered: Option<usize>,
     list: ListState,
+    /// The horizontal ScrollViewer around the header and body.
+    columns_scroll: ScrollHandle,
     height: Pixels,
 }
 
@@ -100,6 +104,7 @@ impl DataTable {
             expanded: None,
             hovered: None,
             list: ListState::new(rows.len(), ListAlignment::Top, px(40.)),
+            columns_scroll: ScrollHandle::new(),
             rows,
             row_ids: vec![],
             added_at: HashMap::new(),
@@ -373,6 +378,105 @@ impl DataTable {
     }
 }
 
+/// A column of an [`element_table`]: a fixed `width`, or `None` to share
+/// what the fixed columns leave.
+pub(crate) struct ElementColumn {
+    pub label: SharedString,
+    pub width: Option<Pixels>,
+}
+
+/// A table whose cells are elements, such as a pick-one decision, for a
+/// short list that needs no virtualization, sorting or row selection. It
+/// draws like [`DataTable`] (the WinUI Community Toolkit DataGrid look:
+/// a `TextFillColorSecondary` header row, 8 px cell insets and
+/// `CardStrokeColorDefault` separators under each row) and sits in a
+/// horizontal ScrollViewer once its column is narrower than `min_width`.
+/// The frame is `id` with the Table role; `rows` are [`element_table_row`]s,
+/// which the caller may wrap (to fade one out, say). Controls in the cells
+/// keep their own Tab stops in reading order.
+#[inline(never)]
+pub(crate) fn element_table(
+    id: &str,
+    label: impl Into<SharedString>,
+    columns: &[ElementColumn],
+    min_width: Pixels,
+    rows: Vec<AnyElement>,
+    handle: &ScrollHandle,
+    cx: &App,
+) -> AnyElement {
+    let mut header = table_header(SharedString::from(format!("{id}-header")), cx).min_w(min_width);
+    for (ix, column) in columns.iter().enumerate() {
+        header = header.child(
+            element_cell(
+                SharedString::from(format!("{id}-column-{ix}")),
+                Role::ColumnHeader,
+                column.width,
+                column.label.clone().into_any_element(),
+            )
+            .whitespace_nowrap(),
+        );
+    }
+    scroll_viewer_horizontal(
+        id.to_owned(),
+        handle,
+        div().child(header).children(rows),
+        cx,
+    )
+    .role(Role::Table)
+    .aria_label(label)
+    .into_any_element()
+}
+
+/// One row of an [`element_table`], `cells` in `columns` order.
+#[inline(never)]
+pub(crate) fn element_table_row(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+    columns: &[ElementColumn],
+    min_width: Pixels,
+    cells: Vec<AnyElement>,
+    cx: &App,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Row)
+        .aria_label(label)
+        .min_w(min_width)
+        .flex()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme::card_stroke(cx))
+        .children(
+            columns
+                .iter()
+                .zip(cells)
+                .enumerate()
+                .map(|(ix, (column, cell))| {
+                    element_cell(("cell", ix), Role::Cell, column.width, cell)
+                }),
+        )
+}
+
+fn element_cell(
+    id: impl Into<gpui_kit::ElementId>,
+    role: Role,
+    width: Option<Pixels>,
+    content: AnyElement,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let cell = div()
+        .id(id)
+        .role(role)
+        .px(CELL_PADDING)
+        .py_2()
+        .min_w_0()
+        .child(content);
+    match width {
+        Some(width) => cell.w(width).flex_shrink_0(),
+        None => cell.flex_1(),
+    }
+}
+
 /// A polled table retains its sorting and selected row across data updates.
 /// Each scope identifies a distinct data set, such as a network's routes.
 #[derive(IntoElement)]
@@ -512,6 +616,7 @@ impl Render for DataTable {
             div()
                 .id(id)
                 .test_support()
+                .min_w(total_width)
                 .track_focus(focus)
                 .on_key_down(key_down)
                 .child(
@@ -525,12 +630,13 @@ impl Render for DataTable {
                 )
                 .into_any_element()
         });
-        div()
-            .id((gpui_kit::ElementId::from(id), "scroll"))
-            .role(Role::Table)
-            .overflow_x_scroll()
-            .w_full()
-            .child(div().min_w(total_width).child(header).child(body))
+        scroll_viewer_horizontal(
+            format!("{id}-scroll"),
+            &self.columns_scroll,
+            div().child(header.min_w(total_width)).child(body),
+            cx,
+        )
+        .role(Role::Table)
     }
 }
 

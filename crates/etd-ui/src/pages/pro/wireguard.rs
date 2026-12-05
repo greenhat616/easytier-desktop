@@ -4,7 +4,7 @@ use crate::{
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
         feedback::{Status, status_badge},
-        layout::card,
+        layout::{card, scroll_viewer_horizontal},
         progress::loading_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -22,7 +22,8 @@ use etd_client::CallError;
 use etd_contract::{ErrorCode, InstanceId};
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, TextAlign, canvas,
+    ScrollHandle, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _,
+    TextAlign, canvas,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, point, px,
 };
@@ -104,6 +105,8 @@ pub(crate) struct WireGuardPageState {
     confirmation: Option<Confirmation>,
     scope: Option<Scope>,
     config: Slot,
+    /// The preview's horizontal ScrollViewer.
+    preview_scroll: ScrollHandle,
     task: Option<Task<()>>,
     export: Option<Task<()>>,
     busy: bool,
@@ -468,7 +471,7 @@ fn preview_rows(bytes: &[u8]) -> Option<usize> {
     )
 }
 
-fn preview(slot: &Slot) -> AnyElement {
+fn preview(slot: &Slot, scroll: &ScrollHandle, cx: &App) -> AnyElement {
     let rows = slot
         .borrow()
         .config
@@ -480,75 +483,70 @@ fn preview(slot: &Slot) -> AnyElement {
             .into_any_element();
     };
     let slot = Rc::clone(slot);
-    div()
-        .id("wireguard-config-preview")
-        .test_support()
-        .aria_label(t!("CB-wg-ui.config_preview"))
-        .overflow_x_scroll()
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    let data = slot.borrow();
-                    if !data.visible {
-                        return;
+    let area = div().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let data = slot.borrow();
+                if !data.visible {
+                    return;
+                }
+                let Some(config) = data.config.as_ref() else {
+                    return;
+                };
+                // Shape the public ASCII alphabet, never a line of configuration.
+                // Only the transient painted arrangement reveals the borrowed bytes.
+                let run = window.text_style().to_run(1);
+                let glyphs = (b' '..=b'~')
+                    .map(|b| {
+                        window.text_system().shape_line(
+                            (b as char).to_string().into(),
+                            px(13.),
+                            std::slice::from_ref(&run),
+                            None,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let cell = glyphs
+                    .iter()
+                    .map(|g| g.width())
+                    .fold(px(0.), |a, b| a.max(b));
+                let (mut x, mut y) = (0usize, 0usize);
+                for &b in config.as_bytes() {
+                    if b == b'\r' {
+                        continue;
                     }
-                    let Some(config) = data.config.as_ref() else {
-                        return;
-                    };
-                    // Shape the public ASCII alphabet, never a line of configuration.
-                    // Only the transient painted arrangement reveals the borrowed bytes.
-                    let run = window.text_style().to_run(1);
-                    let glyphs = (b' '..=b'~')
-                        .map(|b| {
-                            window.text_system().shape_line(
-                                (b as char).to_string().into(),
-                                px(13.),
-                                std::slice::from_ref(&run),
-                                None,
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    let cell = glyphs
-                        .iter()
-                        .map(|g| g.width())
-                        .fold(px(0.), |a, b| a.max(b));
-                    let (mut x, mut y) = (0usize, 0usize);
-                    for &b in config.as_bytes() {
-                        if b == b'\r' {
-                            continue;
-                        }
-                        if b == b'\n' {
-                            x = 0;
-                            y += 1;
-                            continue;
-                        }
-                        if x == COLS {
-                            x = 0;
-                            y += 1;
-                        }
-                        if let Some(glyph) =
-                            b.checked_sub(b' ').and_then(|i| glyphs.get(i as usize))
-                        {
-                            let _ = glyph.paint(
-                                point(
-                                    bounds.left() + cell * x as f32,
-                                    bounds.top() + px(18.) * y as f32,
-                                ),
-                                px(18.),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                        x += 1;
+                    if b == b'\n' {
+                        x = 0;
+                        y += 1;
+                        continue;
                     }
-                },
-            )
-            .w(px(14. * COLS as f32))
-            .h(px(18. * rows as f32)),
+                    if x == COLS {
+                        x = 0;
+                        y += 1;
+                    }
+                    if let Some(glyph) = b.checked_sub(b' ').and_then(|i| glyphs.get(i as usize)) {
+                        let _ = glyph.paint(
+                            point(
+                                bounds.left() + cell * x as f32,
+                                bounds.top() + px(18.) * y as f32,
+                            ),
+                            px(18.),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    x += 1;
+                }
+            },
         )
+        .w(px(14. * COLS as f32))
+        .h(px(18. * rows as f32)),
+    );
+    scroll_viewer_horizontal("wireguard-config-preview", scroll, area, cx)
+        .aria_label(t!("CB-wg-ui.config_preview"))
         .into_any_element()
 }
 
@@ -686,7 +684,7 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 .gap_2()
                 .child(div().font_semibold().child(t!("CB-wg-ui.config_preview")))
                 .child(div().text_sm().child(t!("CB-wg-ui.one_time")))
-                .child(preview(&state.config))
+                .child(preview(&state.config, &state.preview_scroll, cx))
                 .child(action_button(
                     "wireguard-export",
                     t!("CB-wg-ui.export"),

@@ -139,7 +139,7 @@ fn detail_frame(
                 else {
                     return div().into_any_element();
                 };
-                let content = render_tab_body(view, tab, cx);
+                let content = render_tab_body(view, tab, window, cx);
                 let id = SharedString::from(format!("detail-scroll-{page}"));
                 let handle = scroll_handle(id.clone(), window, cx);
                 scroll_viewer_area(id, ScrollSize::Full, &handle, div().child(content), cx)
@@ -155,7 +155,12 @@ fn detail_frame(
 }
 
 #[inline(never)]
-fn render_tab_body(view: &MainView, active: DetailTab, cx: &mut Context<MainView>) -> AnyElement {
+fn render_tab_body(
+    view: &MainView,
+    active: DetailTab,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let model = view.controller.model.read(cx);
     if selected_entry(model).is_none() {
         return model
@@ -182,7 +187,7 @@ fn render_tab_body(view: &MainView, active: DetailTab, cx: &mut Context<MainView
             .child(super::logs::render(view, cx))
             .into_any_element(),
         DetailTab::WireGuard => super::wireguard::render(view, cx),
-        DetailTab::Timeline => super::timeline::render(view, cx),
+        DetailTab::Timeline => super::timeline::render(view, window, cx),
         DetailTab::Configuration => {
             let mut config = div().id("page-configuration").flex().flex_col().gap_2();
             if let Some(spec) = selected_entry(view.controller.model.read(cx))

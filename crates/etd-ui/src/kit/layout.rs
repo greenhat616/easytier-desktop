@@ -1,7 +1,8 @@
-//! WinUI layout pieces shown in the Fluent gallery: Expander, a
-//! ScrollViewer with the Fluent scroll bar and the card container. Values come from
-//! `Expander_themeresources.xaml`, `Expander.xaml` and
-//! `ScrollBar_themeresources.xaml` in microsoft-ui-xaml, cited where used.
+//! WinUI layout pieces shown in the Fluent gallery: Expander, vertical and
+//! horizontal ScrollViewers with the Fluent scroll bar and the card
+//! container. Values come from `Expander_themeresources.xaml`,
+//! `Expander.xaml` and `ScrollBar_themeresources.xaml` in microsoft-ui-xaml,
+//! cited where used.
 //! StackPanel and Grid need no control of their own: the gallery lays them
 //! out with flex and grid styles, the way WinUI Gallery demonstrates them.
 
@@ -282,9 +283,6 @@ pub fn scroll_viewer_area(
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
     let id: SharedString = id.into();
-    let thumb = scroll_thumb(cx);
-    let track = acrylic_in_app_fallback(cx);
-    let transparent = gpui_kit::transparent_black();
     let outer = div().id(id.clone());
     let (outer, area) = match size {
         ScrollSize::Height(height) => (outer.h(px(height)), area.size_full()),
@@ -312,25 +310,71 @@ pub fn scroll_viewer_area(
                 .track_scroll(handle),
         )
         .child(
-            div().absolute().inset_0().child(
-                Scrollbar::vertical(handle)
-                    .id(SharedString::from(format!("{id}-bar")))
-                    .viewport_from_layout()
-                    .styles(|s| {
-                        s.track(|t| t.bg(transparent).width(px(12.)))
-                            .track_hover(|t| t.bg(track).width(px(12.)))
-                            .track_active(|t| t.bg(track).width(px(12.)))
-                            .thumb(|t| {
-                                t.bg(thumb)
-                                    .width(px(2.))
-                                    .inset(px(2.))
-                                    .radius(px(3.))
-                                    .min_length(px(30.))
-                            })
-                            .thumb_hover(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
-                            .thumb_active(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
-                    }),
-            ),
+            div()
+                .absolute()
+                .inset_0()
+                .child(fluent_bar(Scrollbar::vertical(handle), &id, cx)),
+        )
+}
+
+/// The Fluent scroll bar styling shared by every ScrollViewer here, either
+/// axis (ScrollBar_themeresources.xaml: the 2 px rest thumb, the 12 px
+/// track and 6 px thumb on hover, 3 px corners, 30 px minimum length).
+pub(crate) fn fluent_bar(bar: Scrollbar, id: &SharedString, cx: &App) -> Scrollbar {
+    let thumb = scroll_thumb(cx);
+    let track = acrylic_in_app_fallback(cx);
+    let transparent = gpui_kit::transparent_black();
+    bar.id(SharedString::from(format!("{id}-bar")))
+        .viewport_from_layout()
+        .styles(|s| {
+            s.track(|t| t.bg(transparent).width(px(12.)))
+                .track_hover(|t| t.bg(track).width(px(12.)))
+                .track_active(|t| t.bg(track).width(px(12.)))
+                .thumb(|t| {
+                    t.bg(thumb)
+                        .width(px(2.))
+                        .inset(px(2.))
+                        .radius(px(3.))
+                        .min_length(px(30.))
+                })
+                .thumb_hover(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
+                .thumb_active(|t| t.bg(thumb).width(px(6.)).inset(px(3.)))
+        })
+}
+
+/// A horizontal WinUI ScrollViewer (`HorizontalScrollBarVisibility="Auto"`,
+/// `VerticalScrollMode="Disabled"`) for content wider than its column, such
+/// as a table. The bar is the [`scroll_viewer_area`] bar turned on its side
+/// (ScrollBarHorizontalThumbMinHeight / MinWidth match the vertical
+/// metrics) and overlays the bottom edge of the content, as WinUI's
+/// auto-hiding bars do; it is absent while the content fits. As with
+/// [`scroll_viewer_area`], `area` is the scrolling element itself, named
+/// `{id}-area`, and the frame `id` is returned for the caller to size.
+#[inline(never)]
+pub fn scroll_viewer_horizontal(
+    id: impl Into<SharedString>,
+    handle: &ScrollHandle,
+    area: Div,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let id: SharedString = id.into();
+    div()
+        .id(id.clone())
+        .test_support()
+        .relative()
+        .w_full()
+        .min_w_0()
+        .child(
+            area.id(SharedString::from(format!("{id}-area")))
+                .w_full()
+                .overflow_x_scroll()
+                .track_scroll(handle),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(fluent_bar(Scrollbar::horizontal(handle), &id, cx)),
         )
 }
 

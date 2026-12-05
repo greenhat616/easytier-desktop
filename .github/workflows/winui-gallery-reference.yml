@@ -33,7 +33,7 @@ jobs:
           }
 
       - name: Checkout WinUI Gallery v3.0.4
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           repository: microsoft/WinUI-Gallery
           # Tag v3.0.4, pinned by commit so the reference cannot move.

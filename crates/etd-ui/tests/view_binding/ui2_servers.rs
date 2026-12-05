@@ -90,3 +90,52 @@ fn deleting_every_row_leaves_an_empty_list_and_add_restores_one(cx: &mut TestApp
     })
     .unwrap();
 }
+
+/// The protocol ComboBox opens inside the add-server ContentDialog and picks
+/// udp, with motion on. (Its drop-down must also paint above the dialog;
+/// the test harness reports hit areas and clips, not paint order, so that
+/// part is pinned by `kit::controls::layer`'s ordering test.)
+#[gpui_kit::test]
+fn the_protocol_combo_box_opens_inside_the_dialog_and_picks_udp(cx: &mut TestAppContext) {
+    let h = open_server_settings(cx);
+    let settle = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    };
+    cx.update(|cx| cx.set_reduce_motion(false));
+    cx.update_window(h.window, |_, w, cx| w.click("simple-server-add", cx))
+        .unwrap();
+    settle(cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.click("simple-server-endpoint-protocol", cx)
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("simple-server-endpoint-protocol-item-1").visible());
+        w.click("simple-server-endpoint-protocol-item-1", cx);
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(h.window, |_, w, cx| {
+        w.render_frame(cx);
+        assert!(
+            w.try_find("simple-server-endpoint-protocol-item-1")
+                .is_none_or(|item| !item.visible())
+        );
+        assert_eq!(
+            w.find("simple-server-endpoint-protocol").value(),
+            Some("udp")
+        );
+        w.click("simple-server-endpoint-host", cx);
+        w.input("relay.example", cx);
+        w.click("simple-server-dialog-primary", cx);
+        assert_eq!(
+            room_servers(w),
+            [etd_app::simple::DEFAULT_SERVER, "udp://relay.example:11010"]
+        );
+    })
+    .unwrap();
+}

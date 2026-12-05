@@ -257,7 +257,7 @@ impl RenderOnce for CopyButton {
                         .child(self.copied.clone()),
                 ),
             )
-            .with_priority(3)
+            .with_priority(crate::kit::controls::layer::SUBMENU)
         });
         div()
             .relative()

@@ -268,7 +268,7 @@ pub fn menu_content(
                                         .child(menu_content(sub_id, sub, 160., cx)),
                                 ),
                             )
-                            .with_priority(3),
+                            .with_priority(crate::kit::controls::layer::SUBMENU),
                         ),
                     );
                 }
@@ -354,7 +354,7 @@ pub fn menu_flyout(
                         flyout_keys(surface.track_focus(focus), on_dismiss).into_any_element(),
                     )
                 })))
-                .with_priority(2),
+                .with_priority(crate::kit::controls::layer::POPUP),
             )
             .into_any_element(),
     )

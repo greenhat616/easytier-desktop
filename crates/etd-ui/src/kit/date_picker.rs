@@ -338,7 +338,7 @@ impl DatePicker {
                 .child(motion.interactive(dismiss))
                 .child(
                     deferred(anchored().snap_to_window_with_margin(px(8.)).child(popup))
-                        .with_priority(2),
+                        .with_priority(crate::kit::controls::layer::POPUP),
                 )
                 .into_any_element(),
         )

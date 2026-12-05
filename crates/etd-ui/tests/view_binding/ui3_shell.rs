@@ -235,6 +235,17 @@ fn pane_items_share_the_network_rows_inset(cx: &mut TestAppContext) {
         for id in ["nav-instances", "nav-system"] {
             assert_eq!(w.find(id).bounds().origin.x, row.origin.x, "{id}");
         }
+        // The pane toggle sits in a 40 px slot inside the same 4 px margin, in
+        // both widths.
+        let toggle = w.find("collapse").bounds();
+        assert!(toggle.origin.x >= row.origin.x);
+        assert_eq!(toggle.center().x, row.origin.x + px(20.));
+        w.click("collapse", cx);
+        w.render_frame(cx);
+        let toggle = w.find("collapse").bounds();
+        assert_eq!(toggle.center().x, row.origin.x + px(20.));
+        w.click("collapse", cx);
+        w.render_frame(cx);
         // A command, not a selectable row: it keeps its own width.
         let new_network = w.find("btn-new-network").bounds();
         assert_eq!(new_network.origin.x, row.origin.x);

@@ -24,6 +24,10 @@ const PALETTE: &str = include_str!("../assets/fluent-theme.json");
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct SystemStyle {
     mica_requested: bool,
+    /// The inputs of `mica_requested`, kept for the startup log.
+    windows_build: Option<u32>,
+    transparency: Option<bool>,
+    direct_composition: bool,
     dark: Option<bool>,
     taskbar_dark: Option<bool>,
     tray_icon_px: Option<u32>,
@@ -352,9 +356,23 @@ pub(crate) fn winui_brush(cx: &App, light: u32, dark: u32) -> Hsla {
 
 /// NavigationView content area: `LayerFillColorDefault` (#80FFFFFF /
 /// #4C3A3A3A) resolved over `SolidBackgroundFillColorBase` (#F3F3F3 /
-/// #202020). Kept opaque so Mica stays limited to the window chrome.
+/// #202020): what the layer looks like without Mica, and the surface that
+/// contrast checks and blended fills are computed on.
 pub(crate) fn content_layer(cx: &App) -> Hsla {
     winui_brush(cx, 0xF9F9F9FF, 0x282828FF)
+}
+
+/// The content area's paint: the translucent `LayerFillColorDefault` over
+/// Mica, as WinUI draws it, and `content_layer` on the solid fallback.
+pub(crate) fn content_layer_fill(cx: &App) -> Hsla {
+    if cx
+        .try_global::<FluentChrome>()
+        .is_some_and(|c| c.mica_active)
+    {
+        winui_brush(cx, 0xFFFFFF80, 0x3A3A3A4C)
+    } else {
+        content_layer(cx)
+    }
 }
 
 /// `CardBackgroundFillColorDefault` (#B3FFFFFF / #0DFFFFFF): cards and
@@ -557,14 +575,27 @@ fn sync_material(window: &mut Window, cx: &mut App) {
     }
     let appearance = window_background(cx);
     #[cfg(target_os = "windows")]
-    let appearance = material_after_native_mode(
-        appearance,
-        windows::set_dark_mode(window, Theme::global(cx).is_dark()),
-    );
+    let native_mode = windows::set_dark_mode(window, Theme::global(cx).is_dark());
+    #[cfg(target_os = "windows")]
+    let appearance = material_after_native_mode(appearance, native_mode);
     window.set_background_appearance(appearance);
     #[cfg(target_os = "windows")]
-    let active =
-        appearance == WindowBackgroundAppearance::MicaBackdrop && windows::mica_accepted(window);
+    let active = {
+        let requested = appearance == WindowBackgroundAppearance::MicaBackdrop;
+        let accepted = requested && windows::mica_accepted(window);
+        let system = cx.global::<FluentChrome>().system;
+        // Mica needs every one of these; the log names the one that failed.
+        tracing::info!(
+            windows_build = ?system.windows_build,
+            transparency_effects = ?system.transparency,
+            direct_composition = system.direct_composition,
+            dark_mode_applied = native_mode,
+            backdrop_accepted = accepted,
+            "window material: mica {}",
+            if accepted { "on" } else { "off" },
+        );
+        accepted
+    };
     #[cfg(not(target_os = "windows"))]
     let active = false;
     if !active && appearance != WindowBackgroundAppearance::Opaque {
@@ -588,6 +619,9 @@ fn system_style(
 ) -> SystemStyle {
     SystemStyle {
         mica_requested: snapshot.supports_mica() && direct_composition,
+        windows_build: snapshot.windows_build,
+        transparency: snapshot.transparency,
+        direct_composition,
         dark: snapshot.dark,
         taskbar_dark: snapshot.taskbar_dark.or(snapshot.dark),
         tray_icon_px: snapshot.tray_icon_px,
@@ -1144,6 +1178,30 @@ mod tests {
                 assert_eq!(t.popover.a, 1.0);
                 assert_eq!(chrome_fill(cx, t.background), t.background);
                 assert_eq!(window_background(cx), WindowBackgroundAppearance::Opaque);
+            }
+        });
+    }
+
+    /// On Mica, as in WinUI, the window chrome is clear and the content area
+    /// is the translucent LayerFillColorDefault; without it both are solid.
+    #[gpui_kit::test]
+    fn mica_clears_the_chrome_and_lets_the_content_layer_through(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            install_palette(cx);
+            for (appearance, layer) in [
+                (WindowAppearance::Light, 0xFFFFFF80),
+                (WindowAppearance::Dark, 0x3A3A3A4C),
+            ] {
+                apply_theme(appearance, cx);
+                cx.global_mut::<FluentChrome>().mica_active = false;
+                let solid = content_layer(cx);
+                assert_eq!(content_layer_fill(cx), solid);
+                assert_eq!(solid.a, 1.0);
+                cx.global_mut::<FluentChrome>().mica_active = true;
+                let t_background = Theme::global(cx).background;
+                assert_eq!(chrome_fill(cx, t_background), transparent_black());
+                assert_eq!(content_layer_fill(cx), Hsla::from(rgba(layer)));
             }
         });
     }

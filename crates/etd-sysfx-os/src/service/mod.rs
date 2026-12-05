@@ -545,6 +545,10 @@ impl HostFilesystem for NativeHostFilesystem {
     fn validate_service(&self, layout: &HostLayout) -> io::Result<()> {
         native::validate_service(layout)
     }
+    #[cfg(windows)]
+    fn validate_state(&self, layout: &HostLayout) -> io::Result<()> {
+        native::validate_state(layout)
+    }
     fn prepare_maintenance(&self, layout: &HostLayout) -> io::Result<()> {
         native::prepare_maintenance(layout)
     }

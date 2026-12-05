@@ -32,7 +32,13 @@ The case walks one machine through:
    over A repairs the service and keeps its install id and settings; with
    the service deleted again, the uninstall succeeds and leaves nothing;
    with the service only marked for deletion (another program holds a
-   handle to it), the uninstall succeeds too.
+   handle to it), the uninstall succeeds too;
+8. a product a third-party uninstall tool removed by force (topic#131):
+   with only the payload deleted, the uninstall runs the service's own image
+   and leaves nothing; with the service and its protected folder deleted
+   too, the uninstall runs no etd-host, and installing again removes what
+   was left and serves. A command line that sets the image searches does
+   not change the command the uninstall runs.
 """
 
 import ctypes
@@ -338,6 +344,73 @@ def serviceless_product(service, a, b):
           "nothing was left", flush=True)
 
 
+def ran(name, needle):
+    """Whether the custom-action command recorded in msiexec's log `name`
+    contains `needle`."""
+    raw = (LOGS / f"{name}.log").read_bytes()
+    text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
+    return any("Adding UninstallHostService property" in line and needle in line
+               for line in text.splitlines())
+
+
+# An existing file a forged search property could name.
+NOTEPAD = str(Path(os.environ["SystemRoot"]) / "notepad.exe")
+
+
+def forced_removal(service, b):
+    """8. What a third-party uninstall tool leaves (topic#131)."""
+    protected = service.host.parent
+    result = msiexec("/i", b, "forced-payload-install")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before deleting the payload")
+    [(code, _)] = products()
+    shutil.rmtree(PAYLOAD)
+    result = msiexec("/x", code, "uninstall-without-payload")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    assert ran("uninstall-without-payload", f'"{protected / "etd-host.exe"}" uninstall'), \
+        "the uninstall did not run the service's own image"
+    # The service's image hands its own removal to a helper.
+    eventually("uninstall journal closed", lambda: (MAINTENANCE / "lifecycle.json").exists(),
+               lambda present: not present, timeout=60)
+    nothing_left(service, "uninstall without the payload")
+    print("uninstall with the payload deleted: the service's own image uninstalled; "
+          "nothing left", flush=True)
+
+    result = msiexec("/i", b, "forced-thorough-install")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before the thorough removal")
+    [(code, _)] = products()
+    delete_service()
+    command("takeown.exe", "/f", protected, "/r", "/d", "y")
+    command("icacls.exe", protected, "/grant", "*S-1-5-32-544:F", "/t")
+    shutil.rmtree(protected)
+    shutil.rmtree(PAYLOAD)
+    # The image searches are set on the command line: the uninstall still
+    # runs no etd-host, whose images are gone.
+    result = msiexec("/x", code, "uninstall-thorough", "ETD_PROTECTED_HOST=" + NOTEPAD)
+    assert result.returncode in (0, 1603), f"msiexec exited {result.returncode}"
+    assert not ran("uninstall-thorough", "notepad"), "a command-line value reached the command"
+    if result.returncode == 1603:
+        # The forged search made the fixed fallback path run, which is gone.
+        assert ran("uninstall-thorough", f'"{protected / "etd-host.exe"}" uninstall')
+        result = msiexec("/x", code, "uninstall-thorough-again")
+        assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    assert not products() and not service_registered()
+    assert service.state.exists() and (MAINTENANCE / "lifecycle.json").exists(), \
+        "the thorough case should leave state and journal for the next install"
+    result = msiexec("/i", b, "install-over-leftovers")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service installed over the leftovers")
+    [(code, _)] = products()
+    result = msiexec("/x", code, "uninstall-forged-payload", "ETD_PAYLOAD_HOST=" + NOTEPAD)
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    assert ran("uninstall-forged-payload", f'"{PAYLOAD / "etd-host.exe"}" uninstall'), \
+        "a forged search property changed the uninstall command"
+    nothing_left(service, "uninstall after the thorough removal")
+    print("thorough removal: the uninstall ran no etd-host; installing again reclaimed the "
+          "leftovers and served; a forged search property did not change the command", flush=True)
+
+
 def msi_lifecycle():
     service = Service()
     a, a2, b, c = (Path(os.environ[name])
@@ -453,6 +526,7 @@ def msi_lifecycle():
           flush=True)
 
     serviceless_product(service, a, b)
+    forced_removal(service, b)
 
 
 if __name__ == "__main__":

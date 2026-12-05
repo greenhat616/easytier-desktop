@@ -900,6 +900,35 @@ impl RenderOnce for PopupFocus {
     }
 }
 
+/// Paint priorities of the kit's deferred layers. GPUI paints every
+/// deferred layer of a frame in priority order, nested ones included, while
+/// a nested layer's hit areas land above its parent's. A popup opened inside
+/// a ContentDialog must therefore outrank the dialog, or it takes clicks
+/// while drawn under the dialog's smoke layer, invisible.
+pub(crate) mod layer {
+    /// A TeachingTip on the page: a dialog opened later covers it.
+    pub(crate) const TEACHING_TIP: usize = 1;
+    /// The ContentDialog and its smoke layer.
+    pub(crate) const DIALOG: usize = 4;
+    /// The light-dismiss layer, just under the open popups.
+    pub(crate) const LIGHT_DISMISS: usize = 5;
+    /// Flyouts, menus, ComboBox drop-downs and the date picker.
+    pub(crate) const POPUP: usize = 6;
+    /// A sub-menu over its menu, and the copy confirmation tip.
+    pub(crate) const SUBMENU: usize = 7;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn popups_paint_above_a_dialog_and_their_dismiss_layer_above_it() {
+            let order = [TEACHING_TIP, DIALOG, LIGHT_DISMISS, POPUP, SUBMENU];
+            assert!(order.windows(2).all(|w| w[0] < w[1]));
+        }
+    }
+}
+
 /// WinUI's light-dismiss layer: while a flyout is open, a press anywhere
 /// outside it closes the flyout and goes no further. It is a window-sized
 /// occluding layer drawn just under the open popups.
@@ -922,7 +951,7 @@ pub fn light_dismiss_layer(on_dismiss: impl Fn(&mut Window, &mut App) + 'static)
                 right(window, cx)
             }),
     )
-    .with_priority(1)
+    .with_priority(layer::LIGHT_DISMISS)
     .into_any_element()
 }
 
@@ -971,7 +1000,7 @@ pub fn flyout(
                             )
                         })),
                 )
-                .with_priority(2),
+                .with_priority(layer::POPUP),
             )
             .into_any_element(),
     )

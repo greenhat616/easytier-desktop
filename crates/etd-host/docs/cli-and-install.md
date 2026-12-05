@@ -215,7 +215,12 @@ recorded. A package hook retried after its install registered the service conver
 this way. No owner, or another one, never takes an existing installation over.
 
 1. Take the maintenance lock. An existing journal must be in phase `Installing` (an
-   interrupted install, which is rolled back first); anything else refuses.
+   interrupted install, which is rolled back first); anything else refuses, with one
+   exception on Windows: when the service is no longer registered (deleted outside
+   the product). Then an installation journalled `Installed` whose install directory
+   still exists is repaired by `upgrade` from this payload, keeping its records; any
+   other (removal begun, or the install directory not found) is uninstalled first,
+   as below, and installed afresh.
 2. Take the singleton lock (so no elevated session host runs). Drain the elevated
    sessions: reclaim and purge every verified `%ProgramData%\EasyTierDesk.session\<SID>`
    root, then remove `EasyTierDesk.session`; a candidate, conflict or non-conforming
@@ -373,7 +378,11 @@ Administrator only, under the maintenance lock. The journal advances through
    `reclaim_all(Everything)`. It must leave no open record, candidate, conflict or
    unclosed generation, and no failed sweep; otherwise uninstall stops with the
    service disabled and ownership data kept. Retry `uninstall`, or `resume-service`
-   to re-enable the service.
+   to re-enable the service. On Windows, when the service is not registered and the
+   install directory is not found (a third-party uninstall tool deleted them), only
+   the state directory is verified and the reclaim's process helper is the running
+   maintenance image instead of the missing installed one; any other error reading
+   the install directory fails as before.
 3. Unregister, remove the socket directory (only proven-stale sockets are removed
    first; unknown leftovers make it fail), remove the group (only if its GID matches
    the journal), remove the state directory.

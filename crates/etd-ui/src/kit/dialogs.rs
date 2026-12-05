@@ -298,7 +298,7 @@ impl RenderOnce for ContentDialog {
                     .animate(SharedString::from(format!("{id}-motion")), smoke),
             ),
         )
-        .with_priority(4)
+        .with_priority(crate::kit::controls::layer::DIALOG)
     }
 }
 
@@ -350,7 +350,7 @@ pub fn flyout_panel(
                             )
                         })),
                 )
-                .with_priority(2),
+                .with_priority(crate::kit::controls::layer::POPUP),
             )
             .into_any_element(),
     )
@@ -481,7 +481,10 @@ pub fn teaching_tip(
         .children(action.map(|a| div().mt(px(12.)).child(a)));
     // Wrapped like the flyouts so the popup anchors below its target.
     div()
-        .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(tip)).with_priority(1))
+        .child(
+            deferred(anchored().snap_to_window_with_margin(px(8.)).child(tip))
+                .with_priority(crate::kit::controls::layer::TEACHING_TIP),
+        )
         .into_any_element()
 }
 

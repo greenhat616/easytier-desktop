@@ -51,7 +51,11 @@
     <!-- Whether the payload's and the service's host images still exist
          (a third-party uninstall tool may have deleted them, topic#131).
          Conditions only: a command line can set these properties, so the
-         uninstall command is never built from their values. -->
+         uninstall command is never built from their values. AppSearch runs
+         before INSTALLFOLDER is resolved, so the payload search looks in the
+         default folder: a product installed to a custom INSTALLFOLDER
+         uninstalls through the service's own image, which is equally
+         correct. -->
     <Property Id="ETD_PAYLOAD_HOST">
       <DirectorySearch Id="PayloadHostDir" Path="[ProgramFiles64Folder]EasyTier Desktop" Depth="0">
         <FileSearch Name="etd-host.exe" />

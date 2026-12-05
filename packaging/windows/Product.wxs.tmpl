@@ -21,7 +21,9 @@
     it can fail. A failed upgrade restores and restarts the previous service
     itself; a committed one is never rolled back;
   - full uninstall (not the removal of the old product during an upgrade):
-    `etd-host uninstall` before RemoveFiles.
+    `etd-host uninstall` before RemoveFiles; the service's own image
+    (Program Files\EasyTierDesk) runs it if the payload's is gone, and it is
+    skipped if both are.
 
   A first install over an existing service (installed with the CLI, or by a
   product whose registration is gone) is refused before any change.
@@ -45,6 +47,20 @@
     <Property Id="ETD_SERVICE_PRESENT">
       <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\easytier-desk-host"
                       Name="Type" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- Whether the payload's and the service's host images still exist
+         (a third-party uninstall tool may have deleted them, topic#131).
+         Conditions only: a command line can set these properties, so the
+         uninstall command is never built from their values. -->
+    <Property Id="ETD_PAYLOAD_HOST">
+      <DirectorySearch Id="PayloadHostDir" Path="[ProgramFiles64Folder]EasyTier Desktop" Depth="0">
+        <FileSearch Name="etd-host.exe" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="ETD_PROTECTED_HOST">
+      <DirectorySearch Id="ProtectedHostDir" Path="[ProgramFiles64Folder]EasyTierDesk" Depth="0">
+        <FileSearch Name="etd-host.exe" />
+      </DirectorySearch>
     </Property>
     <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT"
             Message="Easytier++'s service is already installed on this computer. Uninstall it first (etd-host uninstall), or install a package that upgrades the installed product. If you just uninstalled it, restart Windows first." />
@@ -129,7 +145,15 @@
     <SetProperty Id="UpgradeHostService" Sequence="execute" Before="UpgradeHostService"
                  Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; upgrade" />
     <SetProperty Id="UninstallHostService" Sequence="execute" Before="UninstallHostService"
+                 Condition="ETD_PAYLOAD_HOST"
                  Value="&quot;[INSTALLFOLDER]etd-host.exe&quot; uninstall" />
+    <!-- The payload's image is gone: the service's own image uninstalls
+         (it hands its own removal to a helper). With neither image there is
+         nothing of ours to run; the next install removes what is left. -->
+    <SetProperty Id="UninstallHostService" Action="SetUninstallHostServiceInstalled"
+                 Sequence="execute" Before="UninstallHostService"
+                 Condition="NOT ETD_PAYLOAD_HOST AND ETD_PROTECTED_HOST"
+                 Value="&quot;[ProgramFiles64Folder]EasyTierDesk\etd-host.exe&quot; uninstall" />
 
     <CustomAction Id="RollbackHostInstall" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
                   DllEntry="WixQuietExec" Execute="rollback" Impersonate="no" Return="ignore" />
@@ -148,7 +172,7 @@
       <Custom Action="UpgradeHostService" Before="InstallFinalize"
               Condition="WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="UninstallHostService" Before="RemoveFiles"
-              Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE" />
+              Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (ETD_PAYLOAD_HOST OR ETD_PROTECTED_HOST)" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

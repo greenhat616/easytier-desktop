@@ -36,18 +36,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The workspace version is the package version; a tag must name it.
+      # A tag builds the workspace version, and must name it. Any other run
+      # is a smoke build, versioned <major>.<minor>.<run number> so that
+      # each package names itself and Windows Installer can ask for exactly
+      # the one it needs (topic#131). Releases therefore raise the minor or
+      # major version, never only the patch: a release must outrank every
+      # smoke build of its line (docs/packaging/README.md).
       # `next` is the smoke tests' upgrade target and is never published.
       - id: version
         shell: python
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           import os, tomllib
           with open("Cargo.toml", "rb") as f:
               version = tomllib.load(f)["workspace"]["package"]["version"]
           ref = os.environ["GITHUB_REF"]
-          if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
-              raise SystemExit(f"{ref} does not name the workspace version {version}")
           major, minor, patch = map(int, version.split("."))
+          if ref.startswith("refs/tags/"):
+              if ref != f"refs/tags/v{version}":
+                  raise SystemExit(f"{ref} does not name the workspace version {version}")
+          else:
+              patch = int(os.environ["RUN_NUMBER"])
+              if patch >= 65535:
+                  raise SystemExit(f"run number {patch} does not fit an MSI build field")
+              version = f"{major}.{minor}.{patch}"
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"version={version}\nnext={major}.{minor}.{patch + 1}\n")
           print(f"package {version}; smoke upgrade target {major}.{minor}.{patch + 1}")
@@ -477,6 +490,10 @@ jobs:
           name: release-${{ env.VERSION }}
           path: release/*
           if-no-files-found: error
+          # The repository's maximum: Windows Installer needs the exact old
+          # package to remove a product whose cached copy is gone, and
+          # packages are not published elsewhere (topic#131 msg#4998).
+          retention-days: 90
 
   # Only a v* tag makes a release, and only a draft a maintainer reviews and
   # publishes. This is the one job with write permission.

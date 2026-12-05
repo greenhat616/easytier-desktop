@@ -216,9 +216,81 @@ impl Dependencies {
     }
 }
 
-async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencies> {
+/// The service installation's files are gone while its journal remains: a
+/// third-party uninstall tool deleted the protected install directory and
+/// the service (topic#131). Only a missing directory counts; any other
+/// error, a reparse point included, fails as before.
+fn install_files_gone(layout: &HostLayout) -> Result<bool> {
+    if !cfg!(windows) || NativeServiceManager.is_registered()? {
+        return Ok(false);
+    }
+    let install = layout
+        .executable
+        .parent()
+        .context("service image has no directory")?;
+    match std::fs::symlink_metadata(install) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error.into()),
+        Ok(_) => Ok(false),
+    }
+}
+
+/// Purge-reclaim the service ledger of an installation whose image is gone
+/// ([`install_files_gone`]): only the state directory is verified, and the
+/// process engine's helper is this maintenance command's own image (the
+/// MSI payload, which only an administrator can write), never anything
+/// the service runs.
+async fn reclaim_without_image(layout: &HostLayout) -> Result<()> {
+    NativeHostFilesystem.validate_state(layout)?;
+    ensure!(
+        storage::ledger_exists(&layout.state)?,
+        "ownership ledger missing; refusing unverified purge"
+    );
+    let parts = ledger_parts(layout, etd_sysfx_os::service::current_exe()?).await?;
+    reclaim_with(
+        parts.ledger.as_ref(),
+        parts.reclaim.as_ref(),
+        parts.observer.as_ref(),
+        true,
+    )
+    .await?;
+    let LedgerParts {
+        sqlite,
+        ledger,
+        reclaim,
+        process,
+        ..
+    } = parts;
+    drop((ledger, reclaim, process));
+    Arc::try_unwrap(sqlite)
+        .map_err(|_| anyhow::anyhow!("ledger still has active owners"))?
+        .close()
+        .await?;
+    Ok(())
+}
+
+/// A layout's ledger and reclaim engine: what [`dependencies`] builds
+/// before the kernel store, and all an uninstall of an installation whose
+/// image is gone can build.
+struct LedgerParts {
+    clock: Arc<dyn Clock>,
+    process: Arc<dyn ProcessEngine>,
+    index: Arc<FileIndex>,
+    missing: Option<String>,
+    install_key: etd_sysfx::InstallKey,
+    sqlite: Arc<SqliteLedger>,
+    ledger: Arc<dyn Ledger>,
+    reclaim: Arc<ReclaimEngineImpl>,
+    boot_id: Arc<dyn etd_sysfx::BootIdSource>,
+    observer: Arc<dyn SystemObserver>,
+    fence: Option<Arc<dyn etd_sysfx::PortFence>>,
+}
+
+/// `helper`: the image the process engine starts as its console-control
+/// helper; the installed host image everywhere but [`reclaim_without_image`].
+async fn ledger_parts(layout: &HostLayout, helper: std::path::PathBuf) -> Result<LedgerParts> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let mut engine = ProcessKitEngine::with_console_helper(layout.executable.clone());
+    let mut engine = ProcessKitEngine::with_console_helper(helper);
     if let Some(profile) = &layout.profile {
         engine = engine.with_env(profile_env(profile));
     }
@@ -257,6 +329,55 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     } else {
         sqlite.clone()
     };
+    let mut reclaimers = os.reclaimers;
+    reclaimers.extend(host_reclaimers_with_identity(
+        process.clone(),
+        clock.clone(),
+        layout.run.clone(),
+        Some(etd_sysfx_os::service::epoch_directory_identity),
+    ));
+    let run_dir = layout.run.clone();
+    let reclaim = Arc::new(
+        ReclaimEngineImpl::new(ReclaimDeps {
+            ledger: ledger.clone(),
+            reclaimers,
+            sweeper: os.sweeper,
+            boot_id: os.boot_id.clone(),
+            repair_index: index.clone(),
+        })
+        .with_epoch_config_cleanup(move |dir, mode| {
+            etd_sysfx_os::service::clean_epoch_config(&run_dir, dir, mode)
+        }),
+    );
+    Ok(LedgerParts {
+        clock,
+        process,
+        index,
+        missing,
+        install_key,
+        sqlite,
+        ledger,
+        reclaim,
+        boot_id: os.boot_id,
+        observer: os.observer,
+        fence: os.fence,
+    })
+}
+
+async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencies> {
+    let LedgerParts {
+        clock,
+        process,
+        index,
+        missing,
+        install_key,
+        sqlite,
+        ledger,
+        reclaim,
+        boot_id,
+        observer,
+        fence,
+    } = ledger_parts(layout, layout.executable.clone()).await?;
     if mode == HostMode::User {
         storage::cleanup_user_core_orphans(&layout.cores)?;
     }
@@ -303,26 +424,6 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
     } else {
         store
     });
-    let mut reclaimers = os.reclaimers;
-    reclaimers.extend(host_reclaimers_with_identity(
-        process.clone(),
-        clock.clone(),
-        layout.run.clone(),
-        Some(etd_sysfx_os::service::epoch_directory_identity),
-    ));
-    let run_dir = layout.run.clone();
-    let reclaim = Arc::new(
-        ReclaimEngineImpl::new(ReclaimDeps {
-            ledger: ledger.clone(),
-            reclaimers,
-            sweeper: os.sweeper,
-            boot_id: os.boot_id.clone(),
-            repair_index: index.clone(),
-        })
-        .with_epoch_config_cleanup(move |dir, mode| {
-            etd_sysfx_os::service::clean_epoch_config(&run_dir, dir, mode)
-        }),
-    );
     let (owner, session) = host_owner(mode)?;
     let authorizer = Arc::new(AllowListAuthorizer::new(mode, owner).with_session(session));
     authorizer.load(ledger.as_ref()).await?;
@@ -339,10 +440,10 @@ async fn dependencies(mode: HostMode, layout: &HostLayout) -> Result<Dependencie
         ledger,
         repair_index: index,
         reclaim,
-        boot_id: os.boot_id,
+        boot_id,
         install_key,
-        observer: os.observer,
-        fence: if privileged { os.fence } else { None },
+        observer,
+        fence: if privileged { fence } else { None },
         core: driver,
         core_store: store.clone(),
         authorizer,
@@ -909,21 +1010,6 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
     );
     let command = lock_install_command(&layout).await?;
     if let Some(journal) = LifecycleJournal::open(&layout)? {
-        if let Some(owner) = resumes_owned(journal.phase(), journal.owner(), owner.as_deref()) {
-            // A package hook retried after its install registered the
-            // service (dpkg --configure after an interrupted configure):
-            // converge by starting it; the allow list stays as recorded.
-            let install_id = journal.install_id().to_owned();
-            drop(journal);
-            start_and_verify(&layout, &install_id)
-                .await
-                .with_context(|| {
-                    format!("already installed for {owner}; the service did not start")
-                })?;
-            drop(command);
-            println!("already installed for {owner}; the service is running");
-            return Ok(());
-        }
         // An installation whose service registration is gone (deleted by
         // hand, or by an uninstall that failed later and was rolled back by
         // its installer, topic#131). The MSI installing over it runs
@@ -932,7 +1018,7 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
             && journal.phase() != Phase::Installing
             && !NativeServiceManager.is_registered()?
         {
-            if journal.phase() == Phase::Installed {
+            if journal.phase() == Phase::Installed && !install_files_gone(&layout)? {
                 // Keep its networks and records: upgrade from this payload
                 // registers the service again and starts it.
                 println!("the installed service is not registered; repairing it");
@@ -940,12 +1026,29 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
                 drop(command);
                 return upgrade::upgrade(None).await;
             }
-            // Removal had begun (the records are already reclaimed): finish
-            // it, then install afresh below.
+            // Removal had begun (the records are already reclaimed), or the
+            // installed files are gone too: finish removing it, reclaiming
+            // from the ledger, then install afresh below.
             println!("finishing an incomplete uninstall first");
             drop(journal);
             uninstall_locked(&layout, None).await?;
         }
+    }
+    // After the above: a journal it removed is not resumed.
+    if let Some(journal) = LifecycleJournal::open(&layout)?
+        && let Some(owner) = resumes_owned(journal.phase(), journal.owner(), owner.as_deref())
+    {
+        // A package hook retried after its install registered the
+        // service (dpkg --configure after an interrupted configure):
+        // converge by starting it; the allow list stays as recorded.
+        let install_id = journal.install_id().to_owned();
+        drop(journal);
+        start_and_verify(&layout, &install_id)
+            .await
+            .with_context(|| format!("already installed for {owner}; the service did not start"))?;
+        drop(command);
+        println!("already installed for {owner}; the service is running");
+        return Ok(());
     }
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         ensure!(
@@ -1730,6 +1833,10 @@ async fn uninstall_locked(layout: &HostLayout, expected_id: Option<&str>) -> Res
     })?;
     if journal.phase() < Phase::Reclaimed {
         let result: Result<()> = async {
+            if install_files_gone(layout)? {
+                println!("the installed files are gone; reclaiming from the ownership ledger");
+                return reclaim_without_image(layout).await;
+            }
             NativeHostFilesystem.validate_service(layout)?;
             ensure!(
                 storage::ledger_exists(&layout.state)?,

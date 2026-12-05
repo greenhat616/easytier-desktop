@@ -526,6 +526,13 @@ pub(super) fn validate_service(layout: &HostLayout) -> io::Result<()> {
     Ok(())
 }
 
+/// [`validate_service`] for the state directory alone: an installation
+/// whose protected install directory is gone (topic#131).
+pub(super) fn validate_state(layout: &HostLayout) -> io::Result<()> {
+    validate_acl(&layout.state, false, true)?;
+    verify_tree(&layout.state, false)
+}
+
 pub(super) fn prepare_maintenance(layout: &HostLayout) -> io::Result<()> {
     if !elevated()? {
         return Err(denied());

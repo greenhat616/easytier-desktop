@@ -100,7 +100,7 @@ search App Paths**, and the package does not change `PATH`: in a terminal, run
 
 ### Custom actions
 
-All four run the payload's `etd-host.exe` through `WixQuietExec` (no console window) as
+All four run the payload's `etd-host.exe` (one exception below) through `WixQuietExec` (no console window) as
 LocalSystem (`Impersonate="no"`). That LocalSystem token lacks SeDebugPrivilege: the
 Windows Installer service's RequiredPrivileges omit it. `etd-host uninstall` therefore
 reads loaded-driver paths from the kernel module list there, and still fails closed when
@@ -112,7 +112,7 @@ a path is incomplete (see the `etd-sysfx-os` README). Each command's output goes
 | `InstallHostService` | no service yet (`NOT Installed AND NOT ETD_SERVICE_PRESENT`): a first install, or an upgrade after the service was removed | `etd-host install --owner [ProductCode] [--allow-user <SID>]` | last, before `InstallFinalize` |
 | `RollbackHostInstall` | rollback of that install | `etd-host uninstall --only-owner [ProductCode]` (failure ignored) | before `InstallHostService` |
 | `UpgradeHostService` | major upgrade over a service (`WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT`) | `etd-host upgrade` | last, before `InstallFinalize` |
-| `UninstallHostService` | full removal (`REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`) | `etd-host uninstall` | before `RemoveFiles` |
+| `UninstallHostService` | full removal (`REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`) while either host image exists | `etd-host uninstall`: the payload's, or if it is gone the service's own `C:\Program Files\EasyTierDesk\etd-host.exe` | before `RemoveFiles` |
 
 `ETD_SERVICE_PRESENT` comes from a registry search for the service's key
 (`HKLM\SYSTEM\CurrentControlSet\Services\easytier-desk-host`), whoever installed it; a
@@ -120,6 +120,13 @@ launch condition refuses a first install while it is set. `--owner` records the
 package's ProductCode in `etd-host`'s journal, and the rollback removes only an
 installation recorded with that ProductCode: it can never remove a service this package
 did not install.
+
+`ETD_PAYLOAD_HOST` and `ETD_PROTECTED_HOST` come from file searches for the two
+`etd-host.exe` images; a tool that deletes program files can remove either. They are
+used only as conditions: a command line can set them, so both uninstall commands are
+fixed paths and never contain their values, and they are not secure properties. With
+neither image there is nothing of ours to run; the next install removes what is left
+(below). A repair (`/f`) runs no custom action.
 
 `MajorUpgrade` removes the old product inside the new one's transaction
 (`afterInstallInitialize`). That removal sets `UPGRADINGPRODUCTCODE`, so it never runs
@@ -322,6 +329,33 @@ are installed by its Fedora and Arch Linux container smoke tests.
   deb `Recommends: mesa-vulkan-drivers | vulkan-icd`, rpm `Recommends: mesa-vulkan-drivers`,
   Arch `optdepends` `vulkan-driver`. Without one, `etd-ui` cannot open its window.
 
+### When a forced uninstall left the product registered
+
+Third-party "uninstall tools" can delete the program files and Windows Installer's
+cached copy of the package (`C:\Windows\Installer\*.msi`) but leave the product
+registered. Installing a newer package then has to remove the old product, which needs
+the old package: an interactive install asks for it ("Use source", the old file name),
+and a quiet one fails with 1603 ("The older version of Easytier++ cannot be removed").
+The package file name carries its version, so the request names exactly one package.
+
+- **Find the old package**: the `release-<version>` artifact of the release-package
+  run that built it (kept 90 days), or the maintainers' archive of the packages they
+  handed out. Packages are not published elsewhere.
+- **Only the program files are gone** (the service and `C:\Program Files\EasyTierDesk`
+  still exist): install the new package and point the "Use source" dialog at the
+  folder holding the old one (not a folder with the new file of the same name). Or
+  repair the old product from its package, which restores the files and the cached
+  copy, then uninstall normally: `msiexec /fvomus <old>.msi`, then Settings › Apps.
+- **The service or `C:\Program Files\EasyTierDesk` is gone too**: the same, with a
+  package of this version or later: its `etd-host` recognises an installation whose
+  files are gone (no service, install folder not found), reclaims what its ledger in
+  `C:\ProgramData\EasyTierDesk` records, removes it and installs afresh. Earlier
+  versions fail there with "os error 2".
+- **Microsoft's Program Install and Uninstall troubleshooter** removes only the Windows
+  Installer registration; the state folder and journal stay, and only a package of
+  this version or later removes them. It is the last resort. We do not edit Windows
+  Installer's registry ourselves.
+
 ## Release workflow
 
 `.github/workflows/release-package.yml` runs on a `v*` tag (which must name the workspace
@@ -346,6 +380,14 @@ configuration whose only source is the checked folder, and the extracted extensi
 compared with the package) and the smoke tests' Python dependencies
 (`.github/scripts/tier3-requirements.txt`, `pip --require-hashes`) are SHA-256 checked.
 A manual run never gets write permission.
+
+A tag builds the workspace version. Every other run builds a smoke version,
+`<major>.<minor>.<run number>`, so that each package and its file name are unique
+(Windows Installer compares the first three fields only). A release must therefore
+raise the minor or major version: a patch-only release would be lower than the smoke
+builds of its line and refused as a downgrade where one is installed. The
+`release-<version>` artifact (packages and sums) is kept for 90 days, the repository's
+maximum.
 
 The smoke upgrades go to a test-only package of the next patch version (the same
 binaries with bytes appended to `etd-host`), which is never published. The packages

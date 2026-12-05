@@ -885,7 +885,7 @@ impl Render for Gallery {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .bg(theme::content_layer(cx))
+                            .bg(theme::content_layer_fill(cx))
                             .rounded_tl(px(8.))
                             .border_t_1()
                             .border_l_1()

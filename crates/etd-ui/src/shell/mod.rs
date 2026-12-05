@@ -410,7 +410,7 @@ impl MainView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(crate::theme::content_layer(cx))
+            .bg(crate::theme::content_layer_fill(cx))
             .border_t_1()
             .border_color(crate::theme::card_stroke(cx))
             .child(banners::render_banners(self, cx))

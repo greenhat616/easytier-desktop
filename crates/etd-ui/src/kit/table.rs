@@ -406,15 +406,12 @@ pub(crate) fn element_table(
 ) -> AnyElement {
     let mut header = table_header(SharedString::from(format!("{id}-header")), cx).min_w(min_width);
     for (ix, column) in columns.iter().enumerate() {
-        header = header.child(
-            element_cell(
-                SharedString::from(format!("{id}-column-{ix}")),
-                Role::ColumnHeader,
-                column.width,
-                column.label.clone().into_any_element(),
-            )
-            .whitespace_nowrap(),
-        );
+        header = header.child(element_cell(
+            SharedString::from(format!("{id}-column-{ix}")),
+            Role::ColumnHeader,
+            column.width,
+            column.label.clone().into_any_element(),
+        ));
     }
     scroll_viewer_horizontal(
         id.to_owned(),

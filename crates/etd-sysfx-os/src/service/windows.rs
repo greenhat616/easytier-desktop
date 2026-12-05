@@ -22,8 +22,8 @@ use ::windows::{
         System::{
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Registry::{
-                HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
-                RRF_SUBKEY_WOW6464KEY, RegGetValueW,
+                HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
+                RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW,
             },
             SystemInformation::GetSystemWindowsDirectoryW,
         },
@@ -62,6 +62,27 @@ pub(super) use session::{
 fn other(error: impl std::fmt::Display) -> io::Error {
     io::Error::other(error.to_string())
 }
+/// A Service Control Manager call's error, naming the call and keeping the
+/// Windows message and code: windows_service's own text is only "IO error
+/// in winapi call", which is all an MSI log showed (topic#131).
+fn scm(call: &'static str) -> impl FnOnce(windows_service::Error) -> io::Error {
+    move |error| match error {
+        windows_service::Error::Winapi(inner)
+            if inner.raw_os_error() == Some(MARKED_FOR_DELETE) =>
+        {
+            io::Error::new(
+                inner.kind(),
+                format!("{call}: {inner}: the service {MARKED_HINT}"),
+            )
+        }
+        windows_service::Error::Winapi(inner) => {
+            io::Error::new(inner.kind(), format!("{call}: {inner}"))
+        }
+        error => io::Error::other(format!("{call}: {error}")),
+    }
+}
+const MARKED_HINT: &str = "is still being removed by Windows: close Services, Task Manager \
+     and other programs that show services, or restart the computer";
 fn denied() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -167,6 +188,41 @@ fn hklm_string(subkey: &str, value: &str) -> io::Result<String> {
     let units = &buffer[..(len as usize / 2)];
     let units = units.strip_suffix(&[0]).unwrap_or(units);
     String::from_utf16(units).map_err(other)
+}
+
+/// Whether Windows has deleted our service but keeps its registration
+/// (`DeleteFlag`) until the last open handle to it closes (Services, Task
+/// Manager, a monitoring tool) or the computer restarts. Such a service
+/// cannot be configured, started or deleted again (ERROR_SERVICE_MARKED_FOR_DELETE).
+fn marked_for_deletion() -> io::Result<bool> {
+    let subkey = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Services\{SERVICE_NAME}"));
+    let mut value = 0u32;
+    let mut len = size_of::<u32>() as u32;
+    // SAFETY: the output is a live u32 of the stated size.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &subkey,
+            w!("DeleteFlag"),
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut len),
+        )
+    };
+    match status.0 {
+        0 => Ok(value != 0),
+        // No such key or value: not marked.
+        2 => Ok(false),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
+}
+
+/// ERROR_SERVICE_MARKED_FOR_DELETE.
+const MARKED_FOR_DELETE: i32 = 1072;
+
+fn is_marked(error: &windows_service::Error) -> bool {
+    matches!(error, windows_service::Error::Winapi(e) if e.raw_os_error() == Some(MARKED_FOR_DELETE))
 }
 
 /// `C:` of the Windows directory (GetSystemWindowsDirectoryW: the
@@ -489,8 +545,14 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
         return Err(denied());
     }
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(other)?;
+        .map_err(scm("OpenSCManager"))?;
     match manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_CONFIG) {
+        Ok(_) if marked_for_deletion()? => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("the previous service {MARKED_HINT}, then install again"),
+            ));
+        }
         Ok(_) => {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -498,7 +560,7 @@ pub(super) fn preflight_install(layout: &HostLayout) -> io::Result<()> {
             ));
         }
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => (),
-        Err(error) => return Err(other(error)),
+        Err(error) => return Err(scm("OpenService")(error)),
     }
     let install = layout.executable.parent().ok_or_else(denied)?;
     if layout.state.try_exists()? || install.try_exists()? {
@@ -562,11 +624,11 @@ fn info(layout: &HostLayout, start_type: ServiceStartType) -> ServiceInfo {
 
 fn open_service(access: ServiceAccess) -> io::Result<Service> {
     ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-        .map_err(other)?
+        .map_err(scm("OpenSCManager"))?
         .open_service(SERVICE_NAME, access)
         .map_err(|error| match error {
             windows_service::Error::Winapi(inner) => inner,
-            error => other(error),
+            error => scm("OpenService")(error),
         })
 }
 
@@ -576,7 +638,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
     )
-    .map_err(other)?;
+    .map_err(scm("OpenSCManager"))?;
     let svc = mgr
         .create_service(
             &info(layout, ServiceStartType::AutoStart),
@@ -589,7 +651,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
                     "service name already registered",
                 )
             }
-            error => other(error),
+            error => scm("CreateService")(error),
         })?;
     use windows_service::service::{
         ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod,
@@ -603,7 +665,7 @@ pub(super) fn register(layout: &HostLayout) -> io::Result<()> {
             delay: Duration::from_secs(2),
         }]),
     })
-    .map_err(other)?;
+    .map_err(scm("ChangeServiceConfig2(FAILURE_ACTIONS)"))?;
     Ok(())
 }
 
@@ -617,15 +679,20 @@ pub(super) fn start(layout: &HostLayout) -> io::Result<()> {
     )?;
     verify_service(&svc, layout)?;
     svc.change_config(&info(layout, ServiceStartType::AutoStart))
-        .map_err(other)?;
-    if svc.query_status().map_err(other)?.current_state == ServiceState::Stopped {
-        svc.start::<&str>(&[]).map_err(other)?;
+        .map_err(scm("ChangeServiceConfig"))?;
+    if svc
+        .query_status()
+        .map_err(scm("QueryServiceStatus"))?
+        .current_state
+        == ServiceState::Stopped
+    {
+        svc.start::<&str>(&[]).map_err(scm("StartService"))?;
     }
     Ok(())
 }
 
 fn verify_service(svc: &Service, layout: &HostLayout) -> io::Result<()> {
-    let config = svc.query_config().map_err(other)?;
+    let config = svc.query_config().map_err(scm("QueryServiceConfig"))?;
     let expected = format!("\"{}\" run --mode service", layout.executable.display());
     // The service crate quotes the path if it contains spaces. Refuse to
     // delete registrations not demonstrably installed by this product.
@@ -661,16 +728,31 @@ pub(super) fn stop_and_disable(layout: &HostLayout) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     verify_service(&svc, layout)?;
-    svc.change_config(&info(layout, ServiceStartType::Disabled))
-        .map_err(other)?;
+    match svc.change_config(&info(layout, ServiceStartType::Disabled)) {
+        Ok(()) => (),
+        // Deleted already; Windows removes it when the last handle closes.
+        Err(error) if is_marked(&error) => return wait_stopped(&svc),
+        Err(error) => return Err(scm("ChangeServiceConfig")(error)),
+    }
     if !matches!(
-        svc.query_status().map_err(other)?.current_state,
+        svc.query_status()
+            .map_err(scm("QueryServiceStatus"))?
+            .current_state,
         ServiceState::Stopped | ServiceState::StopPending
     ) {
-        svc.stop().map_err(other)?;
+        svc.stop().map_err(scm("ControlService(STOP)"))?;
     }
+    wait_stopped(&svc)
+}
+
+fn wait_stopped(svc: &Service) -> io::Result<()> {
     let limit = Instant::now() + Duration::from_secs(60);
-    while svc.query_status().map_err(other)?.current_state != ServiceState::Stopped {
+    while svc
+        .query_status()
+        .map_err(scm("QueryServiceStatus"))?
+        .current_state
+        != ServiceState::Stopped
+    {
         if Instant::now() >= limit {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -696,18 +778,32 @@ pub(super) fn unregister(layout: &HostLayout, _: bool) -> io::Result<()> {
     };
     if let Some(svc) = svc {
         verify_service(&svc, layout)?;
-        if svc.query_status().map_err(other)?.current_state != ServiceState::Stopped {
+        if svc
+            .query_status()
+            .map_err(scm("QueryServiceStatus"))?
+            .current_state
+            != ServiceState::Stopped
+        {
             return Err(denied());
         }
-        svc.delete().map_err(other)?;
+        match svc.delete() {
+            Ok(()) => (),
+            Err(error) if is_marked(&error) => (),
+            Err(error) => return Err(scm("DeleteService")(error)),
+        }
         drop(svc);
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match open_service(ServiceAccess::QUERY_STATUS) {
             Err(error) if error.raw_os_error() == Some(1060) => return Ok(()),
-            Err(error) if error.raw_os_error() == Some(1072) => (),
+            // Deleted: the registration stays until another program's
+            // handle to it closes or Windows restarts, but nothing can use
+            // it any more. Failing here made the MSI roll the product back
+            // with its service gone (topic#131).
+            Err(error) if error.raw_os_error() == Some(MARKED_FOR_DELETE) => return Ok(()),
             Err(error) => return Err(error),
+            Ok(_) if marked_for_deletion()? => return Ok(()),
             Ok(_) => (),
         }
         if Instant::now() >= deadline {
@@ -816,8 +912,18 @@ pub(super) fn restore_host_image(layout: &HostLayout) -> io::Result<bool> {
 pub(super) fn discard_host_backup(layout: &HostLayout) -> io::Result<()> {
     super::image::discard(&image_paths(layout)?, image_acl)
 }
-pub(super) fn refresh_registration(_: &HostLayout, _: &mut LifecycleJournal) -> io::Result<()> {
-    Ok(())
+/// Every build writes the same SCM configuration ([`start`]), so there is
+/// nothing to rewrite; a registration deleted outside the product (the
+/// installation is journalled as installed) is created again. The journal
+/// already records it from the install, so uninstall removes it as before.
+pub(super) fn refresh_registration(
+    layout: &HostLayout,
+    _: &mut LifecycleJournal,
+) -> io::Result<()> {
+    if service_registered()? {
+        return Ok(());
+    }
+    register(layout)
 }
 pub(super) fn restore_registration(_: &HostLayout, _: &LifecycleJournal) -> io::Result<bool> {
     Ok(false)

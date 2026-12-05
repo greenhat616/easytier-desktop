@@ -273,7 +273,8 @@ pub trait ServiceManager {
     /// Rewrite the service registration if this build's differs, saving
     /// the previous one in the maintenance directory first. On Windows the
     /// SCM configuration this build writes ([`Self::start`]) is the same
-    /// for every build, so there is nothing to save.
+    /// for every build, so there is nothing to save; a registration
+    /// deleted outside the product is created again.
     /// The backup is written atomically and bound to the active upgrade by
     /// its digest in `journal`.
     fn refresh_registration(

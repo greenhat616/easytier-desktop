@@ -27,9 +27,15 @@ The case walks one machine through:
 6. a full uninstall, whose driver reference check runs under the Windows
    Installer service's token, without SeDebugPrivilege: Service.installed
    compares the machine with before step 2, and no payload, shortcut, App
-   Paths entry, URL scheme or product remains.
+   Paths entry, URL scheme or product remains;
+7. a product whose service was deleted outside it (topic#131): B installed
+   over A repairs the service and keeps its install id and settings; with
+   the service deleted again, the uninstall succeeds and leaves nothing;
+   with the service only marked for deletion (another program holds a
+   handle to it), the uninstall succeeds too.
 """
 
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -255,6 +261,83 @@ def refused_over_cli_install(service, msi):
           "kept serving with its install id, key and settings", flush=True)
 
 
+def delete_service(hold=False):
+    """Stop and delete the service with sc.exe, as a user might. With
+    `hold`, a handle opened first keeps the registration, marked for
+    deletion, until close_service_handle."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.OpenSCManagerW.restype = ctypes.c_void_p
+    advapi.OpenServiceW.restype = ctypes.c_void_p
+    advapi.OpenServiceW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint]
+    advapi.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+    held = None
+    if hold:
+        manager = advapi.OpenSCManagerW(None, None, 0x0001)  # CONNECT
+        assert manager, f"OpenSCManager: {ctypes.get_last_error()}"
+        held = advapi.OpenServiceW(manager, SERVICE, 0x0004)  # QUERY_STATUS
+        advapi.CloseServiceHandle(manager)
+        assert held, f"OpenService: {ctypes.get_last_error()}"
+    command("sc.exe", "stop", SERVICE, check=False)
+    eventually("service stopped", lambda: command("sc.exe", "query", SERVICE, check=False).stdout,
+               lambda out: "STOPPED" in out, timeout=60)
+    assert command("sc.exe", "delete", SERVICE, check=False).returncode == 0
+    if hold:
+        assert service_registered(), "the held service disappeared"
+        return lambda: advapi.CloseServiceHandle(held)
+    eventually("service deleted", service_registered, lambda present: not present, timeout=30)
+    return None
+
+
+def nothing_left(service, what):
+    assert not products(), f"{what}: {products()}"
+    assert not service_registered(), f"{what}: the service is registered"
+    for path in (PAYLOAD, MENU, service.host.parent, service.state, MAINTENANCE / "lifecycle.json"):
+        assert not path.exists(), f"{what}: {path} left"
+
+
+def serviceless_product(service, a, b):
+    """7. The product installed, its service gone (topic#131)."""
+    result = msiexec("/i", a, "serviceless-install")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before deleting it")
+    install_id = journal()["install_id"]
+    kept = settings(service)
+    delete_service()
+    result = msiexec("/i", b, "upgrade-over-deleted-service")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    [(code_b, version)] = products()
+    assert version == "0.1.1", products()
+    serving(service, "service repaired by the upgrade")
+    assert digest(service.host) == digest(PAYLOAD / "etd-host.exe")
+    record = journal()
+    assert record["install_id"] == install_id and "upgrade" not in record, record
+    assert settings(service) == kept, "the repair changed the ledger settings"
+    print("B over A with A's service deleted: msiexec 0, the service registered again and "
+          "serving B, install id and settings kept", flush=True)
+
+    delete_service()
+    result = msiexec("/x", code_b, "uninstall-deleted-service")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    nothing_left(service, "uninstall with the service deleted")
+    print("uninstall with the service deleted: msiexec 0, nothing left", flush=True)
+
+    result = msiexec("/i", b, "marked-install")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before marking it for deletion")
+    [(code_b, _)] = products()
+    release = delete_service(hold=True)
+    try:
+        result = msiexec("/x", code_b, "uninstall-marked-service")
+        assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    finally:
+        release()
+    eventually("marked service removed", service_registered, lambda present: not present,
+               timeout=30)
+    nothing_left(service, "uninstall with the service marked for deletion")
+    print("uninstall with the service marked for deletion: msiexec 0; once the handle closed "
+          "nothing was left", flush=True)
+
+
 def msi_lifecycle():
     service = Service()
     a, a2, b, c = (Path(os.environ[name])
@@ -368,6 +451,8 @@ def msi_lifecycle():
     assert not service_registered()
     print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
           flush=True)
+
+    serviceless_product(service, a, b)
 
 
 if __name__ == "__main__":

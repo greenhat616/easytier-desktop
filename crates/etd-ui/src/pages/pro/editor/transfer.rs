@@ -8,6 +8,7 @@ use crate::{
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
         layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+        menus::{BarCommand, command_bar},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::Section,
@@ -719,26 +720,34 @@ pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         .gap_1()
         .px_5()
         .py_2()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(action_button(
-                    "editor-toml-import",
-                    t!("CE-ui.import"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small)
-                        .disabled(import.is_err() || unsaved),
-                    cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx)),
-                ))
-                .child(action_button(
-                    "editor-toml-export",
-                    t!("CE-ui.export"),
-                    BtnStyle::new(ButtonVariant::Secondary, Size::Small).disabled(export.is_err()),
-                    cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx)),
-                )),
-        );
+        .child(command_bar(
+            "editor-toml-commands",
+            vec![
+                BarCommand::Button {
+                    id: "editor-toml-import".into(),
+                    label: t!("CE-ui.import").into(),
+                    icon: "fluent/arrow-download.svg",
+                    toggled: None,
+                    disabled: import.is_err() || unsaved,
+                    on_click: Rc::new(
+                        cx.listener(|view, _, _, cx| begin(view, TomlOperation::Import, cx)),
+                    ),
+                },
+                BarCommand::Button {
+                    id: "editor-toml-export".into(),
+                    label: t!("CE-ui.export").into(),
+                    icon: "fluent/arrow-upload.svg",
+                    toggled: None,
+                    disabled: export.is_err(),
+                    on_click: Rc::new(
+                        cx.listener(|view, _, _, cx| begin(view, TomlOperation::Export, cx)),
+                    ),
+                },
+            ],
+            None,
+            true,
+            cx,
+        ));
     for (id, label, reason) in [
         (
             "editor-toml-import-locked",

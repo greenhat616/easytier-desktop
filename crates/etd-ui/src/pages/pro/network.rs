@@ -5,6 +5,7 @@ use crate::{
     kit::connected::connected,
     kit::feedback::{Status, status_badge},
     kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+    kit::menus::{BarCommand, BarOverflow, MenuEntry, MenuItem, command_bar, menu_flyout},
     kit::navigation::keyed_selector_bar,
     kit::page_transition::{PageTransition, page_frame},
     kit::progress::empty_state,
@@ -93,7 +94,8 @@ pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainVie
     let reclaim = model.store.has_capability(capability::RECLAIM);
     let show_nodes = vm.tabs.contains(&NetworkTab::Nodes);
     let status_detail = render_card_status_detail(&entry, &model.store, cx);
-    let header = render_header(&entry, row, mutable, reclaim, show_nodes, status_detail, cx);
+    let actions = render_actions(&entry, row, mutable, reclaim, view.network_more_open, cx);
+    let header = render_header(&entry, row, actions, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
     let pane = div()
         .p_4()
@@ -280,8 +282,7 @@ fn detail_title(id: &InstanceId, name: &str) -> AnyElement {
 fn render_header(
     entry: &InstanceEntry,
     row: &NetworkRow,
-    mutable: bool,
-    reclaim: bool,
+    actions: AnyElement,
     show_nodes: bool,
     status_detail: Option<AnyElement>,
     cx: &mut Context<MainView>,
@@ -365,7 +366,7 @@ fn render_header(
                 .items_center()
                 .gap_3()
                 .child(title)
-                .child(render_actions(entry, row, mutable, reclaim, cx))
+                .child(actions)
                 .children(show_nodes.then(|| {
                     let id = entry.id.clone();
                     action_button(
@@ -388,9 +389,11 @@ fn render_actions(
     row: &NetworkRow,
     mutable: bool,
     reclaim: bool,
+    open: bool,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
-    let mut buttons = Vec::new();
+    let mut primary = Vec::new();
+    let mut secondary = Vec::new();
     // Keep controls visible during read-only and pending states. ProVm decides
     // whether the displayed lifecycle action can dispatch on the current host.
     let action = match entry.condition() {
@@ -413,7 +416,7 @@ fn render_actions(
         NetworkAction::Start => Some((
             "btn-start",
             t!("UI3-detail.network.start"),
-            ButtonVariant::Primary,
+            "fluent/play.svg",
             UserCommand::SetDesired {
                 instance: id.clone(),
                 desired: Desired::Running,
@@ -422,7 +425,7 @@ fn render_actions(
         NetworkAction::Stop => Some((
             "btn-stop",
             t!("UI3-detail.network.stop"),
-            ButtonVariant::Secondary,
+            "fluent/stop.svg",
             UserCommand::SetDesired {
                 instance: id.clone(),
                 desired: Desired::Stopped,
@@ -431,34 +434,34 @@ fn render_actions(
         NetworkAction::RetryStart => Some((
             "btn-retry-start",
             t!("UI3-detail.network.retry_start"),
-            ButtonVariant::Warning,
+            "fluent/arrow-clockwise.svg",
             UserCommand::RetryStart(id.clone()),
         )),
         NetworkAction::RetryReclaim => Some((
             "btn-retry-reclaim",
             t!("UI3-detail.network.retry_cleanup"),
-            ButtonVariant::Warning,
+            "fluent/broom.svg",
             UserCommand::RetryReclaim(id.clone()),
         )),
         NetworkAction::RetryConfirmStop => Some((
             "btn-retry-confirm",
             t!("UI3-detail.network.retry_confirm"),
-            ButtonVariant::Danger,
+            "fluent/arrow-clockwise.svg",
             UserCommand::RetryConfirmStop(id.clone()),
         )),
         NetworkAction::None => None,
     };
-    if let Some((tag, label, variant, command)) = control {
+    if let Some((tag, label, icon, command)) = control {
         let target = id.clone();
-        buttons.push(action_button(
-            SharedString::from(format!("{tag}-{}", id.0)),
-            label,
-            BtnStyle::new(variant, Size::XSmall).disabled(
-                !mutable
-                    || action != row.action
-                    || (action == NetworkAction::RetryReclaim && !reclaim),
-            ),
-            cx.listener(move |this, _, _, cx| {
+        primary.push(BarCommand::Button {
+            id: SharedString::from(format!("{tag}-{}", id.0)),
+            label: label.into(),
+            icon,
+            toggled: None,
+            disabled: !mutable
+                || action != row.action
+                || (action == NetworkAction::RetryReclaim && !reclaim),
+            on_click: Rc::new(cx.listener(move |this, _, _, cx| {
                 let model = this.controller.model.read(cx);
                 if can_change(model, &target)
                     && (action != NetworkAction::RetryReclaim
@@ -471,15 +474,20 @@ fn render_actions(
                 {
                     this.controller.send_command(command.clone());
                 }
-            }),
-        ));
+            })),
+        });
     }
     if entry.condition() == InstanceCondition::Quarantined && reclaim {
-        buttons.push(action_button(
-            SharedString::from(format!("btn-open-reclaim-{}", id.0)),
-            t!("UI3-detail.network.view_report"),
-            BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
-            cx.listener(|this, _, _, cx| this.controller.select_section(Section::Reclaim, cx)),
+        secondary.push(MenuEntry::Item(
+            MenuItem::new(
+                format!("btn-open-reclaim-{}", id.0),
+                t!("UI3-detail.network.view_report"),
+            )
+            .icon("fluent/document-text.svg")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.network_more_open = false;
+                this.controller.select_section(Section::Reclaim, cx);
+            })),
         ));
     }
     if entry
@@ -489,13 +497,13 @@ fn render_actions(
         .is_some()
     {
         let target = id.clone();
-        buttons.push(action_button(
-            SharedString::from(format!("btn-edit-{}", id.0)),
-            t!("UI3-detail.network.edit"),
-            BtnStyle::new(ButtonVariant::Default, Size::XSmall)
-                .outline()
-                .disabled(!mutable),
-            cx.listener(move |this, _, w, cx| {
+        primary.push(BarCommand::Button {
+            id: SharedString::from(format!("btn-edit-{}", id.0)),
+            label: t!("UI3-detail.network.edit").into(),
+            icon: "fluent/edit.svg",
+            toggled: None,
+            disabled: !mutable,
+            on_click: Rc::new(cx.listener(move |this, _, w, cx| {
                 let model = this.controller.model.read(cx);
                 if can_change(model, &target)
                     && let Some(spec) =
@@ -503,31 +511,65 @@ fn render_actions(
                 {
                     this.open_edit_editor(target.clone(), &spec, w, cx);
                 }
-            }),
-        ));
+            })),
+        });
     }
-    buttons.push(action_button(
-        SharedString::from(format!("btn-remove-{}", id.0)),
-        t!("UI3-detail.network.remove"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::XSmall).disabled(!mutable),
-        cx.listener(move |this, _, _, cx| {
-            if can_change(this.controller.model.read(cx), &id)
-                && this.controller.model.read(cx).store.instance(&id).is_some()
+    let remove = id.clone();
+    secondary.push(MenuEntry::Item(
+        MenuItem::new(
+            format!("btn-remove-{}", id.0),
+            t!("UI3-detail.network.remove"),
+        )
+        .icon("fluent/delete.svg")
+        .disabled(!mutable)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.network_more_open = false;
+            if can_change(this.controller.model.read(cx), &remove)
+                && this
+                    .controller
+                    .model
+                    .read(cx)
+                    .store
+                    .instance(&remove)
+                    .is_some()
             {
                 this.controller.send_command(UserCommand::Remove {
-                    instance: id.clone(),
+                    instance: remove.clone(),
                     forget_profile: true,
                 });
             }
-        }),
+        })),
     ));
-    div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap_1()
-        .children(buttons)
-        .into_any_element()
+    let menu = menu_flyout(
+        "network-more-menu",
+        open,
+        secondary,
+        None,
+        {
+            let view = cx.entity().downgrade();
+            move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    view.network_more_open = false;
+                    cx.notify();
+                });
+            }
+        },
+        cx,
+    );
+    command_bar(
+        format!("network-commands-{}", id.0),
+        primary,
+        Some(BarOverflow {
+            open,
+            on_more: Rc::new(cx.listener(|view, _, _, cx| {
+                view.network_more_open = !view.network_more_open;
+                cx.notify();
+            })),
+            menu,
+        }),
+        true,
+        cx,
+    )
 }
 
 #[inline(never)]

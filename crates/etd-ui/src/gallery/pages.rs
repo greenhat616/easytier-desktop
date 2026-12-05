@@ -30,10 +30,13 @@ use crate::kit::{
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
     layout::{card, expander, scroll_viewer, scroll_viewer_horizontal},
-    menus::{BarCommand, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar, menu_flyout},
+    menus::{
+        BarCommand, BarOverflow, MenuCheck, MenuEntry, MenuHandler, MenuItem, command_bar,
+        menu_flyout,
+    },
     navigation::{
-        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item, selector_bar,
-        tab_view,
+        IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item,
+        nav_view_item_content, selector_bar, tab_view,
     },
     progress::{
         CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
@@ -979,7 +982,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         .into_any_element();
 
     // CommandBar: primary commands, a toggle and the overflow menu.
-    let overflow = Some({
+    let overflow_menu = {
         let settings = command(t!("gallery.settings"), cx);
         let refresh = command(t!("host.refresh"), cx);
         menu_flyout(
@@ -1002,13 +1005,16 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             dismiss(cx),
             cx,
         )
-    });
-    let button = |id, label, icon, cx: &mut Context<Gallery>| BarCommand::Button {
-        id,
-        label,
-        icon,
-        toggled: None,
-        on_click: command(label, cx),
+    };
+    let button = |id: &'static str, label: &'static str, icon, cx: &mut Context<Gallery>| {
+        BarCommand::Button {
+            id: id.into(),
+            label: label.into(),
+            icon,
+            toggled: None,
+            disabled: false,
+            on_click: command(label, cx),
+        }
     };
     let primary = vec![
         button("bar-add", t!("motion.add"), "fluent/add.svg", cx),
@@ -1021,23 +1027,52 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
         button("bar-copy", t!("sample.copy"), "fluent/copy.svg", cx),
         BarCommand::Separator,
         BarCommand::Button {
-            id: "bar-preview",
-            label: t!("sample.preview"),
+            id: "bar-preview".into(),
+            label: t!("sample.preview").into(),
             icon: "fluent/eye.svg",
             toggled: Some(demo.preview),
+            disabled: false,
             on_click: Rc::new(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
                 this.demo.preview = !this.demo.preview;
                 this.demo.last = t!("sample.toggle_preview").into();
                 cx.notify();
             })),
         },
+        BarCommand::Button {
+            id: "bar-delete".into(),
+            label: t!("sample.remove").into(),
+            icon: "fluent/delete.svg",
+            toggled: None,
+            disabled: true,
+            on_click: Rc::new(|_, _, _| {}),
+        },
     ];
     let bar = command_bar(
         "command-bar",
         primary,
-        demo.popup == Some(Popup::Overflow),
-        popup_toggle(Popup::Overflow, cx),
-        overflow,
+        Some(BarOverflow {
+            open: demo.popup == Some(Popup::Overflow),
+            on_more: Rc::new(popup_toggle(Popup::Overflow, cx)),
+            menu: overflow_menu,
+        }),
+        true,
+        cx,
+    );
+    // DefaultLabelPosition="Collapsed": icons only, labels in tooltips.
+    let compact_bar = command_bar(
+        "command-bar-compact",
+        vec![
+            button("bar-compact-add", t!("motion.add"), "fluent/add.svg", cx),
+            button(
+                "bar-compact-edit",
+                t!("UI3-detail.network.edit"),
+                "fluent/edit.svg",
+                cx,
+            ),
+            button("bar-compact-copy", t!("sample.copy"), "fluent/copy.svg", cx),
+        ],
+        None,
+        false,
         cx,
     );
 
@@ -1048,7 +1083,7 @@ pub(super) fn menus_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<AnyEl
             std::iter::once(target).chain(context),
             cx,
         ),
-        section(t!("sample.commandbar"), [bar], cx),
+        section(t!("sample.commandbar"), [bar, compact_bar], cx),
     ]
 }
 
@@ -1298,6 +1333,24 @@ pub(super) fn navigation_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<
         4.,
         shown(demo.nav_prev),
         shown(demo.nav_selected),
+        cx,
+    ));
+    // An item with live content: a status dot, a name and a trailing badge,
+    // as the professional pane lists networks.
+    let network = t!("motion.weekend_lan");
+    let pane = pane.child(nav_view_item_content(
+        "nav-item-network",
+        network,
+        InfoBadge::Dot(Status::Success).render("nav-item-network-dot", network.into(), cx),
+        Some(div().truncate().child(network).into_any_element()),
+        vec![status_badge(
+            "nav-item-network-online",
+            Status::Neutral,
+            t!("UI3-shell.online_count", count = 2),
+            cx,
+        )],
+        false,
+        |_, _| {},
         cx,
     ));
     let nav = div()

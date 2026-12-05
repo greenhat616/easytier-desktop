@@ -137,15 +137,24 @@ fn pane_and_page_header_share_top_edge_and_banners_are_in_content(cx: &mut TestA
             .find("infobar-actions")
             .bounds();
         assert!(actions.origin.y >= body.bottom());
+        // Header commands are CommandBar AppBarButtons (48 px tall); the
+        // banner's action is a standard 32 px button.
         for id in [
             "btn-connect-service",
             "btn-connect-user",
             "btn-refresh",
             "btn-app-exit",
-            "btn-nohost-install-service",
         ] {
-            assert_eq!(window.find(id).bounds().size.height, px(32.), "{id}");
+            assert_eq!(window.find(id).bounds().size.height, px(48.), "{id}");
         }
+        assert_eq!(
+            window
+                .find("btn-nohost-install-service")
+                .bounds()
+                .size
+                .height,
+            px(32.)
+        );
     })
     .unwrap();
 }

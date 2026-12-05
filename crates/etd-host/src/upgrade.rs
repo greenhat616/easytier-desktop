@@ -220,6 +220,7 @@ pub async fn upgrade(only_owner: Option<&str>) -> Result<()> {
     let install_id = journal.install_id().to_owned();
     let interrupted = journal.upgrade_stage();
     if interrupted.is_none()
+        && NativeServiceManager.is_registered().unwrap_or(true)
         && running_image_matches(&layout.executable).unwrap_or(false)
         && storage::cores_current(&layout.cores).unwrap_or(false)
     {

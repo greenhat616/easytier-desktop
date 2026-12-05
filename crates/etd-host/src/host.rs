@@ -924,6 +924,30 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
             println!("already installed for {owner}; the service is running");
             return Ok(());
         }
+        // An installation whose service registration is gone (deleted by
+        // hand, or by an uninstall that failed later and was rolled back by
+        // its installer, topic#131). The MSI installing over it runs
+        // install, as for a machine without the service.
+        if cfg!(windows)
+            && journal.phase() != Phase::Installing
+            && !NativeServiceManager.is_registered()?
+        {
+            if journal.phase() == Phase::Installed {
+                // Keep its networks and records: upgrade from this payload
+                // registers the service again and starts it.
+                println!("the installed service is not registered; repairing it");
+                drop(journal);
+                drop(command);
+                return upgrade::upgrade(None).await;
+            }
+            // Removal had begun (the records are already reclaimed): finish
+            // it, then install afresh below.
+            println!("finishing an incomplete uninstall first");
+            drop(journal);
+            uninstall_locked(&layout, None).await?;
+        }
+    }
+    if let Some(journal) = LifecycleJournal::open(&layout)? {
         ensure!(
             journal.phase() == Phase::Installing,
             "service already installed or uninstall incomplete; run uninstall --status or retry uninstall first"

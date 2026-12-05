@@ -48,15 +48,24 @@ pub(super) async fn follow_connection(
             return;
         }
         // The state does not say why there is no connection; a call fails at
-        // once with the reason.
-        if down
-            && let Ok(Err(CallError::HostNotVerified(reason))) =
-                timeout(REASON_PROBE, client.snapshot()).await
-        {
-            let message = Msg::Unverified { session, reason };
-            if inbox.send(message).await.is_err() {
-                return;
+        // once with the reason. A host that refuses our handshake answered
+        // `PermissionDenied` (no role for this account); a server that failed
+        // our verification is `HostNotVerified` and was never asked.
+        let reason = if down {
+            match timeout(REASON_PROBE, client.snapshot()).await {
+                Ok(Err(CallError::HostNotVerified(reason))) => {
+                    Some(Msg::Unverified { session, reason })
+                }
+                Ok(Err(CallError::PermissionDenied { .. })) => Some(Msg::NotAuthorized { session }),
+                _ => None,
             }
+        } else {
+            None
+        };
+        if let Some(message) = reason
+            && inbox.send(message).await.is_err()
+        {
+            return;
         }
         if connection.changed().await.is_err() {
             return;

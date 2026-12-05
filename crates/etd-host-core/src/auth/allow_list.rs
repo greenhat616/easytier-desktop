@@ -112,3 +112,54 @@ impl Authorizer for AllowListAuthorizer {
         (role != Role::Unspecified).then_some(role)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etd_contract::v1::OsPrincipal;
+
+    fn entry(id: Id, role: Role) -> AllowEntry {
+        AllowEntry {
+            principal: Some(OsPrincipal { id: Some(id) }),
+            role: role as i32,
+            ..Default::default()
+        }
+    }
+
+    fn peer(groups: &[&str], elevated: bool) -> PeerIdentity {
+        PeerIdentity {
+            user: OsUserId::WindowsSid("S-1-5-21-1-2-3-1001".into()),
+            groups: groups
+                .iter()
+                .map(|g| OsGroupId::WindowsSid((*g).into()))
+                .collect(),
+            pid: 7,
+            session: Some(1),
+            elevated,
+        }
+    }
+
+    /// etd-ipc reports Administrators for an administrator's filtered UAC
+    /// token too (topic#131). Membership grants use; acting as an
+    /// administrator still needs `elevated`.
+    #[test]
+    fn administrators_use_the_service_and_administer_it_only_elevated() {
+        let auth = AllowListAuthorizer::new(HostMode::Service, None);
+        auth.replace(vec![
+            entry(Id::WindowsUserSid("S-1-5-18".into()), Role::Admin),
+            entry(Id::WindowsGroupSid("S-1-5-32-544".into()), Role::Admin),
+        ]);
+        let users = "S-1-5-32-545";
+        let admins = "S-1-5-32-544";
+        assert_eq!(
+            auth.role_of(&peer(&[users, admins], false)),
+            Some(Role::Control)
+        );
+        assert_eq!(
+            auth.role_of(&peer(&[users, admins], true)),
+            Some(Role::Admin)
+        );
+        assert_eq!(auth.role_of(&peer(&[users], false)), None);
+        assert_eq!(auth.role_of(&peer(&[users], true)), None);
+    }
+}

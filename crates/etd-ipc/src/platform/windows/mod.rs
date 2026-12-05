@@ -79,8 +79,12 @@ fn descriptor(form: HostForm, policy: &ListenerPolicy) -> io::Result<identity::A
     let owner_only = policy.allow_users.is_empty() && policy.allow_groups.is_empty();
     let mut acl = format!("O:{host}D:P");
     match form {
+        // Interactive users may open the service pipe: an administrator's
+        // non-elevated token holds Administrators deny-only, so no group ACE
+        // can admit it. The host authorizes every peer by its identity and
+        // allow list; a peer without a role gets no method.
         HostForm::Service => acl.push_str(&format!(
-            "(A;;0x{host_mask:x};;;{host})(A;;0x{rw:x};;;SY)(A;;0x{rw:x};;;BA)"
+            "(A;;0x{host_mask:x};;;{host})(A;;0x{rw:x};;;SY)(A;;0x{rw:x};;;BA)(A;;0x{rw:x};;;IU)"
         )),
         HostForm::User => {
             if !owner_only {

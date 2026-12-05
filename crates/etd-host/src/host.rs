@@ -859,29 +859,6 @@ fn enrolled_users(users: &[String]) -> Result<Vec<AllowEntry>> {
     Ok(entries)
 }
 
-/// The accounts `install` enrolls: every `--allow-user`, each of which must
-/// be an account, and the installing account when it is one. A package
-/// passes its installer's SID without checking it (an MSI's UserSID); a SID
-/// that is not an enrollable account is reported and skipped rather than
-/// failing the install, since the built-in Administrator and LocalSystem
-/// administer the service already.
-fn install_users(users: &[String], installer: Option<&str>) -> Result<Vec<AllowEntry>> {
-    let mut entries = enrolled_users(users)?;
-    if let Some(account) = installer {
-        match enrolled_users(&[account.to_owned()]) {
-            Ok(found) => {
-                for item in found {
-                    if !entries.contains(&item) {
-                        entries.push(item);
-                    }
-                }
-            }
-            Err(error) => println!("installing account {account} not enrolled: {error:#}"),
-        }
-    }
-    Ok(entries)
-}
-
 fn seed_entries(users: Vec<AllowEntry>) -> Result<Vec<AllowEntry>> {
     #[cfg(windows)]
     let mut entries = vec![
@@ -922,12 +899,8 @@ async fn maintenance_change(ledger: &dyn Ledger, change: Change) -> Result<v1::R
         .await?)
 }
 
-pub async fn install(
-    users: &[String],
-    installer: Option<&str>,
-    owner: Option<String>,
-) -> Result<()> {
-    let users = install_users(users, installer)?;
+pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
+    let users = enrolled_users(users)?;
     let mode = HostMode::Service;
     let layout = layout(mode)?;
     ensure!(
@@ -951,6 +924,30 @@ pub async fn install(
             println!("already installed for {owner}; the service is running");
             return Ok(());
         }
+        // An installation whose service registration is gone (deleted by
+        // hand, or by an uninstall that failed later and was rolled back by
+        // its installer, topic#131). The MSI installing over it runs
+        // install, as for a machine without the service.
+        if cfg!(windows)
+            && journal.phase() != Phase::Installing
+            && !NativeServiceManager.is_registered()?
+        {
+            if journal.phase() == Phase::Installed {
+                // Keep its networks and records: upgrade from this payload
+                // registers the service again and starts it.
+                println!("the installed service is not registered; repairing it");
+                drop(journal);
+                drop(command);
+                return upgrade::upgrade(None).await;
+            }
+            // Removal had begun (the records are already reclaimed): finish
+            // it, then install afresh below.
+            println!("finishing an incomplete uninstall first");
+            drop(journal);
+            uninstall_locked(&layout, None).await?;
+        }
+    }
+    if let Some(journal) = LifecycleJournal::open(&layout)? {
         ensure!(
             journal.phase() == Phase::Installing,
             "service already installed or uninstall incomplete; run uninstall --status or retry uninstall first"
@@ -3225,35 +3222,7 @@ mod lock_after_stop_tests {
 
 #[cfg(all(test, windows))]
 mod account_sid_tests {
-    use super::{account_sid, enrolled_users, install_users};
-
-    #[test]
-    fn the_installing_account_is_enrolled_only_when_it_is_an_account() {
-        let user = "S-1-5-21-1111111111-2222222222-3333333333-1001";
-        let other = "S-1-5-21-1111111111-2222222222-3333333333-1002";
-        assert_eq!(
-            install_users(&[], Some(user)).unwrap(),
-            enrolled_users(&[user.to_owned()]).unwrap()
-        );
-        assert_eq!(
-            install_users(&[user.to_owned()], Some(user)).unwrap(),
-            enrolled_users(&[user.to_owned()]).unwrap()
-        );
-        assert_eq!(
-            install_users(&[other.to_owned()], Some(user)).unwrap(),
-            enrolled_users(&[other.to_owned(), user.to_owned()]).unwrap()
-        );
-        for skipped in [
-            "S-1-5-18",
-            "S-1-5-21-1111111111-2222222222-3333333333-500",
-            "S-1-12-1-1-2-3-4",
-            "",
-        ] {
-            assert_eq!(install_users(&[], Some(skipped)).unwrap(), []);
-        }
-        // An explicit --allow-user still has to be an account.
-        assert!(install_users(&["S-1-5-18".to_owned()], Some(user)).is_err());
-    }
+    use super::account_sid;
 
     #[test]
     fn only_local_or_domain_account_sids_are_enrolled() {

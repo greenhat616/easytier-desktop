@@ -561,6 +561,10 @@ enum Msg {
         session: u64,
         reason: String,
     },
+    /// The host refused this account at the handshake.
+    NotAuthorized {
+        session: u64,
+    },
     Snapshot {
         session: u64,
         snapshot: Box<HostSnapshot>,
@@ -2524,6 +2528,23 @@ impl Actor {
             Msg::Unverified { session, reason } => {
                 if self.session_is(session) && self.store.link != HostLink::Connected {
                     self.store.unverified_host = Some(reason);
+                    self.dirty = true;
+                }
+            }
+            // The service answers, but has no role for this account (not an
+            // administrator and not on its allow list): retrying cannot help
+            // until an administrator adds it, so stop and say what to do.
+            Msg::NotAuthorized { session } => {
+                let service = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.target.mode == HostMode::Service);
+                if self.session_is(session) && self.store.link != HostLink::Connected && service {
+                    self.close_session();
+                    self.store.link = HostLink::LaunchFailed(LaunchFailure::new(
+                        Some(HostMode::Service),
+                        &LaunchError::NotAuthorized,
+                    ));
                     self.dirty = true;
                 }
             }

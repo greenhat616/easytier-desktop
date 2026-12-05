@@ -70,19 +70,12 @@ msiexec /i easytier-desktop-<version>-x86_64.msi /qn ETD_ALLOW_USER=S-1-5-21-...
 msiexec /x easytier-desktop-<version>-x86_64.msi /qn
 ```
 
-Without `ETD_ALLOW_USER`, the package enrolls the account that started the install
-(Windows Installer's `UserSID`, passed to `etd-host install --enroll-installer`), so a
-double-click install leaves the service usable by its installer's non-elevated
-Easytier++ window. That account gets the service's Admin role, the same as
-`ETD_ALLOW_USER`, also when it is a standard user whose install an administrator's
-password elevated (over the shoulder): `UserSID` is the user who started the install. A SID that is not an enrollable account (the built-in Administrator,
-LocalSystem under a deployment tool, an Entra ID `S-1-12-1-...` account) is skipped
-with a line in the MSI log; such an account uses the service elevated, or an
-administrator adds it to the allow list.
-
-`ETD_ALLOW_USER` (optional) enrolls one account SID as a service administrator instead
-of the installing account, passed to `etd-host install --allow-user`. LocalSystem and
-the Administrators group may always use the service. Only a local or domain account SID is accepted
+`ETD_ALLOW_USER` (optional) enrolls one more account SID as a service administrator,
+passed to `etd-host install --allow-user`. LocalSystem and every member of the local
+Administrators group may always use the service, elevated or not: an administrator's
+Easytier++ window that is not run as administrator gets the Control role (networks), and
+access control, the portal and host settings ask for it to be run as administrator. A
+standard user needs an allow-list entry. Only a local or domain account SID is accepted
 (`S-1-5-21-<domain>-<RID>`, RID 1000 or above): `etd-host` refuses groups and well-known
 SIDs such as Everyone, Users or Administrators, and the package refuses a value with a
 quote or a space before any change. It is not a Secure property, so set it from an
@@ -116,7 +109,7 @@ a path is incomplete (see the `etd-sysfx-os` README). Each command's output goes
 
 | Action | When | Runs | Scheduled |
 | --- | --- | --- | --- |
-| `InstallHostService` | no service yet (`NOT Installed AND NOT ETD_SERVICE_PRESENT`): a first install, or an upgrade after the service was removed | `etd-host install --owner [ProductCode]` with `--enroll-installer "[UserSID]"`, or `--allow-user "<SID>"` when `ETD_ALLOW_USER` is set | last, before `InstallFinalize` |
+| `InstallHostService` | no service yet (`NOT Installed AND NOT ETD_SERVICE_PRESENT`): a first install, or an upgrade after the service was removed | `etd-host install --owner [ProductCode] [--allow-user <SID>]` | last, before `InstallFinalize` |
 | `RollbackHostInstall` | rollback of that install | `etd-host uninstall --only-owner [ProductCode]` (failure ignored) | before `InstallHostService` |
 | `UpgradeHostService` | major upgrade over a service (`WIX_UPGRADE_DETECTED AND ETD_SERVICE_PRESENT`) | `etd-host upgrade` | last, before `InstallFinalize` |
 | `UninstallHostService` | full removal (`REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE`) | `etd-host uninstall` | before `RemoveFiles` |

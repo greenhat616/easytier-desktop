@@ -11,10 +11,6 @@ The case walks one machine through:
    Windows Installer and etd-host leave nothing behind; then a service
    installed with the CLI: the MSI refuses to install over it before any
    change, and the service keeps running untouched;
-1b. a first install (A) without ETD_ALLOW_USER, as a double-click
-   install runs it: the installing account (the runner's) is enrolled
-   when it is an account SID, otherwise etd-host notes it skipped it;
-   then a full uninstall;
 2. a first install (A) with ETD_ALLOW_USER: payload, Start menu shortcut,
    App Paths, the easytierpp:// URL scheme, and a serving service whose
    image is the payload's, recorded as owned by A's ProductCode; then a
@@ -31,9 +27,15 @@ The case walks one machine through:
 6. a full uninstall, whose driver reference check runs under the Windows
    Installer service's token, without SeDebugPrivilege: Service.installed
    compares the machine with before step 2, and no payload, shortcut, App
-   Paths entry, URL scheme or product remains.
+   Paths entry, URL scheme or product remains;
+7. a product whose service was deleted outside it (topic#131): B installed
+   over A repairs the service and keeps its install id and settings; with
+   the service deleted again, the uninstall succeeds and leaves nothing;
+   with the service only marked for deletion (another program holds a
+   handle to it), the uninstall succeeds too.
 """
 
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -259,45 +261,81 @@ def refused_over_cli_install(service, msi):
           "kept serving with its install id, key and settings", flush=True)
 
 
-def runner_sid():
-    """The SID of the account running the case: the MSI's UserSID."""
-    line = command("whoami.exe", "/user", "/fo", "csv", "/nh").stdout.strip()
-    return line.rsplit(",", 1)[1].strip('"')
+def delete_service(hold=False):
+    """Stop and delete the service with sc.exe, as a user might. With
+    `hold`, a handle opened first keeps the registration, marked for
+    deletion, until close_service_handle."""
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.OpenSCManagerW.restype = ctypes.c_void_p
+    advapi.OpenServiceW.restype = ctypes.c_void_p
+    advapi.OpenServiceW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint]
+    advapi.CloseServiceHandle.argtypes = [ctypes.c_void_p]
+    held = None
+    if hold:
+        manager = advapi.OpenSCManagerW(None, None, 0x0001)  # CONNECT
+        assert manager, f"OpenSCManager: {ctypes.get_last_error()}"
+        held = advapi.OpenServiceW(manager, SERVICE, 0x0004)  # QUERY_STATUS
+        advapi.CloseServiceHandle(manager)
+        assert held, f"OpenService: {ctypes.get_last_error()}"
+    command("sc.exe", "stop", SERVICE, check=False)
+    eventually("service stopped", lambda: command("sc.exe", "query", SERVICE, check=False).stdout,
+               lambda out: "STOPPED" in out, timeout=60)
+    assert command("sc.exe", "delete", SERVICE, check=False).returncode == 0
+    if hold:
+        assert service_registered(), "the held service disappeared"
+        return lambda: advapi.CloseServiceHandle(held)
+    eventually("service deleted", service_registered, lambda present: not present, timeout=30)
+    return None
 
 
-def account_sid(sid):
-    """etd-host's enrollable accounts: S-1-5-21-a-b-c-RID, RID 1000 or above."""
-    parts = sid.split("-")
-    return len(parts) == 8 and parts[:4] == ["S", "1", "5", "21"] and int(parts[7]) >= 1000
+def nothing_left(service, what):
+    assert not products(), f"{what}: {products()}"
+    assert not service_registered(), f"{what}: the service is registered"
+    for path in (PAYLOAD, MENU, service.host.parent, service.state, MAINTENANCE / "lifecycle.json"):
+        assert not path.exists(), f"{what}: {path} left"
 
 
-def msi_log(name):
-    raw = (LOGS / f"{name}.log").read_bytes()
-    return raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "mbcs", errors="replace")
-
-
-def default_install(service, msi):
-    """A double-click install (no ETD_ALLOW_USER) enrolls its installer, so
-    a non-elevated UI of that user may open the service pipe."""
-    installer = runner_sid()
-    result = msiexec("/i", msi, "install-default")
+def serviceless_product(service, a, b):
+    """7. The product installed, its service gone (topic#131)."""
+    result = msiexec("/i", a, "serviceless-install")
     assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before deleting it")
+    install_id = journal()["install_id"]
+    kept = settings(service)
+    delete_service()
+    result = msiexec("/i", b, "upgrade-over-deleted-service")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    [(code_b, version)] = products()
+    assert version == "0.1.1", products()
+    serving(service, "service repaired by the upgrade")
+    assert digest(service.host) == digest(PAYLOAD / "etd-host.exe")
+    record = journal()
+    assert record["install_id"] == install_id and "upgrade" not in record, record
+    assert settings(service) == kept, "the repair changed the ledger settings"
+    print("B over A with A's service deleted: msiexec 0, the service registered again and "
+          "serving B, install id and settings kept", flush=True)
+
+    delete_service()
+    result = msiexec("/x", code_b, "uninstall-deleted-service")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    nothing_left(service, "uninstall with the service deleted")
+    print("uninstall with the service deleted: msiexec 0, nothing left", flush=True)
+
+    result = msiexec("/i", b, "marked-install")
+    assert result.returncode == 0, f"msiexec exited {result.returncode}"
+    serving(service, "service before marking it for deletion")
+    [(code_b, _)] = products()
+    release = delete_service(hold=True)
     try:
-        serving(service, "service of a default install")
-        if account_sid(installer):
-            assert installer.encode() in settings(service),                 f"the installing account {installer} was not enrolled"
-            verdict = "enrolled"
-        else:
-            assert installer.encode() not in settings(service)
-            assert f"installing account {installer} not enrolled" in msi_log("install-default"),                 "etd-host did not report skipping the installing account"
-            verdict = "skipped (not an enrollable account)"
+        result = msiexec("/x", code_b, "uninstall-marked-service")
+        assert result.returncode == 0, f"msiexec exited {result.returncode}"
     finally:
-        for code, version in products():
-            result = msiexec("/x", code, f"uninstall-default-{version}")
-            assert result.returncode == 0, f"msiexec exited {result.returncode}"
-    assert not products() and not service_registered(), "the default install was not removed"
-    print(f"default install: the installing account {installer} {verdict}; uninstalled", flush=True)
-    return installer
+        release()
+    eventually("marked service removed", service_registered, lambda present: not present,
+               timeout=30)
+    nothing_left(service, "uninstall with the service marked for deletion")
+    print("uninstall with the service marked for deletion: msiexec 0; once the handle closed "
+          "nothing was left", flush=True)
 
 
 def msi_lifecycle():
@@ -308,7 +346,6 @@ def msi_lifecycle():
     assert len(set(images.values())) == 4, "the packages must carry distinct images"
     failed_first_install(service, a)
     refused_over_cli_install(service, a)
-    installer = default_install(service, a)
 
     def install():
         result = msiexec("/i", a, "install", f"ETD_ALLOW_USER={ALLOWED}")
@@ -344,7 +381,6 @@ def msi_lifecycle():
         print(f"product icon: {icon}", flush=True)
         assert digest(service.host) == images[a], "the service image is not the payload's"
         assert ALLOWED.encode() in settings(service), "ETD_ALLOW_USER did not reach the allow list"
-        assert installer.encode() not in settings(service),             "with ETD_ALLOW_USER the installing account is not enrolled"
         record = journal()
         assert record.get("owner") == code_a, record
         install_id = record["install_id"]
@@ -415,6 +451,8 @@ def msi_lifecycle():
     assert not service_registered()
     print("uninstalled: no payload, shortcut, App Paths entry, URL scheme, product or service",
           flush=True)
+
+    serviceless_product(service, a, b)
 
 
 if __name__ == "__main__":

@@ -190,7 +190,7 @@ impl LaunchFailure {
                 "Another program is using EasyTier's connection name, or the program answering is not EasyTier. Restart the computer, or ask an administrator to find the program."
             }
             LaunchFailureKind::NotAuthorized => {
-                "This account is not allowed to use the Easytier++ service. Ask an administrator to add it under Access control, or uninstall and reinstall with the installer, which adds the account that installs it."
+                "This account is not allowed to use the Easytier++ service: it is not an administrator of this computer. Ask an administrator to add it under Access control, or sign in with an administrator account."
             }
             LaunchFailureKind::Unsupported if self.mode == Some(HostMode::ElevatedSession) => {
                 "This account is not an administrator. Install the EasyTier system service (needs an administrator's password once)."

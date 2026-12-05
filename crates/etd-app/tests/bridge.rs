@@ -1768,6 +1768,41 @@ fn an_impostor_is_named_while_reconnecting() {
     app.exit();
 }
 
+#[test]
+fn a_service_that_refuses_this_account_is_not_authorized_not_unverified() {
+    let mut app = App::connected(HostMode::Service, &[]);
+    app.host.set_down_reason(CallError::PermissionDenied {
+        required: Role::Viewer,
+    });
+    app.host.reconnecting(1);
+    let state = app.wait("refused", |_, s| {
+        matches!(&s.link, HostLink::LaunchFailed(f)
+            if f.kind == LaunchFailureKind::NotAuthorized && f.mode == Some(HostMode::Service))
+    });
+    assert!(state.unverified_host.is_none());
+    let HostLink::LaunchFailed(failure) = &state.link else {
+        unreachable!()
+    };
+    assert!(
+        failure
+            .guidance()
+            .is_some_and(|g| g.contains("Access control"))
+    );
+    app.exit();
+
+    // A user host that refuses the handshake is not the service's allow list.
+    let mut app = App::connected(HostMode::User, &[]);
+    app.host.set_down_reason(CallError::PermissionDenied {
+        required: Role::Viewer,
+    });
+    app.host.reconnecting(1);
+    app.wait("reconnecting", |_, s| s.is_reconnecting());
+    thread::sleep(Duration::from_millis(30));
+    let state = app.wait("still reconnecting", |_, s| s.is_reconnecting());
+    assert!(!matches!(state.link, HostLink::LaunchFailed(_)));
+    app.exit();
+}
+
 const ORDER: [ExitPhase; 4] = [
     ExitPhase::SettleInstances,
     ExitPhase::StopSubscriptions,

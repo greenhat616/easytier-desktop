@@ -947,14 +947,15 @@ pub(crate) mod layer {
                         visit(&path, bad);
                     } else if path.extension().is_some_and(|e| e == "rs") {
                         let text = std::fs::read_to_string(&path).unwrap();
-                        for (ix, line) in text.lines().enumerate() {
-                            let needle = concat!("with_priority", "(");
-                            if let Some(at) = line.find(needle)
-                                && line[at + needle.len()..]
-                                    .trim_start()
-                                    .starts_with(|c: char| c.is_ascii_digit())
+                        // Whitespace may follow the parenthesis, line breaks included.
+                        let needle = concat!("with_priority", "(");
+                        for (at, _) in text.match_indices(needle) {
+                            if text[at + needle.len()..]
+                                .trim_start()
+                                .starts_with(|c: char| c.is_ascii_digit())
                             {
-                                bad.push(format!("{}:{}", path.display(), ix + 1));
+                                let line = text[..at].lines().count();
+                                bad.push(format!("{}:{line}", path.display()));
                             }
                         }
                     }

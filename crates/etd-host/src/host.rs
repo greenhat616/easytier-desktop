@@ -1010,21 +1010,6 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
     );
     let command = lock_install_command(&layout).await?;
     if let Some(journal) = LifecycleJournal::open(&layout)? {
-        if let Some(owner) = resumes_owned(journal.phase(), journal.owner(), owner.as_deref()) {
-            // A package hook retried after its install registered the
-            // service (dpkg --configure after an interrupted configure):
-            // converge by starting it; the allow list stays as recorded.
-            let install_id = journal.install_id().to_owned();
-            drop(journal);
-            start_and_verify(&layout, &install_id)
-                .await
-                .with_context(|| {
-                    format!("already installed for {owner}; the service did not start")
-                })?;
-            drop(command);
-            println!("already installed for {owner}; the service is running");
-            return Ok(());
-        }
         // An installation whose service registration is gone (deleted by
         // hand, or by an uninstall that failed later and was rolled back by
         // its installer, topic#131). The MSI installing over it runs
@@ -1048,6 +1033,22 @@ pub async fn install(users: &[String], owner: Option<String>) -> Result<()> {
             drop(journal);
             uninstall_locked(&layout, None).await?;
         }
+    }
+    // After the above: a journal it removed is not resumed.
+    if let Some(journal) = LifecycleJournal::open(&layout)?
+        && let Some(owner) = resumes_owned(journal.phase(), journal.owner(), owner.as_deref())
+    {
+        // A package hook retried after its install registered the
+        // service (dpkg --configure after an interrupted configure):
+        // converge by starting it; the allow list stays as recorded.
+        let install_id = journal.install_id().to_owned();
+        drop(journal);
+        start_and_verify(&layout, &install_id)
+            .await
+            .with_context(|| format!("already installed for {owner}; the service did not start"))?;
+        drop(command);
+        println!("already installed for {owner}; the service is running");
+        return Ok(());
     }
     if let Some(journal) = LifecycleJournal::open(&layout)? {
         ensure!(

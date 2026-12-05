@@ -815,7 +815,11 @@ impl FluentInput {
             .disabled(self.disabled)
             .focus_ring(false)
             .rounded(px(4.))
-            .border_color(crate::theme::control_stroke(cx))
+            .border_color(if self.disabled {
+                crate::theme::control_stroke(cx)
+            } else {
+                crate::theme::text_control_frame(cx)
+            })
             .bg(fill);
         if let Some((height, color)) = edge {
             // The bottom edge replaces the frame's bottom side.
@@ -853,6 +857,8 @@ impl RenderOnce for FluentInput {
     /// focused, the bottom becomes a 2 px accent line
     /// (`TextControlBorderThemeThicknessFocused` 1,1,1,2). The accent line is
     /// the keyboard focus indicator, as in WinUI; no extra focus rectangle.
+    /// The frame uses [`crate::theme::text_control_frame`], which makes up
+    /// for GPUI painting the border over the fill.
     ///
     /// The bottom edge is an inset shadow on the input itself rather than an
     /// overlay in a wrapper: it follows the corner curve the same way, and

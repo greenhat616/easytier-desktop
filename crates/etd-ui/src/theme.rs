@@ -402,6 +402,19 @@ pub(crate) fn control_stroke(cx: &App) -> Hsla {
     winui_brush(cx, 0x0000000F, 0xFFFFFF12)
 }
 
+/// The TextBox frame at rest, focused or invalid. WinUI's TextBox sets
+/// `BackgroundSizing="InnerBorderEdge"` (TextBox_themeresources.xaml), so
+/// its `ControlStrokeColorDefault` frame blends with the page behind it;
+/// GPUI paints a border over the element's own fill instead, and the
+/// light fill (#B3FFFFFF) washes the 6 % stroke out (measured #EEEEEE over
+/// #F9F9F9 against WinUI's #EAEAEA). Light uses #13000000, which over the
+/// rest fill on [`content_layer`] gives the same pixel as the WinUI frame.
+/// Dark keeps the token: over the dark fill it already reads at least as
+/// strong as WinUI's frame.
+pub(crate) fn text_control_frame(cx: &App) -> Hsla {
+    winui_brush(cx, 0x00000013, 0xFFFFFF12)
+}
+
 /// `ControlStrongStrokeColorDefault` (#72000000 / #8BFFFFFF): the bottom
 /// edge of `TextControlElevationBorderBrush` at rest.
 pub(crate) fn control_strong_stroke(cx: &App) -> Hsla {

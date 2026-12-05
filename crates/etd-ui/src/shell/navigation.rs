@@ -329,22 +329,29 @@ pub(super) fn pane(
         .flex_row_dir(cx)
         .h(px(40.))
         .items_center()
+        // PaneToggleButton: a 40 px slot inside the 4 px item margin, so the
+        // glyph lines up with the item icons in both pane widths.
+        .ps(px(4.), cx)
         .children((!narrow).then(|| {
-            action_button(
-                "collapse",
-                if compact {
-                    t!("shell.expand_navigation")
-                } else {
-                    t!("shell.collapse_navigation")
-                },
-                BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
-                    .icon("fluent/navigation.svg")
-                    .icon_only(),
-                cx.listener(|view, _, _, cx| {
-                    view.sidebar_collapsed = !view.sidebar_collapsed;
-                    cx.notify();
-                }),
-            )
+            div()
+                .w(px(40.))
+                .flex()
+                .justify_center()
+                .child(action_button(
+                    "collapse",
+                    if compact {
+                        t!("shell.expand_navigation")
+                    } else {
+                        t!("shell.collapse_navigation")
+                    },
+                    BtnStyle::new(ButtonVariant::Ghost, Size::Medium)
+                        .icon("fluent/navigation.svg")
+                        .icon_only(),
+                    cx.listener(|view, _, _, cx| {
+                        view.sidebar_collapsed = !view.sidebar_collapsed;
+                        cx.notify();
+                    }),
+                ))
         }))
         .children((!compact).then(|| div().px_2().font_semibold().child(t!("shell.title"))));
     let mut pane = div()

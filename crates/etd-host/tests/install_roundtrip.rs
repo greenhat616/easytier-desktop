@@ -337,15 +337,17 @@ async fn install_connect_uninstall() {
             .expect("SetAllowList failed to revoke the enrolled SID");
         let denied = after_revoke
             .expect_err("revoked user connected after the durable SetAllowList receipt");
+        // Interactive users reach the service pipe (topic#131); the host
+        // refuses the revoked account at the handshake.
         assert_eq!(
             denied
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind),
-            Some(std::io::ErrorKind::PermissionDenied),
-            "expected kernel pipe ACL denial, got {denied:#}"
+                .downcast_ref::<tonic::Status>()
+                .map(tonic::Status::code),
+            Some(tonic::Code::PermissionDenied),
+            "expected the handshake to refuse the revoked user, got {denied:#}"
         );
         println!(
-            "SetAllowList receipt returned with the durable snapshot and live pipe ACL updated; revoked standard user refused"
+            "SetAllowList receipt returned with the durable snapshot; revoked standard user refused at the handshake"
         );
     }
     assert!(!layout.state.exists());

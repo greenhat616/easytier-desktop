@@ -908,6 +908,8 @@ impl RenderOnce for PopupFocus {
 pub(crate) mod layer {
     /// A TeachingTip on the page: a dialog opened later covers it.
     pub(crate) const TEACHING_TIP: usize = 1;
+    /// A connected animation's flying copy: above the page, under a dialog.
+    pub(crate) const PAGE_FLIGHT: usize = 2;
     /// The ContentDialog and its smoke layer.
     pub(crate) const DIALOG: usize = 4;
     /// The light-dismiss layer, just under the open popups.
@@ -923,8 +925,47 @@ pub(crate) mod layer {
 
         #[test]
         fn popups_paint_above_a_dialog_and_their_dismiss_layer_above_it() {
-            let order = [TEACHING_TIP, DIALOG, LIGHT_DISMISS, POPUP, SUBMENU];
+            let order = [
+                TEACHING_TIP,
+                PAGE_FLIGHT,
+                DIALOG,
+                LIGHT_DISMISS,
+                POPUP,
+                SUBMENU,
+            ];
             assert!(order.windows(2).all(|w| w[0] < w[1]));
+        }
+
+        /// Every deferred layer names its priority here, so a new popup
+        /// cannot slip under a dialog with a bare number.
+        #[test]
+        fn no_deferred_layer_uses_a_literal_priority() {
+            fn visit(dir: &std::path::Path, bad: &mut Vec<String>) {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        visit(&path, bad);
+                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        let text = std::fs::read_to_string(&path).unwrap();
+                        for (ix, line) in text.lines().enumerate() {
+                            let needle = concat!("with_priority", "(");
+                            if let Some(at) = line.find(needle)
+                                && line[at + needle.len()..]
+                                    .trim_start()
+                                    .starts_with(|c: char| c.is_ascii_digit())
+                            {
+                                bad.push(format!("{}:{}", path.display(), ix + 1));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut bad = Vec::new();
+            visit(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+                &mut bad,
+            );
+            assert!(bad.is_empty(), "use kit::controls::layer: {bad:?}");
         }
     }
 }

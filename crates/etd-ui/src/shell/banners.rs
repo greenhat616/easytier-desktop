@@ -20,8 +20,8 @@ use etd_app::{
 };
 use etd_contract::{HostMode, HostPhase, InstanceId, Role as HostRole, capability};
 use gpui_kit::{
-    AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _,
     component::{ActiveTheme as _, Size, button::ButtonVariant},
     div,
 };
@@ -31,6 +31,7 @@ use etd_app::launcher_session::HostChoice;
 use crate::{
     kit::{
         dialogs::flyout_panel,
+        feedback::{Status, status_badge},
         theme_transition::{Arrival, arrive},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
@@ -164,31 +165,17 @@ pub fn render_header(
 ) -> AnyElement {
     // Reserve room beside the navigation pane for the longest connection labels.
     let compact = width < gpui_kit::px(1440.);
-    let warn = cx.theme().warning;
     let title_bar = crate::theme::chrome_fill(cx, cx.theme().title_bar);
     let model = view.controller.model.read(cx);
     let tray_available = model.tray_available;
     let session_available = model.session_form_available();
     let mut tray_note = (!tray_available).then(|| {
-        let note = t!("host.no_system_tray");
-        div()
-            .id("header-no-tray-badge")
-            .test_support()
-            .aria_label(SharedString::from(note))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            // Keep the warning pill readable even over native Mica.
-            .bg(Hsla::from(
-                cx.theme()
-                    .popover
-                    .to_rgb()
-                    .blend(warn.opacity(0.2).to_rgb()),
-            ))
-            .text_xs()
-            .text_color(warn)
-            .child(note)
-            .into_any_element()
+        status_badge(
+            "header-no-tray-badge",
+            Status::Caution,
+            t!("host.no_system_tray"),
+            cx,
+        )
     });
 
     let svc_btn = action_button(
@@ -626,21 +613,15 @@ pub(crate) fn render_preferences_banner(cx: &App) -> Option<AnyElement> {
             InfoSeverity::Warning,
             t!("prefs.unavailable"),
         ),
-        PreferenceNotice::Restored(path) => {
-            let dismiss = action_button(
-                "btn-dismiss-preferences",
-                t!("host.dismiss"),
-                BtnStyle::new(ButtonVariant::Ghost, Size::XSmall),
-                |_, window, cx| crate::theme::dismiss_restored_notice(window, cx),
-            );
-            FluentInfoBar::new(
-                "banner-preferences",
-                InfoSeverity::Success,
-                t!("prefs.restored", path = path.display()),
-            )
-            .status()
-            .close(dismiss)
-        }
+        PreferenceNotice::Restored(path) => FluentInfoBar::new(
+            "banner-preferences",
+            InfoSeverity::Success,
+            t!("prefs.restored", path = path.display()),
+        )
+        .status()
+        .closable("btn-dismiss-preferences", |_, window, cx| {
+            crate::theme::dismiss_restored_notice(window, cx)
+        }),
     };
     Some(bar.render(cx))
 }
@@ -954,20 +935,15 @@ pub(crate) fn render_background_stopped(view: &MainView, cx: &App) -> Option<Any
 #[inline(never)]
 fn render_keep_window_banner(cx: &mut Context<MainView>) -> AnyElement {
     let msg = t!("host.no_tray_detail");
-    let btn = action_button(
-        "btn-dismiss-keep-window",
-        t!("host.dismiss"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
-            .icon("fluent/dismiss.svg")
-            .icon_only(),
-        cx.listener(|this, _, _, cx| {
-            this.controller.dismiss_keep_window_notice(cx);
-        }),
-    );
     FluentInfoBar::new("banner-keep-window", InfoSeverity::Informational, msg)
         .title(t!("host.no_system_tray"))
         .status()
-        .close(btn)
+        .closable(
+            "btn-dismiss-keep-window",
+            cx.listener(|this, _, _, cx| {
+                this.controller.dismiss_keep_window_notice(cx);
+            }),
+        )
         .render(cx)
 }
 
@@ -1066,17 +1042,6 @@ fn render_operation_row(
             _ => t!("CB-wg-ui.rotate_accepted"),
         };
         let reference = t!("CB-wg-ui.receipt", reference = op.request_id.0);
-        let close = action_button(
-            SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
-            t!("host.dismiss"),
-            BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
-                .icon("fluent/dismiss.svg")
-                .icon_only(),
-            cx.listener(move |this, _, _, _| {
-                this.controller
-                    .send_command(UserCommand::DismissOperation(req_id_dismiss.clone()))
-            }),
-        );
         return Some(
             FluentInfoBar::new(
                 SharedString::from(format!("operation-{}", op.request_id.0)),
@@ -1084,7 +1049,13 @@ fn render_operation_row(
                 label,
             )
             .details(Some(reference))
-            .close(close)
+            .closable(
+                SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
+                cx.listener(move |this, _, _, _| {
+                    this.controller
+                        .send_command(UserCommand::DismissOperation(req_id_dismiss.clone()))
+                }),
+            )
             .render(cx),
         );
     }
@@ -1157,18 +1128,6 @@ fn render_operation_row(
             }),
         ));
     }
-    btns.push(action_button(
-        SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
-        t!("host.dismiss"),
-        BtnStyle::new(ButtonVariant::Ghost, Size::Size(gpui_kit::px(38.)))
-            .icon("fluent/dismiss.svg")
-            .icon_only(),
-        cx.listener(move |this, _, _, _| {
-            this.controller
-                .send_command(UserCommand::DismissOperation(req_id_dismiss.clone()));
-        }),
-    ));
-    let close = btns.pop().expect("dismiss action is always present");
     Some(
         FluentInfoBar::new(
             SharedString::from(format!("operation-{}", op.request_id.0)),
@@ -1181,7 +1140,13 @@ fn render_operation_row(
         )
         .details(diagnostic.details)
         .actions(btns)
-        .close(close)
+        .closable(
+            SharedString::from(format!("btn-op-dismiss-{}", req_id_dismiss.0)),
+            cx.listener(move |this, _, _, _| {
+                this.controller
+                    .send_command(UserCommand::DismissOperation(req_id_dismiss.clone()));
+            }),
+        )
         .render(cx),
     )
 }

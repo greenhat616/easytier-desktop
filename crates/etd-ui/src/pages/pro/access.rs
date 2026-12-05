@@ -8,6 +8,8 @@ use crate::{
     kit::{
         controls::fluent_radio_group,
         dialogs::{self, DialogButtons, DialogResult},
+        layout::{ScrollSize, card, scroll_handle, scroll_viewer_area},
+        progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, text_field},
     },
     model::Section,
@@ -22,10 +24,10 @@ use etd_contract::{
     v1::{GetAllowListResponse, os_principal::Id},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState},
+    component::{Size, StyledExt as _, button::ButtonVariant, input::InputState},
     div,
 };
 
@@ -460,15 +462,8 @@ impl AccessPage {
         let name = display(entry);
         let id = principal_label(entry);
         let role = role_label(entry.role);
-        div()
-            .id(SharedString::from(format!("access-row-{i}")))
-            .test_support()
+        card(SharedString::from(format!("access-row-{i}")), cx)
             .aria_label(format!("{name} · {id} · {role}"))
-            .border_1()
-            .rounded_md()
-            .border_color(theme::card_stroke(cx))
-            .bg(theme::card_fill(cx))
-            .p_3()
             .flex()
             .flex_row()
             .flex_wrap()
@@ -567,12 +562,7 @@ impl AccessPage {
                 cx,
             ))
             .children(self.notice.map(|s| {
-                div()
-                    .id("access-form-error")
-                    .test_support()
-                    .aria_label(s)
-                    .text_color(cx.theme().danger)
-                    .child(s)
+                FluentInfoBar::new("access-form-error", InfoSeverity::Error, s).render(cx)
             }));
         let page = cx.entity().downgrade();
         let target = form.target.clone();
@@ -670,19 +660,19 @@ impl AccessPage {
 
 impl Render for AccessPage {
     #[inline(never)]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let handle = scroll_handle("page-access", window, cx);
+        let page = self.page(cx);
+        scroll_viewer_area("page-access", ScrollSize::Full, &handle, page, cx)
+    }
+}
+
+impl AccessPage {
+    #[inline(never)]
+    fn page(&mut self, cx: &mut Context<Self>) -> Div {
         let model = self.controller.model.read(cx);
         let store = &model.store;
-        let mut page = div()
-            .id("page-access")
-            .test_support()
-            .size_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3();
+        let mut page = div().p_5().flex().flex_col().gap_3();
         if !model
             .pro_vm()
             .system_pages
@@ -738,14 +728,13 @@ impl Render for AccessPage {
         page = page.child(toolbar);
         if !BOUND_WRITES {
             page = page.child(
-                div()
-                    .id("access-safety-note")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(t!("UI3-admin.safety_update"))
-                    .text_sm()
-                    .text_color(theme::text_secondary(cx))
-                    .child(t!("UI3-admin.safety_update")),
+                FluentInfoBar::new(
+                    "access-safety-note",
+                    InfoSeverity::Informational,
+                    t!("UI3-admin.safety_update"),
+                )
+                .status()
+                .render(cx),
             );
         }
         if self.dialog.is_none()
@@ -759,13 +748,11 @@ impl Render for AccessPage {
         }
         match &store.allow_list {
             LoadState::Idle | LoadState::Loading => {
-                page = page.child(
-                    div()
-                        .id("access-loading")
-                        .test_support()
-                        .aria_label(t!("UI3-admin.access.loading"))
-                        .child(t!("UI3-admin.access.loading")),
-                )
+                page = page.child(loading_state(
+                    "access-loading",
+                    t!("UI3-admin.access.loading"),
+                    cx,
+                ))
             }
             LoadState::Failed(failure) => {
                 let diag = crate::i18n::host::failure(failure);
@@ -783,13 +770,14 @@ impl Render for AccessPage {
                     .flex_col()
                     .gap_2();
                 if list.entries.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .id("access-empty")
-                            .test_support()
-                            .aria_label(t!("UI3-admin.access.empty"))
-                            .child(t!("UI3-admin.access.empty")),
-                    );
+                    rows = rows.child(empty_state(
+                        "access-empty",
+                        "fluent/people-community.svg",
+                        t!("UI3-admin.access.empty"),
+                        "",
+                        None,
+                        cx,
+                    ));
                 }
                 for (i, entry) in list.entries.iter().enumerate() {
                     rows = rows.child(self.entry_row(i, entry, &target, cx));

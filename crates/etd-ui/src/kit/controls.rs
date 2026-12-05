@@ -449,65 +449,7 @@ pub fn fluent_radio_group(
     for (ix, option) in options.iter().enumerate() {
         let checked = ix == selected;
         let hover_group = SharedString::from(format!("fluent-radio:{id}:{ix}"));
-        let state = |s| {
-            if disabled { ControlState::Disabled } else { s }
-        };
-        let (fill, fill_hover, fill_pressed) = if checked {
-            (
-                theme::accent_fill(state(ControlState::Rest), cx),
-                theme::accent_fill(state(ControlState::Hover), cx),
-                theme::accent_fill(state(ControlState::Pressed), cx),
-            )
-        } else {
-            (
-                theme::control_alt_fill(state(ControlState::Rest), cx),
-                theme::control_alt_fill(state(ControlState::Hover), cx),
-                theme::control_alt_fill(state(ControlState::Pressed), cx),
-            )
-        };
-        let stroke = if checked {
-            fill
-        } else if disabled {
-            theme::control_strong_stroke_disabled(cx)
-        } else {
-            theme::control_strong_stroke(cx)
-        };
-        let dot = div()
-            .id("fluent-radio-dot")
-            .test_support()
-            .size(px(12.))
-            .rounded_full()
-            .bg(theme::text_on_accent(cx));
-        let dot = if disabled {
-            dot
-        } else {
-            dot.group_hover(hover_group.clone(), |s| s.size(px(14.)))
-                .group_active(hover_group.clone(), |s| s.size(px(10.)))
-        };
-        let mut ring = div()
-            .id("fluent-radio-ring")
-            .flex_shrink_0()
-            .size(px(20.))
-            .rounded_full()
-            .border_1()
-            .border_color(stroke)
-            .bg(fill)
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(checked.then_some(dot));
-        if !disabled {
-            let pressed_stroke = if checked {
-                fill_pressed
-            } else {
-                theme::control_strong_stroke_disabled(cx)
-            };
-            ring = ring
-                .group_hover(hover_group.clone(), move |s| s.bg(fill_hover))
-                .group_active(hover_group.clone(), move |s| {
-                    s.bg(fill_pressed).border_color(pressed_stroke)
-                });
-        }
+        let ring = radio_ring(checked, disabled, hover_group.clone(), cx);
         let on_select = on_select.clone();
         let radio_id = SharedString::from(format!("{id}-{ix}"));
         let radio = BaseRadio::new(radio_id.clone())
@@ -538,6 +480,195 @@ pub fn fluent_radio_group(
         .gap(px(4.))
         .child(body(header).text_color(cx.theme().foreground))
         .child(group)
+        .into_any_element()
+}
+
+/// The 20 px RadioButton ring and dot described on [`fluent_radio_group`],
+/// reacting to pointer states of the `hover_group` around it.
+fn radio_ring(
+    checked: bool,
+    disabled: bool,
+    hover_group: SharedString,
+    cx: &App,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let state = |s| {
+        if disabled { ControlState::Disabled } else { s }
+    };
+    let (fill, fill_hover, fill_pressed) = if checked {
+        (
+            theme::accent_fill(state(ControlState::Rest), cx),
+            theme::accent_fill(state(ControlState::Hover), cx),
+            theme::accent_fill(state(ControlState::Pressed), cx),
+        )
+    } else {
+        (
+            theme::control_alt_fill(state(ControlState::Rest), cx),
+            theme::control_alt_fill(state(ControlState::Hover), cx),
+            theme::control_alt_fill(state(ControlState::Pressed), cx),
+        )
+    };
+    let stroke = if checked {
+        fill
+    } else if disabled {
+        theme::control_strong_stroke_disabled(cx)
+    } else {
+        theme::control_strong_stroke(cx)
+    };
+    let dot = div()
+        .id("fluent-radio-dot")
+        .test_support()
+        .size(px(12.))
+        .rounded_full()
+        .bg(theme::text_on_accent(cx));
+    let dot = if disabled {
+        dot
+    } else {
+        dot.group_hover(hover_group.clone(), |s| s.size(px(14.)))
+            .group_active(hover_group.clone(), |s| s.size(px(10.)))
+    };
+    let mut ring = div()
+        .id("fluent-radio-ring")
+        .flex_shrink_0()
+        .size(px(20.))
+        .rounded_full()
+        .border_1()
+        .border_color(stroke)
+        .bg(fill)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(checked.then_some(dot));
+    if !disabled {
+        let pressed_stroke = if checked {
+            fill_pressed
+        } else {
+            theme::control_strong_stroke_disabled(cx)
+        };
+        ring = ring
+            .group_hover(hover_group.clone(), move |s| s.bg(fill_hover))
+            .group_active(hover_group, move |s| {
+                s.bg(fill_pressed).border_color(pressed_stroke)
+            });
+    }
+    ring
+}
+
+/// One option of a [`segmented_control`].
+pub struct Segment {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub disabled: bool,
+}
+
+impl Segment {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+/// A pick-one choice in one row: WinUI RadioButtons with MaxColumns set to
+/// the item count (RadioButtons.xaml, RadioButtons_themeresources.xaml).
+/// Each option is a RadioButton as in [`fluent_radio_group`]: the 20 px ring,
+/// at least 32 tall and 120 wide (RadioButton MinWidth) with the label 8 px
+/// after the ring (Padding 8,6,0,0); options sit 7 px apart
+/// (RadioButtonsColumnSpacing) and wrap with 8 px between rows
+/// (RadioButtonsRowSpacing). The group is a `RadioGroup` named `label`;
+/// Left/Up and Right/Down move the selection and focus to the previous or
+/// next enabled option, as RadioButtons does. `selected` may be `None`
+/// when no option applies yet. Each option keeps the caller's element id.
+#[inline(never)]
+pub fn segmented_control(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    segments: Vec<Segment>,
+    selected: Option<usize>,
+    on_select: crate::kit::navigation::IndexHandler,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let count = segments.len();
+    let enabled: Rc<[bool]> = segments.iter().map(|s| !s.disabled).collect();
+    let mut group = div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::RadioGroup)
+        .aria_label(label.into())
+        .aria_orientation(gpui_kit::accesskit::Orientation::Horizontal)
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_x(px(7.))
+        .gap_y(px(8.));
+    for (ix, segment) in segments.into_iter().enumerate() {
+        let checked = selected == Some(ix);
+        let disabled = segment.disabled;
+        let hover_group = SharedString::from(format!("fluent-segment:{id:?}:{ix}"));
+        let ring = radio_ring(checked, disabled, hover_group.clone(), cx);
+        let select = on_select.clone();
+        let keys = on_select.clone();
+        let enabled = enabled.clone();
+        let radio = BaseRadio::new(segment.id.clone())
+            .checked(checked)
+            .disabled(disabled)
+            .accessibility_label(segment.label.clone())
+            .set_position(ix + 1, count)
+            .on_change(move |_, _, window, cx| select(ix, window, cx))
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                let target = match event.keystroke.key.as_str() {
+                    "left" | "up" => (0..ix).rev().find(|i| enabled[*i]),
+                    "right" | "down" => (ix + 1..count).find(|i| enabled[*i]),
+                    _ => return,
+                };
+                let Some(target) = target else { return };
+                if target < ix {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+                keys(target, window, cx);
+            })
+            .group(hover_group)
+            .min_w(px(120.))
+            .min_h(px(32.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(ring)
+            .child(body(segment.label).text_color(if disabled {
+                theme::text_disabled(cx)
+            } else {
+                cx.theme().foreground
+            }));
+        group = group.child(keyboard_focus(segment.id, move |focus| {
+            radio.track_focus(focus).into_any_element()
+        }));
+    }
+    group.into_any_element()
+}
+
+/// A [`segmented_control`] under its visible header, as RadioButtons.Header:
+/// body text 4 px above the options, like [`fluent_radio_group`].
+pub fn segmented_header(
+    header: impl Into<SharedString>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(body(header).text_color(cx.theme().foreground))
+        .child(control)
         .into_any_element()
 }
 
@@ -871,7 +1002,7 @@ pub fn dropdown_button(
         .pe(px(11.), cx)
         .rounded(px(4.))
         .border_1()
-        .border_color(cx.theme().input)
+        .border_color(theme::control_stroke(cx))
         .bg(fill)
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
@@ -933,7 +1064,7 @@ pub fn split_button(
                 .h(px(32.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(cx.theme().input)
+                .border_color(theme::control_stroke(cx))
                 .bg(fill)
                 .overflow_hidden()
                 .flex()
@@ -976,10 +1107,10 @@ pub fn split_button(
 /// of [`flyout_item`]s with 4 px content margin (ComboBoxDropdownContentMargin 0,4).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub fn combo_box(
+pub fn combo_box<O: Clone + Into<SharedString>>(
     id: impl Into<SharedString>,
     header: Option<&'static str>,
-    options: &[&'static str],
+    options: &[O],
     selected: usize,
     open: bool,
     width: f32,
@@ -989,6 +1120,11 @@ pub fn combo_box(
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
+    let current: SharedString = options
+        .get(selected)
+        .cloned()
+        .map(Into::into)
+        .unwrap_or_default();
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
@@ -1001,7 +1137,7 @@ pub fn combo_box(
                 let on_select = on_select.clone();
                 flyout_item(
                     SharedString::from(format!("{id}-item-{ix}")),
-                    *option,
+                    option.clone(),
                     ix == selected,
                     move |_, window, cx| on_select(ix, window, cx),
                     cx,
@@ -1033,14 +1169,14 @@ pub fn combo_box(
                         .test_support()
                         .role(Role::ComboBox)
                         .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
-                        .aria_value(options.get(selected).copied().unwrap_or(""))
+                        .aria_value(current.clone())
                         .aria_expanded(open)
                         .w(px(width))
                         .h(px(32.))
                         .ps(px(12.), cx)
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(cx.theme().input)
+                        .border_color(theme::control_stroke(cx))
                         .bg(fill)
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(pressed))
@@ -1049,7 +1185,7 @@ pub fn combo_box(
                         .items_center()
                         .on_click(on_toggle)
                         .child(
-                            body(options.get(selected).copied().unwrap_or(""))
+                            body(current)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1059,6 +1195,54 @@ pub fn combo_box(
                     keyboard_focus(id, move |focus| field.track_focus(focus).into_any_element())
                 })
                 .children(menu),
+        )
+        .into_any_element()
+}
+
+/// [`combo_box`] with `IsEnabled=False` (ComboBox_themeresources.xaml):
+/// `ControlFillColorDisabled` fill, `ControlStrokeColorDefault` frame and
+/// `TextFillColorDisabled` text and chevron. It shows the current value
+/// and opens nothing.
+#[inline(never)]
+pub fn combo_box_disabled(
+    id: impl Into<SharedString>,
+    header: Option<&'static str>,
+    value: impl Into<SharedString>,
+    width: f32,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let value = value.into();
+    let text = theme::text_disabled(cx);
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(8.))
+        .children(header.map(|h| body(h).text_color(text)))
+        .child(
+            div()
+                .id(id.clone())
+                .test_support()
+                .role(Role::ComboBox)
+                .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
+                .aria_value(value.clone())
+                .w(px(width))
+                .h(px(32.))
+                .ps(px(12.), cx)
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::control_stroke(cx))
+                .bg(theme::control_fill(ControlState::Disabled, cx))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(body(value).flex_1().min_w_0().truncate().text_color(text))
+                .child(div().w(px(38.)).flex().justify_center().child(icon(
+                    "fluent/chevron-down.svg",
+                    12.,
+                    text,
+                ))),
         )
         .into_any_element()
 }
@@ -1163,13 +1347,39 @@ pub fn fluent_slider(
 /// the value, as NumberBox does.
 #[inline(never)]
 pub fn number_box(
-    id: &'static str,
+    id: impl Into<SharedString>,
     header: &'static str,
     state: &Entity<InputState>,
     on_step: impl Fn(f64, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let on_step = Rc::new(on_step);
+    let id = id.into();
+    let on_step: StepHandler = Rc::new(on_step);
+    let spins = spin_buttons(&id, on_step.clone(), cx);
+    // The header and box sit directly in the sized column: one level fewer
+    // than wrapping a text_field, which the editor's composer needs.
+    div()
+        .w(px(200.))
+        .capture_key_down(step_keys(on_step))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(body(header).text_color(cx.theme().foreground))
+        .child(
+            super::ui::FluentInput::new(id, header, state)
+                .suffix(spins)
+                .into_any_element(),
+        )
+        .into_any_element()
+}
+
+/// Called with +1 or -1 when a NumberBox steps.
+pub(crate) type StepHandler = Rc<dyn Fn(f64, &mut Window, &mut App)>;
+
+/// NumberBox's inline spin buttons, `{id}-Increase` and `{id}-Decrease`,
+/// placed inside the text box as its suffix.
+#[inline(never)]
+pub(crate) fn spin_buttons(id: &SharedString, on_step: StepHandler, cx: &App) -> AnyElement {
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
@@ -1184,7 +1394,7 @@ pub fn number_box(
             .h(px(24.))
             .rounded(px(4.))
             .border_1()
-            .border_color(cx.theme().input)
+            .border_color(theme::control_stroke(cx))
             .bg(fill)
             .flex()
             .items_center()
@@ -1194,7 +1404,7 @@ pub fn number_box(
             .on_click(move |_, window, cx| on_step(dir, window, cx))
             .child(icon(glyph, 12., cx.theme().foreground))
     };
-    let spins = div()
+    div()
         .flex()
         .flex_row()
         .items_center()
@@ -1211,27 +1421,20 @@ pub fn number_box(
             "fluent/chevron-down.svg",
             t!("control.decrease"),
         ))
-        .into_any_element();
-    let keys = on_step.clone();
-    div()
-        .w(px(200.))
-        .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-            let dir = match event.keystroke.key.as_str() {
-                "up" => 1.,
-                "down" => -1.,
-                _ => return,
-            };
-            keys(dir, window, cx);
-            cx.stop_propagation();
-        })
-        .child(super::ui::text_field_with_suffix(
-            header,
-            id,
-            header,
-            state,
-            false,
-            Some(spins),
-            cx,
-        ))
         .into_any_element()
+}
+
+/// Up and Down step the value while focus is in the box, as NumberBox does.
+pub(crate) fn step_keys(
+    on_step: StepHandler,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event: &KeyDownEvent, window, cx| {
+        let dir = match event.keystroke.key.as_str() {
+            "up" => 1.,
+            "down" => -1.,
+            _ => return,
+        };
+        on_step(dir, window, cx);
+        cx.stop_propagation();
+    }
 }

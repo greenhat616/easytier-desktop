@@ -6,9 +6,12 @@ use crate::{
         t,
     },
     kit::{
+        controls::fluent_checkbox,
         field::{FieldState, field},
+        layout::card,
+        list::{list_view, list_view_item},
         theme_transition::{Move, reposition_scrolled},
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, fluent_switch},
     },
     shell::MainView,
 };
@@ -28,6 +31,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, Window,
+    base::CheckboxState,
     component::{
         Size,
         button::ButtonVariant,
@@ -358,16 +362,7 @@ pub(super) fn secret_issue(view: &MainView, cx: &App) -> bool {
 }
 
 fn inline_error(id: impl Into<gpui_kit::ElementId>, text: &'static str, cx: &App) -> AnyElement {
-    use crate::kit::feedback::{Status, status_colors};
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Alert)
-        .aria_label(text)
-        .text_sm()
-        .text_color(status_colors(Status::Critical, cx).0)
-        .child(text)
-        .into_any_element()
+    FluentInfoBar::new(id, InfoSeverity::Error, text).render(cx)
 }
 pub(super) fn secret_error(cx: &App) -> AnyElement {
     inline_error("editor-wg-secret-error", reason(Reason::NetworkSecret), cx)
@@ -620,45 +615,41 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
     if let Some(issue) = issues.iter().find(|i| i.0 == Field::Devices) {
         result = result.child(inline_error("editor-wg-devices-error", reason(issue.1), cx));
     }
-    for (i, device) in wg.devices.iter().enumerate() {
-        let key = device.name.entity_id();
+    let keys: Vec<EntityId> = wg.devices.iter().map(|d| d.name.entity_id()).collect();
+    let pick = |key: EntityId| {
+        cx.listener(move |this: &mut MainView, _: &(), _: &mut Window, cx| {
+            if this
+                .editor
+                .wireguard
+                .devices
+                .iter()
+                .any(|d| d.name.entity_id() == key)
+            {
+                this.editor.wireguard.selected = Some(key);
+                cx.notify();
+            }
+        })
+    };
+    let mut items = Vec::with_capacity(keys.len());
+    for (i, (device, &key)) in wg.devices.iter().zip(&keys).enumerate() {
         let name = value(&device.name, cx);
         let label = if name.is_empty() {
             t!("CB-wg-ui.device", device = i + 1)
         } else {
             name
         };
-        let mut line = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(action_button(
-                format!("editor-wg-device-{i}-select"),
-                label,
-                BtnStyle::new(
-                    if wg.selected == Some(key) {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Default
-                    },
-                    Size::Small,
-                ),
-                cx.listener(move |this, _, _, cx| {
-                    if this
-                        .editor
-                        .wireguard
-                        .devices
-                        .iter()
-                        .any(|d| d.name.entity_id() == key)
-                    {
-                        this.editor.wireguard.selected = Some(key);
-                        cx.notify();
-                    }
-                }),
-            ))
-            .child(value(&device.address, cx));
-        if writable {
-            line = line.child(action_button(
+        let mut secondary = vec![value(&device.address, cx).into_any_element()];
+        if wg.selected != Some(key)
+            && let Some(issue) = issues.iter().find(|issue| issue.device() == Some(i))
+        {
+            secondary.push(inline_error(
+                format!("editor-wg-device-{i}-error"),
+                reason(issue.1),
+                cx,
+            ));
+        }
+        let remove = writable.then(|| {
+            action_button(
                 format!("editor-wg-device-{i}-remove"),
                 t!("CB-wg-ui.remove_device"),
                 BtnStyle::new(ButtonVariant::Ghost, Size::Small).icon("fluent/delete.svg"),
@@ -673,31 +664,48 @@ fn render_devices(row: &FieldRow, view: &MainView, cx: &mut Context<MainView>) -
                         cx.notify();
                     }
                 }),
-            ));
-        }
-        let mut card = div().flex().flex_col().gap_2().child(line);
-        if wg.selected == Some(key) {
-            card = card.child(render_device_editor(
-                view, i, device, &declared, &issues, cx,
-            ));
-        } else if let Some(issue) = issues.iter().find(|issue| issue.device() == Some(i)) {
-            card = card.child(inline_error(
-                format!("editor-wg-device-{i}-error"),
-                reason(issue.1),
-                cx,
-            ));
-        }
-        result = result.child(reposition_scrolled(
+            )
+        });
+        let select = pick(key);
+        let item = list_view_item(
+            format!("editor-wg-device-{i}-select"),
+            label,
+            secondary,
+            wg.selected == Some(key),
+            remove.into_iter().collect(),
+            move |window, cx| select(&(), window, cx),
+            cx,
+        );
+        items.push(reposition_scrolled(
             format!("wg-device-{key:?}"),
             wg.motion.movement,
-            card.border_1()
-                .border_color(crate::theme::card_stroke(cx))
-                .rounded_md()
-                .p_3()
-                .into_any_element(),
+            item,
             &view.editor.scroll,
             wg.motion.generation,
             device.added,
+        ));
+    }
+    let selected = keys.iter().position(|key| wg.selected == Some(*key));
+    let picks: Vec<_> = keys.iter().map(|&key| pick(key)).collect();
+    result = result.child(list_view(
+        "editor-wg-devices",
+        t!("CB-wg-ui.devices"),
+        items,
+        selected,
+        std::rc::Rc::new(move |ix, window, cx| {
+            if let Some(select) = picks.get(ix) {
+                select(&(), window, cx);
+            }
+        }),
+    ));
+    if let Some(i) = selected {
+        result = result.child(render_device_editor(
+            view,
+            i,
+            &wg.devices[i],
+            &declared,
+            &issues,
+            cx,
         ));
     }
     if writable {
@@ -739,7 +747,7 @@ fn render_device_editor(
 ) -> AnyElement {
     let writable = can_write(view, cx);
     let groups = render_groups(i, device, declared, writable, cx);
-    div()
+    card(format!("editor-wg-device-{i}-card"), cx)
         .flex()
         .flex_col()
         .gap_2()
@@ -791,14 +799,19 @@ fn render_groups(
         let key = device.name.entity_id();
         let selected = device.groups.contains(name);
         let group = name.clone();
-        choices = choices.child(fluent_switch(
+        choices = choices.child(fluent_checkbox(
             format!("editor-wg-device-{i}-group-{n}"),
             name.clone(),
-            selected,
+            if selected {
+                CheckboxState::Checked
+            } else {
+                CheckboxState::Unchecked
+            },
             false,
-            cx.listener(move |this, on, _, cx| {
+            cx.listener(move |this, state: &CheckboxState, _, cx| {
+                let on = *state == CheckboxState::Checked;
                 if !can_write(this, cx)
-                    || (*on && !this.editor.acl.declared_names(cx).contains(&group))
+                    || (on && !this.editor.acl.declared_names(cx).contains(&group))
                 {
                     return;
                 }
@@ -809,7 +822,7 @@ fn render_groups(
                     .iter_mut()
                     .find(|d| d.name.entity_id() == key)
                 {
-                    if *on {
+                    if on {
                         if !device.groups.contains(&group) {
                             device.groups.push(group.clone());
                         }
@@ -819,6 +832,7 @@ fn render_groups(
                     cx.notify();
                 }
             }),
+            cx,
         ));
     }
     choices.into_any_element()

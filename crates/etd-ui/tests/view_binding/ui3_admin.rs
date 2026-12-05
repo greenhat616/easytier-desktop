@@ -67,10 +67,10 @@ fn selecting_an_eligible_kernel_sends_only_the_confirmed_version_and_guard(
             assert_eq!(w.find(id).disabled(), Some(true));
         }
         w.click("core-select-v2", cx);
-        w.click("core-cancel", cx);
-        assert!(w.try_find("core-confirm").is_none());
+        w.click("core-review-close", cx);
+        assert!(w.try_find("core-review-primary").is_none());
         w.click("core-select-v2", cx);
-        w.click("core-confirm", cx);
+        w.click("core-review-primary", cx);
     })
     .unwrap();
     assert!(matches!(h.drain_commands().as_slice(),
@@ -91,7 +91,7 @@ fn reconnect_requires_a_new_kernel_confirmation_and_inventory_read(cx: &mut Test
         [UserCommand::LoadCores]
     ));
     cx.update_window(h.window, |_, w, cx| {
-        assert!(w.try_find("core-confirm").is_none());
+        assert!(w.try_find("core-review-primary").is_none());
         assert!(w.find("core-error").visible());
         w.click("core-select-v2", cx);
     })
@@ -101,14 +101,14 @@ fn reconnect_requires_a_new_kernel_confirmation_and_inventory_read(cx: &mut Test
     }
     h.push_store(store.clone(), cx);
     cx.update_window(h.window, |_, w, cx| {
-        assert!(w.try_find("core-confirm").is_none());
+        assert!(w.try_find("core-review-primary").is_none());
         w.click("core-select-v2", cx);
     })
     .unwrap();
     store.negotiated.as_mut().unwrap().role = Role::Viewer;
     h.push_store(store, cx);
     cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("core-confirm").is_none());
+        assert!(w.try_find("core-review-primary").is_none());
         assert_eq!(w.find("core-select-v2").disabled(), Some(true));
         assert!(w.find("pro-view-only").visible());
     })
@@ -129,7 +129,7 @@ fn closed_command_queue_uses_global_banner_for_core_selection(cx: &mut TestAppCo
         assert_eq!(rx.len(), 1);
         rx.close();
         w.click("core-select-v2", cx);
-        w.click("core-confirm", cx);
+        w.click("core-review-primary", cx);
         assert!(w.find("background-stopped").visible());
         assert!(w.try_find("core-error").is_none());
     })

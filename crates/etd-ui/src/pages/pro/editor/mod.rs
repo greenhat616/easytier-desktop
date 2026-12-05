@@ -18,14 +18,16 @@ pub(crate) mod wireguard;
 use crate::{
     i18n::{self, t},
     kit::{
-        controls::{Handler, combo_box},
-        field::{FieldState as InputStatus, field},
-        layout::{expander, expander_items_described},
+        controls::{Handler, combo_box, combo_box_disabled},
+        field::{FieldState as InputStatus, field, number_field},
+        layout::{
+            ScrollSize, expander, expander_items_described, scroll_handle, scroll_viewer_area,
+        },
         secret_field::SecretField,
         theme_transition::Move,
         toc::table_of_contents,
         token_input::TokenInput,
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, fluent_switch},
         url_input::UrlInput,
     },
     shell::MainView,
@@ -126,22 +128,7 @@ pub(super) fn select_choice(
             .and_then(|index| options.get(index))
             .copied()
             .unwrap_or(t!("UI3-editor.value_unset"));
-        return div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label)
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .role(Role::Note)
-                    .aria_label(label)
-                    .aria_value(value)
-                    .text_color(crate::theme::text_secondary(cx))
-                    .child(value),
-            )
-            .into_any_element();
+        return combo_box_disabled(id, Some(label), value, 142., cx);
     }
     let weak = cx.weak_entity();
     let dismiss = weak.clone();
@@ -1392,7 +1379,9 @@ pub(super) fn rows_part(
         .filter(|row| row.group == group && BASIC_ROWS.contains(&row.id) == (part == Part::Basic))
     {
         let model = view.controller.model.read(cx);
-        let rejection = view
+        // A text row shows a host rejection as its own invalid message; any
+        // other row gets a compact InfoBar.
+        let mut rejected = view
             .editor
             .editing_instance
             .as_ref()
@@ -1410,28 +1399,22 @@ pub(super) fn rows_part(
                         || i18n::host::error_summary(rejection.code).to_owned(),
                         |issue| issue.message(),
                     );
-                let message = t!("UI3-editor.rejected_by_host", reason = reason);
-                div()
-                    .id(SharedString::from(format!("editor-rejected-{}", row.id)))
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(message.clone())
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(message)
+                SharedString::from(t!("UI3-editor.rejected_by_host", reason = reason))
             });
         if row.id == "managed_credentials" && locked_reason(row, view, cx).is_none() {
             result.extend(extended::render_managed(row, view, cx));
-            result.extend(rejection.map(|element| element.into_any_element()));
+            result.extend(rejected.map(|message| rejection_bar(row, message, cx)));
             continue;
         }
-        let control = custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, cx));
+        let control =
+            custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, &mut rejected, cx));
+        let rejection = rejected.map(|message| rejection_bar(row, message, cx));
         if matches!(
             row.id,
             "network_secret" | "peers" | "listeners" | "port_forwards"
         ) {
             result.push(control);
-            result.extend(rejection.map(|element| element.into_any_element()));
+            result.extend(rejection);
             continue;
         }
         let wrapper = div()
@@ -1449,12 +1432,27 @@ pub(super) fn rows_part(
 }
 
 #[inline(never)]
-fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+fn rejection_bar(row: &FieldRow, message: SharedString, cx: &App) -> AnyElement {
+    FluentInfoBar::new(
+        SharedString::from(format!("editor-rejected-{}", row.id)),
+        InfoSeverity::Error,
+        message,
+    )
+    .render(cx)
+}
+
+#[inline(never)]
+fn standard_row(
+    row: &'static FieldRow,
+    view: &MainView,
+    rejected: &mut Option<SharedString>,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let label = editor_label(row, view, cx);
     let locked = locked_reason(row, view, cx);
     let writable = can_edit(view, cx);
     if locked.is_none()
-        && let Some(element) = extended::ExtendedEditor::render(row, view, cx)
+        && let Some(element) = extended::ExtendedEditor::render(row, view, rejected, cx)
     {
         return element;
     }
@@ -1469,20 +1467,27 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
         );
     }
     if let Some(input) = view.editor.text.get(row.id) {
-        return field(
-            SharedString::from(format!("editor-{}", row.id.replace('_', "-"))),
-            label,
-            field_help(row.id).map(SharedString::from),
-            input,
-            if let Some(reason) = locked {
-                InputStatus::Locked(reason.into())
-            } else if !writable || (row.id == "ipv4_cidr" && view.editor.checked("dhcp")) {
-                InputStatus::ReadOnly
-            } else {
-                InputStatus::Editable
-            },
-            cx,
-        );
+        let id = SharedString::from(format!("editor-{}", row.id.replace('_', "-")));
+        let help = field_help(row.id).map(SharedString::from);
+        let status = if let Some(reason) = locked {
+            InputStatus::Locked(reason.into())
+        } else if !writable || (row.id == "ipv4_cidr" && view.editor.checked("dhcp")) {
+            InputStatus::ReadOnly
+        } else if let Some(message) = rejected.take() {
+            InputStatus::Invalid(message)
+        } else {
+            InputStatus::Editable
+        };
+        // Whole numbers are NumberBoxes; save still validates what is typed.
+        let range = match row.id {
+            "mtu" => Some((0., f64::from(u32::MAX))),
+            "socks5_port" => Some((0., f64::from(u16::MAX))),
+            _ => None,
+        };
+        return match range {
+            Some(range) => number_field(id, label, help, input, status, range, cx),
+            None => field(id, label, help, input, status, cx),
+        };
     }
     if view.editor.toggles.contains_key(row.id) {
         let id = row.id;
@@ -1625,12 +1630,12 @@ fn groups() -> [(&'static str, &'static str, GroupRender); 11] {
     ]
 }
 
-pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
-    render_editor(view, cx)
-}
-
 #[inline(never)]
-pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub fn render_editor(
+    view: &MainView,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let model = view.controller.model.read(cx);
     let local = model.can_save_local_profile(view.editor.editing_instance.as_ref());
     let can_apply = model.can_apply_editor(view.editor.editing_instance.as_ref());
@@ -1659,15 +1664,16 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         (
             None,
             Some(
-                div()
-                    .id("editor-toc-rail")
-                    .test_support()
-                    .w(px(184.))
-                    .flex_shrink_0()
-                    .overflow_y_scroll()
-                    .p_2()
-                    .child(toc)
-                    .into_any_element(),
+                scroll_viewer_area(
+                    "editor-toc-rail",
+                    ScrollSize::Fill,
+                    &scroll_handle("editor-toc-rail", window, cx),
+                    div().p_2().child(toc),
+                    cx,
+                )
+                .w(px(184.))
+                .flex_none()
+                .into_any_element(),
             ),
         )
     } else {
@@ -1675,13 +1681,14 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             Some(expander(
                 "editor-toc-expander",
                 t!("UI3-editor.contents"),
-                div()
-                    .id("editor-toc-scroll")
-                    .test_support()
-                    .overflow_y_scroll()
-                    .max_h(px(200.))
-                    .child(toc)
-                    .into_any_element(),
+                scroll_viewer_area(
+                    "editor-toc-scroll",
+                    ScrollSize::Fit(Some(200.)),
+                    &scroll_handle("editor-toc-scroll", window, cx),
+                    div().child(toc),
+                    cx,
+                )
+                .into_any_element(),
                 view.editor.toc_open,
                 toc_toggle,
                 cx,
@@ -1734,6 +1741,9 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx,
         ));
     }
+    // The form keeps a plain scrolling div: a ScrollViewer frame adds a
+    // layout level on the editor's deepest path and overflows the 768 KiB
+    // main-thread stack budget (ui3_shell constrained-stack test).
     let form = div()
         .id("network-editor-scroll")
         .test_support()
@@ -1773,7 +1783,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .size_full()
         .overflow_hidden()
         .child(header)
-        .children(runtime::render(view, cx))
+        .children(runtime::render(view, window, cx))
         // TOML import and export act on a saved network, never on a new draft.
         .children(is_edit.then(|| transfer::toolbar(view, cx)))
         .children(
@@ -1785,7 +1795,7 @@ pub fn render_editor(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .children(composer)
         .children(top_toc)
         .child(form)
-        .children(transfer::dialog(view, cx))
+        .children(transfer::dialog(view, window, cx))
         .into_any_element()
 }
 
@@ -1816,14 +1826,7 @@ fn render_basic(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
         .gap_2()
         .child(heading("editor-basic-heading", t!("UI3-editor.basic")))
         .child(
-            div()
-                .id("editor-basic-card")
-                .test_support()
-                .p(px(16.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(crate::theme::card_stroke(cx))
-                .bg(crate::theme::card_fill(cx))
+            crate::kit::layout::card("editor-basic-card", cx)
                 .flex()
                 .flex_col()
                 .gap(px(12.))
@@ -1967,22 +1970,12 @@ fn render_editor_header(
 
 #[inline(never)]
 fn render_validation_error(error: &str, cx: &Context<MainView>) -> AnyElement {
-    let danger = cx.theme().danger;
-    div()
-        .id("editor-validation-error")
-        .role(Role::Alert)
-        .test_support()
-        .aria_label(SharedString::from(error.to_owned()))
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(danger)
-        .bg(danger.opacity(0.12))
-        .text_color(danger)
-        .text_sm()
-        .child(error.to_owned())
-        .into_any_element()
+    FluentInfoBar::new(
+        "editor-validation-error",
+        InfoSeverity::Error,
+        error.to_owned(),
+    )
+    .render(cx)
 }
 
 #[cfg(test)]

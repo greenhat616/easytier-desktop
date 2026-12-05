@@ -1,10 +1,8 @@
 //! Query input shared by local filters. The owner observes the input state.
+use crate::kit::ui::FluentInput;
 use gpui_kit::{
     AnyElement, Entity, IntoElement, SharedString,
-    component::{
-        IconName,
-        input::{Input, InputState},
-    },
+    component::{IconName, input::InputState},
 };
 
 pub fn search_box(
@@ -12,10 +10,8 @@ pub fn search_box(
     label: impl Into<SharedString>,
     state: &Entity<InputState>,
 ) -> AnyElement {
-    Input::new(state)
-        .id(id)
-        .aria_label(label)
+    FluentInput::new(id, label, state)
         .prefix(IconName::Search)
-        .cleanable(true)
+        .cleanable()
         .into_any_element()
 }

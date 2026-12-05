@@ -4,7 +4,7 @@ use crate::{
     i18n::t,
     kit::{
         connected::{self, ConnectedConfig},
-        feedback::{Status, fluent_tooltip},
+        feedback::{Status, fluent_tooltip, status_badge},
         navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
         ui::{BtnStyle, action_button, keyboard_focus},
     },
@@ -14,7 +14,7 @@ use crate::{
 use etd_app::pro::vm::{NetworkRow, StatusDot, SystemPage};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -86,6 +86,7 @@ fn network_item(
         accessible.push_str(&format!(" · {count}"));
     }
     let row_id = SharedString::from(format!("instance-row-{}", network.id.0));
+    let key = network.id.0.clone();
     let button_id = SharedString::from(format!("btn-select-instance-{}", network.id.0));
     let badge = InfoBadge::Dot(dot(network.dot)).render(
         SharedString::from(format!("network-dot-{}", network.id.0)),
@@ -145,18 +146,28 @@ fn network_item(
         };
         button = button.child(div().flex_1().min_w_0().h(px(20.)).child(label));
         if network.simple {
-            button = button.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t!("UI3-shell.simple_badge")),
-            );
+            button = button.child(status_badge(
+                SharedString::from(format!("network-simple-{key}")),
+                Status::Neutral,
+                t!("UI3-shell.simple_badge"),
+                cx,
+            ));
         }
         if network.saved_only {
-            button = button.child(div().text_xs().text_color(muted).child(state));
+            button = button.child(status_badge(
+                SharedString::from(format!("network-local-only-{key}")),
+                Status::Neutral,
+                state,
+                cx,
+            ));
         }
         if let Some(count) = count {
-            button = button.child(div().text_xs().text_color(muted).child(count));
+            button = button.child(status_badge(
+                SharedString::from(format!("network-online-{key}")),
+                Status::Neutral,
+                count,
+                cx,
+            ));
         }
     }
     div()
@@ -239,6 +250,7 @@ pub(super) fn pane(
     view: &mut MainView,
     active: Section,
     narrow: bool,
+    window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let compact = !narrow && view.sidebar_collapsed;
@@ -361,12 +373,13 @@ pub(super) fn pane(
         .flex_col()
         .bg(theme::chrome_fill(cx, cx.theme().sidebar))
         .child(header)
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(navigation_pane("sidebar-nav", body, footer)),
-        );
+        .child(div().flex_1().min_h_0().child(navigation_pane(
+            "sidebar-nav",
+            body,
+            footer,
+            window,
+            cx,
+        )));
     if narrow {
         pane = pane.w_full();
     } else {

@@ -22,8 +22,7 @@ use etd_contract::{
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{ActiveTheme as _, StyledExt as _},
-    div, px,
+    component::StyledExt as _, div, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -347,7 +346,15 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         || (stats.is_some() && failed(QueryKind::Traffic))
         || (local.is_some() && failed(QueryKind::Nodes))
     {
-        body = body.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+        body = body.child(
+            FluentInfoBar::new(
+                "overview-last-snapshot",
+                InfoSeverity::Informational,
+                t!("UI3-detail.data.last_snapshot"),
+            )
+            .status()
+            .render(cx),
+        );
     }
     body = body.child(cards);
     let mut details = div().flex().flex_wrap().items_start().gap_3();
@@ -360,14 +367,9 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             cx,
         )));
     }
-    let mut facts = div()
+    let mut facts = crate::kit::layout::card("overview-facts", cx)
         .flex_1()
         .min_w(px(260.))
-        .px_3()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .bg(crate::theme::card_fill(cx))
         .child(description_list(
             "overview-fields",
             fields
@@ -411,61 +413,48 @@ fn rate_label(bytes: f64) -> String {
     }
 }
 
-pub(super) fn config_rows(
+/// The saved configuration's main fields as a description list.
+pub(super) fn config_list(
     spec: &etd_contract::NetworkSpec,
     live: bool,
     cx: &Context<MainView>,
-) -> Vec<AnyElement> {
-    let mut rows = vec![kv_row(
-        t!("UI3-editor.network_name_label"),
-        &spec.network_name,
-        cx,
+) -> AnyElement {
+    let mut fields: Vec<(SharedString, SharedString)> = vec![(
+        t!("UI3-editor.network_name_label").into(),
+        spec.network_name.clone().into(),
     )];
     if live {
-        rows.push(kv_row(
-            t!("UI3-editor.network_secret"),
+        fields.push((
+            t!("UI3-editor.network_secret").into(),
             if spec.network_secret_set {
                 t!("UI3-detail.network.secret_configured")
             } else {
                 t!("UI3-detail.network.none")
-            },
-            cx,
+            }
+            .into(),
         ));
     }
-    rows.push(kv_row(
-        t!("UI3-editor.peers"),
-        &if spec.peers.is_empty() {
+    fields.push((
+        t!("UI3-editor.peers").into(),
+        if spec.peers.is_empty() {
             "—".to_owned()
         } else {
             spec.peers.join(t!("host.list_separator"))
-        },
-        cx,
+        }
+        .into(),
     ));
-    rows.push(kv_row(
-        t!("UI3-editor.listeners"),
-        &if spec.no_listener {
+    fields.push((
+        t!("UI3-editor.listeners").into(),
+        if spec.no_listener {
             t!("UI3-detail.network.disabled").to_owned()
         } else if spec.listeners.is_empty() {
             t!("UI3-detail.network.dial_out_only").to_owned()
         } else {
             spec.listeners.join(t!("host.list_separator"))
-        },
-        cx,
+        }
+        .into(),
     ));
-    rows
-}
-
-#[inline(never)]
-fn kv_row(key: &str, value: &str, cx: &Context<MainView>) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    div()
-        .flex()
-        .flex_row()
-        .gap_3()
-        .text_sm()
-        .child(div().w(px(160.)).text_color(muted).child(key.to_owned()))
-        .child(div().flex_1().child(value.to_owned()))
-        .into_any_element()
+    description_list("configuration-fields", fields, cx)
 }
 
 #[cfg(test)]

@@ -3,8 +3,11 @@
 use crate::{
     i18n::{Diagnostic, t},
     kit::connected::connected,
+    kit::feedback::{Status, status_badge},
+    kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area},
     kit::navigation::keyed_selector_bar,
     kit::page_transition::{PageTransition, page_frame},
+    kit::progress::empty_state,
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section, UiModel},
     shell::MainView,
@@ -15,8 +18,8 @@ use etd_app::{
 };
 use etd_contract::{Desired, InstanceId, QueryKind, capability, v1::ManagementAccess};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
@@ -27,31 +30,29 @@ pub(super) fn selected_entry(model: &UiModel) -> Option<&InstanceEntry> {
 }
 
 pub(super) fn empty_selection(cx: &Context<MainView>) -> AnyElement {
-    div()
-        .id("detail-empty")
-        .test_support()
-        .aria_label(t!("UI3-detail.network.select_instance"))
-        .p_6()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(t!("UI3-detail.network.select_hint"))
-        .into_any_element()
+    empty_state(
+        "detail-empty",
+        "fluent/globe.svg",
+        t!("UI3-detail.network.select_instance"),
+        t!("UI3-detail.network.select_hint"),
+        None,
+        cx,
+    )
 }
 
 #[inline(never)]
-pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
+pub fn render(view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) -> AnyElement {
     let model = view.controller.model.read(cx);
     let Some(id) = &model.selected_instance else {
         if model.store.instances.is_empty() && model.store.profiles.is_empty() {
-            return div()
-                .id("instance-list-empty")
-                .test_support()
-                .aria_label(t!("UI3-detail.network.no_instances_configured"))
-                .p_4()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI3-detail.network.empty_help"))
-                .into_any_element();
+            return empty_state(
+                "instance-list-empty",
+                "fluent/globe.svg",
+                t!("UI3-detail.network.no_instances_configured"),
+                t!("UI3-detail.network.empty_help"),
+                None,
+                cx,
+            );
         }
         return empty_selection(cx);
     };
@@ -73,6 +74,7 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
                 can_change(model, id),
                 render_tabs(active, &vm.tabs, cx),
                 frame,
+                window,
                 cx,
             )
         } else {
@@ -93,10 +95,7 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let status_detail = render_card_status_detail(&entry, &model.store, cx);
     let header = render_header(&entry, row, mutable, reclaim, show_nodes, status_detail, cx);
     let tabs = render_tabs(active, &vm.tabs, cx);
-    div()
-        .id("instance-detail-pane")
-        .size_full()
-        .overflow_y_scroll()
+    let pane = div()
         .p_4()
         .flex()
         .flex_col()
@@ -104,7 +103,9 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
         .child(header)
         .children(super::timeline::catalog_retry(view, cx))
         .child(tabs)
-        .child(frame)
+        .child(frame);
+    let handle = scroll_handle("instance-detail-pane", window, cx);
+    scroll_viewer_area("instance-detail-pane", ScrollSize::Full, &handle, pane, cx)
         .into_any_element()
 }
 
@@ -122,7 +123,7 @@ fn detail_frame(
         active as usize,
         PageTransition::SlideFromRight,
         back,
-        move |page, _, cx| {
+        move |page, window, cx| {
             entity.update(cx, |view, cx| {
                 let model = view.controller.model.read(cx);
                 if model.selected_instance.as_ref() != Some(&target) {
@@ -139,12 +140,9 @@ fn detail_frame(
                     return div().into_any_element();
                 };
                 let content = render_tab_body(view, tab, cx);
-                div()
-                    .id(SharedString::from(format!("detail-scroll-{page}")))
-                    .test_support()
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(content)
+                let id = SharedString::from(format!("detail-scroll-{page}"));
+                let handle = scroll_handle(id.clone(), window, cx);
+                scroll_viewer_area(id, ScrollSize::Full, &handle, div().child(content), cx)
                     .into_any_element()
             })
         },
@@ -190,7 +188,7 @@ fn render_tab_body(view: &MainView, active: DetailTab, cx: &mut Context<MainView
             if let Some(spec) = selected_entry(view.controller.model.read(cx))
                 .and_then(|entry| entry.desired.as_ref()?.spec.as_ref())
             {
-                config = config.children(super::overview::config_rows(spec, true, cx));
+                config = config.child(super::overview::config_list(spec, true, cx));
             } else {
                 config = config.child(t!("UI3-shell.configuration_unavailable"));
             }
@@ -236,7 +234,7 @@ fn render_tabs(
                 DetailTab::WireGuard => ("tab-wireguard", t!("CB-wg-ui.title")),
                 DetailTab::Timeline => ("tab-timeline", t!("CE-ui.timeline")),
             };
-            (id.into(), label)
+            (id.into(), label.into())
         })
         .collect::<Vec<_>>();
     let view = cx.entity().downgrade();
@@ -292,15 +290,15 @@ fn render_header(
         _ => format!("state-badge-{}", id.0),
     };
     let label = UiModel::condition_label(condition);
-    let color = match condition {
-        InstanceCondition::Running | InstanceCondition::RunningBasic => cx.theme().success,
+    let status = match condition {
+        InstanceCondition::Running | InstanceCondition::RunningBasic => Status::Success,
         InstanceCondition::GaveUp
         | InstanceCondition::Quarantined
-        | InstanceCondition::CutUnconfirmed => cx.theme().danger,
+        | InstanceCondition::CutUnconfirmed => Status::Critical,
         InstanceCondition::Waiting | InstanceCondition::Backoff | InstanceCondition::Unknown => {
-            cx.theme().warning
+            Status::Caution
         }
-        _ => cx.theme().secondary_foreground,
+        _ => Status::Neutral,
     };
     let mut identifiers = Vec::new();
     if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref())
@@ -329,20 +327,20 @@ fn render_header(
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(detail_title(id, &row.name)))
-                .child(
-                    div()
-                        .id(SharedString::from(state_id))
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(label)
-                        .text_xs()
-                        .text_color(color)
-                        .child(label),
-                )
-                .children(
-                    row.simple
-                        .then(|| div().text_xs().child(t!("UI3-shell.simple_badge"))),
-                ),
+                .child(status_badge(
+                    SharedString::from(state_id),
+                    status,
+                    label,
+                    cx,
+                ))
+                .children(row.simple.then(|| {
+                    status_badge(
+                        SharedString::from(format!("simple-badge-{}", id.0)),
+                        Status::Neutral,
+                        t!("UI3-shell.simple_badge"),
+                        cx,
+                    )
+                })),
         )
         .child(
             div()
@@ -534,6 +532,7 @@ fn render_profile(
     host_writable: bool,
     tabs: AnyElement,
     frame: AnyElement,
+    window: &mut Window,
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let id = profile.instance_id.clone();
@@ -578,12 +577,7 @@ fn render_profile(
         .find(|s| !s.is_empty())
         .unwrap_or(&id.0)
         .clone();
-    div()
-        .id(SharedString::from(format!("profile-row-{}", id.0)))
-        .test_support()
-        .aria_label(SharedString::from(name.clone()))
-        .size_full()
-        .overflow_y_scroll()
+    let view = div()
         .flex()
         .flex_col()
         .gap_3()
@@ -596,7 +590,11 @@ fn render_profile(
         )
         .child(div().flex().flex_row().gap_2().child(edit).child(delete))
         .child(tabs)
-        .child(frame)
+        .child(frame);
+    let scroll = SharedString::from(format!("profile-row-{}", id.0));
+    let handle = scroll_handle(scroll.clone(), window, cx);
+    scroll_viewer_area(scroll, ScrollSize::Full, &handle, view, cx)
+        .aria_label(SharedString::from(name))
         .into_any_element()
 }
 
@@ -607,7 +605,7 @@ fn profile_tab_body(profile: &Profile, active: DetailTab, cx: &Context<MainView>
             .flex()
             .flex_col()
             .gap_2()
-            .children(super::overview::config_rows(&profile.spec, false, cx))
+            .child(super::overview::config_list(&profile.spec, false, cx))
             .into_any_element()
     } else {
         div()
@@ -652,7 +650,6 @@ fn render_card_status_detail(
     store: &StateStore,
     cx: &Context<MainView>,
 ) -> Option<AnyElement> {
-    let danger = cx.theme().danger;
     let id = &entry.id;
     match entry.condition() {
         InstanceCondition::Waiting => {
@@ -690,22 +687,21 @@ fn render_card_status_detail(
             let attempts = entry.status.as_ref().map_or(0, |s| s.restart_attempt);
             let detail = t!("UI3-detail.network.breaker_tripped", attempts = attempts);
             Some(
-                div()
-                    .id(SharedString::from(format!("gave-up-detail-{}", id.0)))
-                    .test_support()
-                    .aria_label(SharedString::from(detail.clone()))
-                    .text_xs()
-                    .text_color(danger)
-                    .child(detail)
-                    .into_any_element(),
+                FluentInfoBar::new(
+                    SharedString::from(format!("gave-up-detail-{}", id.0)),
+                    InfoSeverity::Error,
+                    detail,
+                )
+                .render(cx),
             )
         }
         InstanceCondition::CutUnconfirmed => Some(
-            div()
-                .text_xs()
-                .text_color(danger)
-                .child(t!("UI3-detail.network.retry_stop_hint"))
-                .into_any_element(),
+            FluentInfoBar::new(
+                SharedString::from(format!("cut-unconfirmed-detail-{}", id.0)),
+                InfoSeverity::Error,
+                t!("UI3-detail.network.retry_stop_hint"),
+            )
+            .render(cx),
         ),
         _ => entry
             .status
@@ -730,7 +726,6 @@ pub(super) fn render_management_unavailable(
     entry: &InstanceEntry,
     cx: &gpui_kit::App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let reason = entry
         .status
         .as_ref()
@@ -765,18 +760,9 @@ pub(super) fn render_management_unavailable(
             )
             .into_any_element();
     }
-    div()
-        .id(page_id)
-        .test_support()
-        .aria_label(SharedString::from(reason))
-        .p_4()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted_foreground)
-        .child(reason)
-        .into_any_element()
+    FluentInfoBar::new(page_id, InfoSeverity::Informational, reason)
+        .status()
+        .render(cx)
 }
 
 pub(super) fn query_error_for(

@@ -5,7 +5,7 @@ use crate::{
     kit::{
         controls::fluent_radio_group,
         date_picker::DatePicker,
-        field::{FieldState, field},
+        field::{FieldState, field, number_field},
         secret_field::{SecretField, SecretFieldOptions},
         token_input::TokenInput,
         ui::fluent_switch,
@@ -481,6 +481,7 @@ impl ExtendedEditor {
     pub(super) fn render(
         row: &'static FieldRow,
         view: &MainView,
+        rejected: &mut Option<SharedString>,
         cx: &mut Context<MainView>,
     ) -> Option<AnyElement> {
         let e = &view.editor.extended;
@@ -510,18 +511,27 @@ impl ExtendedEditor {
             ));
         }
         if let Some(input) = e.text.get(id) {
-            return Some(field(
-                SharedString::from(format!("editor-{}", id.replace('_', "-"))),
-                label,
-                None,
-                input,
-                if writable {
-                    FieldState::Editable
-                } else {
-                    FieldState::ReadOnly
-                },
-                cx,
-            ));
+            let field_id = SharedString::from(format!("editor-{}", id.replace('_', "-")));
+            let status = if !writable {
+                FieldState::ReadOnly
+            } else if let Some(message) = rejected.take() {
+                FieldState::Invalid(message)
+            } else {
+                FieldState::Editable
+            };
+            // Whole numbers are NumberBoxes; save still validates what is typed.
+            let range = match id {
+                // 2^53: the largest whole number a step keeps exact.
+                "foreign_relay_bps_limit" | "instance_recv_bps_limit" => {
+                    Some((0., 9_007_199_254_740_992.))
+                }
+                "multi_thread_count" => Some((0., f64::from(u32::MAX))),
+                _ => None,
+            };
+            return Some(match range {
+                Some(range) => number_field(field_id, label, None, input, status, range, cx),
+                None => field(field_id, label, None, input, status, cx),
+            });
         }
         if let Some(value) = e.toggles.get(id) {
             return Some(
@@ -669,7 +679,10 @@ pub(super) fn render_managed(
     view: &MainView,
     cx: &mut Context<MainView>,
 ) -> Vec<AnyElement> {
-    use crate::kit::ui::{BtnStyle, action_button};
+    use crate::kit::{
+        list::{list_view, list_view_item},
+        ui::{BtnStyle, action_button},
+    };
     use gpui_kit::{
         InteractiveElement as _, StatefulInteractiveElement as _, TestSupportExt as _,
         component::{Size, button::ButtonVariant},
@@ -691,36 +704,46 @@ pub(super) fn render_managed(
     if !e.present[row.id] {
         return elements;
     }
-    for entry in &e.managed {
-        let key = entry.id.entity_id();
+    let keys: Vec<_> = e.managed.iter().map(|entry| entry.id.entity_id()).collect();
+    let pick = |key| {
+        cx.listener(move |this: &mut MainView, _: &(), _: &mut Window, cx| {
+            if locked_reason(row, this, cx).is_none() {
+                this.editor.extended.selected_managed = Some(key);
+                cx.notify();
+            }
+        })
+    };
+    let mut items = Vec::with_capacity(keys.len());
+    for (entry, &key) in e.managed.iter().zip(&keys) {
         let name = entry.id.read(cx).value().to_string();
         let label: SharedString = if name.is_empty() {
             t!("CA-ui.credential_id").into()
         } else {
             name.into()
         };
-        elements.push(
-            action_button(
-                SharedString::from(format!("select-managed-{key:?}")),
-                label,
-                BtnStyle::new(
-                    if e.selected_managed == Some(key) {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    },
-                    Size::Small,
-                ),
-                cx.listener(move |this, _, _, cx| {
-                    if locked_reason(row, this, cx).is_none() {
-                        this.editor.extended.selected_managed = Some(key);
-                        cx.notify();
-                    }
-                }),
-            )
-            .into_any_element(),
-        );
+        let select = pick(key);
+        items.push(list_view_item(
+            SharedString::from(format!("select-managed-{key:?}")),
+            label,
+            Vec::new(),
+            e.selected_managed == Some(key),
+            Vec::new(),
+            move |window, cx| select(&(), window, cx),
+            cx,
+        ));
     }
+    let picks: Vec<_> = keys.iter().map(|&key| pick(key)).collect();
+    elements.push(list_view(
+        "editor-managed-list",
+        field_label(row),
+        items,
+        keys.iter().position(|key| e.selected_managed == Some(*key)),
+        std::rc::Rc::new(move |ix, window, cx| {
+            if let Some(select) = picks.get(ix) {
+                select(&(), window, cx);
+            }
+        }),
+    ));
     if let Some(entry) = e
         .managed
         .iter()

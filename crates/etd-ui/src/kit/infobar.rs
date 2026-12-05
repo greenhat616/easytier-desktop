@@ -3,8 +3,9 @@
 use super::ui::{BtnStyle, action_button};
 use crate::i18n::t;
 use gpui_kit::{
-    AnyElement, App, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _,
     base::LogicalStyledExt as _,
     component::{ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _},
     div, px, rgb,
@@ -90,6 +91,23 @@ impl FluentInfoBar {
     pub fn close(mut self, close: AnyElement) -> Self {
         self.close = Some(close);
         self
+    }
+    /// WinUI's IsClosable close button: a 38 px subtle button with the 16 px
+    /// Dismiss glyph at the bar's trailing edge (InfoBarCloseButtonSize 38,
+    /// InfoBarCloseButtonGlyphSize 16), named "Close" for assistive tech.
+    pub fn closable(
+        self,
+        id: impl Into<ElementId>,
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.close(action_button(
+            id,
+            t!("control.close"),
+            BtnStyle::new(ButtonVariant::Ghost, Size::Size(px(38.)))
+                .icon("fluent/dismiss.svg")
+                .icon_only(),
+            on_close,
+        ))
     }
 
     #[inline(never)]

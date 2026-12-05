@@ -3,10 +3,11 @@ use super::{ListMotion, can_edit, field_label, input, is_local, locked_reason, l
 use crate::{
     i18n::t,
     kit::{
-        controls::combo_box,
-        field::{FieldState, field},
+        controls::{combo_box, combo_box_disabled},
+        field::{FieldState, field, number_field},
+        layout::card,
         theme_transition::{Move, reposition_scrolled},
-        ui::{BtnStyle, action_button},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     shell::MainView,
 };
@@ -20,7 +21,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, button::ButtonVariant, input::InputState},
+    component::{Size, button::ButtonVariant, input::InputState},
     div, px,
 };
 use std::{
@@ -565,17 +566,16 @@ fn note(
     cx: &App,
 ) -> AnyElement {
     let text = text.into();
+    if danger {
+        return FluentInfoBar::new(id.into(), InfoSeverity::Error, text).render(cx);
+    }
     div()
         .id(id.into())
         .test_support()
-        .role(if danger { Role::Alert } else { Role::Note })
+        .role(Role::Note)
         .aria_label(text.clone())
         .text_sm()
-        .text_color(if danger {
-            cx.theme().danger
-        } else {
-            crate::theme::text_secondary(cx)
-        })
+        .text_color(crate::theme::text_secondary(cx))
         .child(text)
         .into_any_element()
 }
@@ -797,11 +797,10 @@ fn render_zone(
             }),
         ));
     }
-    let mut content = div()
+    let mut content = card(format!("editor-dns-zone-{z}-card"), cx)
         .flex()
         .flex_col()
         .gap_2()
-        .min_w_0()
         .child(header)
         .child(paired_fields(
             field(
@@ -854,12 +853,7 @@ fn render_zone(
             }),
         ));
     }
-    content
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .rounded_md()
-        .p_3()
-        .into_any_element()
+    content.into_any_element()
 }
 
 #[inline(never)]
@@ -900,11 +894,10 @@ fn render_record(
             }),
         ));
     }
-    div()
+    card(format!("editor-dns-zone-{z}-record-{r}-card"), cx)
         .flex()
         .flex_col()
         .gap_2()
-        .min_w_0()
         .child(header)
         .child(paired_fields(
             field(
@@ -935,10 +928,6 @@ fn render_record(
                 cx,
             ),
         ))
-        .border_1()
-        .border_color(crate::theme::card_stroke(cx))
-        .rounded_md()
-        .p_3()
         .into_any_element()
 }
 
@@ -952,19 +941,17 @@ fn render_type(
 ) -> AnyElement {
     let id = format!("editor-dns-zone-{z}-record-{r}-type");
     if !can_write(view, cx) {
-        return div()
-            .child(t!("CB-dns-ui.type"))
-            .child(note(
-                format!("{id}-readonly"),
-                record
-                    .kind
-                    .and_then(|i| TYPE_LABELS.get(i))
-                    .copied()
-                    .unwrap_or(t!("CB-dns-ui.invalid_type")),
-                false,
-                cx,
-            ))
-            .into_any_element();
+        return combo_box_disabled(
+            format!("{id}-readonly"),
+            Some(t!("CB-dns-ui.type")),
+            record
+                .kind
+                .and_then(|i| TYPE_LABELS.get(i))
+                .copied()
+                .unwrap_or(t!("CB-dns-ui.invalid_type")),
+            142.,
+            cx,
+        );
     }
     let key = record.owner.entity_id();
     let weak = cx.weak_entity();
@@ -1032,12 +1019,13 @@ fn render_ttl(
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let field_id = SharedString::from(id.clone());
-    let mut result = div().flex().flex_col().gap_1().child(field(
+    let mut result = div().flex().flex_col().gap_1().child(number_field(
         field_id,
         t!("CB-dns-ui.ttl"),
         Some(help.into()),
         state,
         status(view, cx, location),
+        (0., f64::from(u32::MAX)),
         cx,
     ));
     if can_write(view, cx) {

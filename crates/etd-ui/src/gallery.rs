@@ -10,6 +10,8 @@ mod pages;
 
 use crate::{
     assets::FluentAssets,
+    kit::field::{FieldState, field},
+    kit::search::search_box,
     kit::ui::{
         BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
         list_choice_button, list_selection_surface, password_input, progress_ring, text_field,
@@ -100,7 +102,7 @@ enum Page {
 
 struct Gallery {
     toggles: [bool; 2],
-    inputs: [Entity<InputState>; 3],
+    inputs: [Entity<InputState>; 6],
     page: Page,
     demo: pages::DemoState,
     kit: pages::KitDemo,
@@ -127,9 +129,16 @@ impl Gallery {
                 .masked(true)
         });
         secret.update(cx, |input, cx| input.set_value("example", window, cx));
+        let readonly = cx.new(|cx| InputState::new(window, cx));
+        readonly.update(cx, |input, cx| {
+            input.set_value(t!("gallery.example_value"), window, cx)
+        });
+        let invalid = cx.new(|cx| InputState::new(window, cx));
+        invalid.update(cx, |input, cx| input.set_value("10.0.0.300/24", window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_hint")));
         Self {
             toggles: [false, true],
-            inputs: [normal, filled, secret],
+            inputs: [normal, filled, secret, readonly, invalid, search],
             page: Page::Controls,
             demo: pages::DemoState::new(window, cx),
             kit: pages::KitDemo::new(window, cx),
@@ -550,6 +559,27 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
             t!("gallery.demo_masked_text_box"),
             &view.inputs[2],
             false,
+        ))
+        .child(field(
+            "gallery-readonly-input",
+            t!("gallery.readonly_text_box"),
+            None,
+            &view.inputs[3],
+            FieldState::ReadOnly,
+            cx,
+        ))
+        .child(field(
+            "gallery-invalid-input",
+            t!("gallery.invalid_text_box"),
+            None,
+            &view.inputs[4],
+            FieldState::Invalid(t!("gallery.invalid_text_box_message").into()),
+            cx,
+        ))
+        .child(search_box(
+            "gallery-search-input",
+            t!("kit.search_hint"),
+            &view.inputs[5],
         ));
     section(
         t!("gallery.inputs"),
@@ -680,17 +710,6 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
                 cx.notify();
             }),
         );
-        let close = action_button(
-            SharedString::from(format!("gallery-info-close-{ix}")),
-            t!("gallery.dismiss_notification"),
-            BtnStyle::new(ButtonVariant::Ghost, Size::Size(px(38.)))
-                .icon("fluent/dismiss.svg")
-                .icon_only(),
-            cx.listener(move |this, _, _, cx| {
-                this.closed[ix] = true;
-                cx.notify();
-            }),
-        );
         let decorated = if view.closed[ix] {
             action_button(
                 SharedString::from(format!("gallery-info-reopen-{ix}")),
@@ -709,7 +728,13 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
             )
             .title(title)
             .actions([action])
-            .close(close)
+            .closable(
+                SharedString::from(format!("gallery-info-close-{ix}")),
+                cx.listener(move |this, _, _, cx| {
+                    this.closed[ix] = true;
+                    cx.notify();
+                }),
+            )
             .render(cx)
         };
         rows.push(
@@ -997,7 +1022,7 @@ mod tests {
             let last = window.find("popout-peer-8").bounds();
             assert!(last.bottom() > list.bottom(), "nine peers overflow 520 px");
             window.scroll(
-                "popout-peers-area",
+                "popout-peers",
                 gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
                 cx,
             );
@@ -1646,6 +1671,11 @@ mod tests {
             window.press("down", cx);
             window.render_frame(cx);
             assert_eq!(window.find(("nodes-list", 1usize)).selected(), Some(true));
+            assert_eq!(window.find("nodes-list-actions-1").selected(), Some(true));
+            window.click("nodes-list-actions-0", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nodes-list-actions-0").selected(), Some(true));
+            assert!(window.find("nodes-list-actions-remove-1").visible());
             open(window, cx, "kit-table");
             tab_to(window, "node-table-column-0", cx);
             window.press("enter", cx);
@@ -1849,6 +1879,14 @@ mod tests {
             window.click("basic-radio-1", cx);
             window.render_frame(cx);
             assert_eq!(window.find("basic-radio-1").checked(), Some(true));
+            window.click("basic-segmented-2", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("basic-segmented-2").checked(), Some(true));
+            assert_eq!(window.find("basic-segmented-0").checked(), Some(false));
+            assert_eq!(
+                window.find("basic-segmented-disabled-1").disabled(),
+                Some(true)
+            );
             window.click("basic-number-Increase", cx);
             window.render_frame(cx);
             assert_eq!(view.read(cx).demo_number(cx).as_ref(), "13");
@@ -2136,6 +2174,8 @@ mod tests {
             assert_eq!(stack.size.height, px(40.));
             // ScrollViewer: the area is 200 tall and its content overflows.
             assert_eq!(window.find("layout-scroll").bounds().size.height, px(200.));
+            // Card: 320 wide, as the sample sets it.
+            assert_eq!(window.find("layout-card").bounds().size.width, px(320.));
         })
         .unwrap();
     }
@@ -2249,12 +2289,7 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 window.click("gallery-input", cx);
                 window.render_frame(cx);
-                assert!(
-                    window
-                        .within("gallery-input-frame")
-                        .find("fluent-textbox-underline")
-                        .visible()
-                );
+                assert_eq!(window.find("gallery-input").focused(), Some(true));
             })
             .unwrap();
             cx.capture_screenshot(handle)
@@ -2389,7 +2424,7 @@ mod tests {
                 assert!(window.find("layout-grid").visible());
                 // Scroll the ScrollViewer so its scroll bar shows.
                 window.scroll(
-                    "layout-scroll-area",
+                    "layout-scroll",
                     gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-60.))),
                     cx,
                 );

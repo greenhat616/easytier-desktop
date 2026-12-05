@@ -76,3 +76,4 @@ UI3-reclaim.sweep.timeout: "Windows Firewall did not respond in time. Its rules 
 UI3-reclaim.sweep.unavailable: "Easytier++ could not check firewall rules on this Windows version. Some of its rules may remain."
 UI3-reclaim.sweep.unknown: "Part of the cleanup could not be verified. Some network changes may remain."
 UI3-reclaim.sweep.wfp: "Windows network filters"
+UI3-reclaim.reclaim.decision: "Decision"

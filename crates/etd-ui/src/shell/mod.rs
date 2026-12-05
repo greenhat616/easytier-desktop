@@ -13,7 +13,7 @@ use etd_app::ui_prefs::UiMode;
 use etd_contract::{Desired, InstanceId, NetworkSpec, capability};
 use gpui_kit::{
     AnyElement, App, Context, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    Render, Styled as _, TestSupportExt as _, Window,
     base::{LayoutDirection, LogicalStyledExt as _},
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div, px,
@@ -23,6 +23,7 @@ use crate::{
     controller::UiController,
     editor::{NetworkEditorState, render_editor},
     kit::{
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
         page_transition::{PageTransition, page_frame},
         ui::{BtnStyle, action_button},
     },
@@ -315,32 +316,37 @@ impl MainView {
 }
 
 #[inline(never)]
-fn section_body(view: &mut MainView, section: Section, cx: &mut Context<MainView>) -> AnyElement {
+fn section_body(
+    view: &mut MainView,
+    section: Section,
+    window: &mut Window,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     match section {
-        Section::Instances => pro::network::render(view, cx),
+        Section::Instances => pro::network::render(view, window, cx),
         Section::Reclaim => reclaim::render_reclaim_view(view, cx),
-        Section::Editor => render_editor(view, cx),
-        Section::Settings => div()
-            .id("pro-settings-page")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_lg()
-                    .font_semibold()
-                    .child(t!("UI2-settings.settings")),
-            )
-            .child(pro::settings::render(view, cx))
-            .into_any_element(),
+        Section::Editor => render_editor(view, window, cx),
+        Section::Settings => {
+            let page = div()
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_semibold()
+                        .child(t!("UI2-settings.settings")),
+                )
+                .child(pro::settings::render(view, cx));
+            let handle = scroll_handle("pro-settings-page", window, cx);
+            scroll_viewer_area("pro-settings-page", ScrollSize::Full, &handle, page, cx)
+                .into_any_element()
+        }
         Section::HostLogs => {
             system_page(t!("UI3-shell.host_logs"), pro::host_logs::render(view, cx))
         }
-        Section::Cores => system_page(t!("UI3-shell.cores"), pro::cores::render(view, cx)),
+        Section::Cores => system_page(t!("UI3-shell.cores"), pro::cores::render(view, window, cx)),
         Section::Access => system_page(t!("UI3-shell.access"), pro::access::render(view, cx)),
     }
 }
@@ -385,11 +391,11 @@ impl MainView {
             generation,
             transition,
             back,
-            move |page, _, cx| {
+            move |page, window, cx| {
                 // A departed network can disappear or lose permission during the transition.
                 // Only mount interactive controls for the currently selected destination.
                 if page == generation {
-                    entity.update(cx, |view, cx| section_body(view, section, cx))
+                    entity.update(cx, |view, cx| section_body(view, section, window, cx))
                 } else {
                     div().into_any_element()
                 }
@@ -504,7 +510,7 @@ impl Render for MainView {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(navigation::pane(self, section, true, cx)),
+                        .child(navigation::pane(self, section, true, window, cx)),
                 )
                 .into_any_element();
         }
@@ -522,7 +528,7 @@ impl Render for MainView {
             )
         });
         let content = self.professional_content(section, cx);
-        let pane = (!narrow).then(|| navigation::pane(self, section, false, cx));
+        let pane = (!narrow).then(|| navigation::pane(self, section, false, window, cx));
         root.flex_row_dir(cx)
             .children(pane)
             .child(

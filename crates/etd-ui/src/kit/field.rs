@@ -2,17 +2,19 @@
 use crate::{
     i18n::t,
     kit::feedback::{Status, status_colors},
+    kit::{
+        controls::{StepHandler, spin_buttons, step_keys},
+        ui::FluentInput,
+    },
     theme,
 };
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{
-        Icon, Sizable as _, Size,
-        input::{Input, InputState},
-    },
-    div, px,
+    component::{Icon, Sizable as _, Size, input::InputState},
+    div,
 };
+use std::rc::Rc;
 
 pub enum FieldState {
     Editable,
@@ -29,8 +31,64 @@ pub fn field(
     status: FieldState,
     cx: &App,
 ) -> AnyElement {
+    field_with(id.into(), label.into(), help, state, status, None, cx)
+}
+
+/// [`field`] as a WinUI NumberBox: inline spin buttons, and Up/Down, step
+/// the whole-number value by one within `min..=max` while it is editable.
+/// Typed text is still validated by the owner on save.
+pub fn number_field(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    help: Option<SharedString>,
+    state: &Entity<InputState>,
+    status: FieldState,
+    (min, max): (f64, f64),
+    cx: &App,
+) -> AnyElement {
     let id = id.into();
-    let label = label.into();
+    let editable = matches!(status, FieldState::Editable | FieldState::Invalid(_));
+    let stepper = editable.then(|| {
+        let state = state.clone();
+        let on_step: StepHandler = Rc::new(move |dir, window, cx| {
+            state.update(cx, |input, cx| {
+                let current = input.value().trim().parse::<f64>().unwrap_or(min);
+                let next = (current.trunc() + dir).clamp(min, max);
+                input.set_value(next.to_string(), window, cx);
+            });
+        });
+        on_step
+    });
+    let element = field_with(
+        id.clone().into(),
+        label.into(),
+        help,
+        state,
+        status,
+        stepper
+            .clone()
+            .map(|on_step| spin_buttons(&id, on_step, cx)),
+        cx,
+    );
+    match stepper {
+        Some(on_step) => div()
+            .capture_key_down(step_keys(on_step))
+            .child(element)
+            .into_any_element(),
+        None => element,
+    }
+}
+
+#[inline(never)]
+fn field_with(
+    id: ElementId,
+    label: SharedString,
+    help: Option<SharedString>,
+    state: &Entity<InputState>,
+    status: FieldState,
+    suffix: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let mut header = div()
         .flex()
         .flex_row()
@@ -53,34 +111,16 @@ pub fn field(
                 .child(help),
         );
     }
-    let input = Input::new(state)
-        .id(id.clone())
-        .aria_label(label)
+    let mut frame = FluentInput::new(id.clone(), label, state)
         .readonly(matches!(
             status,
             FieldState::ReadOnly | FieldState::Locked(_)
         ))
-        .into_any_element();
-    // Only invalid fields need a positioning wrapper for the red underline.
-    // Avoid an extra layout stack frame for ordinary nested editor inputs.
-    let frame = if matches!(status, FieldState::Invalid(_)) {
-        let color = status_colors(Status::Critical, cx).0;
-        div()
-            .relative()
-            .child(input)
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(2.))
-                    .bg(color),
-            )
-            .into_any_element()
-    } else {
-        input
-    };
+        .invalid(matches!(status, FieldState::Invalid(_)));
+    if let Some(suffix) = suffix {
+        frame = frame.suffix(suffix);
+    }
+    let frame = frame.into_any_element();
     let message = match status {
         FieldState::Editable => None,
         FieldState::Invalid(message) => {

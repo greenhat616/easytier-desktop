@@ -1,12 +1,17 @@
 //! Compose an endpoint from an allowed protocol, a host and a numeric port.
-use crate::i18n::t;
+use crate::{
+    i18n::t,
+    kit::{
+        controls::{combo_box, number_box},
+        ui::FluentInput,
+    },
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window,
     component::{
-        IndexPath,
-        input::{Input, InputEvent, InputState, NumberInput},
-        select::{SearchableVec, Select, SelectEvent, SelectState},
+        ActiveTheme as _,
+        input::{InputEvent, InputState},
     },
     div, px,
 };
@@ -21,7 +26,9 @@ pub enum EndpointError {
 
 pub struct UrlInput {
     id: &'static str,
-    protocol: Entity<SelectState<SearchableVec<SharedString>>>,
+    /// Index into `protocols`; `None` only when there are no protocols.
+    protocol: Option<usize>,
+    protocol_open: bool,
     host: Entity<InputState>,
     port: Entity<InputState>,
     protocols: Vec<SharedString>,
@@ -39,9 +46,7 @@ impl UrlInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let first = (!protocols.is_empty()).then(|| IndexPath::new(0));
-        let protocol =
-            cx.new(|cx| SelectState::new(SearchableVec::new(protocols.clone()), first, window, cx));
+        let protocol = (!protocols.is_empty()).then_some(0);
         let host = cx.new(|cx| InputState::new(window, cx).default_value(host));
         let port = cx.new(|cx| {
             InputState::new(window, cx)
@@ -50,16 +55,6 @@ impl UrlInput {
                 .min(0.)
                 .max(65535.)
         });
-        cx.subscribe_in(
-            &protocol,
-            window,
-            |this, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
-                let SelectEvent::Confirm(chosen) = event;
-                this.follow_default_port(chosen.clone(), window, cx);
-                cx.notify();
-            },
-        )
-        .detach();
         for input in [&host, &port] {
             cx.subscribe(input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -72,6 +67,7 @@ impl UrlInput {
         Self {
             id,
             protocol,
+            protocol_open: false,
             host,
             port,
             protocols,
@@ -118,10 +114,8 @@ impl UrlInput {
         let Some((scheme, host, port)) = split_endpoint(uri, &protocols) else {
             return false;
         };
+        self.protocol = self.protocols.iter().position(|p| p == scheme);
         let scheme = SharedString::from(scheme.to_owned());
-        self.protocol.update(cx, |select, cx| {
-            select.set_selected_value(&scheme, window, cx)
-        });
         self.host
             .update(cx, |input, cx| input.set_value(host.to_owned(), window, cx));
         self.port
@@ -132,8 +126,7 @@ impl UrlInput {
     pub fn endpoint(&self, cx: &App) -> Result<String, EndpointError> {
         let scheme = self
             .protocol
-            .read(cx)
-            .selected_value()
+            .and_then(|ix| self.protocols.get(ix))
             .ok_or(EndpointError::Protocol)?;
         compose(
             scheme,
@@ -180,6 +173,7 @@ pub fn split_endpoint<'a>(uri: &'a str, protocols: &[&str]) -> Option<(&'a str, 
 impl Render for UrlInput {
     #[inline(never)]
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fg = cx.theme().foreground;
         let preview = match self.endpoint(cx) {
             Ok(url) => url,
             Err(EndpointError::Protocol) => t!("kit.choose_protocol").to_owned(),
@@ -196,9 +190,9 @@ impl Render for UrlInput {
                     .flex_row()
                     .flex_wrap()
                     .gap_2()
-                    .child(self.protocol_column())
-                    .child(self.host_column())
-                    .child(self.port_column()),
+                    .child(self.protocol_column(cx))
+                    .child(self.host_column(fg))
+                    .child(self.port_column(cx)),
             )
             .child(
                 div()
@@ -212,50 +206,83 @@ impl Render for UrlInput {
 }
 
 impl UrlInput {
+    /// A WinUI ComboBox; choosing a protocol may move the port to its default.
     #[inline(never)]
-    fn protocol_column(&self) -> AnyElement {
-        column(
-            t!("kit.protocol"),
-            Select::new(&self.protocol)
-                .id(format!("{}-protocol", self.id))
-                .accessibility_label(t!("kit.protocol"))
-                .into_any_element(),
+    fn protocol_column(&self, cx: &mut Context<Self>) -> AnyElement {
+        let toggle = cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| {
+            this.protocol_open = !this.protocol_open;
+            cx.notify();
+        });
+        let select = cx.listener(|this, ix: &usize, window, cx| {
+            this.protocol_open = false;
+            if this.protocol != Some(*ix) {
+                this.protocol = Some(*ix);
+                let chosen = this.protocols.get(*ix).cloned();
+                this.follow_default_port(chosen, window, cx);
+            }
+            cx.notify();
+        });
+        let dismiss = cx.listener(|this, _: &(), _, cx| {
+            this.protocol_open = false;
+            cx.notify();
+        });
+        combo_box(
+            SharedString::from(format!("{}-protocol", self.id)),
+            Some(t!("kit.protocol")),
+            &self.protocols,
+            self.protocol.unwrap_or(usize::MAX),
+            self.protocol_open,
+            120.,
+            toggle,
+            move |ix, window, cx| select(&ix, window, cx),
+            move |window, cx| dismiss(&(), window, cx),
+            cx,
         )
     }
 
     #[inline(never)]
-    fn host_column(&self) -> AnyElement {
-        column(
-            t!("kit.host"),
-            Input::new(&self.host)
-                .id(format!("{}-host", self.id))
-                .aria_label(t!("kit.host"))
-                .into_any_element(),
-        )
+    fn host_column(&self, fg: gpui_kit::Hsla) -> AnyElement {
+        // TextBox header: BodyTextBlock 14/20 with an 8 px gap, as combo_box
+        // and number_box draw theirs, so the three boxes line up.
+        div()
+            .min_w(px(150.))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(fg)
+                    .child(t!("kit.host")),
+            )
+            .child(FluentInput::new(
+                SharedString::from(format!("{}-host", self.id)),
+                t!("kit.host"),
+                &self.host,
+            ))
+            .into_any_element()
     }
 
+    /// A WinUI NumberBox; the spin buttons and Up/Down step within 0..=65535.
     #[inline(never)]
-    fn port_column(&self) -> AnyElement {
-        column(
+    fn port_column(&self, cx: &mut Context<Self>) -> AnyElement {
+        let port = self.port.clone();
+        number_box(
+            SharedString::from(format!("{}-port", self.id)),
             t!("kit.port"),
-            NumberInput::new(&self.port)
-                .accessibility_label(t!("kit.port"))
-                .into_any_element(),
+            &self.port,
+            move |dir, window, cx| {
+                port.update(cx, |input, cx| {
+                    let current = input.value().trim().parse::<f64>().unwrap_or(0.);
+                    let next = (current + dir).clamp(0., 65535.);
+                    input.set_value(next.to_string(), window, cx);
+                });
+            },
+            cx,
         )
     }
-}
-
-#[inline(never)]
-fn column(label: &'static str, input: AnyElement) -> AnyElement {
-    div()
-        .min_w(px(150.))
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(label)
-        .child(input)
-        .into_any_element()
 }
 
 #[cfg(test)]

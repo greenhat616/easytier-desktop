@@ -5,7 +5,10 @@ use crate::{
     MainView, UiController, UiModel,
     i18n::{host, t},
     kit::{
+        controls::{Segment, segmented_control},
         dialogs::{DialogButtons, DialogResult, content_dialog},
+        layout::{ScrollSize, scroll_handle, scroll_viewer_area},
+        progress::empty_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{ReclaimNotice, Section, SettingsPage},
@@ -28,7 +31,7 @@ use gpui_kit::{
     RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     Window,
     component::{Size, StyledExt as _, button::ButtonVariant},
-    div, px,
+    div,
 };
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -138,57 +141,61 @@ impl ReportView {
                 .all(|(id, action)| decision_allowed(&m.store.reclaim, id, *action))
     }
 
-    fn choice(
+    /// The decision for one candidate or conflict, a pick-one choice
+    /// between `actions`.
+    #[inline(never)]
+    fn choices(
         &self,
         id: &str,
         prefix: &'static str,
-        action: CandidateAction,
+        actions: &[CandidateAction],
         enabled: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let m = self.page.controller.model.read(cx);
-        let selected = m.candidate_decisions.get(id) == Some(&action);
         let generation = m.reclaim_generation;
-        let (verb, label, variant) = match action {
-            CandidateAction::Delete => (
-                "delete",
-                t!("UI3-reclaim.reclaim.delete_ours"),
-                ButtonVariant::Danger,
-            ),
-            _ => (
-                "keep",
-                t!("UI3-reclaim.reclaim.keep_not_ours"),
-                ButtonVariant::Primary,
-            ),
-        };
+        let segments = actions
+            .iter()
+            .map(|&action| {
+                let (verb, label) = match action {
+                    CandidateAction::Delete => ("delete", t!("UI3-reclaim.reclaim.delete_ours")),
+                    _ => ("keep", t!("UI3-reclaim.reclaim.keep_not_ours")),
+                };
+                Segment::new(SharedString::from(format!("{prefix}-{verb}-{id}")), label)
+                    .disabled(!enabled || !decision_allowed(&m.store.reclaim, id, action))
+            })
+            .collect();
+        let selected = m
+            .candidate_decisions
+            .get(id)
+            .and_then(|chosen| actions.iter().position(|a| a == chosen));
+        let group = SharedString::from(format!("{prefix}-decision-{id}"));
+        let actions = actions.to_vec();
         let id = id.to_owned();
-        action_button(
-            SharedString::from(format!("{prefix}-{verb}-{id}")),
-            label,
-            BtnStyle::new(
-                if selected {
-                    variant
-                } else {
-                    ButtonVariant::Secondary
-                },
-                Size::XSmall,
-            )
-            .selected(selected)
-            .disabled(!enabled || !decision_allowed(&m.store.reclaim, &id, action)),
-            cx.listener(move |this, _, _, cx| {
-                let page = &this.page;
-                page.controller.model.update(cx, |m, cx| {
-                    if enabled
-                        && page.active(m, cx)
-                        && m.can_resolve_candidates()
-                        && generation == m.reclaim_generation
-                        && decision_allowed(&m.store.reclaim, &id, action)
-                    {
-                        m.set_candidate_decision(id.clone(), action);
-                        cx.notify();
-                    }
-                });
-            }),
+        let select = cx.listener(move |this, ix: &usize, _, cx| {
+            let Some(&action) = actions.get(*ix) else {
+                return;
+            };
+            let page = &this.page;
+            page.controller.model.update(cx, |m, cx| {
+                if enabled
+                    && page.active(m, cx)
+                    && m.can_resolve_candidates()
+                    && generation == m.reclaim_generation
+                    && decision_allowed(&m.store.reclaim, &id, action)
+                {
+                    m.set_candidate_decision(id.clone(), action);
+                    cx.notify();
+                }
+            });
+        });
+        segmented_control(
+            group,
+            t!("UI3-reclaim.reclaim.decision"),
+            segments,
+            selected,
+            Rc::new(move |ix, window, cx| select(&ix, window, cx)),
+            cx,
         )
     }
 
@@ -224,20 +231,19 @@ impl ReportView {
     }
 
     #[inline(never)]
-    fn review_controls(&self, m: &UiModel, cx: &Context<Self>) -> AnyElement {
+    fn review_controls(
+        &self,
+        m: &UiModel,
+        scroll: &gpui_kit::ScrollHandle,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let shown = Review {
             guard: ReclaimGuard::capture(&m.store),
             generation: m.reclaim_generation,
             choices: m.candidate_decisions.clone(),
         };
         let open = self.review.as_ref() == Some(&shown) && self.can_review(m, &shown, cx);
-        let mut body = div()
-            .id("cleanup-review-items")
-            .max_h(px(220.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut body = div().flex().flex_col().gap_2();
         if open {
             for (id, action) in &shown.choices {
                 if let Some(line) = self.review_line(m, id, *action) {
@@ -257,7 +263,14 @@ impl ReportView {
             "cleanup-confirm",
             open,
             t!("UI3-reclaim.reclaim.confirm_title"),
-            body.into_any_element(),
+            scroll_viewer_area(
+                "cleanup-review-items",
+                ScrollSize::Fit(Some(220.)),
+                scroll,
+                body,
+                cx,
+            )
+            .into_any_element(),
             DialogButtons {
                 primary: Some(t!("UI3-reclaim.reclaim.apply")),
                 secondary: None,
@@ -327,6 +340,9 @@ impl ReportView {
 impl Render for ReportView {
     #[inline(never)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page_scroll =
+            (!self.page.compact).then(|| scroll_handle("reclaim-report-view", window, cx));
+        let review_scroll = scroll_handle("cleanup-review-items", window, cx);
         let m = self.page.controller.model.read(cx);
         let report = &m.store.reclaim;
         if self
@@ -359,9 +375,6 @@ impl Render for ReportView {
                 }),
             ));
         let mut page = div()
-            .id("reclaim-report-view")
-            .test_support()
-            .aria_label(t!("shell.reclaim_report"))
             .flex()
             .flex_col()
             .gap_3()
@@ -370,7 +383,7 @@ impl Render for ReportView {
             .text_sm()
             .child(header);
         if !self.page.compact {
-            page = page.size_full().p_5().overflow_y_scroll();
+            page = page.p_5();
         }
         if let Some((generation, notice)) = m.reclaim_notice
             && generation == m.store.reclaim_generation
@@ -416,12 +429,13 @@ impl Render for ReportView {
             };
             if let Some(hint) = hint {
                 page = page.child(
-                    div()
-                        .id("cleanup-permission-hint")
-                        .test_support()
-                        .aria_label(hint)
-                        .text_sm()
-                        .child(hint),
+                    FluentInfoBar::new(
+                        "cleanup-permission-hint",
+                        InfoSeverity::Informational,
+                        hint,
+                    )
+                    .status()
+                    .render(cx),
                 );
             }
         }
@@ -443,7 +457,7 @@ impl Render for ReportView {
             }
         }
         if !report.candidates.is_empty() || !report.conflicts.is_empty() {
-            page = page.child(self.review_controls(m, cx));
+            page = page.child(self.review_controls(m, &review_scroll, cx));
         }
         if !report.notes.is_empty() {
             let mut notes = div()
@@ -481,14 +495,26 @@ impl Render for ReportView {
             } else {
                 t!("UI3-reclaim.reclaim.waiting")
             };
-            page = page.child(
-                div()
-                    .id("reclaim-clean")
-                    .test_support()
-                    .aria_label(label)
-                    .child(label),
-            );
+            page = page.child(empty_state(
+                "reclaim-clean",
+                "fluent/broom.svg",
+                label,
+                "",
+                None,
+                cx,
+            ));
         }
-        page
+        match page_scroll {
+            Some(handle) => {
+                scroll_viewer_area("reclaim-report-view", ScrollSize::Full, &handle, page, cx)
+                    .aria_label(t!("shell.reclaim_report"))
+                    .into_any_element()
+            }
+            None => page
+                .id("reclaim-report-view")
+                .test_support()
+                .aria_label(t!("shell.reclaim_report"))
+                .into_any_element(),
+        }
     }
 }

@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::theme::{self, ControlState};
 
-use crate::kit::ui::keyboard_focus;
+use crate::kit::ui::{keyboard_focus, progress_ring};
 
 /// What a [`progress_bar`]'s indicator is showing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,6 +117,7 @@ pub fn progress_bar(
 /// BodyStrong (14/20 SemiBold), the message Body (14/20) in
 /// `TextFillColorSecondary` (TextBlock type ramp), stacked 8 px apart with
 /// 16 px before the action, centred, and wrapping rather than truncating.
+/// The title names the status; an empty message is left out.
 pub fn empty_state(
     id: impl Into<SharedString>,
     icon: &'static str,
@@ -126,10 +127,13 @@ pub fn empty_state(
     cx: &App,
 ) -> AnyElement {
     let secondary = theme::text_secondary(cx);
+    let title: SharedString = title.into();
+    let message: SharedString = message.into();
     div()
         .id(id.into())
         .test_support()
         .role(Role::Status)
+        .aria_label(title.clone())
         .w_full()
         .py(px(24.))
         .flex()
@@ -149,15 +153,47 @@ pub fn empty_state(
             div()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child(title.into()),
+                .child(title),
         )
-        .child(
-            div()
-                .max_w(px(360.))
-                .text_color(secondary)
-                .child(message.into()),
+        .children(
+            (!message.is_empty())
+                .then(|| div().max_w(px(360.)).text_color(secondary).child(message)),
         )
         .children(action.map(|a| div().mt(px(8.)).child(a)))
+        .into_any_element()
+}
+
+/// A loading state, for a page or list still waiting for its data: a
+/// Small indeterminate [`progress_ring`] beside one line of Body text
+/// (14/20) in `TextFillColorSecondary`, 8 px apart, the pattern WinUI
+/// Gallery uses for a ProgressRing with a caption. The row is a status
+/// named by its label.
+#[inline(never)]
+pub fn loading_state(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    div()
+        .id(id.clone())
+        .test_support()
+        .role(Role::Status)
+        .aria_label(label.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .text_color(theme::text_secondary(cx))
+        .child(progress_ring(
+            SharedString::from(format!("{id}-ring")),
+            label.clone(),
+            Size::Small,
+        ))
+        .child(label)
         .into_any_element()
 }
 

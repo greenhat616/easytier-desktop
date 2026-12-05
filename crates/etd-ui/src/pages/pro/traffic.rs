@@ -7,6 +7,7 @@ use crate::{
     i18n::t,
     kit::{
         chart::measured_peer_traffic,
+        progress::{empty_state, loading_state},
         ui::{FluentInfoBar, InfoSeverity},
     },
     shell::MainView,
@@ -61,18 +62,25 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         );
     }
     if traffic.is_some() && (!super::overview::current(store) || failed) {
-        box_el = box_el.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+        box_el = box_el.child(
+            FluentInfoBar::new(
+                "traffic-last-snapshot",
+                InfoSeverity::Informational,
+                t!("UI3-detail.data.last_snapshot"),
+            )
+            .status()
+            .render(cx),
+        );
     }
 
     match traffic {
         None if failed => {}
         None => {
-            box_el = box_el.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("UI3-detail.network.waiting_for_traffic_statistics")),
-            );
+            box_el = box_el.child(loading_state(
+                "traffic-loading",
+                t!("UI3-detail.network.waiting_for_traffic_statistics"),
+                cx,
+            ));
         }
         Some(stats) => {
             let totals = t!(
@@ -83,21 +91,21 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                 tx_packets = stats.tx_packets
             );
             box_el = box_el.child(
-                div()
-                    .id("traffic-totals")
-                    .test_support()
+                crate::kit::layout::card("traffic-totals", cx)
                     .aria_label(SharedString::from(totals.clone()))
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(crate::theme::card_stroke(cx))
-                    .bg(crate::theme::card_fill(cx))
                     .text_sm()
                     .font_medium()
                     .child(totals),
             );
             if stats.peers.is_empty() {
-                box_el = box_el.child(div().text_sm().child(t!("UI3-detail.data.no_peer_traffic")));
+                box_el = box_el.child(empty_state(
+                    "traffic-empty",
+                    "fluent/arrow-sync.svg",
+                    t!("UI3-detail.data.no_peer_traffic"),
+                    "",
+                    None,
+                    cx,
+                ));
             } else {
                 box_el = box_el.child(measured_peer_traffic("traffic-by-peer", &stats.peers, cx));
             }

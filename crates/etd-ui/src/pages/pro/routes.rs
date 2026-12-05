@@ -5,6 +5,7 @@ use super::network::{
 use crate::{
     i18n::t,
     kit::{
+        progress::{empty_state, loading_state},
         table::{Column, LiveTable, Presentation, Row, RowStyle},
         theme_transition::Move,
         ui::{FluentInfoBar, InfoSeverity},
@@ -14,8 +15,7 @@ use crate::{
 use etd_contract::QueryKind;
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, component::ActiveTheme as _,
-    div, px,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px,
 };
 
 #[inline(never)]
@@ -42,7 +42,15 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .flex_col()
         .gap_2();
     if routes.is_some() && (error.is_some() || !super::overview::current(store)) {
-        body = body.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+        body = body.child(
+            FluentInfoBar::new(
+                "routes-last-snapshot",
+                InfoSeverity::Informational,
+                t!("UI3-detail.data.last_snapshot"),
+            )
+            .status()
+            .render(cx),
+        );
     }
     let failed = error.is_some();
     if let Some(err) = error {
@@ -61,20 +69,24 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
     }
     let Some(routes) = routes.filter(|r| !r.is_empty()) else {
         let hint = if routes.is_some() {
-            Some(t!("UI3-detail.network.no_routes_reported"))
+            Some(empty_state(
+                "routes-empty",
+                "fluent/arrow-right.svg",
+                t!("UI3-detail.network.no_routes_reported"),
+                "",
+                None,
+                cx,
+            ))
         } else if !failed {
-            Some(t!("UI3-detail.network.waiting_for_route_table"))
+            Some(loading_state(
+                "routes-loading",
+                t!("UI3-detail.network.waiting_for_route_table"),
+                cx,
+            ))
         } else {
             None
         };
-        return body
-            .children(hint.map(|hint| {
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(hint)
-            }))
-            .into_any_element();
+        return body.children(hint).into_any_element();
     };
     let columns = [
         (t!("UI3-detail.data.destination"), 160.),

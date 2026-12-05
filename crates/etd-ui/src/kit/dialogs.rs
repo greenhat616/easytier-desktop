@@ -21,6 +21,7 @@ use gpui_kit::{
 use crate::kit::controls::{
     DismissHandler, flyout_keys, flyout_surface, light_dismiss_layer, popup_focus,
 };
+use crate::kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area};
 use crate::kit::motion::{PopupKind, PopupMotion};
 use crate::kit::ui::{BtnStyle, action_button, keyboard_focus};
 use crate::theme;
@@ -200,6 +201,7 @@ impl RenderOnce for ContentDialog {
             cx,
         ));
         let keys = on_result.clone();
+        let content_scroll = scroll_handle(format!("{id}-content"), window, cx);
         let surface = if compact {
             div().w(width)
         } else {
@@ -221,13 +223,12 @@ impl RenderOnce for ContentDialog {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .child(
+            .child(scroll_viewer_area(
+                format!("{id}-content"),
+                ScrollSize::Fit(None),
+                &content_scroll,
                 div()
-                    .id(SharedString::from(format!("{id}-content")))
                     .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex_auto()
                     .p(px(24.))
                     .bg(layer_alt(cx))
                     .border_b_1()
@@ -254,7 +255,8 @@ impl RenderOnce for ContentDialog {
                             .line_height(px(20.))
                             .child(self.body),
                     ),
-            )
+                cx,
+            ))
             .child(div().flex_shrink_0().p(px(24.)).child(row));
         let dialog = popup_focus(SharedString::from(format!("{id}-focus")), move |focus| {
             let own = focus.clone();

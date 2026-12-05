@@ -11,8 +11,8 @@ use crate::i18n::t;
 
 use gpui_kit::gpui;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    AnyElement, App, BoxShadow, ClickEvent, ElementId, Entity, FocusHandle, Focusable as _, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     base::{
         Button as BaseButton, LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch,
@@ -26,7 +26,7 @@ use gpui_kit::{
         progress::ProgressCircle,
         sidebar::SidebarItem,
     },
-    div, px, rgb,
+    div, point, px, rgb,
 };
 
 #[derive(Clone, Copy)]
@@ -637,23 +637,19 @@ pub fn text_field(
 #[inline(never)]
 pub fn text_field_with_suffix(
     label: &str,
-    id: &'static str,
-    aria_label: &'static str,
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
     state: &Entity<InputState>,
     disabled: bool,
     suffix: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let fg = cx.theme().foreground;
-    let input = FluentInput {
-        id,
-        aria_label,
-        state: state.clone(),
-        disabled,
-        password: false,
-        suffix,
+    let mut input = FluentInput::new(id, aria_label, state).disabled(disabled);
+    if let Some(suffix) = suffix {
+        input = input.suffix(suffix);
     }
-    .into_any_element();
+    let input = input.into_any_element();
     // TextBoxTopHeaderMargin 0,0,0,8; the header is BodyTextBlock 14/20.
     div()
         .flex()
@@ -678,26 +674,143 @@ pub fn password_input(
     state: &Entity<InputState>,
     disabled: bool,
 ) -> AnyElement {
-    FluentInput {
-        id,
-        aria_label,
-        state: state.clone(),
-        disabled,
-        password: true,
-        suffix: None,
-    }
-    .into_any_element()
+    FluentInput::new(id, aria_label, state)
+        .disabled(disabled)
+        .password()
+        .into_any_element()
 }
 
+/// A WinUI TextBox without a header, for page code that lays out its own
+/// label. `readonly` keeps the text selectable but not editable.
+#[inline(never)]
+pub fn fluent_input(
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
+    state: &Entity<InputState>,
+    readonly: bool,
+) -> AnyElement {
+    FluentInput::new(id, aria_label, state)
+        .readonly(readonly)
+        .into_any_element()
+}
+
+/// WinUI TextBox over a gpui-component [`InputState`]. Every text box in the
+/// kit renders through this, so they share the frame, fill and focus line.
 #[derive(IntoElement)]
-struct FluentInput {
-    id: &'static str,
-    aria_label: &'static str,
+pub(crate) struct FluentInput {
+    id: ElementId,
+    aria_label: SharedString,
     state: Entity<InputState>,
     disabled: bool,
+    readonly: bool,
+    invalid: bool,
     password: bool,
+    cleanable: bool,
+    /// Content inside the box before the text, such as a search glyph.
+    prefix: Option<AnyElement>,
     /// Content inside the box after the text, such as NumberBox's spin buttons.
     suffix: Option<AnyElement>,
+}
+
+impl FluentInput {
+    pub(crate) fn new(
+        id: impl Into<ElementId>,
+        aria_label: impl Into<SharedString>,
+        state: &Entity<InputState>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            aria_label: aria_label.into(),
+            state: state.clone(),
+            disabled: false,
+            readonly: false,
+            invalid: false,
+            password: false,
+            cleanable: false,
+            prefix: None,
+            suffix: None,
+        }
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub(crate) fn readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
+        self
+    }
+
+    /// Paints the bottom line in the critical colour, as WinUI's validation
+    /// templates do; the caller shows the message.
+    pub(crate) fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    /// Masks the text and adds the reveal toggle.
+    pub(crate) fn password(mut self) -> Self {
+        self.password = true;
+        self
+    }
+
+    pub(crate) fn cleanable(mut self) -> Self {
+        self.cleanable = true;
+        self
+    }
+
+    pub(crate) fn prefix(mut self, prefix: impl IntoElement) -> Self {
+        self.prefix = Some(prefix.into_any_element());
+        self
+    }
+
+    pub(crate) fn suffix(mut self, suffix: impl IntoElement) -> Self {
+        self.suffix = Some(suffix.into_any_element());
+        self
+    }
+
+    /// Builds the gpui-component [`Input`] in its own stack frame: each
+    /// builder call moves the large `Input` value, which in debug builds
+    /// costs a stack slot per call, and the editor renders deep trees of
+    /// these on the Windows main-thread stack.
+    #[inline(never)]
+    fn input(self, fill: Hsla, edge: Option<(Pixels, Hsla)>, cx: &App) -> AnyElement {
+        let mut input = Input::new(&self.state)
+            .id(self.id)
+            .aria_label(self.aria_label)
+            .disabled(self.disabled)
+            .focus_ring(false)
+            .rounded(px(4.))
+            .border_color(crate::theme::control_stroke(cx))
+            .bg(fill);
+        if let Some((height, color)) = edge {
+            // The bottom edge replaces the frame's bottom side.
+            input = input.border_b_0().shadow(vec![BoxShadow {
+                color,
+                offset: point(px(0.), -height),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            }]);
+        }
+        if self.readonly {
+            input = input.readonly(true);
+        }
+        if self.cleanable {
+            input = input.cleanable(true);
+        }
+        if self.password {
+            input = input.content_type(InputContentType::Password).mask_toggle();
+        }
+        if let Some(prefix) = self.prefix {
+            input = input.prefix(prefix);
+        }
+        if let Some(suffix) = self.suffix {
+            input = input.suffix(suffix);
+        }
+        input.into_any_element()
+    }
 }
 
 impl RenderOnce for FluentInput {
@@ -707,66 +820,39 @@ impl RenderOnce for FluentInput {
     /// focused, the bottom becomes a 2 px accent line
     /// (`TextControlBorderThemeThicknessFocused` 1,1,1,2). The accent line is
     /// the keyboard focus indicator, as in WinUI; no extra focus rectangle.
+    ///
+    /// The bottom edge is an inset shadow on the input itself rather than an
+    /// overlay in a wrapper: it follows the corner curve the same way, and
+    /// the editor nests many text boxes within the Windows main-thread stack
+    /// budget, where every wrapper level counts. Without a wrapper there is
+    /// no pointer-over fill (`TextControlBackgroundPointerOver`).
     #[inline(never)]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self.state.read(cx).focus_handle(cx);
-        let focused = focus.is_focused(window);
-        let hover = window.use_keyed_state(
-            (ElementId::from(self.id), "fluent-textbox-hover"),
-            cx,
-            |_, _| false,
-        );
-        let hovered = *hover.read(cx);
-        let fill = crate::theme::text_control_fill(focused, hovered, self.disabled, cx);
-        let mut input = Input::new(&self.state)
-            .id(self.id)
-            .aria_label(self.aria_label)
-            .disabled(self.disabled)
-            .focus_ring(false)
-            .rounded(px(4.))
-            .border_color(crate::theme::control_stroke(cx))
-            .bg(fill);
-        if self.password {
-            input = input.content_type(InputContentType::Password).mask_toggle();
-        }
-        let underline = (!self.disabled).then(|| {
-            let (height, color) = if focused {
+        self.build(window, cx)
+    }
+}
+
+impl FluentInput {
+    /// The text box element itself. A caller that has the window builds it
+    /// directly: that skips the component level, and the editor nests text
+    /// boxes within the Windows main-thread stack budget.
+    #[inline(never)]
+    pub(crate) fn build(self, window: &Window, cx: &App) -> AnyElement {
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        let fill = crate::theme::text_control_fill(focused, false, self.disabled, cx);
+        let edge = (!self.disabled).then(|| {
+            if self.invalid {
+                let critical =
+                    crate::kit::feedback::status_colors(crate::kit::feedback::Status::Critical, cx)
+                        .0;
+                (px(if focused { 2. } else { 1. }), critical)
+            } else if focused && !self.readonly {
                 (px(2.), cx.theme().primary)
             } else {
                 (px(1.), crate::theme::control_strong_stroke(cx))
-            };
-            // Full width: the frame's 4 px corners clip it, so it follows
-            // the bottom corner curve as WinUI's bottom border does.
-            div()
-                .id("fluent-textbox-underline")
-                .test_support()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(height)
-                .bg(color)
+            }
         });
-        if let Some(suffix) = self.suffix {
-            input = input.suffix(suffix);
-        }
-        div()
-            .id(SharedString::from(format!("{}-frame", self.id)))
-            .relative()
-            .w_full()
-            .rounded(px(4.))
-            .overflow_hidden()
-            .on_hover(move |hovered, window, cx| {
-                hover.update(cx, |value, cx| {
-                    if *value != *hovered {
-                        *value = *hovered;
-                        cx.notify();
-                    }
-                });
-                window.refresh();
-            })
-            .child(input)
-            .children(underline)
+        self.input(fill, edge, cx)
     }
 }
 

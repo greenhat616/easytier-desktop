@@ -15,6 +15,7 @@ use gpui_kit::{
     div, px,
 };
 
+use crate::kit::layout::{ScrollSize, scroll_handle, scroll_viewer_area};
 use crate::kit::ui::keyboard_focus;
 use crate::theme::{self, ControlState};
 
@@ -229,11 +230,14 @@ impl PaneItem {
     }
 }
 
-/// Fill the available height, keeping the footer reachable when groups overflow.
+/// Fill the available height, keeping the footer reachable when groups
+/// overflow; the groups scroll in a Fluent [`scroll_viewer_area`].
 pub fn navigation_pane(
     id: &'static str,
     body: impl IntoIterator<Item = AnyElement>,
     footer: AnyElement,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     div()
         .id((ElementId::from(id), "pane"))
@@ -241,15 +245,13 @@ pub fn navigation_pane(
         .h_full()
         .flex()
         .flex_col()
-        .child(
-            div()
-                .id(id)
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .children(body),
-        )
+        .child(scroll_viewer_area(
+            id,
+            ScrollSize::Fill,
+            &scroll_handle(id, window, cx),
+            div().children(body),
+            cx,
+        ))
         .child(div().flex_shrink_0().child(footer))
         .into_any_element()
 }
@@ -452,7 +454,12 @@ pub fn selector_bar(
         items
             .iter()
             .enumerate()
-            .map(|(index, label)| (SharedString::from(format!("{id}-{index}")), *label))
+            .map(|(index, label)| {
+                (
+                    SharedString::from(format!("{id}-{index}")),
+                    SharedString::from(*label),
+                )
+            })
             .collect(),
         selected,
         on_select,
@@ -463,7 +470,7 @@ pub fn selector_bar(
 /// A SelectorBar whose item identities remain stable when capabilities change.
 pub(crate) fn keyed_selector_bar(
     id: &'static str,
-    items: Vec<(SharedString, &'static str)>,
+    items: Vec<(SharedString, SharedString)>,
     selected: usize,
     on_select: IndexHandler,
     cx: &App,
@@ -492,7 +499,7 @@ pub(crate) fn keyed_selector_bar(
             .id(item_id.clone())
             .test_support()
             .role(Role::Tab)
-            .aria_label(SharedString::from(label))
+            .aria_label(label.clone())
             .aria_selected(is_selected)
             .relative()
             .pt(px(10.))

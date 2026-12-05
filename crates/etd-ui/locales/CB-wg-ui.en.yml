@@ -75,3 +75,4 @@ CB-wg-ui.undeclared_group: "Select groups declared under Access control, or remo
 CB-wg-ui.declare_groups: "Declare a group under Access control to make it available here."
 CB-wg-ui.draft_name: "Disabled portals allow 1–64 ASCII letters, digits, periods, underscores or hyphens. Enabled portals require 1–63 letters, digits or hyphens with a letter or digit at each end."
 CB-wg-ui.export_private_permissions: "This location cannot protect the file for your account alone. Choose a different location. Your configuration is still available here."
+CB-wg-ui.devices: "Devices"

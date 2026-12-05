@@ -5,6 +5,7 @@ use crate::{
     kit::{
         row_list::{EditorRow, row_list_inlined},
         theme_transition::{Move, reposition_scrolled},
+        ui::fluent_input,
     },
     shell::MainView,
 };
@@ -12,9 +13,7 @@ use etd_app::pro::fields::FieldGroup;
 use gpui_kit::{
     AnyElement, Context, ElementId, Entity, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
-    component::input::{Input, InputState},
-    div,
+    TestSupportExt as _, component::input::InputState, div,
 };
 
 #[inline(never)]
@@ -129,9 +128,5 @@ fn forward_input(
     state: &Entity<InputState>,
     writable: bool,
 ) -> AnyElement {
-    Input::new(state)
-        .id(id)
-        .aria_label(label)
-        .readonly(!writable)
-        .into_any_element()
+    fluent_input(id, label, state, !writable)
 }

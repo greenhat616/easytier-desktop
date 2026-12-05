@@ -5,7 +5,9 @@ use crate::{
     kit::{
         controls::combo_box,
         log_view::LogView,
-        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
+        navigation::keyed_selector_bar,
+        progress::{empty_state, loading_state},
+        ui::{FluentInfoBar, InfoSeverity},
     },
 };
 use etd_app::{
@@ -16,10 +18,9 @@ use etd_contract::{capability, v1::LogSource};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    component::{Size, button::ButtonVariant},
-    div,
+    TestSupportExt as _, Window, div,
 };
+use std::rc::Rc;
 
 pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
     let model = &view.controller.model;
@@ -186,20 +187,27 @@ impl Render for LivePage {
         let source = self.source;
         let model = &self.page.model;
         let target = &self.page.target;
-        let toggle = action_button(
-            "logs-events",
-            if self.events_open {
-                t!("UI3-logs.back").to_string()
-            } else {
-                let count = super::host_logs::event_count(&model.read(cx).store, target);
-                t!("UI3-logs.events", count = count)
-            },
-            BtnStyle::new(ButtonVariant::Default, Size::Small),
-            cx.listener(|this, _, _, cx| {
-                this.events_open = !this.events_open;
-                this.menu_open = false;
-                cx.notify();
+        let events = if self.events_open { 1 } else { 0 };
+        let count = super::host_logs::event_count(&model.read(cx).store, target);
+        let page = cx.entity().downgrade();
+        let toggle = keyed_selector_bar(
+            "logs-view",
+            vec![
+                ("logs-view-logs".into(), t!("UI3-logs.logs").into()),
+                (
+                    "logs-events".into(),
+                    t!("UI3-logs.events", count = count).into(),
+                ),
+            ],
+            events,
+            Rc::new(move |index, _, cx| {
+                let _ = page.update(cx, |this, cx| {
+                    this.events_open = index == 1;
+                    this.menu_open = false;
+                    cx.notify();
+                });
             }),
+            cx,
         );
         if self.events_open {
             let store = &model.read(cx).store;
@@ -221,23 +229,24 @@ impl Render for LivePage {
                 .flat_map(|b| b.lines.iter())
                 .filter(|l| source.is_none_or(|s| l.source() == s));
             let err = buffer.and_then(|b| b.error.as_ref()).map(host::failure);
+            // The label, and whether the stream is still expected to arrive.
             let empty = if buffer.is_none() {
                 Some(if store.unverified_host.is_some() {
-                    t!("host.unverified_endpoint")
+                    (t!("host.unverified_endpoint"), false)
                 } else if store.link != HostLink::Connected {
-                    t!("UI3-logs.disconnected")
+                    (t!("UI3-logs.disconnected"), false)
                 } else if !store.has_capability(capability::LOGS) {
-                    t!("UI3-logs.unsupported")
+                    (t!("UI3-logs.unsupported"), false)
                 } else {
-                    t!("UI3-logs.waiting")
+                    (t!("UI3-logs.waiting"), true)
                 })
             } else if lines.clone().next().is_none() && err.is_none() {
                 Some(if key_network && kernel_source {
-                    t!("UI3-logs.key_source_empty")
+                    (t!("UI3-logs.key_source_empty"), false)
                 } else if source.is_some() {
-                    t!("UI3-logs.no_matches")
+                    (t!("UI3-logs.no_matches"), false)
                 } else {
-                    t!("UI3-logs.empty")
+                    (t!("UI3-logs.empty"), false)
                 })
             } else {
                 None
@@ -251,6 +260,7 @@ impl Render for LivePage {
             .flex()
             .flex_col()
             .gap_3()
+            .child(toggle)
             .child(
                 div()
                     .flex()
@@ -262,8 +272,7 @@ impl Render for LivePage {
                         div()
                             .text_sm()
                             .child(t!("UI3-logs.limit", limit = LOG_LIMIT)),
-                    )
-                    .child(toggle),
+                    ),
             )
             .children(levels(&self.page.target, &self.page.model.read(cx).store))
             .children((key_network && !kernel_source).then(|| {
@@ -281,14 +290,19 @@ impl Render for LivePage {
                     .details(diag.details)
                     .render(cx)
             }))
-            .children(empty.map(|label| {
-                div()
-                    .id("logs-empty")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(label)
-                    .text_sm()
-                    .child(label)
+            .children(empty.map(|(label, waiting)| {
+                if waiting {
+                    loading_state("logs-empty", label, cx)
+                } else {
+                    empty_state(
+                        "logs-empty",
+                        "fluent/document-text.svg",
+                        label,
+                        "",
+                        None,
+                        cx,
+                    )
+                }
             }))
             .child(self.logs.clone())
             .into_any_element()

@@ -4,6 +4,7 @@ use crate::{
     MainView,
     i18n::{host, t},
     kit::feedback::fluent_tooltip,
+    kit::progress::empty_state,
     theme,
 };
 use etd_app::{StateStore, pro::telemetry::LogTarget};
@@ -66,12 +67,14 @@ pub(super) fn events(store: &StateStore, target: &LogTarget, cx: &App) -> AnyEle
     );
     if rows.is_empty() {
         return page
-            .child(
-                div()
-                    .id("events-empty")
-                    .role(Role::Status)
-                    .child(t!("UI3-logs.no_events")),
-            )
+            .child(empty_state(
+                "events-empty",
+                "fluent/document-text.svg",
+                t!("UI3-logs.no_events"),
+                "",
+                None,
+                cx,
+            ))
             .into_any_element();
     }
     rows.sort_by_key(|(at, _)| Reverse(*at));

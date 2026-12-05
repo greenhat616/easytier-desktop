@@ -93,6 +93,7 @@ async fn first_instance_local_only_and_live_kernel_dacl() {
     let mut expected = BTreeMap::from([
         ("S-1-5-18".into(), rw),
         ("S-1-5-32-544".into(), rw),
+        ("S-1-5-4".into(), rw),
         (listed.into(), rw),
     ]);
     expected.insert(host, 0x0016019f);
@@ -152,10 +153,9 @@ fn elevated() -> bool {
         info.TokenIsElevated != 0
     }
 }
-#[tokio::test]
-async fn second_account_denied_allowed_and_revoked_on_real_pipe() {
-    use etd_ipc::Listener;
-    use std::io::Write;
+/// Whether the temporary-account tests are skipped here (the reason goes to
+/// stderr). On CI they must run.
+fn accounts_unavailable() -> bool {
     let reason =
         if std::env::var_os("ETD_IPC_CI_ACCOUNTS").as_deref() != Some(std::ffi::OsStr::new("1")) {
             Some("set ETD_IPC_CI_ACCOUNTS=1 to allow creating a temporary standard user")
@@ -170,6 +170,37 @@ async fn second_account_denied_allowed_and_revoked_on_real_pipe() {
             "{reason}: CI must exercise the real ACL"
         );
         eprintln!("skipped: {reason}");
+        return true;
+    }
+    false
+}
+
+/// Open `ep` for data as the account behind `token`.
+fn open_as(
+    token: &std::os::windows::io::OwnedHandle,
+    ep: &etd_ipc::Endpoint,
+) -> std::io::Result<File> {
+    unsafe {
+        ImpersonateLoggedOnUser(HANDLE(token.as_raw_handle())).unwrap();
+    }
+    let opened = OpenOptions::new()
+        .read(true)
+        .access_mode(FILE_READ_DATA.0 | FILE_WRITE_DATA.0)
+        .security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)
+        .open(endpoint_arg(ep));
+    if unsafe { RevertToSelf() }.is_err() {
+        std::process::abort();
+    }
+    opened
+}
+
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+
+#[tokio::test]
+async fn second_account_denied_allowed_and_revoked_on_real_pipe() {
+    use etd_ipc::Listener;
+    use std::io::Write;
+    if accounts_unavailable() {
         return;
     }
     let f = Fixture::new();
@@ -179,21 +210,10 @@ async fn second_account_denied_allowed_and_revoked_on_real_pipe() {
         &ListenerPolicy::default(),
     )
     .unwrap();
-    let (token, second_user) = windows_account::logon();
-    let open = |ep: &etd_ipc::Endpoint| {
-        unsafe {
-            ImpersonateLoggedOnUser(HANDLE(token.as_raw_handle())).unwrap();
-        }
-        let opened = OpenOptions::new()
-            .read(true)
-            .access_mode(FILE_READ_DATA.0 | FILE_WRITE_DATA.0)
-            .security_qos_flags(windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION.0)
-            .open(endpoint_arg(ep));
-        if unsafe { RevertToSelf() }.is_err() {
-            std::process::abort();
-        }
-        opened
-    };
+    // A network logon has no INTERACTIVE group, so only an allow-list ACE
+    // admits it.
+    let (token, second_user) = windows_account::logon_as(windows_account::Logon::Network);
+    let open = |ep: &etd_ipc::Endpoint| open_as(&token, ep);
     let policy = listener.policy_handle();
     assert_eq!(
         open(&f.ep).unwrap_err().kind(),
@@ -231,4 +251,60 @@ async fn second_account_denied_allowed_and_revoked_on_real_pipe() {
         std::io::ErrorKind::PermissionDenied
     );
     drop(user);
+}
+
+#[tokio::test]
+async fn interactive_users_reach_the_service_pipe_and_only_filtered_admins_carry_administrators() {
+    use etd_ipc::{Listener, OsGroupId};
+    use std::io::Write;
+    use windows::Win32::Security::{TokenElevationType, TokenElevationTypeLimited};
+    if accounts_unavailable() {
+        return;
+    }
+    let f = Fixture::new();
+    let mut listener = LocalListener::bind(
+        etd_ipc::HostForm::Service,
+        &f.ep,
+        &ListenerPolicy::default(),
+    )
+    .unwrap();
+    let administrators = OsGroupId::WindowsSid(ADMINISTRATORS.into());
+
+    // A standard user at an interactive logon opens the pipe through
+    // INTERACTIVE; the host then finds no Administrators in its identity.
+    let (standard, standard_user) = windows_account::logon_as(windows_account::Logon::Interactive);
+    let mut client = open_as(&standard, &f.ep).unwrap();
+    client.write_all(&[1]).unwrap();
+    let (stream, peer) = listener.accept().await.unwrap();
+    assert_eq!(peer.user, standard_user);
+    assert!(!peer.groups.contains(&administrators), "{:?}", peer.groups);
+    assert!(!peer.elevated);
+    drop((stream, client));
+
+    // An administrator's interactive logon under UAC is the filtered token:
+    // Administrators deny-only, not elevated. Its identity carries the group.
+    let (admin, admin_user) = windows_account::logon_as(windows_account::Logon::Administrator);
+    let mut kind = 0i32;
+    let mut len = 0;
+    unsafe {
+        GetTokenInformation(
+            HANDLE(admin.as_raw_handle()),
+            TokenElevationType,
+            Some((&raw mut kind).cast()),
+            size_of_val(&kind) as u32,
+            &mut len,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        kind, TokenElevationTypeLimited.0,
+        "the runner must have UAC on so that an administrator's logon is filtered"
+    );
+    let mut client = open_as(&admin, &f.ep).unwrap();
+    client.write_all(&[1]).unwrap();
+    let (stream, peer) = listener.accept().await.unwrap();
+    assert_eq!(peer.user, admin_user);
+    assert!(peer.groups.contains(&administrators), "{:?}", peer.groups);
+    assert!(!peer.elevated);
+    drop((stream, client));
 }

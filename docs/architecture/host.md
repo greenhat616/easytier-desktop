@@ -43,14 +43,16 @@ There are no shared secrets or token files. Identity comes entirely from the
 operating system.
 
 1. **The endpoint limits who can connect.** The service pipe admits SYSTEM,
-   Administrators and the user SIDs registered at install, grants read/write only (not
+   Administrators, interactive users (an administrator's non-elevated token holds
+   Administrators deny-only) and the allow-listed SIDs, grants read/write only (not
    permission changes), rejects remote clients and must be the first instance of its
    name. The Unix service socket lives in a root-owned directory with mode `0600` plus
    ACL entries for the allow-listed users and groups (by default the `easytier-desk`
    group). User host endpoints are private to their owner.
 2. **The host checks the client.** For each connection the host reads the peer's
    credentials (Windows token SID and session, Unix uid) and maps them to a role
-   through its allow list.
+   through its allow list. On Windows an administrator counts as a member of
+   Administrators even when not elevated (topic#131), and gets Control until elevated.
 3. **The client checks the host.** Before sending anything, including secrets, the
    client verifies that the server process is the expected host: on Windows the pipe
    server's image lives in the protected install directory and the pipe is owned by

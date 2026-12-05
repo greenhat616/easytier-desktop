@@ -78,14 +78,20 @@ fn token_peer(token: &OwnedHandle, pid: u32) -> io::Result<PeerIdentity> {
             count,
         )
     };
-    let groups = entries
-        .iter()
-        .filter(|g| {
-            g.Attributes & SE_GROUP_ENABLED as u32 != 0
-                && g.Attributes & SE_GROUP_USE_FOR_DENY_ONLY as u32 == 0
-        })
-        .map(|g| sid_string(g.Sid).map(OsGroupId::WindowsSid))
-        .collect::<io::Result<_>>()?;
+    let mut groups = Vec::new();
+    let mut deny_only_administrators = false;
+    for group in entries {
+        let enabled = group.Attributes & SE_GROUP_ENABLED as u32 != 0;
+        let deny_only = group.Attributes & SE_GROUP_USE_FOR_DENY_ONLY as u32 != 0;
+        if enabled && !deny_only {
+            groups.push(OsGroupId::WindowsSid(sid_string(group.Sid)?));
+        } else if deny_only && sid_string(group.Sid)? == ADMINISTRATORS {
+            deny_only_administrators = true;
+        }
+    }
+    if deny_only_administrators && filtered_administrator(&token_facts(token)?) {
+        groups.push(OsGroupId::WindowsSid(ADMINISTRATORS.into()));
+    }
     let mut session = 0u32;
     let mut elevation = TOKEN_ELEVATION::default();
     let mut len = 0;
@@ -152,6 +158,48 @@ fn token_integrity(token: &OwnedHandle) -> io::Result<u32> {
         }
         Ok(*GetSidSubAuthority(label.Label.Sid, u32::from(count) - 1))
     }
+}
+
+/// BUILTIN\Administrators.
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+/// TokenElevationTypeLimited: the filtered half of a UAC split token.
+const ELEVATION_TYPE_LIMITED: u32 = 3;
+
+/// What decides whether a token's deny-only Administrators counts.
+struct TokenFacts {
+    elevation_type: u32,
+    integrity: u32,
+    app_container: bool,
+    restricted: bool,
+}
+
+fn token_facts(token: &OwnedHandle) -> io::Result<TokenFacts> {
+    // What IsTokenRestricted checks, read so that a failure is an error
+    // rather than "not restricted".
+    let data = info(token, TokenRestrictedSids)?;
+    // SAFETY: `data` holds a TOKEN_GROUPS written by the kernel, pointer
+    // aligned; only its fixed count field is read.
+    let restricted = unsafe { (*data.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } != 0;
+    Ok(TokenFacts {
+        elevation_type: token_dword(token, TokenElevationType)?,
+        integrity: token_integrity(token)?,
+        app_container: token_dword(token, TokenIsAppContainer)? != 0,
+        restricted,
+    })
+}
+
+/// An administrator's non-elevated token under UAC: Windows holds
+/// Administrators deny-only in the filtered half of the split token. The
+/// account is still a member, so peer identity reports the group (topic#131:
+/// whoever can install the service may use it). Whether the peer may act as
+/// an administrator is `elevated`, never this group. A sandboxed copy (Low,
+/// AppContainer, restricting SIDs) or a deny-only group from any other
+/// source (SAFER, CreateRestrictedToken) does not count.
+fn filtered_administrator(facts: &TokenFacts) -> bool {
+    facts.elevation_type == ELEVATION_TYPE_LIMITED
+        && facts.integrity >= MEDIUM_INTEGRITY
+        && !facts.app_container
+        && !facts.restricted
 }
 
 /// SECURITY_MANDATORY_MEDIUM_RID.
@@ -463,6 +511,48 @@ pub(super) fn server_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_uac_filtered_token_counts_its_deny_only_administrators() {
+        let filtered = TokenFacts {
+            elevation_type: ELEVATION_TYPE_LIMITED,
+            integrity: MEDIUM_INTEGRITY,
+            app_container: false,
+            restricted: false,
+        };
+        assert!(filtered_administrator(&filtered));
+        assert!(filtered_administrator(&TokenFacts {
+            integrity: 0x2100, // Medium Plus
+            ..filtered
+        }));
+        for other in [
+            // TokenElevationTypeDefault (SAFER, UAC off) and Full (a copy
+            // of an elevated token with Administrators disabled).
+            TokenFacts {
+                elevation_type: 1,
+                ..filtered
+            },
+            TokenFacts {
+                elevation_type: 2,
+                ..filtered
+            },
+            TokenFacts {
+                integrity: 0x1000, // Low: a browser sandbox
+                ..filtered
+            },
+            TokenFacts {
+                app_container: true,
+                ..filtered
+            },
+            TokenFacts {
+                restricted: true,
+                ..filtered
+            },
+        ] {
+            assert!(!filtered_administrator(&other));
+        }
+    }
+
     #[test]
     fn service_owner_proof_survives_token_access_denied() {
         let system = OsUserId::WindowsSid("S-1-5-18".into());

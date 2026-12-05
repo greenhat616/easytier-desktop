@@ -11,7 +11,7 @@ use windows::{
         Foundation::{HANDLE, HLOCAL, LocalFree},
         Security::{
             Authorization::ConvertSidToStringSidW, GetTokenInformation, LOGON32_LOGON_INTERACTIVE,
-            LOGON32_PROVIDER_DEFAULT, LogonUserW, TOKEN_USER, TokenUser,
+            LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, LogonUserW, TOKEN_USER, TokenUser,
         },
     },
     core::{PCWSTR, PWSTR, w},
@@ -33,6 +33,13 @@ struct UserInfo {
 unsafe extern "system" {
     fn NetUserAdd(server: *const u16, level: u32, info: *const UserInfo, error: *mut u32) -> u32;
     fn NetUserDel(server: *const u16, name: *const u16) -> u32;
+    fn NetLocalGroupAddMembers(
+        server: *const u16,
+        group: *const u16,
+        level: u32,
+        members: *const *const u16,
+        count: u32,
+    ) -> u32;
 }
 #[link(name = "bcrypt")]
 unsafe extern "system" {
@@ -52,7 +59,25 @@ impl Drop for Account {
     }
 }
 
+/// How the temporary account logs on.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub enum Logon {
+    /// A standard user at an interactive logon (INTERACTIVE in its token).
+    Interactive,
+    /// A standard user at a network logon: no INTERACTIVE group.
+    Network,
+    /// A member of Administrators at an interactive logon. With UAC on,
+    /// Windows returns the filtered half of the split token.
+    Administrator,
+}
+
+#[allow(dead_code)]
 pub fn logon() -> (OwnedHandle, OsUserId) {
+    logon_as(Logon::Interactive)
+}
+
+pub fn logon_as(kind: Logon) -> (OwnedHandle, OsUserId) {
     let mut random = [0u8; 40];
     assert_eq!(
         unsafe { BCryptGenRandom(ptr::null_mut(), random.as_mut_ptr(), random.len() as u32, 2) },
@@ -88,13 +113,30 @@ pub fn logon() -> (OwnedHandle, OsUserId) {
         io::Error::from_raw_os_error(rc as i32)
     );
     let account = Account(name);
+    if let Logon::Administrator = kind {
+        // LOCALGROUP_MEMBERS_INFO_3 is one pointer: the account's name.
+        let member = account.0.as_ptr();
+        let rc = unsafe {
+            NetLocalGroupAddMembers(ptr::null(), w!("Administrators").as_ptr(), 3, &member, 1)
+        };
+        assert_eq!(
+            rc,
+            0,
+            "add the temporary user to Administrators: {}",
+            io::Error::from_raw_os_error(rc as i32)
+        );
+    }
+    let logon_type = match kind {
+        Logon::Network => LOGON32_LOGON_NETWORK,
+        Logon::Interactive | Logon::Administrator => LOGON32_LOGON_INTERACTIVE,
+    };
     let mut token = HANDLE::default();
     let result = unsafe {
         LogonUserW(
             PCWSTR(account.0.as_ptr()),
             w!("."),
             PCWSTR(password.as_ptr()),
-            LOGON32_LOGON_INTERACTIVE,
+            logon_type,
             LOGON32_PROVIDER_DEFAULT,
             &mut token,
         )

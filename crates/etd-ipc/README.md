@@ -73,9 +73,12 @@ owner and a protected DACL (`D:P`, nothing inherited):
 
 - Service and user forms: the host account gets read/write, `WRITE_DAC` and the right
   to create instances.
-- Service form: `SYSTEM` and `BUILTIN\Administrators` get client access (read/write
-  data, read attributes, `READ_CONTROL`, `SYNCHRONIZE`), and so does every allow-listed
-  user or group SID. Only numeric `S-1-...` SIDs are accepted.
+- Service form: `SYSTEM`, `BUILTIN\Administrators` and `INTERACTIVE` get client access
+  (read/write data, read attributes, `READ_CONTROL`, `SYNCHRONIZE`), and so does every
+  allow-listed user or group SID. `INTERACTIVE` admits an administrator's non-elevated
+  window, whose token holds Administrators deny-only; the host authorizes every peer by
+  its identity, and a peer without a role gets no method. Only numeric `S-1-...` SIDs
+  are accepted.
 - User form: owner only. A policy with allow entries is refused (`InvalidInput`), as
   is `unix_group` on any Windows pipe.
 - Elevated session form (Windows only): the host and its non-elevated clients share
@@ -133,7 +136,7 @@ policy (user form). It does not set `unix_group`.
 | Field | Windows | Linux | macOS |
 | --- | --- | --- | --- |
 | `user` | Client token user SID | `SO_PEERCRED` uid | `LOCAL_PEERCRED` uid |
-| `groups` | Enabled token groups, deny-only excluded | `SO_PEERGROUPS` plus primary gid | `xucred` groups |
+| `groups` | Enabled token groups, deny-only excluded, except `BUILTIN\Administrators` held deny-only by a UAC-filtered administrator token (Limited, Medium or above, not AppContainer, not restricted) | `SO_PEERGROUPS` plus primary gid | `xucred` groups |
 | `pid` | `GetNamedPipeClientProcessId` | `SO_PEERCRED` pid; refused if 0 (other namespace) | `LOCAL_PEERPID` |
 | `session` | Token logon session | `None` | `None` |
 | `elevated` | `TokenElevation`; on the elevated session pipe also integrity High or above | uid 0 | uid 0 |

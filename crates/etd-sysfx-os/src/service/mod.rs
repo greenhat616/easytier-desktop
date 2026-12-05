@@ -174,6 +174,12 @@ pub trait HostFilesystem {
     fn service_layout(&self) -> io::Result<HostLayout>;
     fn prepare_user(&self, layout: &HostLayout) -> io::Result<()>;
     fn validate_service(&self, layout: &HostLayout) -> io::Result<()>;
+    /// Verify only the service state directory (owner, access control, no
+    /// reparse points or hard links), for an installation whose protected
+    /// install directory is gone. Fails closed where not implemented.
+    fn validate_state(&self, _layout: &HostLayout) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn prepare_maintenance(&self, layout: &HostLayout) -> io::Result<()>;
     fn is_installed_image(&self, layout: &HostLayout) -> io::Result<bool>;
     fn lock(&self, layout: &HostLayout) -> io::Result<HostLock>;

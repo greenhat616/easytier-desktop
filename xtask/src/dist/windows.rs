@@ -281,9 +281,17 @@ mod tests {
         let text = template();
         // Uninstall only on a full removal, never while an upgrade removes
         // the old product: that would purge the ledger and allow list.
-        assert!(
-            text.contains(r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE""#)
-        );
+        assert!(text.contains(
+            r#"Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (ETD_PAYLOAD_HOST OR ETD_PROTECTED_HOST)""#
+        ));
+        // Without the payload's image the service's own uninstalls, from a
+        // fixed path: the search properties are conditions only, never
+        // secure, never part of a command line.
+        assert!(text.contains(
+            r#"Value="&quot;[ProgramFiles64Folder]EasyTierDesk\etd-host.exe&quot; uninstall""#
+        ));
+        assert!(!text.contains("[ETD_PAYLOAD_HOST]") && !text.contains("[ETD_PROTECTED_HOST]"));
+        assert!(!text.contains("SecureCustomProperties"));
         assert!(text.contains(r#"<Custom Action="UpgradeHostService" Before="InstallFinalize""#));
         assert!(text.contains(r#"<Custom Action="InstallHostService" Before="InstallFinalize""#));
         // A failed install's rollback removes only what this product made,

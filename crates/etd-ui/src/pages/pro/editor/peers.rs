@@ -5,7 +5,7 @@ use crate::{
     kit::{
         row_list::{EditorRow, row_list_inlined},
         theme_transition::{Move, reposition_scrolled},
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, action_button, fluent_input, fluent_switch},
     },
     shell::MainView,
 };
@@ -16,7 +16,7 @@ use etd_app::{
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{Size, button::ButtonVariant, input::Input},
+    component::{Size, button::ButtonVariant},
     div,
 };
 
@@ -46,11 +46,7 @@ fn list(view: &MainView, peers: bool, cx: &mut Context<MainView>) -> AnyElement 
             "editor-{}-{index}",
             if peers { "peer" } else { "listener" }
         ));
-        let content = Input::new(&row.value)
-            .id(id)
-            .aria_label(label)
-            .readonly(!writable)
-            .into_any_element();
+        let content = fluent_input(id, label, &row.value, !writable);
         let host_match = row.original.as_ref().is_some_and(|uri| {
             view.editor
                 .editing_instance

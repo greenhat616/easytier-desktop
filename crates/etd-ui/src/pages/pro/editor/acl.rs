@@ -8,7 +8,7 @@ use crate::{
     i18n::t,
     kit::{
         theme_transition::reposition_scrolled,
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, action_button, fluent_input, fluent_switch},
     },
     shell::MainView,
 };
@@ -18,7 +18,7 @@ use etd_contract::v1::{AclDirection, AclProtocol, AclVerdict};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, IntoElement as _, ParentElement as _, SharedString,
     Styled as _, Window,
-    component::{Size, button::ButtonVariant, input::Input},
+    component::{Size, button::ButtonVariant},
     div,
 };
 
@@ -162,7 +162,7 @@ fn field_input(
         .min_w(gpui_kit::px(152.))
         .flex_grow(1.)
         .child(label)
-        .child(Input::new(f).id(id).aria_label(label).readonly(!writable))
+        .child(fluent_input(id, label, f, !writable))
         .into_any_element()
 }
 fn group_tokens(

@@ -3,8 +3,8 @@ use super::{ListMotion, can_edit, field_label, input, is_local, locked_reason, l
 use crate::{
     i18n::t,
     kit::{
-        controls::combo_box,
-        field::{FieldState, field},
+        controls::{combo_box, combo_box_disabled},
+        field::{FieldState, field, number_field},
         theme_transition::{Move, reposition_scrolled},
         ui::{BtnStyle, action_button},
     },
@@ -952,19 +952,17 @@ fn render_type(
 ) -> AnyElement {
     let id = format!("editor-dns-zone-{z}-record-{r}-type");
     if !can_write(view, cx) {
-        return div()
-            .child(t!("CB-dns-ui.type"))
-            .child(note(
-                format!("{id}-readonly"),
-                record
-                    .kind
-                    .and_then(|i| TYPE_LABELS.get(i))
-                    .copied()
-                    .unwrap_or(t!("CB-dns-ui.invalid_type")),
-                false,
-                cx,
-            ))
-            .into_any_element();
+        return combo_box_disabled(
+            format!("{id}-readonly"),
+            Some(t!("CB-dns-ui.type")),
+            record
+                .kind
+                .and_then(|i| TYPE_LABELS.get(i))
+                .copied()
+                .unwrap_or(t!("CB-dns-ui.invalid_type")),
+            142.,
+            cx,
+        );
     }
     let key = record.owner.entity_id();
     let weak = cx.weak_entity();
@@ -1032,12 +1030,13 @@ fn render_ttl(
     cx: &mut Context<MainView>,
 ) -> AnyElement {
     let field_id = SharedString::from(id.clone());
-    let mut result = div().flex().flex_col().gap_1().child(field(
+    let mut result = div().flex().flex_col().gap_1().child(number_field(
         field_id,
         t!("CB-dns-ui.ttl"),
         Some(help.into()),
         state,
         status(view, cx, location),
+        (0., f64::from(u32::MAX)),
         cx,
     ));
     if can_write(view, cx) {

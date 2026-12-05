@@ -18,8 +18,8 @@ pub(crate) mod wireguard;
 use crate::{
     i18n::{self, t},
     kit::{
-        controls::{Handler, combo_box},
-        field::{FieldState as InputStatus, field},
+        controls::{Handler, combo_box, combo_box_disabled},
+        field::{FieldState as InputStatus, field, number_field},
         layout::{expander, expander_items_described},
         secret_field::SecretField,
         theme_transition::Move,
@@ -126,22 +126,7 @@ pub(super) fn select_choice(
             .and_then(|index| options.get(index))
             .copied()
             .unwrap_or(t!("UI3-editor.value_unset"));
-        return div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(label)
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .role(Role::Note)
-                    .aria_label(label)
-                    .aria_value(value)
-                    .text_color(crate::theme::text_secondary(cx))
-                    .child(value),
-            )
-            .into_any_element();
+        return combo_box_disabled(id, Some(label), value, 142., cx);
     }
     let weak = cx.weak_entity();
     let dismiss = weak.clone();
@@ -1469,20 +1454,25 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
         );
     }
     if let Some(input) = view.editor.text.get(row.id) {
-        return field(
-            SharedString::from(format!("editor-{}", row.id.replace('_', "-"))),
-            label,
-            field_help(row.id).map(SharedString::from),
-            input,
-            if let Some(reason) = locked {
-                InputStatus::Locked(reason.into())
-            } else if !writable || (row.id == "ipv4_cidr" && view.editor.checked("dhcp")) {
-                InputStatus::ReadOnly
-            } else {
-                InputStatus::Editable
-            },
-            cx,
-        );
+        let id = SharedString::from(format!("editor-{}", row.id.replace('_', "-")));
+        let help = field_help(row.id).map(SharedString::from);
+        let status = if let Some(reason) = locked {
+            InputStatus::Locked(reason.into())
+        } else if !writable || (row.id == "ipv4_cidr" && view.editor.checked("dhcp")) {
+            InputStatus::ReadOnly
+        } else {
+            InputStatus::Editable
+        };
+        // Whole numbers are NumberBoxes; save still validates what is typed.
+        let range = match row.id {
+            "mtu" => Some((0., f64::from(u32::MAX))),
+            "socks5_port" => Some((0., f64::from(u16::MAX))),
+            _ => None,
+        };
+        return match range {
+            Some(range) => number_field(id, label, help, input, status, range, cx),
+            None => field(id, label, help, input, status, cx),
+        };
     }
     if view.editor.toggles.contains_key(row.id) {
         let id = row.id;

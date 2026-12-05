@@ -871,7 +871,7 @@ pub fn dropdown_button(
         .pe(px(11.), cx)
         .rounded(px(4.))
         .border_1()
-        .border_color(cx.theme().input)
+        .border_color(theme::control_stroke(cx))
         .bg(fill)
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
@@ -933,7 +933,7 @@ pub fn split_button(
                 .h(px(32.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(cx.theme().input)
+                .border_color(theme::control_stroke(cx))
                 .bg(fill)
                 .overflow_hidden()
                 .flex()
@@ -976,10 +976,10 @@ pub fn split_button(
 /// of [`flyout_item`]s with 4 px content margin (ComboBoxDropdownContentMargin 0,4).
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub fn combo_box(
+pub fn combo_box<O: Clone + Into<SharedString>>(
     id: impl Into<SharedString>,
     header: Option<&'static str>,
-    options: &[&'static str],
+    options: &[O],
     selected: usize,
     open: bool,
     width: f32,
@@ -989,6 +989,11 @@ pub fn combo_box(
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
+    let current: SharedString = options
+        .get(selected)
+        .cloned()
+        .map(Into::into)
+        .unwrap_or_default();
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
@@ -1001,7 +1006,7 @@ pub fn combo_box(
                 let on_select = on_select.clone();
                 flyout_item(
                     SharedString::from(format!("{id}-item-{ix}")),
-                    *option,
+                    option.clone(),
                     ix == selected,
                     move |_, window, cx| on_select(ix, window, cx),
                     cx,
@@ -1033,14 +1038,14 @@ pub fn combo_box(
                         .test_support()
                         .role(Role::ComboBox)
                         .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
-                        .aria_value(options.get(selected).copied().unwrap_or(""))
+                        .aria_value(current.clone())
                         .aria_expanded(open)
                         .w(px(width))
                         .h(px(32.))
                         .ps(px(12.), cx)
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(cx.theme().input)
+                        .border_color(theme::control_stroke(cx))
                         .bg(fill)
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(pressed))
@@ -1049,7 +1054,7 @@ pub fn combo_box(
                         .items_center()
                         .on_click(on_toggle)
                         .child(
-                            body(options.get(selected).copied().unwrap_or(""))
+                            body(current)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1059,6 +1064,54 @@ pub fn combo_box(
                     keyboard_focus(id, move |focus| field.track_focus(focus).into_any_element())
                 })
                 .children(menu),
+        )
+        .into_any_element()
+}
+
+/// [`combo_box`] with `IsEnabled=False` (ComboBox_themeresources.xaml):
+/// `ControlFillColorDisabled` fill, `ControlStrokeColorDefault` frame and
+/// `TextFillColorDisabled` text and chevron. It shows the current value
+/// and opens nothing.
+#[inline(never)]
+pub fn combo_box_disabled(
+    id: impl Into<SharedString>,
+    header: Option<&'static str>,
+    value: impl Into<SharedString>,
+    width: f32,
+    cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let value = value.into();
+    let text = theme::text_disabled(cx);
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(8.))
+        .children(header.map(|h| body(h).text_color(text)))
+        .child(
+            div()
+                .id(id.clone())
+                .test_support()
+                .role(Role::ComboBox)
+                .aria_label(header.map(SharedString::from).unwrap_or_else(|| id.clone()))
+                .aria_value(value.clone())
+                .w(px(width))
+                .h(px(32.))
+                .ps(px(12.), cx)
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::control_stroke(cx))
+                .bg(theme::control_fill(ControlState::Disabled, cx))
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(body(value).flex_1().min_w_0().truncate().text_color(text))
+                .child(div().w(px(38.)).flex().justify_center().child(icon(
+                    "fluent/chevron-down.svg",
+                    12.,
+                    text,
+                ))),
         )
         .into_any_element()
 }
@@ -1163,13 +1216,39 @@ pub fn fluent_slider(
 /// the value, as NumberBox does.
 #[inline(never)]
 pub fn number_box(
-    id: &'static str,
+    id: impl Into<SharedString>,
     header: &'static str,
     state: &Entity<InputState>,
     on_step: impl Fn(f64, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let on_step = Rc::new(on_step);
+    let id = id.into();
+    let on_step: StepHandler = Rc::new(on_step);
+    let spins = spin_buttons(&id, on_step.clone(), cx);
+    // The header and box sit directly in the sized column: one level fewer
+    // than wrapping a text_field, which the editor's composer needs.
+    div()
+        .w(px(200.))
+        .capture_key_down(step_keys(on_step))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(body(header).text_color(cx.theme().foreground))
+        .child(
+            super::ui::FluentInput::new(id, header, state)
+                .suffix(spins)
+                .into_any_element(),
+        )
+        .into_any_element()
+}
+
+/// Called with +1 or -1 when a NumberBox steps.
+pub(crate) type StepHandler = Rc<dyn Fn(f64, &mut Window, &mut App)>;
+
+/// NumberBox's inline spin buttons, `{id}-Increase` and `{id}-Decrease`,
+/// placed inside the text box as its suffix.
+#[inline(never)]
+pub(crate) fn spin_buttons(id: &SharedString, on_step: StepHandler, cx: &App) -> AnyElement {
     let fill = theme::control_fill(ControlState::Rest, cx);
     let hover = theme::control_fill(ControlState::Hover, cx);
     let pressed = theme::control_fill(ControlState::Pressed, cx);
@@ -1184,7 +1263,7 @@ pub fn number_box(
             .h(px(24.))
             .rounded(px(4.))
             .border_1()
-            .border_color(cx.theme().input)
+            .border_color(theme::control_stroke(cx))
             .bg(fill)
             .flex()
             .items_center()
@@ -1194,7 +1273,7 @@ pub fn number_box(
             .on_click(move |_, window, cx| on_step(dir, window, cx))
             .child(icon(glyph, 12., cx.theme().foreground))
     };
-    let spins = div()
+    div()
         .flex()
         .flex_row()
         .items_center()
@@ -1211,27 +1290,20 @@ pub fn number_box(
             "fluent/chevron-down.svg",
             t!("control.decrease"),
         ))
-        .into_any_element();
-    let keys = on_step.clone();
-    div()
-        .w(px(200.))
-        .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-            let dir = match event.keystroke.key.as_str() {
-                "up" => 1.,
-                "down" => -1.,
-                _ => return,
-            };
-            keys(dir, window, cx);
-            cx.stop_propagation();
-        })
-        .child(super::ui::text_field_with_suffix(
-            header,
-            id,
-            header,
-            state,
-            false,
-            Some(spins),
-            cx,
-        ))
         .into_any_element()
+}
+
+/// Up and Down step the value while focus is in the box, as NumberBox does.
+pub(crate) fn step_keys(
+    on_step: StepHandler,
+) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+    move |event: &KeyDownEvent, window, cx| {
+        let dir = match event.keystroke.key.as_str() {
+            "up" => 1.,
+            "down" => -1.,
+            _ => return,
+        };
+        on_step(dir, window, cx);
+        cx.stop_propagation();
+    }
 }

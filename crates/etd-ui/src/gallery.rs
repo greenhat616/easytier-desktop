@@ -10,6 +10,8 @@ mod pages;
 
 use crate::{
     assets::FluentAssets,
+    kit::field::{FieldState, field},
+    kit::search::search_box,
     kit::ui::{
         BtnStyle, FluentInfoBar, FluentNavItem, InfoSeverity, action_button, fluent_switch,
         list_choice_button, list_selection_surface, password_input, progress_ring, text_field,
@@ -100,7 +102,7 @@ enum Page {
 
 struct Gallery {
     toggles: [bool; 2],
-    inputs: [Entity<InputState>; 3],
+    inputs: [Entity<InputState>; 6],
     page: Page,
     demo: pages::DemoState,
     kit: pages::KitDemo,
@@ -127,9 +129,16 @@ impl Gallery {
                 .masked(true)
         });
         secret.update(cx, |input, cx| input.set_value("example", window, cx));
+        let readonly = cx.new(|cx| InputState::new(window, cx));
+        readonly.update(cx, |input, cx| {
+            input.set_value(t!("gallery.example_value"), window, cx)
+        });
+        let invalid = cx.new(|cx| InputState::new(window, cx));
+        invalid.update(cx, |input, cx| input.set_value("10.0.0.300/24", window, cx));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("kit.search_hint")));
         Self {
             toggles: [false, true],
-            inputs: [normal, filled, secret],
+            inputs: [normal, filled, secret, readonly, invalid, search],
             page: Page::Controls,
             demo: pages::DemoState::new(window, cx),
             kit: pages::KitDemo::new(window, cx),
@@ -550,6 +559,27 @@ fn gallery_inputs(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElement {
             t!("gallery.demo_masked_text_box"),
             &view.inputs[2],
             false,
+        ))
+        .child(field(
+            "gallery-readonly-input",
+            t!("gallery.readonly_text_box"),
+            None,
+            &view.inputs[3],
+            FieldState::ReadOnly,
+            cx,
+        ))
+        .child(field(
+            "gallery-invalid-input",
+            t!("gallery.invalid_text_box"),
+            None,
+            &view.inputs[4],
+            FieldState::Invalid(t!("gallery.invalid_text_box_message").into()),
+            cx,
+        ))
+        .child(search_box(
+            "gallery-search-input",
+            t!("kit.search_hint"),
+            &view.inputs[5],
         ));
     section(
         t!("gallery.inputs"),
@@ -2249,12 +2279,7 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 window.click("gallery-input", cx);
                 window.render_frame(cx);
-                assert!(
-                    window
-                        .within("gallery-input-frame")
-                        .find("fluent-textbox-underline")
-                        .visible()
-                );
+                assert_eq!(window.find("gallery-input").focused(), Some(true));
             })
             .unwrap();
             cx.capture_screenshot(handle)

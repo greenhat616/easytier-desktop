@@ -22,9 +22,9 @@ use gpui_kit::{
 use super::{Gallery, Page, section};
 use crate::kit::{
     controls::{
-        combo_box, dropdown_button, fluent_checkbox, fluent_radio_group, fluent_slider, flyout,
-        flyout_item, number_box, settings_card, settings_expander, settings_expander_item,
-        split_button, toggle_button,
+        combo_box, combo_box_disabled, dropdown_button, fluent_checkbox, fluent_radio_group,
+        fluent_slider, flyout, flyout_item, number_box, settings_card, settings_expander,
+        settings_expander_item, split_button, toggle_button,
     },
     dialogs::{DialogButtons, DialogResult, content_dialog, flyout_panel, teaching_tip},
     feedback::{Status, TOOLTIP_SHOW_DELAY, copy_button, fluent_tooltip, status_badge},
@@ -682,6 +682,14 @@ pub(super) fn basic_input_page(
         cx,
     );
 
+    let combo_disabled = combo_box_disabled(
+        "basic-combo-disabled",
+        Some(t!("sample.disabled_combo")),
+        colors()[0],
+        200.,
+        cx,
+    );
+
     let slider_value = demo.slider.read(cx).value().end();
     let slider = fluent_slider(
         "basic-slider",
@@ -740,7 +748,11 @@ pub(super) fn basic_input_page(
             [row(vec![radios, radios_disabled])],
             cx,
         ),
-        section(t!("sample.combobox"), [combo], cx),
+        section(
+            t!("sample.combobox"),
+            [row(vec![combo, combo_disabled])],
+            cx,
+        ),
         section(
             t!("sample.slider"),
             [

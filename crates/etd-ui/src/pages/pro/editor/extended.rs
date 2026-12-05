@@ -5,7 +5,7 @@ use crate::{
     kit::{
         controls::fluent_radio_group,
         date_picker::DatePicker,
-        field::{FieldState, field},
+        field::{FieldState, field, number_field},
         secret_field::{SecretField, SecretFieldOptions},
         token_input::TokenInput,
         ui::fluent_switch,
@@ -510,18 +510,25 @@ impl ExtendedEditor {
             ));
         }
         if let Some(input) = e.text.get(id) {
-            return Some(field(
-                SharedString::from(format!("editor-{}", id.replace('_', "-"))),
-                label,
-                None,
-                input,
-                if writable {
-                    FieldState::Editable
-                } else {
-                    FieldState::ReadOnly
-                },
-                cx,
-            ));
+            let field_id = SharedString::from(format!("editor-{}", id.replace('_', "-")));
+            let status = if writable {
+                FieldState::Editable
+            } else {
+                FieldState::ReadOnly
+            };
+            // Whole numbers are NumberBoxes; save still validates what is typed.
+            let range = match id {
+                // 2^53: the largest whole number a step keeps exact.
+                "foreign_relay_bps_limit" | "instance_recv_bps_limit" => {
+                    Some((0., 9_007_199_254_740_992.))
+                }
+                "multi_thread_count" => Some((0., f64::from(u32::MAX))),
+                _ => None,
+            };
+            return Some(match range {
+                Some(range) => number_field(field_id, label, None, input, status, range, cx),
+                None => field(field_id, label, None, input, status, cx),
+            });
         }
         if let Some(value) = e.toggles.get(id) {
             return Some(

@@ -1,7 +1,7 @@
 //! Ordered, individually removable tokens. Enter commits the current draft.
 use crate::{
     i18n::t,
-    kit::ui::{BtnStyle, action_button},
+    kit::ui::{BtnStyle, FluentInput, action_button},
     theme,
 };
 use gpui_kit::{
@@ -10,7 +10,7 @@ use gpui_kit::{
     component::{
         Size,
         button::ButtonVariant,
-        input::{Input, InputEvent, InputState},
+        input::{InputEvent, InputState},
     },
     div, px,
 };
@@ -67,7 +67,7 @@ impl TokenInput {
     }
 }
 impl Render for TokenInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut chips = div().flex().flex_row().flex_wrap().gap_2();
         for (index, value) in self.values.iter().enumerate() {
             let token = value.clone();
@@ -107,13 +107,9 @@ impl Render for TokenInput {
                 .flex()
                 .flex_row()
                 .gap_2()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.draft)
-                            .id(self.id)
-                            .aria_label(t!("kit.new_token")),
-                    ),
-                )
+                .child(div().flex_1().min_w_0().child(
+                    FluentInput::new(self.id, t!("kit.new_token"), &self.draft).build(window, cx),
+                ))
                 .child(action_button(
                     format!("{}-add", self.id),
                     t!("kit.add_token"),

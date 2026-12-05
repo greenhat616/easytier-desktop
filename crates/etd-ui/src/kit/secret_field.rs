@@ -1,11 +1,13 @@
 //! Keep, replace or explicitly clear a host-held secret. Only replacement has an input buffer.
-use crate::{SecretMode, i18n::t, kit::controls::fluent_radio_group};
+use crate::{
+    SecretMode,
+    i18n::t,
+    kit::{controls::fluent_radio_group, ui::FluentInput},
+};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
-    component::input::{Input, InputContentType, InputState},
-    div,
+    TestSupportExt as _, Window, component::input::InputState, div,
 };
 
 pub struct SecretField {
@@ -160,12 +162,13 @@ impl SecretField {
     #[inline(never)]
     fn render_replacement(&self, id: &'static str) -> Option<AnyElement> {
         self.replacement.as_ref().map(|input| {
-            Input::new(input)
-                .id(format!("{id}-replacement"))
-                .aria_label(t!("kit.enter_new_secret"))
-                .content_type(InputContentType::Password)
-                .mask_toggle()
-                .into_any_element()
+            FluentInput::new(
+                SharedString::from(format!("{id}-replacement")),
+                t!("kit.enter_new_secret"),
+                input,
+            )
+            .password()
+            .into_any_element()
         })
     }
 }

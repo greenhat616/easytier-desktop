@@ -70,6 +70,36 @@ fn a_failed_save_unfolds_the_groups_so_the_named_field_is_reachable(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn whole_number_fields_are_number_boxes_that_step_by_one(cx: &mut TestAppContext) {
+    let (tray, _, _) = FakeTray::available();
+    let (installer, _) = FakeInstaller::ok();
+    let harness = TestHarness::new(cx, Box::new(tray), installer, false);
+    harness.push_store(
+        connected_store(&[capability::INSTANCES, capability::TUN]),
+        cx,
+    );
+    cx.update_window(harness.window, |_, w, cx| {
+        w.click("btn-new-network", cx);
+        expand_editor_groups(w, cx);
+        click_scrolled(w, "network-editor-scroll", "editor-mtu", cx);
+        w.input("1380", cx);
+        click_scrolled(w, "network-editor-scroll", "editor-mtu-Increase", cx);
+        assert_eq!(w.find("editor-mtu").value(), Some("1381"));
+        click_scrolled(w, "network-editor-scroll", "editor-socks5-port", cx);
+        w.input("65535", cx);
+        // NumberBox clamps a step to its range.
+        click_scrolled(
+            w,
+            "network-editor-scroll",
+            "editor-socks5-port-Increase",
+            cx,
+        );
+        assert_eq!(w.find("editor-socks5-port").value(), Some("65535"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn editor_never_stores_secret_and_uses_suggested_11010_listeners_without_faketcp(
     cx: &mut TestAppContext,
 ) {

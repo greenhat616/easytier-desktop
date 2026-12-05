@@ -92,6 +92,11 @@ jobs:
         env:
           ETD_IPC_CI_ACCOUNTS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: cargo nextest run --locked --workspace --profile ci
+      # etd-ui runs its UI on the main thread; its build script reserves
+      # 8 MiB for it (Windows' default is 1 MiB). The test step linked it.
+      - name: etd-ui reserves an 8 MiB main-thread stack
+        if: runner.os == 'Windows'
+        run: python -I .github/scripts/check-pe-stack.py target/debug/etd-ui.exe
       # The bundled upstream release kernel (packaging/cores.toml), verified
       # against crates/etd-host/cores.lock, drives E2's real-kernel session.
       - name: Fetch the release kernel

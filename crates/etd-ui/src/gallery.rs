@@ -2285,6 +2285,17 @@ mod tests {
                 .unwrap()
                 .save(output.join(format!("gallery-{name}-focus.png")))
                 .unwrap();
+            // A text box under the pointer shows the pointer-over fill.
+            cx.update_window(handle, |_, window, cx| {
+                let center = window.find("gallery-input").bounds().center();
+                window.pointer_move(center, None, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.capture_screenshot(handle)
+                .unwrap()
+                .save(output.join(format!("gallery-{name}-textbox-hover.png")))
+                .unwrap();
             // A focused text box shows WinUI's 2 px accent bottom line.
             cx.update_window(handle, |_, window, cx| {
                 window.click("gallery-input", cx);

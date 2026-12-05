@@ -78,7 +78,11 @@ pub enum OsGroupId {
 pub struct PeerIdentity {
     pub user: OsUserId,
     /// Enabled group memberships (Windows token groups, Unix supplementary
-    /// groups plus the primary group).
+    /// groups plus the primary group). On Windows also Administrators when a
+    /// UAC-filtered administrator token holds it deny-only (Limited, Medium
+    /// integrity or above, not AppContainer, not restricted): membership,
+    /// not elevation. Whether the peer may act as an administrator is
+    /// `elevated`.
     pub groups: Vec<OsGroupId>,
     pub pid: u32,
     /// Windows logon session id; `None` on Unix.

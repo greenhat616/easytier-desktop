@@ -1,0 +1,212 @@
+name: WinUI Gallery reference shots
+
+# Builds Microsoft's WinUI Gallery from source and captures control pages in
+# light and dark theme, as the reference our kit's WinUI replicas are compared
+# with side by side (channel rule: every kit control is checked against WinUI
+# Gallery). The gallery is a test fixture only; nothing from it ships.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pages:
+        description: "Comma-separated WinUI Gallery page names, e.g. TextBox,NumberBox,ComboBox,AutoSuggestBox"
+        required: true
+        default: "TextBox,NumberBox,ComboBox,AutoSuggestBox"
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    # windows-latest lacks Windows SDK 10.0.22621 (Platform.xml), which the
+    # gallery targets; the gallery's own pipeline uses windows-2022.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - name: Check the page list
+        shell: pwsh
+        env:
+          PAGES: ${{ inputs.pages }}
+        run: |
+          if ($env:PAGES -notmatch '^[A-Za-z]+(,[A-Za-z]+)*$') {
+            throw "pages must be comma-separated page names, got '$env:PAGES'"
+          }
+
+      - name: Checkout WinUI Gallery v3.0.4
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/WinUI-Gallery
+          # Tag v3.0.4, pinned by commit so the reference cannot move.
+          ref: 71b5f04d3f7e3d02f91dc0d86d4d92d6d31c719b
+          path: gallery
+          persist-credentials: false
+
+      - name: Add a disabled ComboBox to the ComboBox page
+        shell: pwsh
+        # The page has no IsEnabled=False sample; the kit has a disabled
+        # ComboBox to compare. Fixture only.
+        run: |
+          $page = 'gallery/WinUIGallery/Samples/ComboBox/ComboBoxPage.xaml'
+          $xaml = Get-Content -Raw $page
+          $anchor = 'x:Name="Control1Output"'
+          $at = $xaml.IndexOf($anchor)
+          if ($at -lt 0) { throw "anchor not found in $page" }
+          $end = $xaml.IndexOf('/>', $at) + 2
+          $disabled = @"
+
+                    <ComboBox
+                        Width="200"
+                        Margin="0,8,0,0"
+                        Header="Disabled colors"
+                        IsEnabled="False"
+                        SelectedIndex="0">
+                        <x:String>Blue</x:String>
+                        <x:String>Green</x:String>
+                    </ComboBox>
+          "@
+          [System.IO.File]::WriteAllText((Resolve-Path $page), $xaml.Insert($end, $disabled))
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Build unpackaged gallery (x64 Release-Unpackaged)
+        shell: pwsh
+        working-directory: gallery
+        run: |
+          dotnet build WinUIGallery/WinUIGallery.csproj -c Release-Unpackaged -p:Platform=x64 -nologo -v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem -Recurse -Filter WinUIGallery.exe | Select-Object -ExpandProperty FullName
+
+      - name: Set screen resolution
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+
+      - name: Capture control pages
+        shell: pwsh
+        env:
+          PAGES: ${{ inputs.pages }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class W {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+            public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+          }
+          "@
+          $exe = Get-ChildItem gallery -Recurse -Filter WinUIGallery.exe |
+            Where-Object { $_.FullName -notmatch '\\obj\\' } | Select-Object -First 1
+          if (-not $exe) { throw 'WinUIGallery.exe not found' }
+          Write-Host "exe: $($exe.FullName)"
+          $out = Join-Path $env:RUNNER_TEMP 'shots'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "screen: $($scr.Width)x$($scr.Height)"
+
+          function Save-Window([IntPtr]$h, [string]$path) {
+            $r = New-Object W+RECT
+            [W]::GetWindowRect($h, [ref]$r) | Out-Null
+            $x = [Math]::Max(0, $r.L); $y = [Math]::Max(0, $r.T)
+            $w = [Math]::Min($scr.Width, $r.R) - $x; $hgt = [Math]::Min($scr.Height, $r.B) - $y
+            $bmp = New-Object System.Drawing.Bitmap $w, $hgt
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($x, $y, 0, 0, $bmp.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+            Write-Host "saved $path"
+          }
+
+          $themes = @{ light = 1; dark = 0 }
+          $pages = $env:PAGES -split ','
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Force -Path $key -ErrorAction SilentlyContinue | Out-Null
+          foreach ($theme in $themes.Keys) {
+            Set-ItemProperty $key AppsUseLightTheme $themes[$theme] -Type DWord
+            Set-ItemProperty $key SystemUsesLightTheme $themes[$theme] -Type DWord
+            foreach ($page in $pages) {
+              Get-Process WinUIGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+              Start-Sleep 2
+              # no-window: WinUIGallery is a GUI app, its window is what we capture
+              $p = Start-Process $exe.FullName -PassThru
+              $h = [IntPtr]::Zero
+              for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero; $i++) {
+                Start-Sleep 1; $p.Refresh(); $h = $p.MainWindowHandle
+              }
+              if ($h -eq [IntPtr]::Zero) { throw "no window for $page" }
+              [W]::ShowWindow($h, 3) | Out-Null
+              [W]::SetForegroundWindow($h) | Out-Null
+              Start-Sleep 6
+              $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+              # Navigate like the gallery's own UI tests: type into the search box, click the suggestion.
+              $AE = [System.Windows.Automation.AutomationElement]
+              $TS = [System.Windows.Automation.TreeScope]
+              $search = $root.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, 'Search controls and samples...')))
+              if (-not $search) { throw "search box not found for $page" }
+              $search.SetFocus()
+              Start-Sleep 1
+              [System.Windows.Forms.SendKeys]::SendWait($page)
+              Start-Sleep 2
+              $byName = New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $page)
+              $isItem = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+              $both = New-Object System.Windows.Automation.AndCondition($byName, $isItem)
+              $byPid = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $p.Id)
+              $sugg = $null
+              foreach ($top in @($root) + @($AE::RootElement.FindAll($TS::Children, $byPid))) {
+                if (-not $sugg) { $sugg = $top.FindFirst($TS::Descendants, $both) }
+              }
+              if ($sugg) {
+                $b = $sugg.Current.BoundingRectangle
+                Write-Host "suggestion '$($sugg.Current.Name)' at $b"
+                [W]::Click([int]($b.X + $b.Width / 2), [int]($b.Y + $b.Height / 2))
+              } else {
+                Write-Warning "no suggestion item named $page; falling back to Down+Enter"
+                [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+              }
+              Start-Sleep 5
+              # Move the pointer away so no hover state lands in the shot.
+              [W]::SetCursorPos(5, $scr.Height - 5) | Out-Null
+              # The page title must name the page, or the shot is of the wrong page.
+              $title = $root.FindFirst($TS::Descendants, (New-Object System.Windows.Automation.AndCondition(
+                (New-Object System.Windows.Automation.PropertyCondition($AE::NameProperty, $page)),
+                (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))))
+              if (-not $title) { throw "page $page did not open" }
+              $cond = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty, $true)
+              $scrollers = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+              $sp = $null
+              foreach ($s in $scrollers) {
+                $pat = $s.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+                Write-Host "scroller '$($s.Current.Name)' id='$($s.Current.AutomationId)' vscroll=$($pat.Current.VerticallyScrollable) vs=$($pat.Current.VerticalViewSize)"
+                if ($pat.Current.VerticallyScrollable -and (-not $sp -or $pat.Current.VerticalViewSize -lt $sp.Current.VerticalViewSize)) { $sp = $pat }
+              }
+              for ($n = 0; $n -lt 8; $n++) {
+                Save-Window $h (Join-Path $out ("{0}-{1}-{2:d2}.png" -f $page, $theme, $n))
+                if (-not $sp -or $sp.Current.VerticalScrollPercent -ge 99.5) { break }
+                $sp.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+                Start-Sleep 2
+              }
+            }
+          }
+          Get-Process WinUIGallery -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-ChildItem $out
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winui-gallery-reference
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: error

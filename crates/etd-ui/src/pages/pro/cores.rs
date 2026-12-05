@@ -1,6 +1,7 @@
 //! Kernel inventory and selection of the default for subsequent starts.
 use super::admin::page_visible;
 use crate::kit::feedback::{Status, status_badge};
+use crate::kit::progress::{empty_state, loading_state};
 use crate::{
     UiModel,
     i18n::t,
@@ -288,7 +289,11 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             page.child(FluentInfoBar::new("core-error", InfoSeverity::Warning, error).render(cx));
     }
     match &store.cores {
-        LoadState::Idle | LoadState::Loading => page.child(t!("UI3-admin.core.loading")),
+        LoadState::Idle | LoadState::Loading => page.child(loading_state(
+            "cores-loading",
+            t!("UI3-admin.core.loading"),
+            cx,
+        )),
         LoadState::Failed(f) => {
             let d = crate::i18n::host::failure(f);
             page.child(
@@ -297,7 +302,14 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
                     .render(cx),
             )
         }
-        LoadState::Loaded(list) if list.cores.is_empty() => page.child(t!("UI3-admin.core.empty")),
+        LoadState::Loaded(list) if list.cores.is_empty() => page.child(empty_state(
+            "cores-empty",
+            "fluent/developer-board.svg",
+            t!("UI3-admin.core.empty"),
+            "",
+            None,
+            cx,
+        )),
         LoadState::Loaded(list) => page.children(
             list.cores
                 .iter()

@@ -4,7 +4,7 @@ use crate::{
     i18n::t,
     kit::{
         connected::{self, ConnectedConfig},
-        feedback::{Status, fluent_tooltip},
+        feedback::{Status, fluent_tooltip, status_badge},
         navigation::{InfoBadge, PaneItem, group_header, nav_selection_indicator, navigation_pane},
         ui::{BtnStyle, action_button, keyboard_focus},
     },
@@ -86,6 +86,7 @@ fn network_item(
         accessible.push_str(&format!(" · {count}"));
     }
     let row_id = SharedString::from(format!("instance-row-{}", network.id.0));
+    let key = network.id.0.clone();
     let button_id = SharedString::from(format!("btn-select-instance-{}", network.id.0));
     let badge = InfoBadge::Dot(dot(network.dot)).render(
         SharedString::from(format!("network-dot-{}", network.id.0)),
@@ -145,18 +146,28 @@ fn network_item(
         };
         button = button.child(div().flex_1().min_w_0().h(px(20.)).child(label));
         if network.simple {
-            button = button.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(t!("UI3-shell.simple_badge")),
-            );
+            button = button.child(status_badge(
+                SharedString::from(format!("network-simple-{key}")),
+                Status::Neutral,
+                t!("UI3-shell.simple_badge"),
+                cx,
+            ));
         }
         if network.saved_only {
-            button = button.child(div().text_xs().text_color(muted).child(state));
+            button = button.child(status_badge(
+                SharedString::from(format!("network-local-only-{key}")),
+                Status::Neutral,
+                state,
+                cx,
+            ));
         }
         if let Some(count) = count {
-            button = button.child(div().text_xs().text_color(muted).child(count));
+            button = button.child(status_badge(
+                SharedString::from(format!("network-online-{key}")),
+                Status::Neutral,
+                count,
+                cx,
+            ));
         }
     }
     div()

@@ -3,7 +3,9 @@ use crate::{
     i18n::t,
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
-        ui::{BtnStyle, action_button},
+        feedback::{Status, status_badge},
+        progress::loading_state,
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{DetailTab, Section, UiModel},
     shell::MainView,
@@ -582,10 +584,20 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .flex_col()
         .gap_3()
         .child(div().text_lg().font_semibold().child(t!("CB-wg-ui.title")))
-        .child(div().text_sm().child(if portal.enabled {
-            t!("CB-wg-ui.enabled")
+        .child(div().flex().child(if portal.enabled {
+            status_badge(
+                "wireguard-portal-state",
+                Status::Success,
+                t!("CB-wg-ui.enabled"),
+                cx,
+            )
         } else {
-            t!("CB-wg-ui.disabled")
+            status_badge(
+                "wireguard-portal-state",
+                Status::Neutral,
+                t!("CB-wg-ui.disabled"),
+                cx,
+            )
         }))
         .child(div().text_sm().child(format!(
             "{}: {}",
@@ -653,16 +665,17 @@ pub(super) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
             }),
         ));
     if state.busy {
-        body = body.child(div().text_sm().child(t!("CB-wg-ui.working")));
+        body = body.child(loading_state(
+            "wireguard-working",
+            t!("CB-wg-ui.working"),
+            cx,
+        ));
     }
     if let Some(text) = state.notice {
         body = body.child(
-            div()
-                .id("wireguard-notice")
-                .test_support()
-                .aria_label(text)
-                .text_sm()
-                .child(text),
+            FluentInfoBar::new("wireguard-notice", InfoSeverity::Warning, text)
+                .status()
+                .render(cx),
         );
     }
     if has_config {

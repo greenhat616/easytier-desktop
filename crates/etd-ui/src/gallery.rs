@@ -710,17 +710,6 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
                 cx.notify();
             }),
         );
-        let close = action_button(
-            SharedString::from(format!("gallery-info-close-{ix}")),
-            t!("gallery.dismiss_notification"),
-            BtnStyle::new(ButtonVariant::Ghost, Size::Size(px(38.)))
-                .icon("fluent/dismiss.svg")
-                .icon_only(),
-            cx.listener(move |this, _, _, cx| {
-                this.closed[ix] = true;
-                cx.notify();
-            }),
-        );
         let decorated = if view.closed[ix] {
             action_button(
                 SharedString::from(format!("gallery-info-reopen-{ix}")),
@@ -739,7 +728,13 @@ fn gallery_notifications(view: &Gallery, cx: &mut Context<Gallery>) -> AnyElemen
             )
             .title(title)
             .actions([action])
-            .close(close)
+            .closable(
+                SharedString::from(format!("gallery-info-close-{ix}")),
+                cx.listener(move |this, _, _, cx| {
+                    this.closed[ix] = true;
+                    cx.notify();
+                }),
+            )
             .render(cx)
         };
         rows.push(

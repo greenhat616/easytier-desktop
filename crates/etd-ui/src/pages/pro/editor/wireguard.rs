@@ -8,7 +8,7 @@ use crate::{
     kit::{
         field::{FieldState, field},
         theme_transition::{Move, reposition_scrolled},
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, fluent_switch},
     },
     shell::MainView,
 };
@@ -358,16 +358,7 @@ pub(super) fn secret_issue(view: &MainView, cx: &App) -> bool {
 }
 
 fn inline_error(id: impl Into<gpui_kit::ElementId>, text: &'static str, cx: &App) -> AnyElement {
-    use crate::kit::feedback::{Status, status_colors};
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Alert)
-        .aria_label(text)
-        .text_sm()
-        .text_color(status_colors(Status::Critical, cx).0)
-        .child(text)
-        .into_any_element()
+    FluentInfoBar::new(id, InfoSeverity::Error, text).render(cx)
 }
 pub(super) fn secret_error(cx: &App) -> AnyElement {
     inline_error("editor-wg-secret-error", reason(Reason::NetworkSecret), cx)

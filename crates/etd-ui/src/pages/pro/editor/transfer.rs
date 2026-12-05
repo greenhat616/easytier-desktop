@@ -751,25 +751,21 @@ pub(super) fn toolbar(view: &MainView, cx: &mut Context<MainView>) -> AnyElement
         ),
     ] {
         if let Some(reason) = reason {
-            bar = bar.child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{label}: {}", unavailable(reason))),
-            );
+            bar = bar.child(info(
+                id,
+                format!("{label}: {}", unavailable(reason)),
+                InfoSeverity::Informational,
+                cx,
+            ));
         }
     }
     if unsaved {
-        bar = bar.child(
-            div()
-                .id("editor-toml-unsaved")
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("CE-ui.save_or_discard")),
-        );
+        bar = bar.child(info(
+            "editor-toml-unsaved",
+            t!("CE-ui.save_or_discard"),
+            InfoSeverity::Informational,
+            cx,
+        ));
     }
     if matches!(import, Err(TomlUnavailable::CatalogFailed))
         || matches!(export, Err(TomlUnavailable::CatalogFailed))

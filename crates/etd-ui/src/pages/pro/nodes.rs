@@ -8,12 +8,12 @@ use crate::{
     kit::{
         controls::fluent_checkbox,
         motion,
+        progress::{empty_state, loading_state},
         table::{self, LiveTable, Presentation, RowStyle},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     pages::simple::members,
     shell::MainView,
-    theme,
 };
 use etd_contract::{QueryKind, capability, v1::Node};
 use gpui_kit::{
@@ -108,12 +108,11 @@ pub(crate) fn panel(model: &UiModel, cx: &App) -> AnyElement {
             .child(members::full_rows(entry.id.as_str(), nodes))
             .into_any_element(),
         None => page
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme::text_secondary(cx))
-                    .child(t!("UI3-detail.network.waiting_for_node_data")),
-            )
+            .child(loading_state(
+                "nodes-loading",
+                t!("UI3-detail.network.waiting_for_node_data"),
+                cx,
+            ))
             .into_any_element(),
     }
 }
@@ -395,10 +394,14 @@ impl NodeTable {
             ))
             .child(table)
             .children(empty.then(|| {
-                div()
-                    .text_sm()
-                    .text_color(theme::text_secondary(cx))
-                    .child(t!("UI3-detail.network.no_peer_nodes_reported"))
+                empty_state(
+                    "nodes-empty",
+                    "fluent/people-community.svg",
+                    t!("UI3-detail.network.no_peer_nodes_reported"),
+                    "",
+                    None,
+                    cx,
+                )
             }))
             .into_any_element()
     }

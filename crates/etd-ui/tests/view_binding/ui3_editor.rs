@@ -1014,7 +1014,15 @@ fn advertised_extended_rows_and_new_rejection_remain_in_the_editor(cx: &mut Test
     });
     h.push_store(store.clone(), cx);
     cx.update_window(h.window, |_, w, _| {
-        assert!(w.try_find("editor-rejected-ipv6_cidr").is_some());
+        // A rejected text row shows the reason as the field's invalid message.
+        let message = (gpui_kit::ElementId::from("editor-ipv6-cidr"), "message");
+        assert!(
+            w.find(message)
+                .label()
+                .unwrap()
+                .starts_with("Rejected by background service:")
+        );
+        assert!(w.try_find("editor-rejected-ipv6_cidr").is_none());
         assert_ne!(w.find("editor-submit-save").disabled(), Some(true));
         assert!(w.try_find("credential-replacement").is_none());
     })

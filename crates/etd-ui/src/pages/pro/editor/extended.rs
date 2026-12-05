@@ -481,6 +481,7 @@ impl ExtendedEditor {
     pub(super) fn render(
         row: &'static FieldRow,
         view: &MainView,
+        rejected: &mut Option<SharedString>,
         cx: &mut Context<MainView>,
     ) -> Option<AnyElement> {
         let e = &view.editor.extended;
@@ -511,10 +512,12 @@ impl ExtendedEditor {
         }
         if let Some(input) = e.text.get(id) {
             let field_id = SharedString::from(format!("editor-{}", id.replace('_', "-")));
-            let status = if writable {
-                FieldState::Editable
-            } else {
+            let status = if !writable {
                 FieldState::ReadOnly
+            } else if let Some(message) = rejected.take() {
+                FieldState::Invalid(message)
+            } else {
+                FieldState::Editable
             };
             // Whole numbers are NumberBoxes; save still validates what is typed.
             let range = match id {

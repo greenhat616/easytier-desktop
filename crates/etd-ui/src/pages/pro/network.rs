@@ -3,8 +3,10 @@
 use crate::{
     i18n::{Diagnostic, t},
     kit::connected::connected,
+    kit::feedback::{Status, status_badge},
     kit::navigation::keyed_selector_bar,
     kit::page_transition::{PageTransition, page_frame},
+    kit::progress::empty_state,
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section, UiModel},
     shell::MainView,
@@ -15,8 +17,8 @@ use etd_app::{
 };
 use etd_contract::{Desired, InstanceId, QueryKind, capability, v1::ManagementAccess};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
@@ -27,15 +29,14 @@ pub(super) fn selected_entry(model: &UiModel) -> Option<&InstanceEntry> {
 }
 
 pub(super) fn empty_selection(cx: &Context<MainView>) -> AnyElement {
-    div()
-        .id("detail-empty")
-        .test_support()
-        .aria_label(t!("UI3-detail.network.select_instance"))
-        .p_6()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(t!("UI3-detail.network.select_hint"))
-        .into_any_element()
+    empty_state(
+        "detail-empty",
+        "fluent/globe.svg",
+        t!("UI3-detail.network.select_instance"),
+        t!("UI3-detail.network.select_hint"),
+        None,
+        cx,
+    )
 }
 
 #[inline(never)]
@@ -43,15 +44,14 @@ pub fn render(view: &mut MainView, cx: &mut Context<MainView>) -> AnyElement {
     let model = view.controller.model.read(cx);
     let Some(id) = &model.selected_instance else {
         if model.store.instances.is_empty() && model.store.profiles.is_empty() {
-            return div()
-                .id("instance-list-empty")
-                .test_support()
-                .aria_label(t!("UI3-detail.network.no_instances_configured"))
-                .p_4()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("UI3-detail.network.empty_help"))
-                .into_any_element();
+            return empty_state(
+                "instance-list-empty",
+                "fluent/globe.svg",
+                t!("UI3-detail.network.no_instances_configured"),
+                t!("UI3-detail.network.empty_help"),
+                None,
+                cx,
+            );
         }
         return empty_selection(cx);
     };
@@ -292,15 +292,15 @@ fn render_header(
         _ => format!("state-badge-{}", id.0),
     };
     let label = UiModel::condition_label(condition);
-    let color = match condition {
-        InstanceCondition::Running | InstanceCondition::RunningBasic => cx.theme().success,
+    let status = match condition {
+        InstanceCondition::Running | InstanceCondition::RunningBasic => Status::Success,
         InstanceCondition::GaveUp
         | InstanceCondition::Quarantined
-        | InstanceCondition::CutUnconfirmed => cx.theme().danger,
+        | InstanceCondition::CutUnconfirmed => Status::Critical,
         InstanceCondition::Waiting | InstanceCondition::Backoff | InstanceCondition::Unknown => {
-            cx.theme().warning
+            Status::Caution
         }
-        _ => cx.theme().secondary_foreground,
+        _ => Status::Neutral,
     };
     let mut identifiers = Vec::new();
     if let Some(spec) = entry.desired.as_ref().and_then(|d| d.spec.as_ref())
@@ -329,20 +329,20 @@ fn render_header(
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(detail_title(id, &row.name)))
-                .child(
-                    div()
-                        .id(SharedString::from(state_id))
-                        .role(Role::Status)
-                        .test_support()
-                        .aria_label(label)
-                        .text_xs()
-                        .text_color(color)
-                        .child(label),
-                )
-                .children(
-                    row.simple
-                        .then(|| div().text_xs().child(t!("UI3-shell.simple_badge"))),
-                ),
+                .child(status_badge(
+                    SharedString::from(state_id),
+                    status,
+                    label,
+                    cx,
+                ))
+                .children(row.simple.then(|| {
+                    status_badge(
+                        SharedString::from(format!("simple-badge-{}", id.0)),
+                        Status::Neutral,
+                        t!("UI3-shell.simple_badge"),
+                        cx,
+                    )
+                })),
         )
         .child(
             div()
@@ -652,7 +652,6 @@ fn render_card_status_detail(
     store: &StateStore,
     cx: &Context<MainView>,
 ) -> Option<AnyElement> {
-    let danger = cx.theme().danger;
     let id = &entry.id;
     match entry.condition() {
         InstanceCondition::Waiting => {
@@ -690,22 +689,21 @@ fn render_card_status_detail(
             let attempts = entry.status.as_ref().map_or(0, |s| s.restart_attempt);
             let detail = t!("UI3-detail.network.breaker_tripped", attempts = attempts);
             Some(
-                div()
-                    .id(SharedString::from(format!("gave-up-detail-{}", id.0)))
-                    .test_support()
-                    .aria_label(SharedString::from(detail.clone()))
-                    .text_xs()
-                    .text_color(danger)
-                    .child(detail)
-                    .into_any_element(),
+                FluentInfoBar::new(
+                    SharedString::from(format!("gave-up-detail-{}", id.0)),
+                    InfoSeverity::Error,
+                    detail,
+                )
+                .render(cx),
             )
         }
         InstanceCondition::CutUnconfirmed => Some(
-            div()
-                .text_xs()
-                .text_color(danger)
-                .child(t!("UI3-detail.network.retry_stop_hint"))
-                .into_any_element(),
+            FluentInfoBar::new(
+                SharedString::from(format!("cut-unconfirmed-detail-{}", id.0)),
+                InfoSeverity::Error,
+                t!("UI3-detail.network.retry_stop_hint"),
+            )
+            .render(cx),
         ),
         _ => entry
             .status
@@ -730,7 +728,6 @@ pub(super) fn render_management_unavailable(
     entry: &InstanceEntry,
     cx: &gpui_kit::App,
 ) -> AnyElement {
-    let theme = cx.theme();
     let reason = entry
         .status
         .as_ref()
@@ -765,18 +762,9 @@ pub(super) fn render_management_unavailable(
             )
             .into_any_element();
     }
-    div()
-        .id(page_id)
-        .test_support()
-        .aria_label(SharedString::from(reason))
-        .p_4()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .text_sm()
-        .text_color(theme.muted_foreground)
-        .child(reason)
-        .into_any_element()
+    FluentInfoBar::new(page_id, InfoSeverity::Informational, reason)
+        .status()
+        .render(cx)
 }
 
 pub(super) fn query_error_for(

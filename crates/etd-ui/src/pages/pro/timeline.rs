@@ -2,6 +2,8 @@
 use crate::{
     MainView, UiModel,
     i18n::t,
+    kit::feedback::{Status, status_badge},
+    kit::progress::{empty_state, loading_state},
     kit::ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     model::{DetailTab, Section},
 };
@@ -17,7 +19,7 @@ use etd_contract::{
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Styled as _, TestSupportExt as _,
     component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant},
     div,
 };
@@ -184,14 +186,10 @@ fn row(index: usize, entry: &TimelineEntry, cx: &App) -> AnyElement {
             None => Some(t!("CE-ui.timeline_invalid")),
         },
     };
-    row.children(warning.map(|text| {
-        div()
-            .id(format!("timeline-gap-{index}"))
-            .test_support()
-            .aria_label(text)
-            .text_color(cx.theme().warning)
-            .child(text)
-    }))
+    row.children(
+        warning
+            .map(|text| status_badge(format!("timeline-gap-{index}"), Status::Caution, text, cx)),
+    )
     .into_any_element()
 }
 
@@ -272,24 +270,28 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         .filter(|timeline| &timeline.instance == id)
     else {
         return page
-            .child(
-                div()
-                    .id("timeline-loading")
-                    .test_support()
-                    .child(t!("CE-ui.timeline_loading")),
-            )
+            .child(loading_state(
+                "timeline-loading",
+                t!("CE-ui.timeline_loading"),
+                cx,
+            ))
             .into_any_element();
     };
-    page = page.child(
-        div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(if timeline.connected {
-                t!("CE-ui.timeline_live")
-            } else {
-                t!("CE-ui.timeline_paused")
-            }),
-    );
+    page = page.child(div().flex().child(if timeline.connected {
+        status_badge(
+            "timeline-stream-state",
+            Status::Success,
+            t!("CE-ui.timeline_live"),
+            cx,
+        )
+    } else {
+        status_badge(
+            "timeline-stream-state",
+            Status::Neutral,
+            t!("CE-ui.timeline_paused"),
+            cx,
+        )
+    }));
     if timeline.truncated {
         page = page.child(
             FluentInfoBar::new(
@@ -309,12 +311,14 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         );
     }
     if timeline.entries.is_empty() {
-        page = page.child(
-            div()
-                .id("timeline-empty")
-                .test_support()
-                .child(t!("CE-ui.timeline_empty")),
-        );
+        page = page.child(empty_state(
+            "timeline-empty",
+            "fluent/document-text.svg",
+            t!("CE-ui.timeline_empty"),
+            "",
+            None,
+            cx,
+        ));
     }
     page.children(
         timeline

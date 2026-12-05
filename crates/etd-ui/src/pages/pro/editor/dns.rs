@@ -6,7 +6,7 @@ use crate::{
         controls::{combo_box, combo_box_disabled},
         field::{FieldState, field, number_field},
         theme_transition::{Move, reposition_scrolled},
-        ui::{BtnStyle, action_button},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     shell::MainView,
 };
@@ -20,7 +20,7 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, InteractiveElement as _, IntoElement as _,
     ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, button::ButtonVariant, input::InputState},
+    component::{Size, button::ButtonVariant, input::InputState},
     div, px,
 };
 use std::{
@@ -565,17 +565,16 @@ fn note(
     cx: &App,
 ) -> AnyElement {
     let text = text.into();
+    if danger {
+        return FluentInfoBar::new(id.into(), InfoSeverity::Error, text).render(cx);
+    }
     div()
         .id(id.into())
         .test_support()
-        .role(if danger { Role::Alert } else { Role::Note })
+        .role(Role::Note)
         .aria_label(text.clone())
         .text_sm()
-        .text_color(if danger {
-            cx.theme().danger
-        } else {
-            crate::theme::text_secondary(cx)
-        })
+        .text_color(crate::theme::text_secondary(cx))
         .child(text)
         .into_any_element()
 }

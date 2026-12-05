@@ -6,7 +6,8 @@ use crate::{
     i18n::t,
     kit::{
         list::{ListRow, selectable_list},
-        ui::{BtnStyle, action_button},
+        progress::{empty_state, loading_state},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::DetailTab,
     theme,
@@ -21,7 +22,7 @@ use etd_app::{
 use etd_contract::{InstanceId, Role, v1::Node};
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-    ParentElement as _, RenderOnce, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
     component::{Size, button::ButtonVariant},
     div, px,
@@ -142,7 +143,13 @@ fn unavailable(
         .gap_1()
         .text_sm()
         .text_color(theme::text_secondary(cx))
-        .child(status_line(id, "reason", description));
+        .child(status_line(
+            id,
+            "reason",
+            InfoSeverity::Informational,
+            description,
+            cx,
+        ));
     if why == Why::CatalogFailed {
         let controller = controller.clone();
         let instance = instance.clone();
@@ -171,13 +178,16 @@ fn unavailable(
     message.into_any_element()
 }
 
-fn status_line(id: &'static str, state: &'static str, text: String) -> impl IntoElement {
-    div()
-        .id((gpui_kit::ElementId::from(id), state))
-        .test_support()
-        .role(gpui_kit::Role::Status)
-        .aria_label(text.clone())
-        .child(text)
+fn status_line(
+    id: &'static str,
+    state: &'static str,
+    severity: InfoSeverity,
+    text: String,
+    cx: &App,
+) -> AnyElement {
+    FluentInfoBar::new((gpui_kit::ElementId::from(id), state), severity, text)
+        .status()
+        .render(cx)
 }
 
 fn failure(error: &DiagnosticError) -> String {
@@ -323,18 +333,34 @@ fn section(controller: &UiController, id: &InstanceId, kind: Kind, cx: &App) -> 
                 .child(status_line(
                     key,
                     "stale",
+                    InfoSeverity::Warning,
                     t!("CC-ui.stale", reason = failure(error)),
+                    cx,
                 ))
                 .children(retry);
             sample
         }
         Some(State::Failed(error)) => {
             return body
-                .child(status_line(key, "failed", failure(error)))
+                .child(status_line(
+                    key,
+                    "failed",
+                    InfoSeverity::Error,
+                    failure(error),
+                    cx,
+                ))
                 .children(retry)
                 .into_any_element();
         }
-        _ => return body.child(t!("CC-ui.loading")).into_any_element(),
+        _ => {
+            return body
+                .child(loading_state(
+                    SharedString::from(format!("{key}-loading")),
+                    t!("CC-ui.loading"),
+                    cx,
+                ))
+                .into_any_element();
+        }
     };
     if sample.truncated {
         body = body.child(t!("CC-ui.truncated"));
@@ -410,7 +436,16 @@ impl RenderOnce for PeerPicker {
             .and_then(|s| choices.iter().position(|c| *c == s));
         let mut body = card("cc-peer-picker", t!("CC-ui.choose_peer"), cx);
         if rows.is_empty() {
-            return body.child(t!("CC-ui.no_peers")).into_any_element();
+            return body
+                .child(empty_state(
+                    "cc-peer-picker-empty",
+                    "fluent/people-community.svg",
+                    t!("CC-ui.no_peers"),
+                    "",
+                    None,
+                    cx,
+                ))
+                .into_any_element();
         }
         let height = px(rows.len().min(3) as f32 * 50.);
         let list = w

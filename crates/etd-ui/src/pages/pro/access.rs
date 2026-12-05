@@ -8,6 +8,7 @@ use crate::{
     kit::{
         controls::fluent_radio_group,
         dialogs::{self, DialogButtons, DialogResult},
+        progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, text_field},
     },
     model::Section,
@@ -25,7 +26,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Size, StyledExt as _, button::ButtonVariant, input::InputState},
+    component::{Size, StyledExt as _, button::ButtonVariant, input::InputState},
     div,
 };
 
@@ -567,12 +568,7 @@ impl AccessPage {
                 cx,
             ))
             .children(self.notice.map(|s| {
-                div()
-                    .id("access-form-error")
-                    .test_support()
-                    .aria_label(s)
-                    .text_color(cx.theme().danger)
-                    .child(s)
+                FluentInfoBar::new("access-form-error", InfoSeverity::Error, s).render(cx)
             }));
         let page = cx.entity().downgrade();
         let target = form.target.clone();
@@ -738,14 +734,13 @@ impl Render for AccessPage {
         page = page.child(toolbar);
         if !BOUND_WRITES {
             page = page.child(
-                div()
-                    .id("access-safety-note")
-                    .test_support()
-                    .role(gpui_kit::Role::Status)
-                    .aria_label(t!("UI3-admin.safety_update"))
-                    .text_sm()
-                    .text_color(theme::text_secondary(cx))
-                    .child(t!("UI3-admin.safety_update")),
+                FluentInfoBar::new(
+                    "access-safety-note",
+                    InfoSeverity::Informational,
+                    t!("UI3-admin.safety_update"),
+                )
+                .status()
+                .render(cx),
             );
         }
         if self.dialog.is_none()
@@ -759,13 +754,11 @@ impl Render for AccessPage {
         }
         match &store.allow_list {
             LoadState::Idle | LoadState::Loading => {
-                page = page.child(
-                    div()
-                        .id("access-loading")
-                        .test_support()
-                        .aria_label(t!("UI3-admin.access.loading"))
-                        .child(t!("UI3-admin.access.loading")),
-                )
+                page = page.child(loading_state(
+                    "access-loading",
+                    t!("UI3-admin.access.loading"),
+                    cx,
+                ))
             }
             LoadState::Failed(failure) => {
                 let diag = crate::i18n::host::failure(failure);
@@ -783,13 +776,14 @@ impl Render for AccessPage {
                     .flex_col()
                     .gap_2();
                 if list.entries.is_empty() {
-                    rows = rows.child(
-                        div()
-                            .id("access-empty")
-                            .test_support()
-                            .aria_label(t!("UI3-admin.access.empty"))
-                            .child(t!("UI3-admin.access.empty")),
-                    );
+                    rows = rows.child(empty_state(
+                        "access-empty",
+                        "fluent/people-community.svg",
+                        t!("UI3-admin.access.empty"),
+                        "",
+                        None,
+                        cx,
+                    ));
                 }
                 for (i, entry) in list.entries.iter().enumerate() {
                     rows = rows.child(self.entry_row(i, entry, &target, cx));

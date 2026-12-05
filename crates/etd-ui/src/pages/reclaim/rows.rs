@@ -4,6 +4,7 @@ use crate::{
     UiModel,
     i18n::t,
     kit::{
+        feedback::{Status, status_badge},
         infobar::detail_disclosure,
         theme_transition::{self, DELETE_FADE, Move, leaving_opacity},
     },
@@ -430,19 +431,28 @@ impl ReportView {
         m: &UiModel,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let status = match i.status() {
-            ReclaimStatus::Clean => t!("UI3-reclaim.reclaim.clean"),
-            ReclaimStatus::InProgress => t!("UI3-reclaim.reclaim.in_progress"),
-            ReclaimStatus::Quarantined => t!("UI3-reclaim.reclaim.quarantined"),
-            ReclaimStatus::AwaitingConfirmation => t!("UI3-reclaim.reclaim.awaiting_confirmation"),
-            _ => t!("UI3-detail.network.unspecified"),
+        let (status, badge) = match i.status() {
+            ReclaimStatus::Clean => (t!("UI3-reclaim.reclaim.clean"), Status::Success),
+            ReclaimStatus::InProgress => {
+                (t!("UI3-reclaim.reclaim.in_progress"), Status::Informational)
+            }
+            ReclaimStatus::Quarantined => (t!("UI3-reclaim.reclaim.quarantined"), Status::Critical),
+            ReclaimStatus::AwaitingConfirmation => (
+                t!("UI3-reclaim.reclaim.awaiting_confirmation"),
+                Status::Caution,
+            ),
+            _ => (t!("UI3-detail.network.unspecified"), Status::Neutral),
         };
-        let title = if self.page.compact && i.status() == ReclaimStatus::Quarantined {
-            format!("{} · {status}", network(m, &i.instance_id, 0))
+        let name = if self.page.compact && i.status() == ReclaimStatus::Quarantined {
+            Some(network(m, &i.instance_id, 0))
         } else if self.page.compact {
-            status.to_owned()
+            None
         } else {
-            format!("{} · {status}", network(m, &i.instance_id, i.epoch))
+            Some(network(m, &i.instance_id, i.epoch))
+        };
+        let title = match &name {
+            Some(name) => format!("{name} · {status}"),
+            None => status.to_owned(),
         };
         let mut row = div()
             .id(SharedString::from(format!(
@@ -458,7 +468,20 @@ impl ReportView {
             .flex_col()
             .items_start()
             .gap_1()
-            .child(div().font_semibold().child(title));
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .children(name.map(|name| div().font_semibold().child(name)))
+                    .child(status_badge(
+                        SharedString::from(format!("reclaim-status-{}-{}", i.instance_id, i.epoch)),
+                        badge,
+                        status,
+                        cx,
+                    )),
+            );
         if !i.reason.is_empty() {
             row = row.child(detail_disclosure(
                 "instance-cleanup-details",

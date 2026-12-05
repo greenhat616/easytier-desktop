@@ -5,6 +5,7 @@ use crate::{
     kit::{
         controls::combo_box,
         log_view::LogView,
+        progress::{empty_state, loading_state},
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
 };
@@ -221,23 +222,24 @@ impl Render for LivePage {
                 .flat_map(|b| b.lines.iter())
                 .filter(|l| source.is_none_or(|s| l.source() == s));
             let err = buffer.and_then(|b| b.error.as_ref()).map(host::failure);
+            // The label, and whether the stream is still expected to arrive.
             let empty = if buffer.is_none() {
                 Some(if store.unverified_host.is_some() {
-                    t!("host.unverified_endpoint")
+                    (t!("host.unverified_endpoint"), false)
                 } else if store.link != HostLink::Connected {
-                    t!("UI3-logs.disconnected")
+                    (t!("UI3-logs.disconnected"), false)
                 } else if !store.has_capability(capability::LOGS) {
-                    t!("UI3-logs.unsupported")
+                    (t!("UI3-logs.unsupported"), false)
                 } else {
-                    t!("UI3-logs.waiting")
+                    (t!("UI3-logs.waiting"), true)
                 })
             } else if lines.clone().next().is_none() && err.is_none() {
                 Some(if key_network && kernel_source {
-                    t!("UI3-logs.key_source_empty")
+                    (t!("UI3-logs.key_source_empty"), false)
                 } else if source.is_some() {
-                    t!("UI3-logs.no_matches")
+                    (t!("UI3-logs.no_matches"), false)
                 } else {
-                    t!("UI3-logs.empty")
+                    (t!("UI3-logs.empty"), false)
                 })
             } else {
                 None
@@ -281,14 +283,19 @@ impl Render for LivePage {
                     .details(diag.details)
                     .render(cx)
             }))
-            .children(empty.map(|label| {
-                div()
-                    .id("logs-empty")
-                    .test_support()
-                    .role(Role::Status)
-                    .aria_label(label)
-                    .text_sm()
-                    .child(label)
+            .children(empty.map(|(label, waiting)| {
+                if waiting {
+                    loading_state("logs-empty", label, cx)
+                } else {
+                    empty_state(
+                        "logs-empty",
+                        "fluent/document-text.svg",
+                        label,
+                        "",
+                        None,
+                        cx,
+                    )
+                }
             }))
             .child(self.logs.clone())
             .into_any_element()

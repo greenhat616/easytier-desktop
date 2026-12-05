@@ -347,7 +347,15 @@ pub(crate) fn render(view: &MainView, cx: &mut Context<MainView>) -> AnyElement 
         || (stats.is_some() && failed(QueryKind::Traffic))
         || (local.is_some() && failed(QueryKind::Nodes))
     {
-        body = body.child(div().text_sm().child(t!("UI3-detail.data.last_snapshot")));
+        body = body.child(
+            FluentInfoBar::new(
+                "overview-last-snapshot",
+                InfoSeverity::Informational,
+                t!("UI3-detail.data.last_snapshot"),
+            )
+            .status()
+            .render(cx),
+        );
     }
     body = body.child(cards);
     let mut details = div().flex().flex_wrap().items_start().gap_3();

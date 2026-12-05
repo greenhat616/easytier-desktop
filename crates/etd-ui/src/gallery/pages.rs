@@ -34,7 +34,9 @@ use crate::kit::{
         IndexHandler, Tab, breadcrumb_bar, nav_selection_indicator, nav_view_item, selector_bar,
         tab_view,
     },
-    progress::{CardChoice, ProgressState, empty_state, progress_bar, selection_cards},
+    progress::{
+        CardChoice, ProgressState, empty_state, loading_state, progress_bar, selection_cards,
+    },
     ui::{BtnStyle, action_button, settings_switch},
 };
 
@@ -1750,6 +1752,16 @@ pub(super) fn feedback_page(view: &Gallery, cx: &mut Context<Gallery>) -> Vec<An
             ProgressState::Error,
             cx,
         ))
+        .into_any_element();
+    // A loading state sits beside the bars so the page keeps its height.
+    let bars = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap(px(24.))
+        .child(bars)
+        .child(loading_state("loading-state", t!("host.connecting"), cx))
         .into_any_element();
 
     let empty = empty_state(

@@ -6,6 +6,7 @@ use crate::{
     i18n::{host, t},
     kit::{
         dialogs::{DialogButtons, DialogResult, content_dialog},
+        progress::empty_state,
         ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button},
     },
     model::{ReclaimNotice, Section, SettingsPage},
@@ -416,12 +417,13 @@ impl Render for ReportView {
             };
             if let Some(hint) = hint {
                 page = page.child(
-                    div()
-                        .id("cleanup-permission-hint")
-                        .test_support()
-                        .aria_label(hint)
-                        .text_sm()
-                        .child(hint),
+                    FluentInfoBar::new(
+                        "cleanup-permission-hint",
+                        InfoSeverity::Informational,
+                        hint,
+                    )
+                    .status()
+                    .render(cx),
                 );
             }
         }
@@ -481,13 +483,14 @@ impl Render for ReportView {
             } else {
                 t!("UI3-reclaim.reclaim.waiting")
             };
-            page = page.child(
-                div()
-                    .id("reclaim-clean")
-                    .test_support()
-                    .aria_label(label)
-                    .child(label),
-            );
+            page = page.child(empty_state(
+                "reclaim-clean",
+                "fluent/broom.svg",
+                label,
+                "",
+                None,
+                cx,
+            ));
         }
         page
     }

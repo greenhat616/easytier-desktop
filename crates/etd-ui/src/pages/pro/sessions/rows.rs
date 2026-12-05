@@ -3,6 +3,7 @@ use crate::{
     i18n::t,
     kit::{
         description::description_list,
+        progress::empty_state,
         table::{Column, LiveTable, Presentation, Row, RowStyle, padded_text_width},
         theme_transition::Move,
     },
@@ -88,11 +89,11 @@ pub(super) fn contents(
     match (kind, &sample.payload) {
         (Kind::LocalNode, Payload::LocalNode(n)) if !viewer => local_node(n, cx),
         (Kind::Connections(peer), Payload::Connections(v)) if !viewer => {
-            connections(peer, v, scope)
+            connections(peer, v, scope, cx)
         }
-        (Kind::ProxySessions, Payload::ProxySessions(v)) if !viewer => proxy_sessions(v, scope),
+        (Kind::ProxySessions, Payload::ProxySessions(v)) if !viewer => proxy_sessions(v, scope, cx),
         (Kind::AclHits, Payload::AclHits(v)) => acl_hits(v, viewer, scope, cx),
-        (Kind::PortalDevices, Payload::PortalDevices(v)) => portal_devices(v, viewer, scope),
+        (Kind::PortalDevices, Payload::PortalDevices(v)) => portal_devices(v, viewer, scope, cx),
         _ => div().child(t!("CC-ui.invalid")).into_any_element(),
     }
 }
@@ -132,7 +133,7 @@ fn local_node(n: &LocalNode, cx: &App) -> AnyElement {
     )
 }
 
-fn connections(peer: u32, v: &ConnectionList, scope: SharedString) -> AnyElement {
+fn connections(peer: u32, v: &ConnectionList, scope: SharedString, cx: &App) -> AnyElement {
     let rows = v.items.iter().filter(|r| r.peer_id == peer).map(|r| {
         (
             r.id.clone(),
@@ -184,10 +185,11 @@ fn connections(peer: u32, v: &ConnectionList, scope: SharedString) -> AnyElement
             t!("CC-ui.sent"),
         ],
         rows,
+        cx,
     )
 }
 
-fn proxy_sessions(v: &ProxySessionList, scope: SharedString) -> AnyElement {
+fn proxy_sessions(v: &ProxySessionList, scope: SharedString, cx: &App) -> AnyElement {
     let rows = v
         .items
         .iter()
@@ -241,6 +243,7 @@ fn proxy_sessions(v: &ProxySessionList, scope: SharedString) -> AnyElement {
             t!("CC-ui.started"),
         ],
         rows,
+        cx,
     )
 }
 
@@ -294,10 +297,11 @@ fn acl_hits(v: &AclHitList, viewer: bool, scope: SharedString, cx: &App) -> AnyE
             t!("CC-ui.bytes"),
         ],
         rows,
+        cx,
     )
 }
 
-fn portal_devices(v: &PortalStatusList, viewer: bool, scope: SharedString) -> AnyElement {
+fn portal_devices(v: &PortalStatusList, viewer: bool, scope: SharedString, cx: &App) -> AnyElement {
     let rows = v.devices.iter().map(|r| {
         let status = match r.state() {
             PortalState::Online => t!("CC-ui.online"),
@@ -320,7 +324,7 @@ fn portal_devices(v: &PortalStatusList, viewer: bool, scope: SharedString) -> An
     if !viewer {
         cols.insert(0, t!("CC-ui.device"));
     }
-    table("cc-device-rows", scope, &cols, rows)
+    table("cc-device-rows", scope, &cols, rows, cx)
 }
 
 fn indexed_rows(
@@ -353,10 +357,18 @@ fn table(
     scope: SharedString,
     labels: &[&'static str],
     values: impl Iterator<Item = (String, Vec<String>)>,
+    cx: &App,
 ) -> AnyElement {
     let rows = indexed_rows(id, values);
     if rows.is_empty() {
-        return div().child(t!("CC-ui.empty")).into_any_element();
+        return empty_state(
+            format!("{id}-empty"),
+            "fluent/document-text.svg",
+            t!("CC-ui.empty"),
+            "",
+            None,
+            cx,
+        );
     }
     let height = px(rows.len().min(5) as f32 * 42.);
     let styles = rows

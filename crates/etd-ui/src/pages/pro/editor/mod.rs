@@ -25,7 +25,7 @@ use crate::{
         theme_transition::Move,
         toc::table_of_contents,
         token_input::TokenInput,
-        ui::{BtnStyle, action_button, fluent_switch},
+        ui::{BtnStyle, FluentInfoBar, InfoSeverity, action_button, fluent_switch},
         url_input::UrlInput,
     },
     shell::MainView,
@@ -1377,7 +1377,9 @@ pub(super) fn rows_part(
         .filter(|row| row.group == group && BASIC_ROWS.contains(&row.id) == (part == Part::Basic))
     {
         let model = view.controller.model.read(cx);
-        let rejection = view
+        // A text row shows a host rejection as its own invalid message; any
+        // other row gets a compact InfoBar.
+        let mut rejected = view
             .editor
             .editing_instance
             .as_ref()
@@ -1395,28 +1397,22 @@ pub(super) fn rows_part(
                         || i18n::host::error_summary(rejection.code).to_owned(),
                         |issue| issue.message(),
                     );
-                let message = t!("UI3-editor.rejected_by_host", reason = reason);
-                div()
-                    .id(SharedString::from(format!("editor-rejected-{}", row.id)))
-                    .test_support()
-                    .role(Role::Alert)
-                    .aria_label(message.clone())
-                    .text_sm()
-                    .text_color(cx.theme().danger)
-                    .child(message)
+                SharedString::from(t!("UI3-editor.rejected_by_host", reason = reason))
             });
         if row.id == "managed_credentials" && locked_reason(row, view, cx).is_none() {
             result.extend(extended::render_managed(row, view, cx));
-            result.extend(rejection.map(|element| element.into_any_element()));
+            result.extend(rejected.map(|message| rejection_bar(row, message, cx)));
             continue;
         }
-        let control = custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, cx));
+        let control =
+            custom(row, view, cx).unwrap_or_else(|| standard_row(row, view, &mut rejected, cx));
+        let rejection = rejected.map(|message| rejection_bar(row, message, cx));
         if matches!(
             row.id,
             "network_secret" | "peers" | "listeners" | "port_forwards"
         ) {
             result.push(control);
-            result.extend(rejection.map(|element| element.into_any_element()));
+            result.extend(rejection);
             continue;
         }
         let wrapper = div()
@@ -1434,12 +1430,27 @@ pub(super) fn rows_part(
 }
 
 #[inline(never)]
-fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainView>) -> AnyElement {
+fn rejection_bar(row: &FieldRow, message: SharedString, cx: &App) -> AnyElement {
+    FluentInfoBar::new(
+        SharedString::from(format!("editor-rejected-{}", row.id)),
+        InfoSeverity::Error,
+        message,
+    )
+    .render(cx)
+}
+
+#[inline(never)]
+fn standard_row(
+    row: &'static FieldRow,
+    view: &MainView,
+    rejected: &mut Option<SharedString>,
+    cx: &mut Context<MainView>,
+) -> AnyElement {
     let label = editor_label(row, view, cx);
     let locked = locked_reason(row, view, cx);
     let writable = can_edit(view, cx);
     if locked.is_none()
-        && let Some(element) = extended::ExtendedEditor::render(row, view, cx)
+        && let Some(element) = extended::ExtendedEditor::render(row, view, rejected, cx)
     {
         return element;
     }
@@ -1460,6 +1471,8 @@ fn standard_row(row: &'static FieldRow, view: &MainView, cx: &mut Context<MainVi
             InputStatus::Locked(reason.into())
         } else if !writable || (row.id == "ipv4_cidr" && view.editor.checked("dhcp")) {
             InputStatus::ReadOnly
+        } else if let Some(message) = rejected.take() {
+            InputStatus::Invalid(message)
         } else {
             InputStatus::Editable
         };
@@ -1957,22 +1970,12 @@ fn render_editor_header(
 
 #[inline(never)]
 fn render_validation_error(error: &str, cx: &Context<MainView>) -> AnyElement {
-    let danger = cx.theme().danger;
-    div()
-        .id("editor-validation-error")
-        .role(Role::Alert)
-        .test_support()
-        .aria_label(SharedString::from(error.to_owned()))
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(danger)
-        .bg(danger.opacity(0.12))
-        .text_color(danger)
-        .text_sm()
-        .child(error.to_owned())
-        .into_any_element()
+    FluentInfoBar::new(
+        "editor-validation-error",
+        InfoSeverity::Error,
+        error.to_owned(),
+    )
+    .render(cx)
 }
 
 #[cfg(test)]

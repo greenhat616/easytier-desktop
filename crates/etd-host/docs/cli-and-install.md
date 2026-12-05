@@ -206,11 +206,7 @@ the service form only.
 
 Administrator only. `--allow-user` takes account SIDs on Windows (`S-1-5-21-<domain>-<RID>`
 with RID 1000 or above; groups and well-known SIDs are refused) or UIDs on Unix; each
-becomes an admin allow-list entry. `--enroll-installer <SID|UID>` names the installing
-account (the MSI passes its `UserSID`): it is enrolled the same way when it is such an
-account, and otherwise skipped with a line on standard output (`installing account
-<SID> not enrolled: ...`), never failing the install, since the built-in Administrator
-and LocalSystem administer the service already. `--owner <tag>` (1 to 64 letters, digits, braces,
+becomes an admin allow-list entry. `--owner <tag>` (1 to 64 letters, digits, braces,
 hyphens, underscores or dots) records who installed in the journal, with its first
 write; the MSI passes its ProductCode (see `uninstall --only-owner`). With `--owner`, a
 completed installation recorded with that same owner is resumed instead of refused: the
@@ -247,7 +243,7 @@ this way. No owner, or another one, never takes an existing installation over.
    `cargo xtask fetch-cores --target host --bundle <installer dir>/cores`).
 6. Open the ledger and commit the seed allow list. Windows: LocalSystem and the
    Administrators group as admin. Unix: UID 0 as admin and the `easytier-desk` group
-   as control. Plus the `--allow-user` entries and an enrollable `--enroll-installer`.
+   as control. Plus the `--allow-user` entries.
 7. Register:
    - Windows: own-process service, automatic start, LocalSystem, arguments
      `run --mode service`; failure action restart after 2 s, reset after 300 s.

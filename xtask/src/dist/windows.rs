@@ -290,22 +290,9 @@ mod tests {
         // and a first install over an existing service is refused up front.
         assert!(text.contains("uninstall --only-owner [ProductCode]"));
         assert!(text.contains("install --owner [ProductCode]"));
-        // A double-click install enrolls its installer; with ETD_ALLOW_USER
-        // only that account is added.
-        assert_eq!(
-            text.matches("--enroll-installer &quot;[UserSID]&quot;")
-                .count(),
-            1
-        );
-        // The action without ETD_ALLOW_USER (the checkout may use CRLF, so
-        // the two lines are not matched as one string).
-        let unset = &text[text
-            .find(r#"Condition="NOT ETD_ALLOW_USER""#)
-            .expect("an install action without ETD_ALLOW_USER")..];
-        let unset = &unset[..unset.find("/>").expect("the end of the element")];
-        assert!(unset.contains(
-            r#"install --owner [ProductCode] --enroll-installer &quot;[UserSID]&quot;""#
-        ));
+        // Administrators use the service through their group; the package
+        // enrolls no installing account.
+        assert!(!text.contains("--enroll-installer") && !text.contains("[UserSID]"));
         assert!(text.contains(
             r#"Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETD_SERVICE_PRESENT""#
         ));
